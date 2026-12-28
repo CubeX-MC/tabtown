@@ -210,13 +210,13 @@ describe('地域与地形', () => {
     expect(shares.reduce((sum, s) => sum + s.weight, 0)).toBeCloseTo(1);
   });
 
-  test('路面与广场平整，野外有起伏，视线能落在坡上', () => {
+  test('全图地形保持平整 (y = 0)，视线准确落在地面', () => {
     expect(heightAt(0, 5)).toBe(0);
     const heights = Array.from({ length: 400 }, (_, i) => heightAt(-250 + (i % 20) * 9, 80 + Math.floor(i / 20) * 9));
-    expect(Math.max(...heights)).toBeGreaterThan(0.3);
+    expect(heights.every((h) => h === 0)).toBe(true);
     const out = new THREE.Vector3();
     const hit = groundHit(new THREE.Vector3(20, 12, 90), new THREE.Vector3(0.1, -1, 0.1).normalize(), out);
-    expect(hit!.y).toBeCloseTo(heightAt(hit!.x, hit!.z), 1);
+    expect(hit!.y).toBe(0);
     expect(groundHit(new THREE.Vector3(0, 5, 0), new THREE.Vector3(0, 1, 0), out)).toBeNull();
   });
 

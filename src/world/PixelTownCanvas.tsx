@@ -20,6 +20,8 @@ export const PixelTownCanvas = () => {
   const camRef = useRef<PixelCamera>({ x: town.self.pos.x, z: town.self.pos.z - 0.8, zoom: DEFAULT_ZOOM });
   const hitsRef = useRef<PixelHitTarget[]>([]);
   const markerRef = useRef<{ x: number; z: number; until: number } | null>(null);
+  const hoveredBuildingRef = useRef<string | null>(null);
+  const pinnedBuildingsRef = useRef<Set<string>>(new Set());
   const dragRef = useRef<{ active: boolean; moved: boolean; startX: number; startY: number; camX: number; camZ: number }>({
     active: false, moved: false, startX: 0, startY: 0, camX: 0, camZ: 0,
   });
@@ -59,6 +61,12 @@ export const PixelTownCanvas = () => {
       };
     };
     const onPointerMove = (e: PointerEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      const sx = e.clientX - rect.left;
+      const sy = e.clientY - rect.top;
+      const hoveredBld = [...hitsRef.current].reverse().find((h) => h.kind === 'building' && Math.hypot(h.sx - sx, h.sy - sy) <= h.r);
+      hoveredBuildingRef.current = hoveredBld?.id ?? null;
+
       const d = dragRef.current;
       if (!d.active) return;
       const dx = e.clientX - d.startX;
@@ -78,16 +86,24 @@ export const PixelTownCanvas = () => {
       const rect = canvas.getBoundingClientRect();
       const sx = e.clientX - rect.left;
       const sy = e.clientY - rect.top;
-      // 先点选人物或语义物件打开 Inspector
-      const hit = [...hitsRef.current].reverse().find((h) => Math.hypot(h.sx - sx, h.sy - sy) <= h.r);
-      if (hit?.kind === 'actor') {
-        patchTown({ inspectedId: hit.id, inspectedArtifactId: null });
+      // 优先点选语义物件与人物打开 Inspector；点建筑屋顶固定/收起掀顶透视
+      const artOrActor = [...hitsRef.current].reverse().find((h) => (h.kind === 'artifact' || h.kind === 'actor') && Math.hypot(h.sx - sx, h.sy - sy) <= h.r);
+      if (artOrActor?.kind === 'actor') {
+        patchTown({ inspectedId: artOrActor.id, inspectedArtifactId: null });
         return;
       }
-      if (hit?.kind === 'artifact') {
-        patchTown({ inspectedArtifactId: hit.id, inspectedId: null });
+      if (artOrActor?.kind === 'artifact') {
+        patchTown({ inspectedArtifactId: artOrActor.id, inspectedId: null });
         return;
       }
+      const bld = [...hitsRef.current].reverse().find((h) => h.kind === 'building' && Math.hypot(h.sx - sx, h.sy - sy) <= h.r);
+      if (bld) {
+        const pinned = pinnedBuildingsRef.current;
+        if (pinned.has(bld.id)) pinned.delete(bld.id);
+        else pinned.add(bld.id);
+        return;
+      }
+      pinnedBuildingsRef.current.clear();
       // 观测模式不移动化身；访客模式点击地面走过去
       if (useTownStore.getState().viewMode === 'observer') return;
       const scale = PX_PER_M * camRef.current.zoom;
@@ -137,6 +153,8 @@ export const PixelTownCanvas = () => {
         time: elapsed,
         walkMarker: markerRef.current,
         hiddenFn: town.isHidden,
+        hoveredBuildingId: hoveredBuildingRef.current,
+        pinnedBuildingIds: pinnedBuildingsRef.current,
       });
       hitsRef.current = res.hits;
       raf = requestAnimationFrame(frame);
