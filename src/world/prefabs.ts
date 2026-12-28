@@ -1,39 +1,70 @@
 import type * as THREE from 'three';
 import type { PrefabId } from '../types/protocol';
-import { blob, box, cone, cylinder, gable, mergeParts } from './geometry';
+import { blob, box, cone, cylinder, gable, leaf, mergeParts } from './geometry';
+
+const BRASS = '#d9a441';
 
 const WOOD = '#9a6a43';
 const DARK = '#3f4a4a';
 const STONE = '#a39b8f';
 const PLASTER = '#f0dfc0';
 
-const legs = (dx: number, h: number, dz: number, color: string) =>
-  [-1, 1].flatMap((x) => [-1, 1].map((z) => box(0.1, h, 0.1, color, { at: [x * dx, h / 2, z * dz] })));
+const legs = (dx: number, h: number, dz: number, color: string, width = 0.1) =>
+  [-1, 1].flatMap((x) => [-1, 1].map((z) => box(width, h, width, color, { at: [x * dx, h / 2, z * dz] })));
 
 const BUILDERS: Record<PrefabId, (color: string) => THREE.BufferGeometry[]> = {
   bench: (c) => [
-    box(1.7, 0.09, 0.5, c, { at: [0, 0.48, 0] }),
-    box(1.7, 0.4, 0.08, c, { at: [0, 0.82, -0.24], rot: [-0.15, 0, 0] }),
+    ...[-1, 0, 1].map((i) => box(1.7, 0.09, 0.155, c, { at: [0, 0.48, i * 0.172] })),
+    ...[-1, 1].map((i) => box(1.7, 0.18, 0.08, c, { at: [0, 0.82 + i * 0.11, -0.24 - i * 0.017], rot: [-0.15, 0, 0] })),
     ...legs(0.72, 0.46, 0.18, DARK),
+    ...[-0.72, 0.72].flatMap((x) => [
+      box(0.09, 0.59, 0.07, DARK, { at: [x, 0.7, -0.29], rot: [-0.15, 0, 0] }),
+      box(0.08, 0.21, 0.08, DARK, { at: [x, 0.61, 0.18] }),
+      box(0.12, 0.06, 0.55, WOOD, { at: [x, 0.72, -0.04] }),
+      blob(0.035, BRASS, { at: [x, 0.93, -0.215] }),
+    ]),
   ],
   lamp: (c) => [
     cylinder(0.16, 0.22, 0.25, 6, c, { at: [0, 0.12, 0] }),
-    cylinder(0.05, 0.07, 2.8, 6, c, { at: [0, 1.5, 0] }),
-    cone(0.34, 0.24, 6, c, { at: [0, 3.24, 0] }),
+    cylinder(0.05, 0.07, 2.58, 6, c, { at: [0, 1.52, 0] }),
+    cylinder(0.09, 0.15, 0.46, 6, c, { at: [0, 0.47, 0] }),
+    cylinder(0.11, 0.11, 0.06, 6, BRASS, { at: [0, 0.7, 0] }),
+    cylinder(0.24, 0.07, 0.11, 6, c, { at: [0, 2.77, 0] }),
+    ...legs(0.155, 0.39, 0.155, c, 0.035).map((g) => g.translate(0, 2.81, 0)),
+    cylinder(0.32, 0.32, 0.04, 6, BRASS, { at: [0, 3.2, 0] }),
+    cone(0.34, 0.23, 6, c, { at: [0, 3.33, 0] }),
+    blob(0.06, BRASS, { at: [0, 3.45, 0] }),
   ],
   tree: (c) => [
     cylinder(0.14, 0.24, 1.3, 5, WOOD, { at: [0, 0.65, 0] }),
-    blob(1.05, c, { at: [0, 2, 0], scale: [1, 1.1, 1] }),
-    blob(0.7, c, { at: [0.55, 2.6, 0.2] }),
+    ...[-1, 1].map((s) => cylinder(0.065, 0.12, 0.8, 5, WOOD, { at: [s * 0.27, 1.21, 0], rot: [0, 0, -s * 0.83] })),
+    leaf(0.92, c, { at: [0, 2, 0], scale: [1, 1.1, 1] }),
+    leaf(0.66, c, { at: [0.47, 2.6, 0.2] }),
+    leaf(0.57, c, { at: [-0.57, 1.86, -0.24] }),
   ],
   signpost: (c) => [
-    cylinder(0.07, 0.09, 1.7, 5, WOOD, { at: [0, 0.85, 0] }),
+    cylinder(0.12, 0.16, 0.22, 6, STONE, { at: [0, 0.11, 0] }),
+    cylinder(0.07, 0.09, 1.23, 6, WOOD, { at: [0, 0.615, 0] }),
     box(1.3, 0.55, 0.09, c, { at: [0, 1.5, 0.06] }),
+    // 牌面两侧都要留出正文贴图的位置。
+    ...[-1, 1].flatMap((s) => [
+      box(0.06, 0.55, 0.13, WOOD, { at: [s * 0.65, 1.5, 0.06] }),
+      box(1.38, 0.06, 0.15, WOOD, { at: [0, 1.5 + s * 0.29, 0.06] }),
+      box(0.065, 0.5, 0.075, WOOD, { at: [s * 0.19, 1.07, 0.04], rot: [0, 0, -s * 0.98] }),
+    ]),
+    gable(1.44, 0.095, 0.28, c, { at: [0, 1.82, 0.06] }),
   ],
   stall: (c) => [
     box(2.4, 0.9, 1, WOOD, { at: [0, 0.45, 0.2] }),
     ...legs(1.15, 2.3, 0.75, DARK),
-    gable(2.7, 0.6, 2, c, { at: [0, 2.25, 0] }),
+    box(2.48, 0.08, 1.1, PLASTER, { at: [0, 0.92, 0.2] }),
+    ...[-3, -2, -1, 0, 1, 2, 3].flatMap((i) => {
+      const cloth = i % 2 === 0 ? PLASTER : c;
+      return [
+        gable(0.38, 0.6, 2, cloth, { at: [i * 0.38, 2.25, 0] }),
+        box(0.375, 0.22, 0.055, cloth, { at: [i * 0.38, 2.15, 0.97] }),
+      ];
+    }),
     blob(0.16, '#e07a5f', { at: [-0.6, 1.02, 0.3] }),
     blob(0.16, '#f2cc8f', { at: [-0.25, 1.02, 0.25] }),
     blob(0.16, '#94ad4e', { at: [0.4, 1.02, 0.3] }),
@@ -46,12 +77,25 @@ const BUILDERS: Record<PrefabId, (color: string) => THREE.BufferGeometry[]> = {
     cylinder(0.92, 0.92, 0.12, 10, DARK, { at: [0, 4.76, 0] }),
     ...[0, 1, 2, 3].map((i) => box(0.07, 0.75, 0.07, DARK, { at: [Math.cos(i * 1.571 + 0.785) * 0.52, 5.2, Math.sin(i * 1.571 + 0.785) * 0.52] })),
     cone(0.82, 0.7, 10, c, { at: [0, 5.92, 0] }),
-    box(0.6, 1.1, 0.12, WOOD, { at: [0, 1.05, 1.12] }),
+    cylinder(0.84, 0.62, 0.24, 10, DARK, { at: [0, 4.58, 0] }),
+    cylinder(0.78, 0.78, 0.08, 10, BRASS, { at: [0, 5.56, 0] }),
+    box(0.6, 1.1, 0.18, WOOD, { at: [0, 1.05, 1.03], rot: [-0.16, 0, 0] }),
+    box(0.78, 0.11, 0.44, DARK, { at: [0, 1.62, 1.04] }),
+    ...[2.86, 3.96].flatMap((y) => {
+      const z = y > 3.5 ? 0.64 : 0.75;
+      return [
+        cylinder(0.21, 0.21, 0.13, 8, BRASS, { at: [0, y, z], rot: [Math.PI / 2, 0, 0] }),
+        cylinder(0.15, 0.15, 0.14, 8, DARK, { at: [0, y, z], rot: [Math.PI / 2, 0, 0] }),
+      ];
+    }),
   ],
   knowledge_pavilion: (c) => [
     cylinder(1.9, 2, 0.28, 6, STONE, { at: [0, 0.14, 0] }),
     ...[0, 1, 2, 3, 4, 5].map((i) => cylinder(0.09, 0.11, 2.2, 6, WOOD, { at: [Math.cos(i * 1.047) * 1.55, 1.35, Math.sin(i * 1.047) * 1.55] })),
+    cylinder(1.95, 1.88, 0.14, 6, DARK, { at: [0, 2.39, 0] }),
+    cylinder(2.32, 2.35, 0.065, 6, BRASS, { at: [0, 2.43, 0] }),
     cone(2.35, 1.05, 6, c, { at: [0, 2.95, 0] }),
+    cone(1.36, 0.58, 6, c, { at: [0, 3.29, 0] }),
     blob(0.2, '#d9a441', { at: [0, 3.6, 0] }),
     cylinder(0.14, 0.24, 0.8, 6, WOOD, { at: [0, 0.68, 0] }),
     box(0.95, 0.07, 0.62, PLASTER, { at: [0, 1.12, 0], rot: [0.3, 0, 0] }),
@@ -60,11 +104,19 @@ const BUILDERS: Record<PrefabId, (color: string) => THREE.BufferGeometry[]> = {
     cylinder(1.45, 1.6, 0.2, 10, STONE, { at: [0, 0.1, 0] }),
     ...[-1, 1].map((s) => box(0.42, 2.2, 0.5, STONE, { at: [s * 1.05, 1.25, 0] })),
     ...[-1, 0, 1].map((s) => box(0.78, 0.42, 0.52, STONE, { at: [s * 0.72, 2.62 - Math.abs(s) * 0.16, 0], rot: [0, 0, -s * 0.42] })),
+    ...[-1, 1].flatMap((s) => [
+      box(0.55, 0.29, 0.64, DARK, { at: [s * 1.05, 0.34, 0] }),
+      box(0.5, 0.1, 0.58, BRASS, { at: [s * 1.05, 2.12, 0] }),
+      box(0.12, 1.42, 0.52, c, { at: [s * 1.05, 1.25, 0] }),
+    ]),
+    box(0.36, 0.36, 0.6, BRASS, { at: [0, 2.68, 0], rot: [0, 0, Math.PI / 4] }),
     box(1.7, 2.15, 0.06, c, { at: [0, 1.28, 0] }),
   ],
   sculpture: (c) => [
     cylinder(1.2, 1.4, 0.4, 8, STONE, { at: [0, 0.2, 0] }),
     cylinder(0.55, 0.8, 0.7, 6, STONE, { at: [0, 0.75, 0] }),
+    cylinder(0.73, 0.62, 0.1, 6, BRASS, { at: [0, 1.06, 0] }),
+    ...[-1, 1].map((s) => box(0.47, 0.24, 0.095, BRASS, { at: [0, 0.21, s * 1.27], rot: [-s * 0.46, 0, 0] })),
     // 三个相互倚靠的人形，纪念一起点亮它的人
     ...[0, 1, 2].flatMap((i) => {
       const a = i * 2.094;
