@@ -3,7 +3,8 @@ import { useTown } from '../app/context';
 import { interact } from '../app/interact';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import { attachKeyboard } from './controls/keyboard';
-import { PX_PER_M } from './pixel2d/sprites';
+import { GROUND_SQUASH, PX_PER_M } from './pixel2d/sprites';
+import { unprojectFromScreen } from './pixel2d/projection';
 import { renderPixelTownFrame, type PixelCamera, type PixelHitTarget } from './pixel2d/renderer';
 
 const DEFAULT_ZOOM = 1.65;
@@ -75,7 +76,7 @@ export const PixelTownCanvas = () => {
       if (d.moved && (useTownStore.getState().viewMode === 'observer' || e.buttons === 2 || e.buttons === 4)) {
         const scale = PX_PER_M * camRef.current.zoom;
         camRef.current.x = d.camX - dx / scale;
-        camRef.current.z = d.camZ - dy / scale;
+        camRef.current.z = d.camZ - dy / (scale * GROUND_SQUASH);
       }
     };
     const onPointerUp = (e: PointerEvent) => {
@@ -104,13 +105,11 @@ export const PixelTownCanvas = () => {
         return;
       }
       pinnedBuildingsRef.current.clear();
-      // 观测模式不移动化身；访客模式点击地面走过去
+      // 观测模式不移动化身；访客模式点击地面走过去（与渲染严格互逆）
       if (useTownStore.getState().viewMode === 'observer') return;
-      const scale = PX_PER_M * camRef.current.zoom;
-      const wx = camRef.current.x + (sx - rect.width / 2) / scale;
-      const wz = camRef.current.z + (sy - rect.height / 2) / scale;
-      town.moveTo({ x: wx, z: wz });
-      markerRef.current = { x: wx, z: wz, until: Date.now() + 500 };
+      const worldPt = unprojectFromScreen(sx, sy, camRef.current, rect.width, rect.height);
+      town.moveTo({ x: worldPt.x, z: worldPt.z });
+      markerRef.current = { x: worldPt.x, z: worldPt.z, until: Date.now() + 500 };
     };
     const onDblClick = () => {
       if (useTownStore.getState().nearby) interact(town);

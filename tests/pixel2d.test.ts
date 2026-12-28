@@ -24,6 +24,7 @@ import {
   drawTree,
 } from '../src/world/pixel2d/sprites';
 import { buildingsOfChunk, districtsOfChunk, seedBuildingArtifacts } from '../src/world/townBuildings';
+import { castDiscShadow, castRectShadow, GROUND_SQUASH, projectToScreen, unprojectFromScreen } from '../src/world/pixel2d/projection';
 import type { LayoutItem } from '../src/world/layout';
 
 const makeFakeCtx = () => {
@@ -169,5 +170,17 @@ describe('像素 2D 渲染体系（Stanford Town / Stardew 风格）', () => {
     }
     drawLibrary(ctx, 0, 0, { ...base, kind: 'library' }, 0.8, true);
     drawLibrary(ctx, 0, 0, { ...base, kind: 'library' }, 0.2, false);
+  });
+
+  test('统一 3/4 斜顶正交投影与逆投影互逆，且统一阴影 helper 正常', () => {
+    const cam = { x: 2, z: -3, zoom: 1.5 };
+    const [sx, sy] = projectToScreen(10, 5, cam, 1440, 900);
+    const back = unprojectFromScreen(sx, sy, cam, 1440, 900);
+    expect(back.x).toBeCloseTo(10, 1);
+    expect(back.z).toBeCloseTo(5, 1);
+    expect(GROUND_SQUASH).toBeCloseTo(0.72, 2);
+    const ctx = makeFakeCtx();
+    castRectShadow(ctx, 0, 0, 40, 20, 30);
+    castDiscShadow(ctx, 0, 0, 12, 24);
   });
 });
