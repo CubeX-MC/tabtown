@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { createInterface } from 'node:readline';
-import { TAP_RESOURCES, TAP_TOOLS } from '@tabtown/core';
+import { TAP_RESOURCES, TAP_TOOLS } from 'tabtown-core';
 import type { DaemonCitizen } from '../daemon.js';
 
 interface JsonRpcRequest {

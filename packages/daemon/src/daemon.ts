@@ -45,7 +45,7 @@ import {
   type Vec3,
   type WitnessKind,
   type WitnessReceipt,
-} from '@tabtown/core';
+} from 'tabtown-core';
 import { createNativeHost } from './native.js';
 import { createBudgetGate, type BudgetConfig, type BudgetGate, type BudgetUsage } from './sandbox/budgetGate.js';
 

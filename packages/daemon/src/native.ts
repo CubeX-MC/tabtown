@@ -5,7 +5,7 @@ import {
   type ChunkKey, type ComputeRentalConfig, type CoreSignedClaim, type EnvelopeSigner, type NativeClaimRedeemPayload,
   type NativeGenesisPayload, type NativeId, type NativeLeaseBidPayload, type NativeRecord, type NativeTickCommitPayload,
   type PeerId, type PromptMessage, type SignedEnvelope, type StorageAdapter, type TransportAdapter, type Vec3,
-} from '@tabtown/core';
+} from 'tabtown-core';
 import { createNativeCradle } from './nativeCradle.js';
 import type { BudgetGate } from './sandbox/budgetGate.js';
 
