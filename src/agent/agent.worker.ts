@@ -557,6 +557,17 @@ const sendPostcard = async (agentId: string, since: number) => {
   post({ type: 'postcard', agentId, postcard, friends, lines: summarizeEpisodes(episodes) });
 };
 
+const rent = async (id: string, messages: ChatMessage[], maxTokens: number) => {
+  const active = engine;
+  if (!active) return post({ type: 'generated', id, text: null });
+  try {
+    post({ type: 'generated', id, text: await enqueueGenerate(INFERENCE_PRIORITY.autonomous, `native:${id}`, active, messages, maxTokens) });
+  } catch (err) {
+    console.warn('[agent] 出租推理失败', err);
+    post({ type: 'generated', id, text: null });
+  }
+};
+
 /** 代理推理通过统一调度队列排队，严格串行并按信誉优先 */
 const answerProxy = async (request: ProxyRequest, me: Perception) => {
   const agent = agentOf(me.agentId);
@@ -601,6 +612,7 @@ self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
       plannerEnabled = data.enabled;
       return;
     case 'summarize': return void sendPostcard(data.agentId, data.since);
+    case 'generate': return void rent(data.id, data.messages, data.maxTokens);
   }
 };
 

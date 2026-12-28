@@ -102,7 +102,7 @@ export const ChatPanel = () => {
   const renderRow = (m: ChatEntry) => (
     <li key={m.id} className={[m.isSelf && 'self', m.isAmplified && 'amplified'].filter(Boolean).join(' ') || undefined}>
       <b>{m.name}</b>
-      {!isTuring && m.kind !== 'human' && <i className={`kind ${m.kind}`}>{KIND_LABEL[m.kind]}</i>}
+      {!isTuring && m.kind !== 'human' && <i className={`kind ${m.kind}`}>{m.actorId.startsWith('native:') ? 'WORLD-NATIVE' : KIND_LABEL[m.kind]}</i>}
       {m.channel === 'chunk' && <i className="kind">{t('全区')}</i>}
       <span>{m.text}</span>
       {canEcho(m) && <button type="button" className="echo" disabled={m.isEchoed} title={t('10 秒内两人附议，这句话会传遍全区')} onClick={() => town.echo(m)}>{m.isEchoed ? t('已附议') : t('附议')}</button>}

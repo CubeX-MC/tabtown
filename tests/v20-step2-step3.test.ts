@@ -29,7 +29,7 @@ describe('v2.0 Step 2: @tabtown/core、@tabtown/daemon 与 MCP 闭环', () => {
     expect(validateBlueprintArgs({ blueprintId: 'hut', x: 10, z: 10 })).toBeNull();
     expect(validateBlueprintArgs({ blueprintId: 'bad', x: 10, z: 10 })).toBe('invalid_blueprint_id');
     expect(validateSchedulerMode('claim_priority')).toBe(true);
-    expect(TAP_RESOURCES).toHaveLength(9);
+    expect(TAP_RESOURCES).toHaveLength(10);
     expect(TAP_TOOLS.length).toBeGreaterThanOrEqual(17);
     expect(isAgentCard({
       peerId: A, actorId: `${A.slice(0, 24)}:self`, displayName: 'A', citizenKind: 'sovereign_citizen',
@@ -98,7 +98,7 @@ describe('v2.0 Step 2: @tabtown/core、@tabtown/daemon 与 MCP 闭环', () => {
     const init = (await handleMcpRequest(realA, { jsonrpc: '2.0', id: 1, method: 'initialize' })) as { result: unknown };
     expect(init.result).toMatchObject({ serverInfo: { name: 'tabtown-daemon', version: '2.0.0' } });
     const listRes = (await handleMcpRequest(realA, { jsonrpc: '2.0', id: 2, method: 'resources/list' })) as { result: { resources: unknown[] } };
-    expect(listRes.result.resources).toHaveLength(9);
+    expect(listRes.result.resources).toHaveLength(10);
     const readSelf = await handleMcpRequest(realA, { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'town://self' } });
     expect(JSON.stringify(readSelf)).toContain('CitizenA');
 
@@ -251,7 +251,7 @@ describe('v2.0 Step 3 与分支覆盖补强', () => {
     const onThoughtTrace = vi.fn();
     const restoreProp = vi.fn(() => null);
     const deps = {
-      peerId: A, self, zone: { online: () => 1, isLeading: () => false, clock: { seconds: () => 0, weather: () => 'sunny' } },
+      peerId: A, sovereignPeerId: 'c'.repeat(64), self, zone: { online: () => 1, isLeading: () => false, clock: { seconds: () => 0, weather: () => 'sunny' } },
       builder: { place: vi.fn(), post: vi.fn(), usedQuota: vi.fn(() => 0), nudge: vi.fn(() => true) },
       keeper: { restoreProp }, chunk: () => '0_0', persona: () => 'x', speakAs: vi.fn(), echoAs, travelAs, onThoughtTrace,
       onProxyReply: vi.fn(), onProxyFailed: vi.fn(), onSnapshot: vi.fn(), onPostcard: vi.fn(),

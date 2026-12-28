@@ -14,6 +14,7 @@ import { LeadTrail } from './LeadTrail';
 import { loadMbtiTemplates } from './mbtiAvatars';
 import { MemoryRipple } from './MemoryRipple';
 import { MeshOverlay } from './MeshOverlay';
+import { NativeBeams } from './NativeBeams';
 import { Photographer } from './Photographer';
 import { PlacedPropsLayer } from './PlacedPropsLayer';
 import { PlayerController } from './PlayerController';
@@ -70,6 +71,7 @@ export const TownCanvas = () => {
       <ArtifactsLayer />
       <PlotsLayer />
       <ActorsLayer />
+      <NativeBeams />
       <FootDust />
       <CreaturesLayer />
       <MemoryRipple />

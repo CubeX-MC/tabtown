@@ -9,13 +9,13 @@ import { LOOK_TITLE } from './LookPicker';
 import { t } from '../../i18n';
 
 const ROLES: readonly { id: CastRole; name: string; detail: string }[] = [
-  { id: 'resident', name: t('一位临时居民'), detail: t('你还是你自己，模型另外扮演一个人。人少时登场，人多或你离开时退场') },
+  { id: 'resident', name: t('我的主权公民'), detail: t('你还是你自己，模型另外扮演一位有独立密钥的公民') },
   { id: 'self', name: t('我自己的角色'), detail: t('模型用你的名字和形象走动、说话。你一动手就收回，停手 20 秒后它接着来') },
-  { id: 'both', name: t('两个都要'), detail: t('自己的角色交给模型，再带一位临时居民') },
+  { id: 'both', name: t('两个都要'), detail: t('自己的角色交给模型，再带一位主权公民') },
   { id: 'none', name: t('都不扮演'), detail: t('模型不露面。点“托管给分身”时仍会替你活动') },
 ];
 
-/** 临时居民的名字、人设与形象；留空就用镇上现成的 */
+/** 主权公民的名字、人设与形象；留空就用镇上现成的 */
 const ResidentForm = () => {
   const town = useTown();
   const casting = useTownStore((s) => s.casting);
@@ -39,7 +39,7 @@ const ResidentForm = () => {
         </select>
       </label>
       <div className="row"><button type="submit">{t('保存居民')}</button></div>
-      <p className="hint" data-testid="resident-state">{isOnStage ? t('居民现在就在镇上。') : t('居民还没登场：要接好模型，并且附近不到 3 个人。')}</p>
+      <p className="hint" data-testid="resident-state">{isOnStage ? t('居民现在就在镇上。') : t('公民还没登场：要接好模型，并启用独立主权身份（刷新后生效）。')}</p>
     </form>
   );
 };
@@ -64,17 +64,17 @@ export const CastSettings = () => {
       )}
       {castsResident(casting) && <ResidentForm />}
       <h3>{t('主权 AI 独立身份')}</h3>
-      <p className="hint">{t('开启后，你的托管 AI 居民将拥有独立的 Ed25519 密钥、限频桶与信用账本，不受补位退场限制并可自由跨区探索（刷新后生效）。')}</p>
+      <p className="hint">{t('主权公民拥有独立的 Ed25519 密钥、限频桶与信用账本，可自由跨区探索（刷新后生效）。')}</p>
       <div className="row wrap">
         <button type="button" onClick={() => void town.setSovereignEnabled(!sovereignPeerId)}>
-          {sovereignPeerId ? t('切回临时居民身份') : t('启用独立主权身份')}
+          {sovereignPeerId ? t('停用独立主权身份') : t('启用独立主权身份')}
         </button>
         {sovereignPeerId && (
           <button type="button" onClick={() => void town.rotateSovereignKey()}>{t('轮换密钥')}</button>
         )}
       </div>
       {sovereignPeerId && <p className="peer-id"><code>{sovereignPeerId}</code></p>}
-      <p className="hint">{t('别人能看出区别：临时居民标为“临时居民”，你的角色由模型操作时标为“模型代玩”。没关掉迷雾的人要先猜再揭晓。')}</p>
+      <p className="hint">{t('别人能看出区别：主权公民标为“主权公民”，你的角色由模型操作时标为“模型代玩”。没关掉迷雾的人要先猜再揭晓。')}</p>
     </>
   );
 };

@@ -5,6 +5,7 @@ import { IdentitySettings } from './settings/IdentitySettings';
 import { NetworkSettings } from './settings/NetworkSettings';
 import { PeerSettings } from './settings/PeerSettings';
 import { PolicySettings } from './settings/PolicySettings';
+import { RentalSettings } from './settings/RentalSettings';
 import { ViewSettings } from './settings/ViewSettings';
 import { t } from '../i18n';
 
@@ -14,6 +15,7 @@ const TABS = [
   { id: 'peers', label: t('居民'), Panel: PeerSettings },
   { id: 'policy', label: t('信任与调度'), Panel: PolicySettings },
   { id: 'ai', label: t('智能体'), Panel: AiSettings },
+  { id: 'rental', label: t('算力出租'), Panel: RentalSettings },
   { id: 'network', label: t('网络与数据'), Panel: NetworkSettings },
 ] as const;
 

@@ -73,7 +73,8 @@ export const createMemoryKeeper = ({ world, peerId, self, broadcast, onKept }: K
     restoreNote: (note: BulletinNote): boolean => {
       if (stageOf(note) === 'fresh' || !canWitness(note)) return false;
       const { id } = note;
-      if (!world.witness(TOWN_CHUNK, { id: witnessIdOf(id, peerId), targetId: id, targetKind: 'note', witnessPeerId: peerId, createdAt: Date.now() })) return false;
+      const createdAt = computeSelfRestoreTimestamp(Math.max(note.createdAt, note.lastWitnessedAt ?? 0), Date.now(), note.authorPeerId === peerId);
+      if (!world.witness(TOWN_CHUNK, { id: witnessIdOf(id, peerId), targetId: id, targetKind: 'note', witnessPeerId: peerId, createdAt })) return false;
       broadcast({ type: 'restore_memory', targetKind: 'note', targetId: id, chunk: TOWN_CHUNK });
       pushRestoration(id, LANDMARKS.board.x, LANDMARKS.board.z);
       countGuard();

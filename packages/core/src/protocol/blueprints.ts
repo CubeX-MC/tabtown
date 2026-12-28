@@ -10,7 +10,8 @@ export type BlueprintId =
   | 'plaza_arch'
   | 'lighthouse'
   | 'portal_gate'
-  | 'signpost';
+  | 'signpost'
+  | 'native_cradle';
 
 export interface BlueprintCell {
   dx: number;
@@ -35,6 +36,7 @@ export const BLUEPRINT_SPECS: Readonly<Record<BlueprintId, BlueprintSpec>> = {
   plaza_arch: { id: 'plaza_arch', kind: 'voxel', label: 'Plaza Arch', materialCost: 18, requiresRitual: false, defaultColor: '#c8553d' },
   lighthouse: { id: 'lighthouse', kind: 'prefab', label: 'Lighthouse', materialCost: 48, requiresRitual: true, defaultColor: '#c8553d' },
   portal_gate: { id: 'portal_gate', kind: 'prefab', label: 'Portal Gate', materialCost: 36, requiresRitual: true, defaultColor: '#6fb7b0' },
+  native_cradle: { id: 'native_cradle', kind: 'prefab', label: 'Native Cradle', materialCost: 30, requiresRitual: true, defaultColor: '#9a86ff' },
   signpost: { id: 'signpost', kind: 'prefab', label: 'Signpost', materialCost: 4, requiresRitual: false, defaultColor: '#b98a52' },
 };
 

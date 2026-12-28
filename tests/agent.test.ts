@@ -80,8 +80,8 @@ describe('语言与记忆', () => {
   });
 });
 
-test('居民弹性：少于 3 人补位，多于 8 人退场，中间保持', () => {
-  expect(planResident(1, true, false)).toBe('keep'); expect(planResident(1, true, false, true)).toBe('spawn'); expect(planResident(1, true, true)).toBe('retire'); expect(planResident(1, false, true, true)).toBe('retire'); expect(planResident(9, true, true, true)).toBe('retire'); expect(planResident(5, true, false, true)).toBe('keep'); expect(planResident(5, true, true, true)).toBe('keep');
+test('只有部署了独立身份、接上真模型且主人愿意时，主权公民才登场', () => {
+  expect(planResident(true, true, false, true)).toBe('spawn'); expect(planResident(true, true, true, true)).toBe('keep'); expect(planResident(false, true, false, true)).toBe('keep'); expect(planResident(true, true, true)).toBe('retire'); expect(planResident(true, false, true, true)).toBe('retire'); expect(planResident(false, true, true, true)).toBe('retire');
   const first = residentProfile('0'.repeat(64)); expect(residentProfile('0'.repeat(64), new Set([first.name])).name).not.toBe(first.name);
 });
 

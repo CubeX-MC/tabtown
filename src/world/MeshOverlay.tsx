@@ -138,7 +138,7 @@ export const MeshOverlay = () => {
       for (const arc of thoughtArcs.list) {
         const [from, to] = [actors.get(arc.from), actors.get(arc.to)];
         const life = 1 - (now - arc.at) / ARC_LIFETIME_MS;
-        if (from && to && life > 0) drawArc(from.pos, to.pos, arc.kind === 'support' ? SUPPORT_COLOR : THOUGHT_COLOR, life, arc.kind === 'support' ? 2.4 : 1.6, 1.8);
+        if (arc.kind !== 'native' && from && to && life > 0) drawArc(from.pos, to.pos, arc.kind === 'support' ? SUPPORT_COLOR : THOUGHT_COLOR, life, arc.kind === 'support' ? 2.4 : 1.6, 1.8);
       }
     }
 

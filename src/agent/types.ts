@@ -192,7 +192,9 @@ export type ToWorker =
   | { type: 'highlight'; agentId: string; event: HighlightEvent }
   | { type: 'budget'; thoughtsPerMinute: number }
   | { type: 'planner'; enabled: boolean }
-  | { type: 'retire'; agentId: string };
+  | { type: 'retire'; agentId: string }
+  /** 世界原住民的无状态推理，与其他生成共用同一把互斥锁 */
+  | { type: 'generate'; id: string; messages: ChatMessage[]; maxTokens: number };
 
 export type FromWorker =
   | { type: 'beat' }
@@ -204,4 +206,5 @@ export type FromWorker =
   | { type: 'proxy_failed'; agentId: string; request: ProxyRequest }
   /** 高显著性事件刚刚发生，可以拍照 */
   | { type: 'snapshot'; agentId: string; highlight: EpisodicHighlight }
-  | { type: 'postcard'; agentId: string; postcard: EpisodicPostcard; friends: string[]; lines: string[] };
+  | { type: 'postcard'; agentId: string; postcard: EpisodicPostcard; friends: string[]; lines: string[] }
+  | { type: 'generated'; id: string; text: string | null };

@@ -9,7 +9,6 @@ import { loadCasting } from '../state/cast';
 import { stageOf } from '../state/decay';
 import { clampBubble } from '../state/hearing';
 import { voxelAtWorld } from '../state/voxelSync';
-import { requiredOf } from '../state/overlays';
 import { hasLiveModel, patchIfChanged, patchTown, useTownStore } from '../state/useTownStore';
 import type { BeckonIntent, ChatPayload, ChunkKey, CitizenKind, EpisodicHighlight, LinkPayload, PeerId, PlacedProp, PrefabId } from '../types/protocol';
 import { AGENT_SPEED, chunkAt, chunkCenter, PREFABS, PROXIMITY_RADIUS, RITUAL_RADIUS } from '../types/world';
@@ -22,7 +21,7 @@ import { isCapableHost } from './residents';
 import { seatFor, type Seat } from './rest';
 import { createSenses } from './senses';
 import { createSprites } from './sprites';
-import type { AgentAction, EngineConfig, FromWorker, Gesture, HeardLine, HighlightEvent, ProxyRequest, ToWorker } from './types';
+import type { AgentAction, ChatMessage, EngineConfig, FromWorker, Gesture, HeardLine, HighlightEvent, ProxyRequest, ToWorker } from './types';
 import { lang, t } from '../i18n';
 
 const PERCEIVE_MS = 1_000;
@@ -37,7 +36,6 @@ const ASSIST_MS = 40_000;
 const CHEER_MS = 3_000;
 const ACTIVITY_MS = 12_000;
 const PORTAL_SIGHT_M = 10;
-const HELPER_LINGER_MS = 6_000;
 /** 模型只代玩了一小会儿就不写明信片 */
 const POSTCARD_MIN_MS = 5 * 60_000;
 const CIRCLE_SLOTS = 9;
@@ -69,7 +67,6 @@ interface Puppet extends Walker {
 export interface AgentDeps {
   peerId: PeerId;
   sovereignPeerId?: PeerId;
-  citizenKind?: 'ephemeral_filler' | 'sovereign_citizen';
   /** 本次会话的设备标识，用于区分同一身份的多台设备 */
   device?: string;
   self: ActorRuntime;
@@ -103,7 +100,7 @@ const face = (actor: ActorRuntime, to: { x: number; z: number }) => {
   actor.rotY = Math.atan2(to.x - actor.pos.x, to.z - actor.pos.z);
 };
 
-/** 主线程与智能体 Worker 的桥接：汇集感知、执行动作、AFK 托管与弹性居民。 */
+/** 主线程与智能体 Worker 的桥接：汇集感知、执行动作、AFK 托管与主权公民。 */
 export const createAgentController = (deps: AgentDeps) => {
   const { peerId, self, zone, builder } = deps;
   const worker = new Worker(new URL('./agent.worker.ts', import.meta.url), { type: 'module', name: `town-agents:${lang}` });
@@ -120,7 +117,7 @@ export const createAgentController = (deps: AgentDeps) => {
   let resting: (Walker & { seat: Seat; isSeated: boolean }) | null = null;
   let knownPortals = new Set<string>();
 
-  const addPuppet = (actor: ActorRuntime, persona: string, citizenKind: CitizenKind = 'ephemeral_filler') => {
+  const addPuppet = (actor: ActorRuntime, persona: string, citizenKind: CitizenKind = 'sovereign_citizen') => {
     const { x, z } = chunkCenter(deps.chunk());
     puppets.set(actor.id, {
       actor, citizenKind, persona, home: { x, z }, target: null, route: [], isSlow: false, heard: [], lastPartnerAt: {}, waveUntil: 0, thinkUntil: 0,
@@ -139,7 +136,7 @@ export const createAgentController = (deps: AgentDeps) => {
   };
 
   const residency = createResidency({
-    peerId, sovereignPeerId: deps.sovereignPeerId, citizenKind: deps.citizenKind, device: deps.device, zone, chunk: deps.chunk, broadcast: deps.broadcast, syncActorIds: deps.syncActorIds,
+    peerId, sovereignPeerId: deps.sovereignPeerId, device: deps.device, zone, chunk: deps.chunk, broadcast: deps.broadcast, syncActorIds: deps.syncActorIds,
     onArrive: addPuppet,
     onGone: dropPuppet,
     onRetire: (actor) => {
@@ -327,14 +324,6 @@ export const createAgentController = (deps: AgentDeps) => {
     deps.broadcast({ type: 'agent_thought_arc', fromActorId: from.id, toActorId: toId, topic: SUPPORT_TOPIC });
   };
 
-  /** 临时请来作答的帮手，说完话停一会儿再走 */
-  const dismissStandIn = ({ actor }: Puppet) => {
-    if (actor === self || actor.id === residency.residentId) return;
-    setTimeout(() => {
-      const current = puppets.get(actor.id);
-      if (current && !current.assist && Date.now() >= current.thinkUntil) residency.retire(actor.id);
-    }, HELPER_LINGER_MS);
-  };
   const finishProxy = (puppet: Puppet, request: ProxyRequest, text: string) => {
     const { actor } = puppet;
     puppet.thinkUntil = 0;
@@ -343,14 +332,12 @@ export const createAgentController = (deps: AgentDeps) => {
     speak(actor, text, request.requestId);
     supportArc(actor, request.fromId);
     deps.onProxyReply(request);
-    dismissStandIn(puppet);
   };
   /** 模型没答出来：只露出一个问号，绝不编一句 */
   const failProxy = (request: ProxyRequest, puppet: Puppet | undefined) => {
     if (puppet) {
       puppet.thinkUntil = 0;
       showEmote(puppet.actor, '？');
-      dismissStandIn(puppet);
     }
     deps.onProxyFailed(request);
   };
@@ -389,10 +376,8 @@ export const createAgentController = (deps: AgentDeps) => {
     busyWith(puppet, t('帮忙点亮法阵'));
   };
   const isIdle = (p: Puppet) => p.actor !== self && !p.assist && !residency.isRetiring(p.actor.id);
-  /** 帮完忙的临时帮手退场，其余恢复自由 */
   const releaseAssist = (puppet: Puppet) => {
     puppet.assist = null;
-    if (puppet.actor !== self && puppet.actor.id !== residency.residentId) residency.retire(puppet.actor.id);
   };
   const reviewAssists = () => {
     const now = Date.now();
@@ -408,17 +393,13 @@ export const createAgentController = (deps: AgentDeps) => {
     }
   };
 
-  /** 有人招手：空闲智能体大概率走进法阵；本机玩家招呼时，人手不够就再请帮手 */
+  /** 有人招手：空闲智能体大概率走进法阵。人手不够就是不够，不会凭空再请人 */
   const onBeckon = (intent: BeckonIntent, from: ActorRuntime, prop: PlacedProp | null): number => {
     const idle = [...puppets.values()].filter((p) => isIdle(p) && distance(p.actor.pos, from.pos) < BECKON_RANGE_M && (!prop || findRoute(p.actor.pos, spotIn(prop, p)) !== null));
     if (intent !== 'help_ritual' || !prop) return idle.length;
     const willing = from === self ? idle : idle.filter(() => Math.random() < ASSIST_CHANCE);
     willing.forEach((p) => join(p, prop));
-    if (from !== self) return willing.length;
-    const present = [...actors.values()].filter((a) => a.kind !== 'sprite' && distance(a.pos, prop.pos) <= RITUAL_RADIUS && !willing.some((p) => p.actor === a)).length;
-    const helpers = residency.callHelpers(requiredOf(prop) - present - willing.length, prop.pos);
-    helpers.forEach((id) => join(puppets.get(id)!, prop));
-    return willing.length + helpers.length;
+    return willing.length;
   };
 
   /** 仪式完成：在场的本地智能体鼓掌并记下这件事 */
@@ -467,10 +448,27 @@ export const createAgentController = (deps: AgentDeps) => {
     }
   };
 
+  // ---------- 出租推理 ----------
+  const rentals = new Map<string, { resolve: (text: string) => void; reject: (err: Error) => void }>();
+  let rentalSeq = 0;
+  const generate = (messages: ChatMessage[], maxTokens: number): Promise<string> =>
+    new Promise((resolve, reject) => {
+      const id = `${++rentalSeq}`;
+      rentals.set(id, { resolve, reject });
+      send({ type: 'generate', id, messages, maxTokens });
+    });
+  const settleRental = (id: string, text: string | null) => {
+    const job = rentals.get(id);
+    rentals.delete(id);
+    if (text) job?.resolve(text);
+    else job?.reject(new Error('inference_failed'));
+  };
+
   // ---------- Worker 消息 ----------
   worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
     switch (data.type) {
       case 'beat': return deps.onBeat();
+      case 'generated': return settleRental(data.id, data.text);
       case 'engine':
         patchTown({ engine: data.report });
         return castSelf();
@@ -518,22 +516,23 @@ export const createAgentController = (deps: AgentDeps) => {
     }, PERCEIVE_MS),
     setInterval(manageResidents, RESIDENT_CHECK_MS),
   ];
-  // 手机和老电脑默认不带居民；主人自己选过就听主人的
-  patchTown({ isHosting: isCapableHost(), casting: loadCasting(isCapableHost() ? 'resident' : 'none') });
+  // 部署了独立身份才默认扮演；主人自己选过就听主人的
+  patchTown({ isHosting: isCapableHost(), casting: loadCasting(deps.sovereignPeerId ? 'resident' : 'none') });
   const firstSpawn = setTimeout(manageResidents, 800);
 
   return {
+    generate,
     hear,
     onBeckon,
     celebrate,
     /** 切换为独立主权身份时立即更新，不依赖重启 */
     hosts: (actorId: string) => puppets.has(actorId),
     residentId: () => residency.residentId,
-    /** 能替我开口的居民；一个都没有时临时请一位。没有模型则为 null */
+    /** 能替我开口的本机智能体；没有模型或没有角色在场则为 null */
     speaker: (): string | null => {
       if (!hasLiveModel()) return null;
       const present = [...puppets.keys()].find((id) => id !== self.id && !residency.isRetiring(id)) ?? (puppets.has(self.id) ? self.id : null);
-      return present ?? residency.callHelpers(1, self.pos, useTownStore.getState().isHosting)[0] ?? null;
+      return present ?? null;
     },
     /** 替他人推理；返回 false 表示该智能体不由我托管 */
     serve: (actorId: string, request: ProxyRequest): boolean => {

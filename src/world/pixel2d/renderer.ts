@@ -301,6 +301,26 @@ const drawBubbleAndName = (
   ctx.restore();
 };
 
+const drawNativeBeams = (ctx: CanvasRenderingContext2D, toScreen: (x: number, z: number) => [number, number], zoom: number) => {
+  const now = Date.now();
+  for (const a of thoughtArcs.list) {
+    const to = actors.get(a.to);
+    if (a.kind !== 'native' || !to || now - a.at >= ARC_LIFETIME_MS) continue;
+    const [tx, ty] = toScreen(to.pos.x, to.pos.z);
+    const host = actors.get(a.from);
+    const [fx, fy] = host ? toScreen(host.pos.x, host.pos.z) : [tx, ty - 140 * zoom];
+    ctx.save();
+    ctx.globalAlpha = 1 - (now - a.at) / ARC_LIFETIME_MS;
+    ctx.strokeStyle = '#a58cff';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(fx, fy - 20 * zoom);
+    ctx.quadraticCurveTo((fx + tx) / 2, Math.min(fy, ty) - 60 * zoom, tx, ty - 24 * zoom);
+    ctx.stroke();
+    ctx.restore();
+  }
+};
+
 const drawMeshOverlay2D = (
   ctx: CanvasRenderingContext2D,
   toScreen: (x: number, z: number) => [number, number],
@@ -348,7 +368,7 @@ const drawMeshOverlay2D = (
     const now = Date.now();
     for (const a of thoughtArcs.list) {
       const [from, to] = [actors.get(a.from), actors.get(a.to)];
-      if (from && to && now - a.at < ARC_LIFETIME_MS) {
+      if (a.kind !== 'native' && from && to && now - a.at < ARC_LIFETIME_MS) {
         arc(from.pos, to.pos, a.kind === 'support' ? 'rgba(232,70,124,0.9)' : 'rgba(245,154,0,0.9)', 2.5, false, 34);
       }
     }
@@ -601,7 +621,8 @@ export const renderPixelTownFrame = (
     const [sx, sy] = toScreen(actor.pos.x, actor.pos.z);
     if (sx < -60 || sx > width + 60 || sy < -80 || sy > height + 60) continue;
     const meta = store.metabolicByPeer[actor.ownerPeerId];
-    const alpha = store.viewMode === 'observer' && meta?.tier === 'faint' ? 0.58 : 1;
+    const isDormantNative = actor.id.startsWith('native:') && actor.anim === 'sit';
+    const alpha = isDormantNative ? 0.45 : store.viewMode === 'observer' && meta?.tier === 'faint' ? 0.58 : 1;
     shownActors.push({ actor, sx, sy, isSelf });
     hits.push({ kind: 'actor', id: actor.id, sx, sy: sy - 14 * zoom, r: 16 * zoom });
     drawables.push({
@@ -666,6 +687,9 @@ export const renderPixelTownFrame = (
       ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(rx - 4, ry + 11); ctx.stroke();
     }
   }
+
+  // 9.5 世界原住民的脑波光束（不随态势图开关）
+  drawNativeBeams(ctx, toScreen, zoom);
 
   // 10. 四层宏观社会态势图（2D 原生渲染）
   if (store.isMeshVisible) {

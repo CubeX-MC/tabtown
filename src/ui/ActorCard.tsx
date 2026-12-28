@@ -5,6 +5,7 @@ import { holderOf } from '../net/claims';
 import { actors, type ActorRuntime } from '../state/actors';
 import { useTownStore, patchTown, showToast } from '../state/useTownStore';
 import { mbtiForSeed } from '../world/mbtiAvatars';
+import { NativeCard } from './NativeCard';
 import { t } from '../i18n';
 
 const GUESS_LABEL: Record<Guess, string> = { human: t('真人'), ai: 'AI' };
@@ -18,7 +19,7 @@ type InspectorTab = 'card' | 'mind' | 'relations' | 'claims';
 
 const originOf = ({ kind, ownerPeerId, restingSince }: ActorRuntime): string => {
   const owner = [...actors.values()].find((a) => a.ownerPeerId === ownerPeerId && a.kind !== 'agent' && a.kind !== 'sprite');
-  if (kind === 'agent') return t('临时居民：由{0}接上的模型扮演，人多了或主人离开就会退场。', owner ? t('“{0}”', owner.name) : t('一位访客'));
+  if (kind === 'agent') return t('主权公民：由{0}接上的模型扮演，有自己的密钥与信用账本。', owner ? t('“{0}”', owner.name) : t('一位访客'));
   if (kind === 'hybrid_afk') return restingSince ? t('玩家自己的角色：主人暂时离开，正在休息。') : t('玩家自己的角色：此刻由主人接上的模型代玩。');
   return kind === 'human' ? t('玩家自己的角色：本人正在操作。') : '';
 };
@@ -41,6 +42,7 @@ export const ActorCard = () => {
   const [tab, setTab] = useState<InspectorTab>('card');
   const [verb, setVerb] = useState('');
   const [nextState, setNextState] = useState('');
+  const native = useTownStore((s) => s.natives.find((n) => n.nativeId === s.inspectedId));
 
   const selectedArtifact = inspectedArtifactId ? artifacts.find((a) => a.artifactId === inspectedArtifactId) : undefined;
   if (selectedArtifact) {
@@ -83,6 +85,8 @@ export const ActorCard = () => {
       </section>
     );
   }
+
+  if (native && isPresent) return <NativeCard native={native} />;
 
   const actor = id ? actors.get(id) : undefined;
   if (!id || !isPresent || !actor) return null;

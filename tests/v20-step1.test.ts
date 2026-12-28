@@ -66,10 +66,9 @@ describe('v2.0 Step 1 核心能力', () => {
     expect(isConversationConverged('今天去修桥吗', '我同意先去修东边')).toBe(false);
   });
 
-  test('独立主权 AI 公民不受 8 人退场限制，本地思考冷却按角色独立计数', () => {
-    expect(planResident(20, true, true, true, 'sovereign_citizen')).toBe('keep');
-    expect(planResident(20, true, false, true, 'sovereign_citizen')).toBe('spawn');
-    expect(planResident(20, true, true, true, 'ephemeral_filler')).toBe('retire');
+  test('独立主权 AI 公民不因人多而退场，本地思考冷却按角色独立计数', () => {
+    expect(planResident(true, true, true, true)).toBe('keep');
+    expect(planResident(true, true, false, true)).toBe('spawn');
     const budget = createComputeBudget(() => 2);
     expect(budget.canThink('a', 0)).toBe(true);
     budget.noteThought('a', 0);

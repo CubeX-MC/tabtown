@@ -56,7 +56,7 @@ export const ViewSettings = () => {
       <h3>{t('身份标签')}</h3>
       <label className="check">
         <input type="checkbox" checked={!isTuring} onChange={(e) => chooseFog(!e.target.checked)} />
-        {t('在名字后标明“临时居民”和“模型代玩”')}
+        {t('在名字后标明“主权公民”和“模型代玩”')}
       </label>
       <p className="hint">{t('默认不标，留给你自己猜。猜过并揭晓的人，名片上会写明是谁在操作。')}</p>
       <h3>{t('声音')}</h3>
