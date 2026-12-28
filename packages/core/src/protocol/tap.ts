@@ -4,7 +4,7 @@ import { isBlueprintId } from './blueprints.js';
 
 /**
  * TabTown Agent Protocol (TAP) v2.0 canonical tool & resource catalog,
- * shared by @tabtown/daemon MCP Server and browser/external Bridge validators.
+ * shared by tabtown-daemon MCP Server and browser/external Bridge validators.
  */
 
 export interface TapToolResult {

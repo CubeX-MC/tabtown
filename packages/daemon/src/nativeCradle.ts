@@ -2,7 +2,7 @@ import {
   escapeUntrustedWorldText, isCosignAuthentic, isGenesisCore, nativeIdOf, roomyChunk, shiftPos, signCosign,
   type ChunkKey, type EnvelopeSigner, type NativeCosign, type NativeGenesisCore, type NativeGenesisPayload, type NativeId,
   type NativeRecord, type NativeRegistry, type PeerId, type TransportAdapter, type Vec3,
-} from '@tabtown/core';
+} from 'tabtown-core';
 
 /** Resonance birth for headless citizens: the MCP caller decides whether to start or co-sign one. */
 

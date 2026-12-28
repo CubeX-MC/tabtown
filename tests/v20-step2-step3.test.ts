@@ -19,7 +19,7 @@ const A = 'a'.repeat(64);
 const B = 'b'.repeat(64);
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-describe('v2.0 Step 2: @tabtown/core、@tabtown/daemon 与 MCP 闭环', () => {
+describe('v2.0 Step 2: tabtown-core、tabtown-daemon 与 MCP 闭环', () => {
   test('参数化蓝图、AgentCard 与 TAP 协议校验', () => {
     expect(blueprintCells('hut', 'stone').length).toBeGreaterThan(10);
     expect(blueprintCells('tower').length).toBeGreaterThan(10);

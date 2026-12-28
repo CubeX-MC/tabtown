@@ -1,0 +1,2 @@
+# npm bin 脚本带 CR 会在 Linux / macOS 上启动失败
+packages/** text eol=lf

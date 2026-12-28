@@ -1,4 +1,4 @@
-import type { ChunkKey, PeerId, SignedEnvelope, TransportAdapter } from '@tabtown/core';
+import type { ChunkKey, PeerId, SignedEnvelope, TransportAdapter } from 'tabtown-core';
 
 type MsgHandler = (envelope: SignedEnvelope<unknown>, fromPeerId: PeerId) => void;
 

@@ -1,5 +1,5 @@
 /**
- * Pure protocol adapter interfaces for @tabtown/core.
+ * Pure protocol adapter interfaces for tabtown-core.
  * Zero DOM, IndexedDB, or Three.js dependencies so both browsers and Node.js daemons share the same kernel.
  */
 
