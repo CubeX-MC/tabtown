@@ -1,6 +1,7 @@
 import type { ArtifactAccessRule, PlacedProp, SemanticArtifact } from '../../types/protocol';
 import type { DecayStage } from '../../state/decay';
 import type { LayoutItem } from '../layout';
+import type { BuildingMeta } from '../townBuildings';
 import { darkenHex, lightenHex, OUTLINE, SHADOW_RGBA } from './palette';
 
 /** 1 米 = 16 逻辑像素，所有绘图均对齐整数像素 */
@@ -11,6 +12,39 @@ const r = (v: number) => Math.round(v);
 export const px = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, color: string) => {
   ctx.fillStyle = color;
   ctx.fillRect(r(x), r(y), r(w), r(h));
+};
+
+/** 统一方向性日照斜影（右下方柔和冷褐影，立即带来 HD-2D 立体景深） */
+export const castShadowPoly = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, dx = 18, dy = 14) => {
+  ctx.save();
+  ctx.fillStyle = 'rgba(22, 30, 26, 0.20)';
+  ctx.beginPath();
+  ctx.moveTo(r(x + w), r(y + 6));
+  ctx.lineTo(r(x + w + dx), r(y + dy + 6));
+  ctx.lineTo(r(x + w + dx), r(y + h + dy));
+  ctx.lineTo(r(x + dx), r(y + h + dy));
+  ctx.lineTo(r(x), r(y + h));
+  ctx.lineTo(r(x + w), r(y + h));
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+};
+
+/** 清晰耐读的 HD-2D 浮点白边地标/建筑名 */
+export const drawPlaceLabel = (ctx: CanvasRenderingContext2D, sx: number, sy: number, label: string, zoom: number, isSubtle = false) => {
+  if (!label) return;
+  ctx.save();
+  const fontSize = Math.round(Math.max(10, Math.min(isSubtle ? 13 : 14, (isSubtle ? 6.2 : 7.0) * zoom)));
+  ctx.font = `700 ${fontSize}px "PingFang SC","Microsoft YaHei",system-ui,sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = Math.max(3, Math.round(fontSize * 0.3));
+  ctx.strokeStyle = 'rgba(42, 32, 24, 0.85)';
+  ctx.strokeText(label, r(sx), r(sy));
+  ctx.fillStyle = isSubtle ? '#eef0e4' : '#fffbf0';
+  ctx.fillText(label, r(sx), r(sy));
+  ctx.restore();
 };
 
 export const shadowOval = (ctx: CanvasRenderingContext2D, cx: number, cy: number, rx: number, ry: number, alpha = 0.24) => {
@@ -84,77 +118,202 @@ const drawWindow = (ctx: CanvasRenderingContext2D, x: number, y: number, w: numb
   px(ctx, x + w - 2, y + h - 2, 2, 2, '#f5d073');
 };
 
-export const drawHouse = (ctx: CanvasRenderingContext2D, sx: number, sy: number, item: LayoutItem, glow: number, t: number) => {
-  const w = Math.max(66, r(item.size[0] * PX_PER_M * 0.96));
-  const d = Math.max(50, r(item.size[2] * PX_PER_M * 0.88));
-  const wallH = r(d * 0.56);
+const drawWallTexture = (ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, style: string, color: string) => {
+  px(ctx, x, y, w, h, color);
+  const dark = darkenHex(color, 0.8);
+  const light = lightenHex(color, 0.14);
+  if (style === 'brick') {
+    for (let row = 0; row < h; row += 5) {
+      px(ctx, x, y + row + 4, w, 1, dark);
+      const shift = ((row / 5) % 2) * 5;
+      for (let col = shift; col < w; col += 10) px(ctx, x + col, y + row, 1, 4, dark);
+    }
+  } else if (style === 'timber') {
+    for (let row = 0; row < h; row += 5) {
+      px(ctx, x, y + row, w, 1, light);
+      px(ctx, x, y + row + 4, w, 1, dark);
+    }
+  } else if (style === 'stone') {
+    for (let row = 0; row < h; row += 6) {
+      px(ctx, x, y + row + 5, w, 1, dark);
+      const shift = ((row / 6) % 2) * 6;
+      for (let col = shift; col < w; col += 12) px(ctx, x + col, y + row, 1, 5, dark);
+    }
+  } else {
+    // 传统木构抹灰（half-timbered stucco）
+    px(ctx, x + Math.floor(w / 3), y, 3, h, '#6e523a');
+    px(ctx, x + Math.floor((w * 2) / 3), y, 3, h, '#6e523a');
+    px(ctx, x, y + Math.floor(h / 2), w, 2, '#6e523a');
+  }
+};
+
+const drawBuildingInterior = (
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  role: BuildingMeta['role'],
+) => {
+  // 温暖木地板与深褐墙截面框
+  px(ctx, x - 2, y - 2, w + 4, h + 4, OUTLINE);
+  px(ctx, x, y, w, h, '#99734f');
+  for (let row = 0; row < h; row += 5) px(ctx, x, y + row, w, 1, '#85603e');
+  // 角色化室内家具
+  if (role === 'library') {
+    px(ctx, x + 6, y + 3, w - 12, 11, '#5e3c25');
+    for (let i = 8; i < w - 10; i += 6) px(ctx, x + i, y + 4, 4, 8, ['#c8553d', '#4f8a8b', '#d9a441', '#5a8f5e'][i % 4]!);
+    px(ctx, x + Math.floor(w * 0.25), y + Math.floor(h * 0.55), Math.floor(w * 0.5), 14, '#7d3a3a');
+    px(ctx, x + Math.floor(w * 0.35), y + Math.floor(h * 0.6), Math.floor(w * 0.3), 8, '#c9a679');
+  } else if (role === 'cafe' || role === 'canteen') {
+    px(ctx, x + 8, y + 8, w - 16, 10, '#6e472b');
+    px(ctx, x + 12, y + 10, 6, 5, '#e8e0cf');
+    px(ctx, x + w - 22, y + 10, 8, 5, '#d98a41');
+    for (const tx of [x + 14, x + w - 28]) {
+      px(ctx, tx, y + h - 18, 14, 10, '#b58a5c');
+      px(ctx, tx + 2, y + h - 16, 10, 6, '#e6dcc8');
+    }
+  } else if (role === 'workshop') {
+    px(ctx, x + 8, y + 6, w - 20, 12, '#695344');
+    px(ctx, x + 14, y + 8, 10, 8, '#7d8a94');
+    px(ctx, x + w - 18, y + h - 16, 12, 10, '#9c6e44');
+  } else if (role === 'hall') {
+    px(ctx, x + Math.floor(w * 0.2), y + 8, Math.floor(w * 0.6), h - 18, '#3f5a73');
+    px(ctx, x + Math.floor(w * 0.32), y + 14, Math.floor(w * 0.36), 12, '#b88f5c');
+  } else {
+    // 温馨卧室与书桌地毯
+    px(ctx, x + 8, y + 6, 18, 13, '#d96b59');
+    px(ctx, x + 10, y + 6, 14, 5, '#fff8eb');
+    px(ctx, x + w - 24, y + 8, 16, 10, '#8c613f');
+    px(ctx, x + Math.floor(w * 0.25), y + h - 18, Math.floor(w * 0.5), 11, '#588078');
+  }
+};
+
+export const drawHouse = (
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  item: LayoutItem,
+  glow: number,
+  t: number,
+  meta?: BuildingMeta,
+  isPeekOpen = false,
+) => {
+  const w = Math.max(72, r(item.size[0] * PX_PER_M * 0.96));
+  const d = Math.max(54, r(item.size[2] * PX_PER_M * 0.88));
+  const wallH = r(d * 0.58);
   const roofH = r(d * 0.72);
   const x = r(sx - w / 2);
   const baseY = r(sy + 4);
   const wallTop = baseY - wallH;
   const roofTop = wallTop - roofH + 5;
-  shadowOval(ctx, sx + 5, baseY + 3, w * 0.58, 12, 0.25);
+  const wallColor = meta?.wallColor ?? item.color;
+  const roofColor = meta?.roofColor ?? item.accent;
+  const wallStyle = meta?.wallStyle ?? 'stucco';
+
+  // 方向性斜影
+  castShadowPoly(ctx, x - 2, wallTop + 2, w + 4, wallH, 16, 14);
   // 石砌地基
   px(ctx, x - 1, baseY - 5, w + 2, 7, OUTLINE);
-  px(ctx, x, baseY - 4, w, 5, '#9d9589');
-  for (let i = 4; i < w - 4; i += 10) px(ctx, x + i, baseY - 3, 6, 3, '#b8afa2');
-  // 暖墙与木梁转角
-  const wallDark = darkenHex(item.color, 0.82);
+  px(ctx, x, baseY - 4, w, 5, '#999184');
+  for (let i = 4; i < w - 4; i += 10) px(ctx, x + i, baseY - 3, 6, 3, '#b5ada0');
+
+  if (isPeekOpen) {
+    drawBuildingInterior(ctx, x, wallTop - 16, w, wallH + 12, meta?.role ?? 'house');
+    return;
+  }
+
+  // 墙体材质纹理与木梁转角
   px(ctx, x - 1, wallTop - 1, w + 2, wallH - 3, OUTLINE);
-  px(ctx, x, wallTop, w, wallH - 4, item.color);
-  px(ctx, x, wallTop, 5, wallH - 4, '#8c694a');
-  px(ctx, x + w - 5, wallTop, 5, wallH - 4, '#705138');
-  px(ctx, x + 5, wallTop, w - 10, 3, wallDark);
-  // 木门与门廊石阶
+  drawWallTexture(ctx, x, wallTop, w, wallH - 4, wallStyle, wallColor);
+  px(ctx, x, wallTop, 4, wallH - 4, '#6e5038');
+  px(ctx, x + w - 4, wallTop, 4, wallH - 4, '#593e2a');
+  px(ctx, x + 4, wallTop, w - 8, 3, darkenHex(wallColor, 0.76));
+
+  // 门、石阶与门廊雨棚
   const doorW = 14;
   const doorH = Math.min(20, wallH - 8);
   const dx = r(sx - doorW / 2);
   px(ctx, dx - 1, baseY - doorH - 5, doorW + 2, doorH + 2, OUTLINE);
-  px(ctx, dx, baseY - doorH - 4, doorW, doorH, '#8c5c38');
-  px(ctx, dx + 2, baseY - doorH - 2, doorW - 4, doorH - 4, '#a67146');
+  px(ctx, dx, baseY - doorH - 4, doorW, doorH, '#7d5232');
+  px(ctx, dx + 2, baseY - doorH - 2, doorW - 4, doorH - 4, '#996740');
   px(ctx, dx + doorW - 4, baseY - 12, 2, 2, '#f2cc68');
-  px(ctx, dx - 3, baseY - 2, doorW + 6, 4, '#ccc0ad');
+  px(ctx, dx - 3, baseY - 2, doorW + 6, 4, '#bdb2a0');
   if (w >= 62) {
     drawWindow(ctx, x + 10, wallTop + 8, 12, 11, glow);
     drawWindow(ctx, x + w - 22, wallTop + 8, 12, 11, glow);
   }
-  drawShingleRoof(ctx, x - 6, roofTop, w + 12, roofH, item.accent);
-  // 阁楼圆形暖窗
-  const awx = sx;
-  const awy = roofTop + Math.floor(roofH * 0.44);
-  disc(ctx, awx, awy, 5, OUTLINE, 1);
-  disc(ctx, awx, awy, 4, glow > 0.35 ? '#ffe38c' : '#7ba8bc', 1);
-  px(ctx, awx, awy - 3, 1, 7, '#6b4d38');
-  px(ctx, awx - 3, awy, 7, 1, '#6b4d38');
-  // 烟囱与飘烟
-  const chimX = x + w - 20;
-  const chimY = roofTop - 6;
-  px(ctx, chimX - 1, chimY - 1, 10, 14, OUTLINE);
-  px(ctx, chimX, chimY, 8, 13, '#a86e5c');
-  px(ctx, chimX - 1, chimY, 10, 3, '#c98e79');
-  for (let i = 0; i < 3; i += 1) {
-    const p = ((t * 0.42 + i * 0.33 + sx * 0.01) % 1);
-    const sz = 4 + r(p * 5);
-    ctx.fillStyle = `rgba(250, 246, 240, ${(0.56 * (1 - p)).toFixed(2)})`;
-    ctx.fillRect(r(chimX + 2 + p * 8 + Math.sin(t * 2 + i) * 2), r(chimY - 4 - p * 18), sz, sz - 1);
+  if (meta?.awningColor) {
+    px(ctx, x + 2, wallTop + 1, w - 4, 8, OUTLINE);
+    for (let i = 3; i < w - 5; i += 8) {
+      px(ctx, x + i, wallTop + 2, 4, 6, meta.awningColor);
+      px(ctx, x + i + 4, wallTop + 2, 4, 6, '#f7f0e2');
+    }
+  }
+  drawShingleRoof(ctx, x - 6, roofTop, w + 12, roofH, roofColor);
+  if (meta?.hasDormers && w >= 72) {
+    for (const ox of [-w * 0.25, w * 0.25]) {
+      const wx = r(sx + ox - 5);
+      const wy = roofTop + Math.floor(roofH * 0.36);
+      px(ctx, wx - 1, wy - 1, 12, 11, OUTLINE);
+      px(ctx, wx, wy, 10, 9, wallColor);
+      px(ctx, wx + 2, wy + 2, 6, 6, glow > 0.35 ? '#ffdc7d' : '#7ba4ba');
+    }
+  } else {
+    const awx = sx;
+    const awy = roofTop + Math.floor(roofH * 0.44);
+    disc(ctx, awx, awy, 5, OUTLINE, 1);
+    disc(ctx, awx, awy, 4, glow > 0.35 ? '#ffe38c' : '#7ba8bc', 1);
+    px(ctx, awx, awy - 3, 1, 7, '#6b4d38');
+    px(ctx, awx - 3, awy, 7, 1, '#6b4d38');
+  }
+  if (meta?.hasFlag) {
+    const wave = Math.round(Math.sin(t * 4) * 1.5);
+    px(ctx, sx - 1, roofTop - 16, 2, 18, '#544638');
+    px(ctx, sx + 1, roofTop - 15, 11, 7, '#b84232');
+    px(ctx, sx + 1, roofTop - 12 + wave * 0.3, 11, 2, '#f0c45d');
+  }
+  if (meta?.hasChimney ?? true) {
+    const chimX = x + w - 20;
+    const chimY = roofTop - 6;
+    px(ctx, chimX - 1, chimY - 1, 10, 14, OUTLINE);
+    px(ctx, chimX, chimY, 8, 13, '#9e6856');
+    px(ctx, chimX - 1, chimY, 10, 3, '#c28570');
+    for (let i = 0; i < 3; i += 1) {
+      const p = ((t * 0.42 + i * 0.33 + sx * 0.01) % 1);
+      const sz = 4 + r(p * 5);
+      ctx.fillStyle = `rgba(248, 244, 238, ${(0.52 * (1 - p)).toFixed(2)})`;
+      ctx.fillRect(r(chimX + 2 + p * 8 + Math.sin(t * 2 + i) * 2), r(chimY - 4 - p * 18), sz, sz - 1);
+    }
   }
 };
 
-export const drawLibrary = (ctx: CanvasRenderingContext2D, sx: number, sy: number, item: LayoutItem, glow: number) => {
-  const w = 138;
+export const drawLibrary = (
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  item: LayoutItem,
+  glow: number,
+  isPeekOpen = false,
+) => {
+  const w = 148;
   const x = r(sx - w / 2);
   const baseY = r(sy + 6);
-  shadowOval(ctx, sx + 4, baseY + 4, w * 0.56, 16, 0.28);
+  castShadowPoly(ctx, x - 2, baseY - 54, w + 4, 56, 20, 16);
   px(ctx, x - 4, baseY - 10, w + 8, 12, OUTLINE);
-  px(ctx, x - 3, baseY - 9, w + 6, 10, '#c8c0b4');
-  px(ctx, x + 20, baseY - 3, w - 40, 4, '#ded7cc');
-  px(ctx, x + 24, baseY - 6, w - 48, 3, '#e8e2d8');
+  px(ctx, x - 3, baseY - 9, w + 6, 10, '#c0b8aa');
+  px(ctx, x + 20, baseY - 3, w - 40, 4, '#d9d2c5');
+  px(ctx, x + 24, baseY - 6, w - 48, 3, '#e6dfd3');
   const wallH = 44;
   const wallTop = baseY - 9 - wallH;
+  if (isPeekOpen) {
+    drawBuildingInterior(ctx, x + 4, wallTop - 16, w - 8, wallH + 16, 'library');
+    return;
+  }
   px(ctx, x + 4, wallTop, w - 8, wallH, OUTLINE);
-  px(ctx, x + 5, wallTop + 1, w - 10, wallH - 1, '#e8dfd4');
+  drawWallTexture(ctx, x + 5, wallTop + 1, w - 10, wallH - 1, 'stone', '#dad1c4');
   const lit = glow > 0.3;
-  for (const ox of [18, 98]) {
+  for (const ox of [18, 108]) {
     px(ctx, x + ox, wallTop + 10, 18, 26, OUTLINE);
     px(ctx, x + ox + 1, wallTop + 11, 16, 24, lit ? '#ffe08a' : '#7ba4ba');
     px(ctx, x + ox + 8, wallTop + 11, 2, 24, '#705844');
@@ -165,15 +324,15 @@ export const drawLibrary = (ctx: CanvasRenderingContext2D, sx: number, sy: numbe
   px(ctx, sx - 1, baseY - 31, 2, 23, '#573620');
   for (const cx of [x + 12, x + 44, x + w - 48, x + w - 16]) {
     px(ctx, cx - 1, wallTop, 9, wallH, OUTLINE);
-    px(ctx, cx, wallTop + 1, 7, wallH - 2, '#f5f0e6');
-    px(ctx, cx + 5, wallTop + 1, 2, wallH - 2, '#cfc6b8');
+    px(ctx, cx, wallTop + 1, 7, wallH - 2, '#f0e9dd');
+    px(ctx, cx + 5, wallTop + 1, 2, wallH - 2, '#c8bfb0');
     px(ctx, cx - 2, wallTop, 11, 4, '#fffaf0');
-    px(ctx, cx - 2, baseY - 12, 11, 3, '#ded5c5');
+    px(ctx, cx - 2, baseY - 12, 11, 3, '#d9cfc0');
   }
   const roofTop = wallTop - 36;
-  drawShingleRoof(ctx, x - 6, roofTop, w + 12, 34, item.accent || '#4e6f85');
+  drawShingleRoof(ctx, x - 6, roofTop, w + 12, 34, item.accent || '#496350');
   px(ctx, x + 4, wallTop - 6, w - 8, 8, OUTLINE);
-  px(ctx, x + 5, wallTop - 5, w - 10, 6, '#f0e9dd');
+  px(ctx, x + 5, wallTop - 5, w - 10, 6, '#e8e1d5');
   px(ctx, sx - 11, wallTop - 16, 22, 12, OUTLINE);
   px(ctx, sx - 10, wallTop - 15, 9, 10, '#fffaf0');
   px(ctx, sx + 1, wallTop - 15, 9, 10, '#f2e6cf');
@@ -466,23 +625,33 @@ export const drawPlacedProp = (ctx: CanvasRenderingContext2D, sx: number, sy: nu
   ctx.save();
   if (stage === 'phantom') ctx.globalAlpha = 0.5;
   const c = prop.colorHex || '#c8553d';
-  shadowOval(ctx, sx + 1, sy + 2, 12, 5, 0.22);
+  shadowOval(ctx, sx + 2, sy + 2, 13, 5, 0.22);
   if (prop.prefabId === 'bench') {
-    px(ctx, sx - 12, sy - 9, 24, 9, OUTLINE);
-    px(ctx, sx - 11, sy - 8, 22, 4, '#a67549');
-    px(ctx, sx - 11, sy - 3, 4, 4, '#6b472b');
-    px(ctx, sx + 7, sy - 3, 4, 4, '#6b472b');
+    px(ctx, sx - 13, sy - 10, 26, 9, OUTLINE);
+    px(ctx, sx - 12, sy - 9, 24, 3, '#c48f5a');
+    px(ctx, sx - 12, sy - 6, 24, 3, '#96663d');
+    px(ctx, sx - 11, sy - 3, 4, 4, '#5e3d24');
+    px(ctx, sx + 7, sy - 3, 4, 4, '#5e3d24');
   } else if (prop.prefabId === 'lamp') {
     drawLamp(ctx, sx, sy, 0.7);
   } else if (prop.prefabId === 'signpost') {
     px(ctx, sx - 2, sy - 12, 4, 14, '#6e4a2f');
-    px(ctx, sx - 11, sy - 22, 22, 12, OUTLINE);
-    px(ctx, sx - 10, sy - 21, 20, 10, '#dec499');
+    px(ctx, sx - 12, sy - 23, 24, 13, OUTLINE);
+    px(ctx, sx - 11, sy - 22, 22, 11, '#dec499');
+    px(ctx, sx - 8, sy - 19, 16, 2, '#9c7852');
+    px(ctx, sx - 8, sy - 15, 11, 2, '#9c7852');
+  } else if (prop.prefabId === 'tree') {
+    drawTree(ctx, sx, sy, { kind: 'tree', x: 0, z: 0, rotY: 0, size: [0.9, 0.9, 0.9], color: '#5c8549', accent: '#3d5e30' }, 0);
+  } else if (prop.prefabId === 'stall') {
+    drawStall(ctx, sx, sy, 0.4);
   } else {
-    px(ctx, sx - 12, sy - 20, 24, 22, OUTLINE);
-    px(ctx, sx - 11, sy - 19, 22, 20, c);
-    px(ctx, sx - 13, sy - 24, 26, 8, OUTLINE);
-    px(ctx, sx - 12, sy - 23, 24, 6, darkenHex(c, 0.75));
+    // 美化的社区木箱/展台/纪念碑样式（不再是生硬纯色方块）
+    px(ctx, sx - 11, sy - 16, 22, 18, OUTLINE);
+    px(ctx, sx - 10, sy - 15, 20, 16, '#8f6948');
+    px(ctx, sx - 10, sy - 10, 20, 2, '#694930');
+    px(ctx, sx - 12, sy - 20, 24, 6, OUTLINE);
+    px(ctx, sx - 11, sy - 19, 22, 4, c);
+    px(ctx, sx - 10, sy - 19, 20, 1, lightenHex(c, 0.35));
   }
   ctx.restore();
 };

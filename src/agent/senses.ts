@@ -93,14 +93,10 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
     const { artifacts, props } = useTownStore.getState();
     return artifacts
       .flatMap((a) => {
-        const spot = a.parentKind === 'chunk_ground'
-          ? a.pos
-          : a.parentKind === 'prop'
-            ? props.find((p) => p.id === a.parentId)?.pos
-            : undefined;
+        const spot = a.pos ?? (a.parentKind === 'prop' ? props.find((p) => p.id === a.parentId)?.pos : undefined);
         if (!spot) return [];
         const dist = Math.hypot(spot.x - actor.pos.x, spot.z - actor.pos.z);
-        return dist <= 8 ? [{ artifactId: a.artifactId, name: a.name, stateText: a.stateText, ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }), accessRule: a.accessRule, x: spot.x, z: spot.z, dist }] : [];
+        return dist <= 12 ? [{ artifactId: a.artifactId, name: a.name, stateText: a.stateText, ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }), accessRule: a.accessRule, x: spot.x, z: spot.z, dist }] : [];
       })
       .sort((a, b) => a.dist - b.dist)
       .slice(0, 6);

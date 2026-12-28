@@ -5,6 +5,7 @@ import { chooseRenderMode, useTownStore } from '../src/state/useTownStore';
 import { drawPixelBot, drawPixelCat, drawPixelCharacter, drawPixelPigeon, facingFromRotY } from '../src/world/pixel2d/characters';
 import { darkenHex, lightenHex, MBTI_PIXEL_STYLES, pixelPaletteForBiome } from '../src/world/pixel2d/palette';
 import {
+  castShadowPoly,
   drawArtifactTotem,
   drawBellTower,
   drawBoard,
@@ -16,11 +17,13 @@ import {
   drawLibrary,
   drawNoteBox,
   drawPlacedProp,
+  drawPlaceLabel,
   drawPortal,
   drawRock,
   drawStall,
   drawTree,
 } from '../src/world/pixel2d/sprites';
+import { buildingsOfChunk, districtsOfChunk, seedBuildingArtifacts } from '../src/world/townBuildings';
 import type { LayoutItem } from '../src/world/layout';
 
 const makeFakeCtx = () => {
@@ -52,6 +55,11 @@ const makeFakeCtx = () => {
     scale: noop,
     drawImage: noop,
     fillText: noop,
+    strokeText: noop,
+    lineJoin: 'round',
+    lineCap: 'round',
+    clip: noop,
+    quadraticCurveTo: noop,
     measureText: (s: string) => ({ width: s.length * 8 }),
     createRadialGradient: () => ({ addColorStop: noop }),
   } as unknown as CanvasRenderingContext2D;
@@ -120,7 +128,7 @@ describe('像素 2D 渲染体系（Stanford Town / Stardew 风格）', () => {
       stateText: '热美式', accessRule: 'public', portable: false,
       createdAt: 0, lastMutatedAt: 0, lastWitnessedAt: 0, recentWitnesses: [], historyTail: [],
     }, 1.0);
-    for (const prefabId of ['bench', 'lamp', 'signpost', 'hut'] as const) {
+    for (const prefabId of ['bench', 'lamp', 'signpost', 'tree', 'stall', 'hut'] as const) {
       drawPlacedProp(ctx, 0, 0, {
         id: prefabId, prefabId, pos: { x: 0, y: 0, z: 0 }, rotY: 0, colorHex: '#c8553d',
         creatorPeerId: 'a', createdAt: 0, lastWitnessedAt: 0,
@@ -133,5 +141,33 @@ describe('像素 2D 渲染体系（Stanford Town / Stardew 风格）', () => {
     expect(useTownStore.getState().renderMode).toBe('3d');
     chooseRenderMode('pixel2d');
     expect(useTownStore.getState().renderMode).toBe('pixel2d');
+  });
+
+  test('程序化具名建筑绑定 SemanticArtifact 与掀顶透视绘制', () => {
+    const ctx = makeFakeCtx();
+    const townBlds = buildingsOfChunk('0_0');
+    expect(townBlds.length).toBeGreaterThanOrEqual(5);
+    expect(townBlds).toBe(buildingsOfChunk('0_0'));
+    expect(townBlds.some((b) => b.role === 'library' && b.artifacts.length >= 2)).toBe(true);
+    expect(districtsOfChunk('0_0').length).toBeGreaterThan(2);
+    expect(districtsOfChunk('1_0')).toHaveLength(1);
+    const outerBlds = buildingsOfChunk('2_1');
+    expect(Array.isArray(outerBlds)).toBe(true);
+
+    const seeded = seedBuildingArtifacts('0_0', new Set());
+    expect(seeded.length).toBeGreaterThanOrEqual(6);
+    expect(seedBuildingArtifacts('0_0', new Set(seeded.map((s) => s.artifactId)))).toHaveLength(0);
+
+    castShadowPoly(ctx, 0, 0, 20, 20);
+    drawPlaceLabel(ctx, 10, 10, '图书馆', 1.5, false);
+    drawPlaceLabel(ctx, 10, 10, '中心广场', 1.5, true);
+    drawPlaceLabel(ctx, 10, 10, '', 1.5);
+    const base = { kind: 'house' as const, x: 0, z: 0, rotY: 0, size: [6, 4, 6] as const, color: '#e5dac4', accent: '#a64f3e' };
+    for (const meta of townBlds) {
+      drawHouse(ctx, 0, 0, base, 0.8, 1.0, meta, false);
+      drawHouse(ctx, 0, 0, base, 0.2, 1.0, meta, true);
+    }
+    drawLibrary(ctx, 0, 0, { ...base, kind: 'library' }, 0.8, true);
+    drawLibrary(ctx, 0, 0, { ...base, kind: 'library' }, 0.2, false);
   });
 });
