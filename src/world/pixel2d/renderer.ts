@@ -29,21 +29,26 @@ import {
   drawRock,
   drawStall,
   drawTree,
+  GROUND_SQUASH,
   PX_PER_M,
 } from './sprites';
+import { projectToScreen, type PixelCamera } from './projection';
 
-const CHUNK_PX = CHUNK_SIZE * PX_PER_M; // 768x768 crisp logical pixel canvas per chunk
-const TILE_PX = 8; // 半米一格细腻草砖与石砖
+export type { PixelCamera };
+
+const CHUNK_PX = CHUNK_SIZE * PX_PER_M; // 1024px wide per chunk
+const CHUNK_PY = Math.round(CHUNK_SIZE * PX_PER_M * GROUND_SQUASH); // 737px tall matching 3/4 oblique ground plane
+const TILE_PX = 8;
 const chunkCache = new Map<ChunkKey, HTMLCanvasElement>();
 
-/** 渲染单区块静态像素地砖缓存（只绘制一次，每帧一次 drawImage 极速贴图） */
+/** 渲染单区块静态像素地砖缓存（严格遵循 3/4 斜顶正交压缩 GROUND_SQUASH = 0.72） */
 export const buildChunkTerrainCanvas = (chunk: ChunkKey): HTMLCanvasElement => {
   const existing = chunkCache.get(chunk);
   if (existing) return existing;
 
   const canvas = document.createElement('canvas');
   canvas.width = CHUNK_PX;
-  canvas.height = CHUNK_PX;
+  canvas.height = CHUNK_PY;
   const ctx = canvas.getContext('2d')!;
   ctx.imageSmoothingEnabled = false;
 
@@ -52,24 +57,28 @@ export const buildChunkTerrainCanvas = (chunk: ChunkKey): HTMLCanvasElement => {
   const pal = pixelPaletteForBiome(chunk === '0_0' ? 'meadow' : biomeId === 'meadow' || biomeId === 'blossom' || biomeId === 'tropic' || biomeId === 'maple' ? 'meadow' : biomeId);
   const [cx, cz] = parseChunkKey(chunk);
   const rng = mulberry32(hashSeed(TOWN_SEED, cx, cz, 404));
-  const half = CHUNK_PX / 2;
+  const halfX = CHUNK_PX / 2;
+  const halfY = CHUNK_PY / 2;
+  const py = (m: number) => m * PX_PER_M * GROUND_SQUASH;
   const plazaPx = layout.plazaRadius * PX_PER_M;
+  const plazaPy = py(layout.plazaRadius);
   const roadHalfPx = ROAD_HALF_WIDTH * PX_PER_M;
+  const roadHalfPy = py(ROAD_HALF_WIDTH);
 
-  // 1. 温润柔和的橄榄鼠尾草草地（统一主色调，消除相邻区块之间的突兀绿缝）
+  // 1. 温润柔和的橄榄鼠尾草草地（统一主色调，彻底消除相邻区块绿缝）
   ctx.fillStyle = pal.grassA;
-  ctx.fillRect(0, 0, CHUNK_PX, CHUNK_PX);
+  ctx.fillRect(0, 0, CHUNK_PX, CHUNK_PY);
   for (let i = 0; i < 180; i += 1) {
     const px0 = Math.floor(rng() * CHUNK_PX);
-    const py0 = Math.floor(rng() * CHUNK_PX);
+    const py0 = Math.floor(rng() * CHUNK_PY);
     const pw = 32 + Math.floor(rng() * 58);
-    const ph = 24 + Math.floor(rng() * 42);
+    const ph = Math.round((24 + Math.floor(rng() * 42)) * GROUND_SQUASH);
     ctx.fillStyle = rng() > 0.45 ? pal.grassB : pal.grassLight;
     ctx.globalAlpha = 0.22;
     ctx.beginPath(); ctx.ellipse(px0, py0, pw / 2, ph / 2, 0, 0, Math.PI * 2); ctx.fill();
   }
   ctx.globalAlpha = 1;
-  for (let ty = 0; ty < CHUNK_PX; ty += TILE_PX * 3) {
+  for (let ty = 0; ty < CHUNK_PY; ty += TILE_PX * 3) {
     for (let tx = 0; tx < CHUNK_PX; tx += TILE_PX * 3) {
       const noise = rng();
       if (noise > 0.78) {
@@ -91,11 +100,11 @@ export const buildChunkTerrainCanvas = (chunk: ChunkKey): HTMLCanvasElement => {
     }
   }
 
-  // 2. 自然弯曲的泥土小径（先从建筑门口平滑连向广场最近边，且避免在区块外留下断头棍）
+  // 2. 自然弯曲的泥土小径（与建筑真实投影门口坐标 1:1 对齐）
   const sqW = Math.round(plazaPx * 1.98);
-  const sqH = Math.round(plazaPx * 1.72);
-  const sqX = Math.round(half - sqW / 2);
-  const sqY = Math.round(half - sqH / 2);
+  const sqH = Math.round(plazaPy * 1.72);
+  const sqX = Math.round(halfX - sqW / 2);
+  const sqY = Math.round(halfY - sqH / 2);
   const clampToPlaza = (tx: number, ty: number): [number, number] => [
     Math.max(sqX + 10, Math.min(sqX + sqW - 10, tx)),
     Math.max(sqY + 10, Math.min(sqY + sqH - 10, ty)),
@@ -105,8 +114,7 @@ export const buildChunkTerrainCanvas = (chunk: ChunkKey): HTMLCanvasElement => {
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     const mx = (ax + bx) / 2 + bend;
-    const my = (ay + by) / 2 - bend * 0.5;
-    // 软泥边缘
+    const my = (ay + by) / 2 - bend * 0.45 * GROUND_SQUASH;
     ctx.strokeStyle = pal.roadEdge;
     ctx.globalAlpha = 0.5;
     ctx.lineWidth = widthPx + 8;
@@ -120,78 +128,78 @@ export const buildChunkTerrainCanvas = (chunk: ChunkKey): HTMLCanvasElement => {
     ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(mx, my, bx, by); ctx.stroke();
     ctx.restore();
   };
-  paintDirtPath(0, half, CHUNK_PX, half, roadHalfPx * 1.25);
-  paintDirtPath(half, 0, half, CHUNK_PX, roadHalfPx * 1.25);
+  paintDirtPath(0, halfY, CHUNK_PX, halfY, roadHalfPy * 1.35);
+  paintDirtPath(halfX, 0, halfX, CHUNK_PY, roadHalfPx * 1.25);
   for (const b of buildingsOfChunk(chunk)) {
-    const doorX = half + b.x * PX_PER_M;
-    const doorY = half + b.z * PX_PER_M;
+    const doorX = halfX + b.x * PX_PER_M;
+    const doorY = halfY + py(b.z);
     const [edgeX, edgeY] = clampToPlaza(doorX, doorY);
-    const bend = ((b.itemIndex % 2 === 0 ? 1 : -1) * 18);
+    const bend = (b.itemIndex % 2 === 0 ? 1 : -1) * 16;
     paintDirtPath(edgeX, edgeY, doorX, doorY, 20, bend);
   }
 
-  // 3. 温润石板矩形中心广场（圆角石砌镶边 + 错缝暖砂石砖，完整包容四角钟楼/摊位/公告板/八音盒）
+  // 3. 立体石砌矩形中心广场（含可见南侧石阶立面与压地落影，与建筑台基和喷泉厚度完全统一）
+  ctx.fillStyle = 'rgba(22, 28, 30, 0.18)';
+  ctx.beginPath(); ctx.roundRect(sqX - 2, sqY + 6, sqW + 10, sqH + 8, 16); ctx.fill();
+  ctx.fillStyle = '#7c7161';
+  ctx.beginPath(); ctx.roundRect(sqX - 3, sqY + 2, sqW + 6, sqH + 5, 16); ctx.fill();
   ctx.fillStyle = pal.plazaRim;
-  ctx.beginPath(); ctx.roundRect(sqX - 4, sqY - 4, sqW + 8, sqH + 8, 18); ctx.fill();
+  ctx.beginPath(); ctx.roundRect(sqX - 3, sqY - 3, sqW + 6, sqH + 4, 15); ctx.fill();
   ctx.save();
-  ctx.beginPath(); ctx.roundRect(sqX, sqY, sqW, sqH, 14); ctx.clip();
+  ctx.beginPath(); ctx.roundRect(sqX, sqY, sqW, sqH, 12); ctx.clip();
   ctx.fillStyle = pal.plazaA;
   ctx.fillRect(sqX, sqY, sqW, sqH);
-  for (let y = sqY; y < sqY + sqH; y += 14) {
-    const shift = (Math.floor((y - sqY) / 14) % 2) * 10;
+  const brickH = Math.round(14 * GROUND_SQUASH);
+  for (let y = sqY; y < sqY + sqH; y += brickH) {
+    const shift = (Math.floor((y - sqY) / brickH) % 2) * 10;
     for (let x = sqX + shift - 20; x < sqX + sqW; x += 20) {
       const tone = rng();
       ctx.fillStyle = tone > 0.6 ? pal.plazaB : tone < 0.14 ? pal.roadEdge : pal.plazaA;
       ctx.globalAlpha = tone < 0.14 ? 0.25 : 0.9;
-      ctx.fillRect(x + 1, y + 1, 18, 12);
-      ctx.globalAlpha = 0.2;
+      ctx.fillRect(x + 1, y + 1, 18, brickH - 2);
+      ctx.globalAlpha = 0.22;
       ctx.fillStyle = '#fff9ec';
       ctx.fillRect(x + 1, y + 1, 18, 1);
       ctx.fillStyle = '#5c4e3d';
-      ctx.fillRect(x + 1, y + 12, 18, 1);
+      ctx.fillRect(x + 1, y + brickH - 2, 18, 1);
     }
   }
   ctx.globalAlpha = 1;
   ctx.restore();
-  // 中央低调青石镶框
   ctx.strokeStyle = pal.mosaicTeal;
   ctx.globalAlpha = 0.42;
-  ctx.lineWidth = 4;
-  ctx.beginPath(); ctx.roundRect(sqX + 12, sqY + 12, sqW - 24, sqH - 24, 10); ctx.stroke();
+  ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.roundRect(sqX + 12, sqY + 10, sqW - 24, sqH - 20, 9); ctx.stroke();
   ctx.globalAlpha = 1;
 
   // 4. 方块建造地块细框
-  const px0 = Math.round(half + layout.plot.x * PX_PER_M);
-  const py0 = Math.round(half + layout.plot.z * PX_PER_M);
-  const pSize = Math.round(PLOT_SIZE * PX_PER_M);
+  const px0 = Math.round(halfX + layout.plot.x * PX_PER_M);
+  const py0 = Math.round(halfY + py(layout.plot.z));
+  const pW = Math.round(PLOT_SIZE * PX_PER_M);
+  const pH = Math.round(py(PLOT_SIZE));
   ctx.strokeStyle = 'rgba(138, 102, 66, 0.55)';
   ctx.lineWidth = 2;
   ctx.setLineDash([6, 4]);
-  ctx.strokeRect(px0, py0, pSize, pSize);
+  ctx.strokeRect(px0, py0, pW, pH);
   ctx.setLineDash([]);
 
-  // 5. 若区块含池塘奇观，绘制细腻像素池塘
+  // 5. 若区块含池塘奇观，绘制统一压缩比的像素池塘
   if (layout.wonder?.kind === 'pond') {
-    const wx = half + layout.wonder.x * PX_PER_M;
-    const wy = half + layout.wonder.z * PX_PER_M;
-    const wr = layout.wonder.r * PX_PER_M;
+    const wx = halfX + layout.wonder.x * PX_PER_M;
+    const wy = halfY + py(layout.wonder.z);
+    const wrx = layout.wonder.r * PX_PER_M;
+    const wry = py(layout.wonder.r);
     ctx.fillStyle = pal.roadEdge;
-    ctx.beginPath(); ctx.ellipse(wx, wy, wr + 4, wr * 0.8 + 4, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(wx, wy, wrx + 4, wry + 4, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = pal.waterDeep;
-    ctx.beginPath(); ctx.ellipse(wx, wy, wr, wr * 0.8, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(wx, wy, wrx, wry, 0, 0, Math.PI * 2); ctx.fill();
     ctx.fillStyle = pal.waterMid;
-    ctx.beginPath(); ctx.ellipse(wx, wy, wr - 6, wr * 0.8 - 5, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(wx, wy, wrx - 6, wry - 5, 0, 0, Math.PI * 2); ctx.fill();
   }
 
   chunkCache.set(chunk, canvas);
   return canvas;
 };
-
-export interface PixelCamera {
-  x: number;
-  z: number;
-  zoom: number;
-}
 
 export interface PixelHitTarget {
   kind: 'actor' | 'artifact' | 'building';
@@ -408,16 +416,14 @@ export const renderPixelTownFrame = (
   const store = useTownStore.getState();
   const zoom = cam.zoom;
   const scale = PX_PER_M * zoom;
-  const toScreen = (wx: number, wz: number): [number, number] => [
-    Math.round((wx - cam.x) * scale + width / 2),
-    Math.round((wz - cam.z) * scale + height / 2),
-  ];
+  const scaleY = scale * GROUND_SQUASH;
+  const toScreen = (wx: number, wz: number): [number, number] => projectToScreen(wx, wz, cam, width, height);
 
   // 清屏背景（匹配当前天光地平色）
   const { from, to, k } = skyAt(state.seconds);
   const glow = from.glow + (to.glow - from.glow) * k;
   ctx.imageSmoothingEnabled = false;
-  ctx.fillStyle = glow > 0.7 ? '#24324f' : '#6e9d52';
+  ctx.fillStyle = glow > 0.7 ? '#24324f' : '#708c54';
   ctx.fillRect(0, 0, width, height);
 
   // 1. 贴入可见区块的像素地砖缓存
@@ -431,9 +437,10 @@ export const renderPixelTownFrame = (
     const center = chunkCenter(chunk);
     const tileCanvas = buildChunkTerrainCanvas(chunk);
     const [cx0, cy0] = toScreen(center.x - CHUNK_SIZE / 2, center.z - CHUNK_SIZE / 2);
-    const size = Math.ceil(CHUNK_SIZE * scale);
-    if (cx0 + size < 0 || cx0 > width || cy0 + size < 0 || cy0 > height) continue;
-    ctx.drawImage(tileCanvas, cx0, cy0, size, size);
+    const sizeW = Math.ceil(CHUNK_SIZE * scale);
+    const sizeH = Math.ceil(CHUNK_SIZE * scaleY);
+    if (cx0 + sizeW < 0 || cx0 > width || cy0 + sizeH < 0 || cy0 > height) continue;
+    ctx.drawImage(tileCanvas, cx0, cy0, sizeW, sizeH);
 
     const layout = layoutOf(chunk);
     const bMetaByIndex = new Map<number, BuildingMeta>(buildingsOfChunk(chunk).map((b) => [b.itemIndex, b]));
