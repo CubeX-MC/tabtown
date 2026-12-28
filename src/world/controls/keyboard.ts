@@ -15,7 +15,7 @@ const DOUBLE_TAP_MS = 280;
 
 export const toggleView = (): void => patchTown((s) => ({ isFirstPerson: !s.isFirstPerson }));
 
-/** 键盘：移动、连按两下前进奔跑、Shift 蹲、空格跳、V 换视角、X 动作、F 切磋 */
+/** 键盘：移动、连按两下前进奔跑、Shift 蹲、空格跳（空中按住滑翔）、V 换视角、X 动作、F 切磋 */
 export const attachKeyboard = (town: TownClient) => {
   const pressed = new Set<string>();
   let releasedAt = -Infinity;
@@ -26,15 +26,23 @@ export const attachKeyboard = (town: TownClient) => {
     pressed.clear();
     isRunning = false;
     controls.isCrouching = false;
+    controls.isGliding = false;
   };
   const act = (e: KeyboardEvent): boolean => {
     const { panel } = useTownStore.getState();
     if (e.repeat || (panel !== 'none' && panel !== 'debug')) return e.code === 'Space';
     switch (e.code) {
-      case 'Space': town.body.jump(); return true;
+      case 'Space':
+        town.touch();
+        town.body.jump();
+        controls.isGliding = true;
+        return true;
       case 'KeyV': toggleView(); return true;
       case 'KeyX': patchTown((s) => ({ isPoseMenuOpen: !s.isPoseMenuOpen })); return true;
-      case 'KeyF': town.spar.toggle(); return true;
+      case 'KeyF':
+        town.touch();
+        town.spar.toggle();
+        return true;
       default: return false;
     }
   };
@@ -56,6 +64,7 @@ export const attachKeyboard = (town: TownClient) => {
   const onUp = (e: KeyboardEvent) => {
     if (pressed.delete(e.code) && MOVES[e.code]![1] === 1) releasedAt = performance.now();
     if (e.code.startsWith('Shift')) controls.isCrouching = false;
+    if (e.code === 'Space') controls.isGliding = false;
     if (![...pressed].some((code) => MOVES[code]![1] === 1)) isRunning = false;
   };
 

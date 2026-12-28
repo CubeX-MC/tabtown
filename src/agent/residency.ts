@@ -1,6 +1,7 @@
 import type { Zone } from '../app/zone';
 import { actorIdFor } from '../net/validator';
 import { actors, createActor, type ActorRuntime } from '../state/actors';
+import { castsResident } from '../state/cast';
 import { hasLiveModel, useTownStore } from '../state/useTownStore';
 import type { ChunkKey, LinkPayload, PeerId } from '../types/protocol';
 import { chunkCenter } from '../types/world';
@@ -51,10 +52,14 @@ export const createResidency = (deps: ResidencyDeps) => {
   const enteredAt = Date.now();
 
   const others = () => [...actors.values()].filter((a) => a.kind === 'agent' && !a.isLocal);
-  const pickProfile = () => residentProfile(peerId, new Set([...actors.values()].filter((a) => a.kind === 'agent' && a.id !== residentId).map((a) => a.name)));
+  /** 只有居民用主人定的名字与形象，临时帮手始终用镇上现成的 */
+  const pickProfile = (id: string) => {
+    const taken = new Set([...actors.values()].filter((a) => a.id !== id && a.kind !== 'sprite').map((a) => a.name));
+    return residentProfile(peerId, taken, id === residentId ? useTownStore.getState().casting : undefined);
+  };
 
   const spawn = (id: string, at: { x: number; z: number }) => {
-    const { name, persona, avatarSeed } = pickProfile();
+    const { name, persona, avatarSeed } = pickProfile(id);
     const seed = avatarSeed + guests.size * 7;
     const actor = createActor({ id, ownerPeerId: peerId, kind: 'agent', name, avatarSeed: seed, pos: { x: at.x, y: 0, z: at.z } }, true);
     actors.set(id, actor);
@@ -82,7 +87,7 @@ export const createResidency = (deps: ResidencyDeps) => {
   /** 双方同时召唤出同名居民时，公钥较大的一方改名，规则确定、无需协商 */
   const resolveNameClash = (actor: ActorRuntime): string | null => {
     if (!others().some((a) => a.name === actor.name && a.id < actor.id)) return null;
-    const { name, persona } = pickProfile();
+    const { name, persona } = pickProfile(residentId);
     actor.name = name;
     return persona;
   };
@@ -100,8 +105,7 @@ export const createResidency = (deps: ResidencyDeps) => {
         if (guest.retireAt ? Date.now() >= guest.retireAt : guest.chunk !== deps.chunk()) remove(guest.id);
       }
       if (guests.get(residentId)?.retireAt || (hadResident && !guests.has(residentId))) return null; // 刚离场，下一轮再决定是否补位
-      const { isHosting } = useTownStore.getState();
-      const plan = planResident(zone.online(), isHosting, guests.has(residentId), hasLiveModel());
+      const plan = planResident(zone.online(), castsResident(useTownStore.getState().casting), guests.has(residentId), hasLiveModel());
       if (plan === 'spawn' && Date.now() - enteredAt >= SETTLE_MS) {
         const center = chunkCenter(deps.chunk());
         const angle = Math.random() * Math.PI * 2;
@@ -111,9 +115,17 @@ export const createResidency = (deps: ResidencyDeps) => {
       const resident = actors.get(residentId);
       return resident ? resolveNameClash(resident) : null;
     },
+    /** 主人改了居民的名字、人设或形象：在场就当场换上，返回新人设 */
+    restyle: (): string | null => {
+      const resident = actors.get(residentId);
+      if (!resident) return null;
+      const { name, persona, avatarSeed } = pickProfile(residentId);
+      Object.assign(resident, { name, avatarSeed });
+      return persona;
+    },
     /** 从附近请来至多 count 位临时帮手，返回他们的 ID */
-    callHelpers: (count: number, near: { x: number; z: number }): string[] => {
-      if (!useTownStore.getState().isHosting || !hasLiveModel()) return []; // 无真模型不召唤人形帮手
+    callHelpers: (count: number, near: { x: number; z: number }, isWilling = castsResident(useTownStore.getState().casting)): string[] => {
+      if (!isWilling || !hasLiveModel()) return []; // 无真模型不召唤人形帮手
       const free = HELPER_SUFFIXES.map((s) => actorIdFor(peerId, s, deps.device)).filter((id) => !guests.has(id)).slice(0, Math.max(0, count));
       free.forEach((id, i) => {
         spawn(id, arrivalNear(near, i));

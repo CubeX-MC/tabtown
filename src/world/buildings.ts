@@ -4,11 +4,11 @@ import { box, cone, cylinder, gable, paint } from './geometry';
 import type { LayoutItem } from './layout';
 import { DOOR_HEIGHT, doorHalf, furnitureSlabs, roomSeats, wallSlabs, WALL_M, type RoomKind, type Slab } from './rooms';
 
-const TIMBER = '#7a5236';
-const FLOOR = '#b98b5e';
-const GLASS = '#ffd98a';
-const STONE = '#cfc3ad';
-const STONE_DARK = '#b5a890';
+const TIMBER = '#9b7f6b';
+const FLOOR = '#c9a783';
+const GLASS = '#ffe2ab';
+const STONE = '#ded6c8';
+const STONE_DARK = '#c8beae';
 const CREAM = '#f7f0e2';
 const BOOKS = ['#c8553d', '#4f8a8b', '#d9a441', '#6d7fae', '#7fa855'] as const;
 

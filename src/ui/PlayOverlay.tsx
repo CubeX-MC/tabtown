@@ -96,9 +96,18 @@ export const TouchActions = () => {
     town.body.controls.isCrouching = !isCrouching;
     setCrouching(!isCrouching);
   };
+  // 按下就跳，按着不放就滑翔；键盘触发的点击没有指针事件，另走 onClick
+  const leap = () => {
+    town.touch();
+    town.body.jump();
+    town.body.controls.isGliding = true;
+  };
+  const land = () => {
+    town.body.controls.isGliding = false;
+  };
   return (
     <div className="touch-actions">
-      <button type="button" onClick={town.body.jump}>{t('跳')}</button>
+      <button type="button" onClick={(e) => e.detail === 0 && town.body.jump()} onPointerDown={leap} onPointerUp={land} onPointerCancel={land} onPointerLeave={land}>{t('跳')}</button>
       <button type="button" aria-pressed={isCrouching} onClick={toggleCrouch}>{t('蹲')}</button>
       <button type="button" onClick={() => patchTown((s) => ({ isFirstPerson: !s.isFirstPerson }))}>{t('视角')}</button>
     </div>

@@ -14,6 +14,7 @@ import { loadOrCreateIdentity, saveIdentity, type Identity } from './crypto/iden
 import { loadRelayConfig } from './net/relays';
 import { resolveTurn } from './net/turn';
 import { patchTown, showToast, useTownStore } from './state/useTownStore';
+import { AmbientSound } from './ui/AmbientSound';
 import { HudOverlay } from './ui/HudOverlay';
 import { TownCanvas } from './world/TownCanvas';
 import { t } from './i18n';
@@ -97,6 +98,7 @@ export const App = () => {
     <TownContext.Provider value={town}>
       <TownCanvas />
       <HudOverlay />
+      <AmbientSound />
     </TownContext.Provider>
   );
 };

@@ -1,5 +1,6 @@
 /** 轻量音效：全部现场合成，不下载任何音频文件。 */
 const KEY = 'tabtown-sound';
+const AMBIENCE_KEY = 'tabtown-ambience';
 const VOLUME = 0.14;
 
 export type Effect = 'jump' | 'land' | 'step' | 'swing' | 'hit' | 'hurt' | 'place' | 'break' | 'tap' | 'sit';
@@ -19,33 +20,44 @@ const VOICES: Record<Effect, Voice> = {
 
 let context: AudioContext | null = null;
 let noise: AudioBuffer | null = null;
-let isOn: boolean | null = null;
 
-const readSetting = (): boolean => {
-  try { return localStorage.getItem(KEY) !== 'off'; } catch { return true; }
+const createSwitch = (key: string) => {
+  let isOn: boolean | null = null;
+  const read = (): boolean => {
+    try { return localStorage.getItem(key) !== 'off'; } catch { return true; }
+  };
+  return {
+    isOn: (): boolean => {
+      isOn ??= read();
+      return isOn;
+    },
+    set: (next: boolean): void => {
+      isOn = next;
+      try { localStorage.setItem(key, next ? 'on' : 'off'); } catch { /* 隐私模式下只在本次有效 */ }
+    },
+  };
 };
-export const isSoundOn = (): boolean => {
-  isOn ??= readSetting();
-  return isOn;
-};
-export const setSoundOn = (next: boolean): void => {
-  isOn = next;
-  try { localStorage.setItem(KEY, next ? 'on' : 'off'); } catch { /* 隐私模式下只在本次有效 */ }
-};
+export const { isOn: isSoundOn, set: setSoundOn } = createSwitch(KEY);
+/** 风声、雨声、水声与虫鸟，和音效分开开关 */
+export const { isOn: isAmbienceOn, set: setAmbienceOn } = createSwitch(AMBIENCE_KEY);
 
-const noiseOf = (ctx: AudioContext): AudioBuffer => {
+export const noiseOf = (ctx: AudioContext): AudioBuffer => {
   if (noise) return noise;
   noise = ctx.createBuffer(1, ctx.sampleRate / 4, ctx.sampleRate);
   noise.getChannelData(0).forEach((_, i, data) => { data[i] = Math.random() * 2 - 1; });
   return noise;
 };
 
-export const playEffect = (effect: Effect): void => {
-  if (typeof AudioContext === 'undefined' || !isSoundOn()) return;
-  // 用户还没碰过页面时浏览器不许出声，此时不创建，免得控制台报警告
-  if (!context && !navigator.userActivation?.hasBeenActive) return;
+/** 用户还没碰过页面时浏览器不许出声，此时不创建，免得控制台报警告 */
+export const soundContext = (): AudioContext | null => {
+  if (typeof AudioContext === 'undefined' || (!context && !navigator.userActivation?.hasBeenActive)) return null;
   context ??= new AudioContext();
-  const ctx = context;
+  return context;
+};
+
+export const playEffect = (effect: Effect): void => {
+  const ctx = isSoundOn() ? soundContext() : null;
+  if (!ctx) return;
   const { type, from, to, ms, gain } = VOICES[effect];
   const [start, end] = [ctx.currentTime, ctx.currentTime + ms / 1000];
   const level = ctx.createGain();

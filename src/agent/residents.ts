@@ -1,3 +1,5 @@
+import type { Casting } from '../state/cast';
+import { lookSeed } from '../state/looks';
 import type { PeerId } from '../types/protocol';
 import { RESIDENT_RETIRE_ABOVE, RESIDENT_SPAWN_BELOW } from '../types/world';
 import { t } from '../i18n';
@@ -20,11 +22,20 @@ const RESIDENTS = [
   { name: t('石生'), persona: t('修石桥的匠人，说话直接，心很细') },
 ] as const;
 
-/** 由托管者的公钥决定，同一位访客通常带来同一位邻居；名字已被附近居民占用时顺延 */
-export const residentProfile = (peerId: PeerId, takenNames: ReadonlySet<string> = new Set()) => {
+type Wish = Pick<Casting, 'name' | 'persona' | 'look'>;
+/**
+ * 默认由托管者的公钥决定，同一位访客通常带来同一位邻居；主人自己定了名字、人设或形象就照主人的来。
+ * 名字已被附近的人占用时改用现成的，不会顶着别人的名字出现。
+ */
+export const residentProfile = (peerId: PeerId, takenNames: ReadonlySet<string> = new Set(), wish: Wish = { name: '', persona: '', look: null }) => {
   const seed = parseInt(peerId.slice(0, 8), 16);
   const ordered = RESIDENTS.map((_, i) => RESIDENTS[(seed + i) % RESIDENTS.length]!);
-  return { ...(ordered.find((r) => !takenNames.has(r.name)) ?? ordered[0]!), avatarSeed: seed % 1_000_000 };
+  const stock = ordered.find((r) => !takenNames.has(r.name)) ?? ordered[0]!;
+  return {
+    name: wish.name && !takenNames.has(wish.name) ? wish.name : stock.name,
+    persona: wish.persona || stock.persona,
+    avatarSeed: wish.look ? lookSeed(wish.look, seed) : seed % 1_000_000,
+  };
 };
 
 /** 桌面端且至少 4 个逻辑核心才默认参与托管；手机可在设置中手动开启 */

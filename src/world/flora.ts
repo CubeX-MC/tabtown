@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import type { Parts } from './buildings';
-import { blob, box, cone, cylinder, leaf, paint, shade } from './geometry';
+import { blob, box, cone, cylinder, leaf, paint, shade, speck } from './geometry';
 import type { LayoutItem } from './layout';
 
-const TRUNK = '#8a5f3e';
+const TRUNK = '#a08472';
 const BIRCH = '#e4ddd0';
 const DEADWOOD = '#7d6f66';
 
@@ -141,7 +141,7 @@ const flowers = ({ size: [s], color }: LayoutItem): Parts => ({
           at: at(Math.cos(turn) * 0.059 * s, Math.sin(turn) * 0.059 * s, h), scale: [1, 0.36, 0.7], rot: [0, -turn, 0.38],
         });
       }),
-      blob(0.035 * s, '#f2cc5f', { at: at(0, 0, h + 0.02) }),
+      speck(0.035 * s, '#f2cc5f', { at: at(0, 0, h + 0.02) }),
     ];
   }).flat(),
   glow: [],
