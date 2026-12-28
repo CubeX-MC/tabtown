@@ -462,4 +462,5 @@ export const EN_3: Readonly<Record<string, string>> = {
   '共鸣': 'Resonant',
   '切换斯坦福小镇像素 2D 与 3D 场景': 'Toggle Stanford-style pixel 2D and 3D renderers',
   '像素2D': 'Pixel 2D',
+  '循环切换 2D 像素 / 2.5D 箱庭 / 3D 视角': 'Cycle 2D pixel / 2.5D isometric / 3D views',
 };
