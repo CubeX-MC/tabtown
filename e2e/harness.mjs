@@ -32,13 +32,13 @@ const selfSigned = () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 };
 
-export const serveDist = ({ https = false } = {}) => new Promise((ok) => {
+export const serveDist = ({ https = false, isolateAppId = true } = {}) => new Promise((ok) => {
   const handler = (req, res) => {
     const path = new URL(req.url, 'http://x').pathname;
     const file = normalize(join(ROOT, path.startsWith(BASE) ? path.slice(BASE.length) || 'index.html' : '404'));
     if (!file.startsWith(ROOT) || !existsSync(file) || !statSync(file).isFile()) { res.writeHead(404).end(); return; }
     res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' });
-    if (extname(file) === '.js') res.end(isolate(readFileSync(file, 'utf8')));
+    if (isolateAppId && extname(file) === '.js') res.end(isolate(readFileSync(file, 'utf8')));
     else createReadStream(file).pipe(res);
   };
   const server = https ? createTlsServer(selfSigned(), handler) : createServer(handler);

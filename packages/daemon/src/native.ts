@@ -20,6 +20,10 @@ export interface NativeHostOptions {
   now: () => number;
   chunk: () => ChunkKey;
   pos: () => Vec3;
+  /** Optional shared Y.Doc accessor so WebRTC mode syncs nativeAgents/nativeSponsors over CRDT. */
+  docOf?: (chunk: ChunkKey) => Y.Doc;
+  /** When true (unified WebRTC mesh), suppress browser-unknown legacy beacon/genesis/sponsor broadcasts. */
+  isWebRtc?: boolean;
   rental?: Partial<ComputeRentalConfig>;
   /** absent: this daemon never takes rental work */
   generate?: (messages: PromptMessage[], maxTokens: number) => Promise<string>;
@@ -46,7 +50,9 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
   let lastBeaconAt = 0;
 
   const docOf = (chunk: ChunkKey): Y.Doc => {
-    const doc = docs.get(chunk) ?? new Y.Doc();
+    const existing = docs.get(chunk);
+    if (existing) return existing;
+    const doc = opts.docOf ? opts.docOf(chunk) : new Y.Doc();
     docs.set(chunk, doc);
     return doc;
   };
@@ -115,8 +121,17 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
       // The reward is a new claim on my own compute, so it is bounded by the same budget.
       if (!opts.budget.consumeClaimIssue(1).ok) return;
       const reward = issueCoreClaim(signer, {
-        claimId: `${REWARD_PREFIX}${claim.terms.claimId}-${ledger.length}`, issuerName: opts.displayName, beneficiaryPeerId: executor,
-        serviceKind: 'proxy_inference', priorityWeight: 1, description: '为世界原住民提供算力的回报', transferable: true, burnOnRedeem: true, issuedAt: now(),
+        claimId: `${REWARD_PREFIX}${claim.terms.claimId}-${ledger.length}`,
+        issuerName: opts.displayName.slice(0, 20),
+        beneficiaryPeerId: executor,
+        kind: 'proxy_inference',
+        amount: 1,
+        serviceKind: 'proxy_inference',
+        priorityWeight: 1,
+        description: '为世界原住民提供算力的回报',
+        transferable: true,
+        burnOnRedeem: true,
+        issuedAt: now(),
       });
       send({ type: 'claim_transfer', claim: reward }, executor);
     },
@@ -124,7 +139,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
 
   const cradle = createNativeCradle({
     signer, registry, persist, now,
-    transport: opts.transport, chunk: opts.chunk, pos: opts.pos, cradleAt: opts.cradleAt, others: opts.others,
+    transport: opts.transport, chunk: opts.chunk, pos: opts.pos, cradleAt: opts.cradleAt, others: opts.others, isWebRtc: opts.isWebRtc,
   });
 
   const requestChunk = (chunk: ChunkKey, from: PeerId) => {
@@ -134,7 +149,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
   };
 
   const beacon = () => {
-    if (now() - lastBeaconAt < BEACON_MS) return;
+    if (opts.isWebRtc || now() - lastBeaconAt < BEACON_MS) return;
     const mine = registry.list().filter((s) =>
       registry.recordOf(s.nativeId)?.genesis.senderPeerId === signer.peerId || registry.sponsorsOf(s.nativeId).some((c) => c.terms.issuerPeerId === signer.peerId));
     if (!mine.length) return;
@@ -241,7 +256,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
       const born = registry.found(env);
       if (!born.ok) return born;
       persist(born.record);
-      opts.transport.broadcast(env);
+      if (!opts.isWebRtc) opts.transport.broadcast(env);
       return { ok: true as const, nativeId, eventSeq: env.seq };
     },
     sponsor: (args: Record<string, unknown>) => {
@@ -253,8 +268,17 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
       const claim = issueSponsorClaim(signer, nativeId, paid.ticks, opts.displayName, `sp-${nativeId.slice(7)}-${now()}`, now());
       if (!registry.addSponsor(claim)) return { ok: false as const, error: 'invalid_claim' };
       persist(record);
+      if (opts.isWebRtc) return { ok: true as const, claimId: claim.terms.claimId };
       const env = send({ type: 'native_sponsor', claim });
       return { ok: true as const, claimId: claim.terms.claimId, eventSeq: env.seq };
+    },
+    syncChunk: (chunk: ChunkKey, doc: Y.Doc): boolean => {
+      docs.set(chunk, doc);
+      const changed = readNativeDoc(doc, registry);
+      pruneMoved(doc, chunk, registry);
+      for (const s of registry.list(chunk)) writeNativeDoc(doc, registry, s.nativeId);
+      if (changed) save();
+      return changed;
     },
     gather: cradle.gather,
     cosign: cradle.cosign,

@@ -1,5 +1,6 @@
 import { createBridgeEngine } from './engines/bridgeEngine';
-import { applyAffordance, buildAffordances, createMind, decide, shouldAttend, type Decision, type Mind } from './engines/fsmEngine';
+import { applyAffordance, buildAffordances, createMind, decide, formatOptionForTrace, shouldAttend, type Decision, type Mind } from './engines/fsmEngine';
+import { extractThinking } from '../../packages/core/src/thinking';
 import { createTransformersEngine } from './engines/transformersEngine';
 import { createWebllmEngine } from './engines/webllmEngine';
 import { buildMinutesPrompt, isWorthMinutes, MINUTES_TOKENS, parseMinutes } from './minutes';
@@ -20,7 +21,7 @@ import { stableActorId } from '../net/validator';
 import type { EpisodicHighlight } from '../types/protocol';
 import { DEFAULT_LOCAL_THOUGHTS_PER_MIN } from '../types/world';
 import type {
-  AgentAction, ChatMessage, EngineConfig, EngineReport, Episode, FromWorker, HeardLine, HighlightEvent, Perception, ProxyRequest, TextEngine, ToWorker,
+  AgentAction, ChatMessage, EngineConfig, EngineReport, Episode, FromWorker, GenerationResult, HeardLine, HighlightEvent, Perception, ProxyRequest, TextEngine, ToWorker,
 } from './types';
 import { t } from '../i18n';
 
@@ -117,7 +118,7 @@ const enqueueJob = (priority: number, label: string, run: () => Promise<void>, b
   void drainScheduler();
 };
 
-const enqueueGenerate = (
+const enqueueGenerateResult = (
   priority: number,
   label: string,
   active: TextEngine,
@@ -125,7 +126,7 @@ const enqueueGenerate = (
   maxTokens: number,
   options?: { jsonSchema?: Record<string, unknown>; tools?: unknown[] },
   boost = 0,
-): Promise<string> =>
+): Promise<GenerationResult> =>
   new Promise((resolve, reject) => {
     enqueueJob(
       priority,
@@ -137,7 +138,11 @@ const enqueueGenerate = (
           if (activeGenerations === 1) post({ type: 'inferring', isActive: true });
         }
         try {
-          resolve(await active.generate(messages, maxTokens, options));
+          resolve(
+            active.generateResult
+              ? await active.generateResult(messages, maxTokens, options)
+              : extractThinking(await active.generate(messages, maxTokens, options)),
+          );
         } catch (err) {
           reject(err);
         } finally {
@@ -150,6 +155,16 @@ const enqueueGenerate = (
       boost,
     );
   });
+
+const enqueueGenerate = async (
+  priority: number,
+  label: string,
+  active: TextEngine,
+  messages: ChatMessage[],
+  maxTokens: number,
+  options?: { jsonSchema?: Record<string, unknown>; tools?: unknown[] },
+  boost = 0,
+): Promise<string> => (await enqueueGenerateResult(priority, label, active, messages, maxTokens, options, boost)).answer;
 
 const post = (message: FromWorker) => self.postMessage(message);
 const report = (r: EngineReport) => post({ type: 'engine', report: r });
@@ -164,7 +179,7 @@ const describeFailure = (err: unknown): string => {
 
 const createEngine = (config: Exclude<EngineConfig, { tier: 0 }>, onProgress: (p: number, s: string) => void) =>
   config.backend === 'bridge'
-    ? createBridgeEngine(config.baseUrl, config.model, config.apiKey)
+    ? createBridgeEngine(config.baseUrl, config.model, config.apiKey, { enableThinking: config.enableThinking })
     : config.backend === 'webllm'
       ? createWebllmEngine(config.modelId, onProgress, config.source)
       : createTransformersEngine(config.modelId, onProgress, config.source);
@@ -275,6 +290,9 @@ const episodeOf = (action: AgentAction, me: Perception, hasRead: boolean): Omit<
     case 'build': return { kind: 'built', chunk: me.chunk, text: action.prefabId === 'tree' ? t('一棵树') : t('一张长椅'), importance: 5 };
     case 'build_blueprint': return { kind: 'built', chunk: me.chunk, text: action.label || action.blueprintId, importance: 6 };
     case 'place_voxel': return { kind: 'built', chunk: me.chunk, text: t('一块体素砖'), importance: 4 };
+    case 'build_voxel_shelter': return { kind: 'built', chunk: me.chunk, text: t('一座木屋避难所'), importance: 6 };
+    case 'patch_voxel_wall': return { kind: 'restored', chunk: me.chunk, text: t('修补了墙面缺口'), importance: 5 };
+    case 'name_place': return { kind: 'posted', chunk: me.chunk, text: action.label, importance: 5 };
     case 'create_artifact': return { kind: 'posted', chunk: me.chunk, text: action.name, importance: 6 };
     case 'restore_ruin': return { kind: 'restored', chunk: me.chunk, pos: { x: action.x, y: 0, z: action.z }, text: t('铭记了一处褪色遗迹'), importance: 7 };
     case 'echo_chat': return { kind: 'echoed', chunk: me.chunk, text: t('附议了一条广场发言'), importance: 4 };
@@ -306,26 +324,29 @@ const peerNamesOf = (me: Perception): Record<string, string> =>
   Object.fromEntries(me.nearby.flatMap((n) => (n.peerId ? [[n.peerId, n.name]] : [])));
 
 /** 台词全部由模型写，统一经过引擎级互斥调度锁 */
-const writeSpeech = async (me: Perception, agent: Agent, decision: Decision): Promise<AgentAction[]> => {
+const writeSpeech = async (me: Perception, agent: Agent, decision: Decision): Promise<{ actions: AgentAction[]; thought: string | null }> => {
   const { speech, actions } = decision;
-  if (!speech) return actions;
+  if (!speech) return { actions, thought: null };
   const active = engine;
-  if (!active) return withoutSpeech(decision);
+  if (!active) return { actions: withoutSpeech(decision), thought: null };
   try {
     post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'think' }] });
     const dialogue = speech.toId ? agent.dialogues.get(speech.toId) : undefined;
     const messages = buildPrompt(me, agent.memory, speech, { social: agent.social, dialogue, peerNames: peerNamesOf(me) });
-    const raw = await enqueueGenerate(priorityForSpeech(me, decision), `speech:${me.agentId}`, active, messages, MAX_TOKENS[speech.kind]);
-    const text = cleanOutput(raw, speech.kind);
-    if (!text) return withoutSpeech(decision);
-    return actions.map((action, i) => {
-      if (i !== speech.actionIndex) return action;
-      if (action.type === 'say') return { ...action, text };
-      return action.type === 'answer' ? { ...action, body: text } : action;
-    });
+    const result = await enqueueGenerateResult(priorityForSpeech(me, decision), `speech:${me.agentId}`, active, messages, MAX_TOKENS[speech.kind]);
+    const text = cleanOutput(result.answer, speech.kind);
+    if (!text) return { actions: withoutSpeech(decision), thought: result.thought };
+    return {
+      thought: result.thought,
+      actions: actions.map((action, i) => {
+        if (i !== speech.actionIndex) return action;
+        if (action.type === 'say') return { ...action, text };
+        return action.type === 'answer' ? { ...action, body: text } : action;
+      }),
+    };
   } catch (err) {
     console.warn('[agent] 模型生成失败，这次不说话', err);
-    return withoutSpeech(decision);
+    return { actions: withoutSpeech(decision), thought: null };
   }
 };
 
@@ -348,7 +369,7 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
     post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'think' }] });
     const focused = activeGoal ? { ...me, activity: me.activity || activeGoal.goal } : me;
     const messages = buildAffordancePrompt(focused, agent.memory, options, { social: agent.social, peerNames: peerNamesOf(me), now });
-    const raw = await enqueueGenerate(
+    const result = await enqueueGenerateResult(
       INFERENCE_PRIORITY.autonomous,
       `affordance:${me.agentId}`,
       active,
@@ -357,17 +378,32 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
       active.supportsStructured ? { jsonSchema: AFFORDANCE_SCHEMA } : undefined,
     );
     if (!agents.has(me.agentId)) return true;
-    const picked = parseAffordanceOutput(raw, options.length - 1);
-    if (!picked) return true;
+    const picked = parseAffordanceOutput(result.answer, options.length - 1);
+    if (!picked) {
+      if (result.thought) {
+        post({
+          type: 'actions',
+          agentId: me.agentId,
+          actions: [{ type: 'thought_trace', summary: result.thought.slice(0, 280), activeGoal: me.activity || 'affordance', choices: options.map(formatOptionForTrace) }],
+        });
+      }
+      return true;
+    }
     const option = options[picked.choiceIndex]!;
     const applied = applyAffordance(me, agent.mind, option, picked.speech, now);
     agent.mind = applied.mind;
     if (option.line) {
       agent.inbox = agent.inbox.filter((m) => m.line.id !== option.line!.id);
     }
+    const cleanActionLabel = formatOptionForTrace(option);
     const actions: AgentAction[] = [
       ...applied.actions,
-      { type: 'thought_trace', summary: option.label, activeGoal: me.activity || option.kind, choices: options.map((o) => o.label) },
+      {
+        type: 'thought_trace',
+        summary: (result.thought || cleanActionLabel).slice(0, 280),
+        activeGoal: (me.activity || cleanActionLabel).slice(0, 140),
+        choices: options.map(formatOptionForTrace),
+      },
     ];
     actions.forEach((action) => {
       const episode = episodeOf(action, me, false);
@@ -418,7 +454,7 @@ const think = async (me: Perception) => {
   if (agent.isBusy) return;
   const currentHeard = agent.inbox.map((m) => m.line);
   // 没有急需回应的消息时，有真模型就优先使用 Affordance Menu 自主决策（附近有人、物件、遗迹、蓝图或广场均可触发）
-  const hasWorldCue = me.nearby.some((a) => a.kind !== 'sprite') || (me.artifacts?.length ?? 0) > 0 || me.ruins.length + (me.blueprints?.length ?? 0) > 0 || me.isTownSquare;
+  const hasWorldCue = me.nearby.some((a) => a.kind !== 'sprite') || (me.artifacts?.length ?? 0) > 0 || (me.spatialHints?.length ?? 0) > 0 || me.ruins.length + (me.blueprints?.length ?? 0) > 0 || me.isTownSquare;
   if (engine && !currentHeard.length && !agent.mind.errand && hasWorldCue) {
     const handled = await runAffordance(me, agent, now);
     if (handled) return;
@@ -435,7 +471,7 @@ const think = async (me: Perception) => {
   }
   agent.isBusy = true;
   try {
-    const actions = await writeSpeech({ ...me, heard: currentHeard }, agent, decision);
+    const { actions, thought } = await writeSpeech({ ...me, heard: currentHeard }, agent, decision);
     if (!agents.has(me.agentId)) return;
     actions.forEach((action) => {
       const episode = episodeOf(action, me, !!readTitle);
@@ -447,8 +483,12 @@ const think = async (me: Perception) => {
         addHighlight(me.agentId, agent, { kind: 'encounter', chunk: me.chunk, pos: { ...me.pos }, ...(episode.who && { otherActorName: episode.who }), rawSummary: episode.text });
       }
     });
-    if (decision.speech && engine && actions.some((a) => a.type === 'say' || a.type === 'answer')) {
-      actions.push({ type: 'thought_trace', summary: `${decision.speech.kind}: ${decision.speech.toName}`, activeGoal: me.activity || decision.speech.kind });
+    if (decision.speech && engine && (thought || actions.some((a) => a.type === 'say' || a.type === 'answer'))) {
+      actions.push({
+        type: 'thought_trace',
+        summary: (thought || `${decision.speech.kind}: ${decision.speech.toName}`).slice(0, 280),
+        activeGoal: (me.activity || `${decision.speech.kind}: ${decision.speech.toName}`).slice(0, 140),
+      });
     }
     post({ type: 'actions', agentId: me.agentId, actions });
   } finally {
@@ -583,8 +623,15 @@ const answerProxy = async (request: ProxyRequest, me: Perception) => {
         { kind: 'reply', toName: request.fromName, toId: request.fromId, prompt: request.prompt, actionIndex: 0, isSwarm: request.isSwarm },
         { social: agent.social, dialogue, peerNames: peerNamesOf(me) },
       );
-      const raw = await enqueueGenerate(INFERENCE_PRIORITY.proxyService, `proxy:${request.requestId}`, active, messages, MAX_TOKENS.reply, undefined, request.priority);
-      text = cleanOutput(raw, 'reply');
+      const result = await enqueueGenerateResult(INFERENCE_PRIORITY.proxyService, `proxy:${request.requestId}`, active, messages, MAX_TOKENS.reply, undefined, request.priority);
+      text = cleanOutput(result.answer, 'reply');
+      if (result.thought && agents.has(me.agentId)) {
+        post({
+          type: 'actions',
+          agentId: me.agentId,
+          actions: [{ type: 'thought_trace', summary: result.thought.slice(0, 280), activeGoal: `proxy: ${request.fromName}`.slice(0, 140) }],
+        });
+      }
     } catch (err) {
       console.warn('[agent] 代理推理失败', err);
     }

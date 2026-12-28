@@ -281,7 +281,6 @@ export const EN_2: Readonly<Record<string, string>> = {
   '点击摆放': 'Click to place',
   '左键出拳': 'Left click to punch',
   'Esc 松开鼠标 · V 切换视角': 'Esc releases the mouse · V switches view',
-  '想切磋，应战': 'wants to spar. Accept',
   '体力': 'Health',
   '看公告板': 'Read the board',
   '进图书馆': 'Enter the library',

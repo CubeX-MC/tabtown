@@ -1,3 +1,4 @@
+import { stripThinking } from '../../packages/core/src/thinking';
 import type { SocialLedger } from './memory';
 import type { ChatMessage, Episode, Perception } from './types';
 import { t } from '../i18n';
@@ -120,7 +121,7 @@ export const buildDayPlanPrompt = (me: Perception, memory: readonly Episode[], s
 };
 
 export const parseDayPlan = (raw: string): DailyPlanBlock[] | null => {
-  const match = /\[[\s\S]*\]/.exec(raw);
+  const match = /\[[\s\S]*\]/.exec(stripThinking(raw));
   if (!match) return null;
   try {
     const parsed = JSON.parse(match[0]) as unknown;
@@ -165,7 +166,8 @@ export const buildReflectionPrompt = (me: Perception, memory: readonly Episode[]
 };
 
 export const parseReflections = (raw: string): string[] => {
-  const match = /\[[\s\S]*\]/.exec(raw);
+  const clean = stripThinking(raw);
+  const match = /\[[\s\S]*\]/.exec(clean);
   if (match) {
     try {
       const parsed = JSON.parse(match[0]) as unknown;
@@ -174,6 +176,5 @@ export const parseReflections = (raw: string): string[] => {
       }
     } catch { /* fall through */ }
   }
-  const clean = raw.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
   return clean.length >= 6 ? [clean.slice(0, 80)] : [];
 };

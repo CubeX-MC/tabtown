@@ -97,7 +97,7 @@ export const ActorCard = () => {
   const traces = thoughtTraces[id] ?? [];
   const meta = metabolicByPeer[ownerPeerId];
   const mbti = mbtiForSeed(actor.avatarSeed ?? 0);
-  const isOpenMind = actor.isLocal || card?.transparency === 'open_mind' || traces.length > 0;
+  const isOpenMind = actor.isLocal || card?.transparency === 'open_mind' || (card?.transparency === undefined && traces.length > 0);
   const relatedClaims = [
     ...exchange.holdings.map((h) => h.claim),
     ...exchange.issued.map((i) => i.claim),

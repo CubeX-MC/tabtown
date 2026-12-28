@@ -15,6 +15,7 @@ import { animateMbtiRig, buildMbtiRig, loadMbtiTemplates, mbtiForSeed, type Mbti
 import { heightAt } from './relief';
 import { SpriteMesh } from './SpriteMesh';
 import { BUBBLE_STYLE, createTextSprite, NAME_STYLE } from './textSprite';
+import { ITEM_VISUALS } from './itemCatalog';
 import { t } from '../i18n';
 
 const KIND_BADGE: Record<ActorKind, string> = { human: '#c8553d', agent: '#4f8a8b', hybrid_afk: '#d9a441', sprite: '#8f8577' };
@@ -64,6 +65,10 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   const torso = useRef<THREE.Group>(null);
   const crown = useRef<THREE.Mesh>(null);
   const selfRing = useRef<THREE.Mesh>(null);
+  const heldMesh = useRef<THREE.Mesh>(null);
+  const heldLight = useRef<THREE.PointLight>(null);
+  const dizzyGroup = useRef<THREE.Group>(null);
+  const swingArc = useRef<THREE.Mesh>(null);
   const limbs = useRef<Limbs>({ armL: null, armR: null, legL: null, legR: null, shinL: null, shinR: null, foreL: null, foreR: null, cape: null });
   const gait = useRef(createGait());
   const veil = useRef<THREE.Mesh>(null);
@@ -149,6 +154,38 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       crown.current.visible = isMeshVisible && town.isArbiterActor(actor);
       crown.current.rotation.z = clock.elapsedTime;
     }
+    // v2.4: visible heldItem in hand, lantern glow, strike swing arc, and staggered dizzy stars
+    if (heldMesh.current) {
+      const heldId = actor.heldItemId;
+      heldMesh.current.visible = isShown && !!heldId && !actor.isStaggered;
+      if (heldId) {
+        const spec = ITEM_VISUALS[heldId];
+        const mat = heldMesh.current.material as THREE.MeshStandardMaterial;
+        mat.color.set(spec.primary);
+        mat.emissive.set(spec.emissive ? (spec.glow ?? spec.primary) : '#000000');
+        mat.emissiveIntensity = spec.emissive ? 0.85 : 0;
+        if (heldLight.current) {
+          heldLight.current.visible = isShown && Boolean(spec.emissive) && !actor.isStaggered;
+          heldLight.current.color.set(spec.glow ?? spec.primary);
+        }
+      } else if (heldLight.current) {
+        heldLight.current.visible = false;
+      }
+    }
+    if (swingArc.current) {
+      const swingAge = actor.lastSwingAt ? Date.now() - actor.lastSwingAt : 9999;
+      swingArc.current.visible = isShown && swingAge < 220;
+      if (swingArc.current.visible) swingArc.current.rotation.z = -1.1 + (swingAge / 220) * 2.2;
+    }
+    if (dizzyGroup.current) {
+      dizzyGroup.current.visible = isShown && Boolean(actor.isStaggered);
+      if (dizzyGroup.current.visible) dizzyGroup.current.rotation.y = clock.elapsedTime * 4;
+    }
+    if (actor.isStaggered) {
+      group.rotation.z = Math.PI * 0.42;
+    } else {
+      group.rotation.z = 0;
+    }
   });
 
   return (
@@ -176,6 +213,26 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
         <torusGeometry args={[0.42, 0.045, 6, 24]} />
         <meshBasicMaterial color="#ffcf4a" toneMapped={false} />
       </mesh>
+      <mesh ref={heldMesh} position={[0.44, 0.92, 0.34]} visible={false} castShadow>
+        <dodecahedronGeometry args={[0.16, 0]} />
+        <meshStandardMaterial color="#ffbd59" roughness={0.65} metalness={0.08} />
+        <pointLight ref={heldLight} visible={false} color="#ffb95e" intensity={1.4} distance={6.5} decay={2} />
+      </mesh>
+      <mesh ref={swingArc} position={[0, 1.0, 0.35]} rotation-x={Math.PI / 2} visible={false}>
+        <ringGeometry args={[0.6, 0.92, 16, 1, -0.7, 1.4]} />
+        <meshBasicMaterial color="#fff1c4" transparent opacity={0.82} side={THREE.DoubleSide} depthWrite={false} />
+      </mesh>
+      <group ref={dizzyGroup} position={[0, 1.92, 0]} visible={false}>
+        {[0, 1, 2].map((i) => {
+          const a = (i * Math.PI * 2) / 3;
+          return (
+            <mesh key={i} position={[Math.cos(a) * 0.36, 0, Math.sin(a) * 0.36]}>
+              <octahedronGeometry args={[0.08, 0]} />
+              <meshBasicMaterial color="#ffd966" toneMapped={false} />
+            </mesh>
+          );
+        })}
+      </group>
       {shadowTex && (
         <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2} renderOrder={0}>
           <planeGeometry args={[1.18, 1.18]} />

@@ -1,5 +1,6 @@
 import { MAX_NOTE_BODY, MAX_NOTE_TITLE } from '../types/world';
 import { DRAFT_TAG } from '../types/tags';
+import { stripThinking } from '../../packages/core/src/thinking';
 import type { ChatMessage, Episode, Perception } from './types';
 import { t } from '../i18n';
 
@@ -38,8 +39,7 @@ export const buildMinutesPrompt = (me: Perception, memory: readonly Episode[], s
 
 /** 首行为标题，其余为正文；格式不对就放弃，宁缺毋滥 */
 export const parseMinutes = (raw: string): { title: string; body: string; tags: string[] } | null => {
-  const lines = raw
-    .replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
+  const lines = stripThinking(raw)
     .split('\n')
     .map((l) => l.replace(/^[\s#*“"《]+|[\s*”"》]+$/g, '').replace(/^(标题|正文|title|body)[:：]\s*/i, ''))
     .filter(Boolean);

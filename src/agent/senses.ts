@@ -3,12 +3,16 @@ import type { Zone } from '../app/zone';
 import { actors, type ActorRuntime } from '../state/actors';
 import { ageOf, stageAt, type DecayStage } from '../state/decay';
 import { describePlot } from '../state/voxelSync';
+import { clustersOf } from '../state/voxelWorld';
+import { resourceNodesForChunk } from '../../packages/core/src/protocol/items';
+import { VOXEL_CHUNK_W } from '../../packages/core/src/protocol/voxels';
 import { canNudge } from '../state/overlays';
 import { useTownStore } from '../state/useTownStore';
 import { answerTag, QUESTION_TAG } from '../types/tags';
 import type { BulletinNote, ChunkKey, CitizenKind, PeerId, PlacedProp } from '../types/protocol';
-import { chunkAt, PREFABS, PROXIMITY_RADIUS } from '../types/world';
+import { chunkAt, chunkCenter, PREFABS, PROXIMITY_RADIUS } from '../types/world';
 import { clockLabel, WEATHER_LABEL } from '../world/dayCycle';
+import { translateSpatialContext } from './spatialTranslator';
 import type { ArtifactBrief, BlueprintBrief, FurnitureBrief, HeardLine, NoteBrief, Perception, RuinBrief } from './types';
 
 const MAX_BRIEFS = 12;
@@ -102,21 +106,40 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
       .slice(0, 6);
   };
 
-  const perceive = ({ actor, persona, home, isMoving, activity, citizenKind }: Sensed, around: Surroundings, heard: HeardLine[] = []): Perception => ({
-    agentId: actor.id, ownerPeerId: actor.ownerPeerId, ...(citizenKind && { citizenKind }), name: actor.name, kind: actor.kind, persona, pos: { ...actor.pos }, home, isMoving,
-    isTownSquare: chunk() === TOWN_CHUNK, heard, chunk: chunkAt(actor.pos), activity, isHushed: isHushed(),
-    nearby: [...actors.values()]
-      .filter((a) => a.id !== actor.id && a.kind !== 'sprite' && !isHidden(a.ownerPeerId))
-      .map((a) => ({ id: a.id, peerId: a.ownerPeerId, name: a.name, kind: a.kind, pos: { ...a.pos }, anim: a.anim, dist: Math.hypot(a.pos.x - actor.pos.x, a.pos.z - actor.pos.z) }))
-      .filter((a) => a.dist < PROXIMITY_RADIUS)
-      .sort((a, b) => a.dist - b.dist)
-      .slice(0, MAX_BRIEFS),
-    notes: around.notes, questions: around.questions, knowledge: around.cards, ruins: around.ruins, blueprints: around.blueprints,
-    artifacts: artifactBriefs(actor),
-    furniture: furnitureFor(actor, around.props),
-    ...(around.blocks && { blocks: around.blocks }),
-    timeLabel: clockLabel(zone.clock.seconds()), weatherLabel: WEATHER_LABEL[zone.clock.weather()],
-  });
+  const perceive = ({ actor, persona, home, isMoving, activity, citizenKind }: Sensed, around: Surroundings, heard: HeardLine[] = []): Perception => {
+    const curChunk = chunkAt(actor.pos);
+    const store = useTownStore.getState();
+    const center = chunkCenter(curChunk);
+    const containerLockedIds = new Set(
+      store.containers.filter((c) => c.durability > 0 && c.lockKind !== 'unlocked').map((c) => c.id),
+    );
+    const spatial = translateSpatialContext({
+      pos: actor.pos,
+      chunkOrigin: { x: center.x - VOXEL_CHUNK_W / 2, z: center.z - VOXEL_CHUNK_W / 2 },
+      clusters: clustersOf(curChunk),
+      groundItems: store.groundItems,
+      resourceNodes: resourceNodesForChunk(curChunk),
+      inventory: store.inventory,
+      containerLockedIds,
+    });
+    return {
+      agentId: actor.id, ownerPeerId: actor.ownerPeerId, ...(citizenKind && { citizenKind }), name: actor.name, kind: actor.kind, persona, pos: { ...actor.pos }, home, isMoving,
+      isTownSquare: chunk() === TOWN_CHUNK, heard, chunk: curChunk, activity, isHushed: isHushed(),
+      nearby: [...actors.values()]
+        .filter((a) => a.id !== actor.id && a.kind !== 'sprite' && !isHidden(a.ownerPeerId))
+        .map((a) => ({ id: a.id, peerId: a.ownerPeerId, name: a.name, kind: a.kind, pos: { ...a.pos }, anim: a.anim, dist: Math.hypot(a.pos.x - actor.pos.x, a.pos.z - actor.pos.z) }))
+        .filter((a) => a.dist < PROXIMITY_RADIUS)
+        .sort((a, b) => a.dist - b.dist)
+        .slice(0, MAX_BRIEFS),
+      notes: around.notes, questions: around.questions, knowledge: around.cards, ruins: around.ruins, blueprints: around.blueprints,
+      artifacts: artifactBriefs(actor),
+      furniture: furnitureFor(actor, around.props),
+      ...(around.blocks && { blocks: around.blocks }),
+      ...(spatial.promptText && { spatialSummary: spatial.promptText }),
+      ...(spatial.hints.length && { spatialHints: spatial.hints }),
+      timeLabel: clockLabel(zone.clock.seconds()), weatherLabel: WEATHER_LABEL[zone.clock.weather()],
+    };
+  };
 
   return { survey, perceive, furnitureFor };
 };

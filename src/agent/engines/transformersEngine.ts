@@ -1,6 +1,7 @@
 import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
+import { extractThinking } from '../../../packages/core/src/thinking';
 import { DEFAULT_SOURCE } from '../modelSource';
-import type { ChatMessage, TextEngine } from '../types';
+import type { ChatMessage, GenerationResult, TextEngine } from '../types';
 import { t } from '../../i18n';
 
 /** 兼容回退：Transformers.js v4 + ONNX/WASM，没有 WebGPU 也能运行，不占用显卡。 */
@@ -50,12 +51,14 @@ export const createTransformersEngine = async (
       }
     },
   });
+  const generateResult = async (messages: ChatMessage[], maxTokens: number): Promise<GenerationResult> =>
+    extractThinking(readGenerated(await generator(messages, {
+      max_new_tokens: maxTokens, do_sample: true, temperature: 0.8, tokenizer_encode_kwargs: { enable_thinking: false },
+    })));
   return {
     usesGpu: false,
-    generate: async (messages: ChatMessage[], maxTokens: number) =>
-      readGenerated(await generator(messages, {
-        max_new_tokens: maxTokens, do_sample: true, temperature: 0.8, tokenizer_encode_kwargs: { enable_thinking: false },
-      })),
+    generate: async (messages: ChatMessage[], maxTokens: number) => (await generateResult(messages, maxTokens)).answer,
+    generateResult,
     dispose: async () => void (await generator.dispose()),
   };
 };
