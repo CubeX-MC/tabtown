@@ -963,7 +963,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (value) autopilot.touch();
       isTyping = value;
     },
-    say: (text: string, channel: ChatPayload['channel']) => speakAs(self, text, channel),
+    /** 仅允许近场发言；全区广播须经广场钟楼（ring_bell）或两人附议（chat_echo）放大 */
+    say: (text: string, _channel: ChatPayload['channel'] = 'proximity') => speakAs(self, text, 'proximity'),
+    setPlannerEnabled: (enabled: boolean) => agents.setPlannerEnabled(enabled),
     updateProfile: async (patch: Partial<Pick<Identity, 'displayName' | 'avatarSeed' | 'persona'>>) => {
       identity = { ...identity, ...patch, displayName: sanitizeName(patch.displayName ?? identity.displayName) };
       self.name = identity.displayName;

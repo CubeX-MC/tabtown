@@ -82,6 +82,7 @@ let engine: TextEngine | null = null;
 let engineTier: 0 | 1 | 2 | 3 = 0;
 let engineToken = 0;
 let thoughtsPerMinute = DEFAULT_LOCAL_THOUGHTS_PER_MIN;
+let plannerEnabled = true;
 const computeBudget = createComputeBudget(() => thoughtsPerMinute);
 
 // ---------- 统一引擎级互斥调度锁（PriorityQueue + Mutex） ----------
@@ -332,7 +333,7 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
   if (!computeBudget.canThink(me.agentId, now)) return false;
   const options = buildAffordances(me, agent.mind, now);
   if (!options.length) return false;
-  const activeGoal = activePlanBlock(agent.plan, me.timeLabel);
+  const activeGoal = plannerEnabled ? activePlanBlock(agent.plan, me.timeLabel) : null;
   if (activeGoal) {
     options.sort((a, b) => Number(b.kind === activeGoal.preferredKind) - Number(a.kind === activeGoal.preferredKind));
     options.forEach((opt, i) => { opt.index = i; });
@@ -455,6 +456,7 @@ const DAY_PLAN_TTL_MS = 10 * 60_000;
 
 /** 斯坦福小镇式“日程规划 + 定时反思”低优先级循环（在统一互斥锁下排队，绝不抢占人类直问） */
 const runDayPlanAndReflect = async (me: Perception, agent: Agent, now: number) => {
+  if (!plannerEnabled) return;
   const active = engine;
   if (!agent.plan.length || now - agent.planAt > DAY_PLAN_TTL_MS) {
     agent.planAt = now;
@@ -590,6 +592,9 @@ self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
     case 'highlight': return addHighlight(data.agentId, agentOf(data.agentId), data.event);
     case 'budget':
       thoughtsPerMinute = Math.max(1, Math.min(12, Math.round(data.thoughtsPerMinute)));
+      return;
+    case 'planner':
+      plannerEnabled = data.enabled;
       return;
     case 'summarize': return void sendPostcard(data.agentId, data.since);
   }

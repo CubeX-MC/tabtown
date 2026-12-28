@@ -6,7 +6,7 @@ import { createSovereignIdentity, loadSovereignIdentity, saveSovereignIdentity }
 import { isSemanticArtifact } from '../src/net/validator';
 import { topicHash } from '../src/net/signaling';
 import { createYjsWorld } from '../src/state/yjsWorld';
-import { chooseThoughtsPerMinute, useTownStore } from '../src/state/useTownStore';
+import { choosePlannerEnabled, chooseThoughtsPerMinute, useTownStore } from '../src/state/useTownStore';
 import {
   activePlanBlock,
   buildDayPlanPrompt,
@@ -91,6 +91,10 @@ describe('v2.2 完整对齐：主权身份、CRDT 语义物件、日程反思与
     chooseThoughtsPerMinute(0);
     expect(useTownStore.getState().thoughtsPerMinute).toBe(1);
     chooseThoughtsPerMinute(4);
+    choosePlannerEnabled(false);
+    expect(useTownStore.getState().plannerEnabled).toBe(false);
+    choosePlannerEnabled(true);
+    expect(useTownStore.getState().plannerEnabled).toBe(true);
   });
 
   test('斯坦福小镇日程规划（Daily Plan）与反思闭环（Reflection）', () => {
@@ -128,5 +132,24 @@ describe('v2.2 完整对齐：主权身份、CRDT 语义物件、日程反思与
     expect(ev.kind).toBe(NOSTR_EVENT_KIND);
     expect(ev.tags).toEqual([['x', nostrChunkTopic('0_0')]]);
     expect(await schnorr.verifyAsync(hexToBytes(ev.sig), hexToBytes(ev.id), hexToBytes(ev.pubkey))).toBe(true);
+  });
+
+  test('Daemon say 禁止绕过钟楼/附议直发全区聊天', async () => {
+    const { createMemoryStorage } = await import('../packages/daemon/src/adapters/fileStorage');
+    const { createLoopbackBus } = await import('../packages/daemon/src/adapters/transport');
+    const { createDaemonCitizen } = await import('../packages/daemon/src/daemon');
+    const d = await createDaemonCitizen({
+      displayName: '测试公民',
+      chunks: ['0_0'],
+      storage: createMemoryStorage(),
+      transport: createLoopbackBus().connect(createSovereignIdentity().peerId),
+    });
+    await d.start();
+    const denied = await d.callTool('say', { text: '全区喊话', channel: 'chunk' });
+    expect(denied.ok).toBe(false);
+    expect(denied.error).toContain('direct_chunk_chat_disabled');
+    const ok = await d.callTool('say', { text: '近场打招呼' });
+    expect(ok.ok).toBe(true);
+    await d.stop();
   });
 });
