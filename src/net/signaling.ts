@@ -29,6 +29,8 @@ const GLOBAL_PULSE_TOPIC = topicHash('town-v1-global-pulse');
 export interface SignalingHub {
   joinRoom: ReturnType<typeof createTopicStrategy>;
   setInterest: (current: ChunkKey, window: readonly ChunkKey[]) => void;
+  /** 只有自己的设备算得出的频道：不论身处哪个区块都能互相发现。返回 null 表示关闭 */
+  setPrivateTopic: (topic: () => string | null) => void;
   publishPulse: (content: string) => void;
   onPulse: (handler: (content: string) => void) => () => void;
   close: () => void;
@@ -37,7 +39,7 @@ export interface SignalingHub {
 interface RootBinding {
   relay: RelayClient;
   deliver: (content: string) => void;
-  subs: Map<ChunkKey, () => void>;
+  subs: Map<string, () => void>;
 }
 
 export const createSignalingHub = (
@@ -47,18 +49,30 @@ export const createSignalingHub = (
   let current: ChunkKey = '0_0';
   let window: readonly ChunkKey[] = [];
   let selfTid = '';
+  let privateTopic: () => string | null = () => null;
   const bindings = new Set<RootBinding>();
 
+  const withPrivate = (topics: string[]): string[] => {
+    const own = privateTopic();
+    return own ? [...topics, own] : topics;
+  };
+  const announceTopics = () => withPrivate([chunkTopic(current)]);
+
   const syncBinding = (binding: RootBinding) => {
-    for (const [key, unsubscribe] of binding.subs) {
-      if (window.includes(key)) continue;
+    const wanted = new Set(withPrivate(window.map(chunkTopic)));
+    for (const [topic, unsubscribe] of binding.subs) {
+      if (wanted.has(topic)) continue;
       unsubscribe();
-      binding.subs.delete(key);
+      binding.subs.delete(topic);
     }
-    for (const key of window) {
-      if (binding.subs.has(key)) continue;
-      binding.subs.set(key, binding.relay.subscribe(chunkTopic(key), binding.deliver));
+    for (const topic of wanted) {
+      if (!binding.subs.has(topic)) binding.subs.set(topic, binding.relay.subscribe(topic, binding.deliver));
     }
+  };
+  const announceNow = (topics: readonly string[]) => {
+    if (!selfTid) return;
+    const announcement = JSON.stringify({ peerId: selfTid });
+    pool.filter((r) => r.isAlive()).forEach((r) => topics.forEach((t) => r.publish(t, announcement)));
   };
 
   const noteSender = (msg: unknown) => {
@@ -88,8 +102,14 @@ export const createSignalingHub = (
     publishTopic: (relay, topic, msg, context) => {
       const isAnnounce = context.kind === 'announce';
       if (isAnnounce && !relay.isAlive()) return { nextAnnounceMs: OFFLINE_RETRY_MS };
-      relay.publish(isAnnounce ? chunkTopic(current) : topic, typeof msg === 'string' ? msg : JSON.stringify(msg));
-      return isAnnounce ? { nextAnnounceMs: STEADY_ANNOUNCE_MS } : undefined;
+      const content = typeof msg === 'string' ? msg : JSON.stringify(msg);
+      if (!isAnnounce) {
+        relay.publish(topic, content);
+        return undefined;
+      }
+      bindings.forEach(syncBinding); // 私有频道每天更名，借宣告的节奏换过去
+      announceTopics().forEach((t) => relay.publish(t, content));
+      return { nextAnnounceMs: STEADY_ANNOUNCE_MS };
     },
   });
 
@@ -100,10 +120,14 @@ export const createSignalingHub = (
       current = nextCurrent;
       window = nextWindow;
       bindings.forEach(syncBinding);
-      if (!hasMoved || !selfTid) return;
       // 跨区后立刻宣告，让新邻居即时发现，而不是等下一个宣告周期
-      const announcement = JSON.stringify({ peerId: selfTid });
-      pool.filter((r) => r.isAlive()).forEach((r) => r.publish(chunkTopic(current), announcement));
+      if (hasMoved) announceNow([chunkTopic(current)]);
+    },
+    setPrivateTopic: (topic) => {
+      privateTopic = topic;
+      bindings.forEach(syncBinding);
+      const own = topic();
+      if (own) announceNow([own]);
     },
     publishPulse: (content) => pool.filter((r) => r.isAlive()).forEach((r) => r.publish(GLOBAL_PULSE_TOPIC, content)),
     onPulse: (handler) => {

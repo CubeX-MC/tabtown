@@ -63,6 +63,8 @@ interface Puppet {
 
 export interface AgentDeps {
   peerId: PeerId;
+  /** 本次会话的设备标识，用于区分同一身份的多台设备 */
+  device?: string;
   self: ActorRuntime;
   zone: Zone;
   builder: Builder;
@@ -117,7 +119,7 @@ export const createAgentController = (deps: AgentDeps) => {
   };
 
   const residency = createResidency({
-    peerId, zone, chunk: deps.chunk, broadcast: deps.broadcast, syncActorIds: deps.syncActorIds,
+    peerId, device: deps.device, zone, chunk: deps.chunk, broadcast: deps.broadcast, syncActorIds: deps.syncActorIds,
     onArrive: addPuppet,
     onGone: dropPuppet,
     onRetire: (actor) => {

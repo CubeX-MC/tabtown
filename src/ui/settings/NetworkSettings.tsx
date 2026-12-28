@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTown } from '../../app/context';
 import { DEFAULT_RELAYS, isValidRelayUrl, loadRelayConfig, saveRelayConfig, type RelayConfig } from '../../net/relays';
+import { formatTurnLines, isValidEndpoint, parseTurnLines } from '../../net/turn';
 import { downloadText } from '../download';
 import { showToast, useTownStore } from '../../state/useTownStore';
 import { wipeLocalWorld } from '../../state/yjsWorld';
@@ -8,18 +9,25 @@ import { wipeLocalWorld } from '../../state/yjsWorld';
 const FIELDS = [
   { key: 'nostr', label: 'Nostr 中继' },
   { key: 'torrent', label: 'WebTorrent Tracker' },
+  { key: 'mqtt', label: 'MQTT 服务器（WebSocket）' },
   { key: 'stun', label: 'STUN 服务器' },
 ] as const;
 type Drafts = Record<keyof RelayConfig, string>;
 
-const toDrafts = (c: RelayConfig): Drafts => ({ nostr: c.nostr.join('\n'), torrent: c.torrent.join('\n'), stun: c.stun.join('\n') });
+const toDrafts = (c: RelayConfig): Drafts => ({ nostr: c.nostr.join('\n'), torrent: c.torrent.join('\n'), mqtt: c.mqtt.join('\n'), stun: c.stun.join('\n'), turn: formatTurnLines(c.turn), turnEndpoint: c.turnEndpoint });
 const lines = (text: string) => text.split('\n').map((l) => l.trim()).filter(Boolean);
+const fromDrafts = (d: Drafts): RelayConfig => {
+  const turnEndpoint = d.turnEndpoint.trim();
+  if (turnEndpoint && !isValidEndpoint(turnEndpoint)) throw new Error('临时凭证地址需要以 https:// 开头');
+  return { nostr: lines(d.nostr), torrent: lines(d.torrent), mqtt: lines(d.mqtt), stun: lines(d.stun), turn: parseTurnLines(d.turn), turnEndpoint };
+};
 const reportError = (err: unknown) => showToast(err instanceof Error ? err.message : '操作失败');
 
 export const NetworkSettings = () => {
   const town = useTown();
   const relays = useTownStore((s) => s.network.relays);
   const isSeeding = useTownStore((s) => s.isSeeding);
+  const turnServers = useTownStore((s) => s.turnServers);
   const file = useRef<HTMLInputElement>(null);
   const [drafts, setDrafts] = useState<Drafts>(toDrafts(DEFAULT_RELAYS));
 
@@ -28,7 +36,7 @@ export const NetworkSettings = () => {
   }, []);
 
   const save = async (config: RelayConfig) => {
-    const invalid = [...config.nostr, ...config.torrent].find((url) => !isValidRelayUrl(url));
+    const invalid = [...config.nostr, ...config.torrent, ...config.mqtt].find((url) => !isValidRelayUrl(url));
     if (invalid) throw new Error(`地址无效，需要以 wss:// 开头：${invalid}`);
     await saveRelayConfig(config);
     window.location.reload();
@@ -62,8 +70,20 @@ export const NetworkSettings = () => {
           <textarea rows={3} value={drafts[key]} spellCheck={false} onChange={(e) => setDrafts({ ...drafts, [key]: e.target.value })} />
         </label>
       ))}
+      <details>
+        <summary>TURN 中继（可选，当前{turnServers ? `可用 ${turnServers} 个` : '未启用'}）</summary>
+        <div className="stack">
+          <p className="hint">两边的网络都不允许直连时，才需要由 TURN 服务器转发。小镇不提供公用的 TURN；可以填自己租用或搭建的。凭证只存在这台设备上。</p>
+          <label>服务器，每行“地址 用户名 密码”
+            <textarea rows={2} value={drafts.turn} spellCheck={false} placeholder="turns:turn.example.com:443?transport=tcp 用户名 密码" onChange={(e) => setDrafts({ ...drafts, turn: e.target.value })} />
+          </label>
+          <label>或：换取临时凭证的地址
+            <input value={drafts.turnEndpoint} spellCheck={false} placeholder="https://" onChange={(e) => setDrafts({ ...drafts, turnEndpoint: e.target.value })} />
+          </label>
+        </div>
+      </details>
       <div className="row wrap">
-        <button type="button" className="primary" onClick={() => save({ nostr: lines(drafts.nostr), torrent: lines(drafts.torrent), stun: lines(drafts.stun) }).catch(reportError)}>保存并重连</button>
+        <button type="button" className="primary" onClick={() => void (async () => save(fromDrafts(drafts)))().catch(reportError)}>保存并重连</button>
         <button type="button" onClick={() => save(DEFAULT_RELAYS).catch(reportError)}>恢复默认</button>
       </div>
       <h3>街区记忆</h3>

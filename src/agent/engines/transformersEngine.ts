@@ -1,4 +1,5 @@
 import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
+import { DEFAULT_SOURCE } from '../modelSource';
 import type { ChatMessage, TextEngine } from '../types';
 
 /** 兼容回退：Transformers.js v4 + ONNX/WASM，没有 WebGPU 也能运行，不占用显卡。 */
@@ -30,9 +31,11 @@ export const loadTransformers = async () => {
 export const createTransformersEngine = async (
   modelId: string,
   onProgress: (progress: number, text: string) => void,
+  source: string = DEFAULT_SOURCE,
 ): Promise<TextEngine> => {
   onProgress(0, '正在载入推理引擎');
-  const { pipeline } = await loadTransformers();
+  const { env, pipeline } = await loadTransformers();
+  env.remoteHost = `${source}/`;
   const generator = await pipeline('text-generation', modelId, {
     device: 'wasm',
     dtype: 'int8',

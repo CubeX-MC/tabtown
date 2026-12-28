@@ -108,7 +108,7 @@ export interface Episode {
 
 export type EngineConfig =
   | { tier: 0 }
-  | { tier: 1 | 2 | 3; backend: 'webllm' | 'transformers'; modelId: string }
+  | { tier: 1 | 2 | 3; backend: 'webllm' | 'transformers'; modelId: string; source?: string }
   | { tier: 3; backend: 'bridge'; baseUrl: string; model: string };
 
 /** 代理推理请求：来自低配邻居、群体提问，或本机玩家 */

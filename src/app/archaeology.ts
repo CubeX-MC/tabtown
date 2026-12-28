@@ -29,7 +29,7 @@ export const createArchaeology = ({ self, current, carriedRuins, hasNeighbors }:
   return {
     onRuins: (link: AuthedLink, { chunk, ruinCount }: ChunkDigest) => {
       if (current() !== TOWN_CHUNK || link.chunk !== TOWN_CHUNK || chunk === TOWN_CHUNK || isCooling(link.peerId)) return;
-      const carrier = actors.get(actorIdFor(link.peerId, 'self'));
+      const carrier = actors.get(actorIdFor(link.peerId, 'self', link.device));
       herald(link.peerId, carrier?.pos ?? self.pos, `考古捷报：${carrier?.name ?? '一位旅人'} 从 (${chunk.replace('_', ', ')}) 带回了 ${ruinCount} 处濒危遗迹的消息`);
     },
     /** 自己带着消息回到广场，且确实有人听见 */

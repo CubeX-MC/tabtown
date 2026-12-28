@@ -1,5 +1,6 @@
 import { kvGet, kvSet } from '../crypto/idb';
 import type { Transport } from '../net/transport';
+import { isOpposed } from '../net/policy';
 import type { Reputation } from '../net/reputation';
 import { createTrustNetwork } from '../net/trust';
 import { actors } from '../state/actors';
@@ -20,21 +21,27 @@ export const loadMutes = async (): Promise<StoredMutes> => {
   return { ids: Array.isArray(ids) ? ids.filter(isPeerId) : [], names: names ?? {} };
 };
 
-/** 信任网络的运行时：本地拉黑名单、投票广播与共识折叠。 */
-export const createSocial = (
-  stored: StoredMutes,
-  transport: () => Transport,
-  currentChunk: () => ChunkKey,
-  reputation: () => Reputation,
-) => {
+export interface SocialDeps {
+  peerId: PeerId;
+  transport: () => Transport;
+  currentChunk: () => ChunkKey;
+  reputation: () => Reputation;
+  /** 订阅名单对此人的意见，-1 到 1 */
+  opinion: (id: PeerId) => number;
+}
+
+/** 信任网络的运行时：本地拉黑名单、投票广播、共识折叠与名单订阅。 */
+export const createSocial = (stored: StoredMutes, { peerId, transport, currentChunk, reputation, opinion }: SocialDeps) => {
   const trust = createTrustNetwork(stored.ids);
   const names = new Map<PeerId, string>(Object.entries(stored.names));
 
+  /** 一人一票：同一身份的多台设备只计一次，也不含自己 */
   const activePeers = (): PeerId[] =>
-    transport().links().filter((l) => l.chunk === currentChunk()).map((l) => l.peerId);
+    [...new Set(transport().links().filter((l) => l.chunk === currentChunk()).map((l) => l.peerId))].filter((id) => id !== peerId);
+  const isListed = (id: PeerId): boolean => isOpposed(opinion(id)) && !reputation().isTrusted(id);
   const nameOf = (id: PeerId): string =>
     [...actors.values()].find((a) => a.ownerPeerId === id && a.id.endsWith(':self'))?.name ?? names.get(id) ?? '未知居民';
-  const isHidden = (id: PeerId): boolean => trust.isHidden(id, activePeers(), useTownStore.getState().useConsensus);
+  const isHidden = (id: PeerId): boolean => trust.isHidden(id, activePeers(), useTownStore.getState().useConsensus, isListed(id));
 
   const persist = () => {
     const ids = trust.mutedList();
@@ -44,6 +51,7 @@ export const createSocial = (
 
   return {
     isMuted: trust.isMuted,
+    mutedList: trust.mutedList,
     isHidden,
     recordSignal: (voter: PeerId, target: PeerId, isMuted: boolean) => {
       if (!trust.isMuted(voter)) trust.recordSignal(voter, target, isMuted);
@@ -58,13 +66,13 @@ export const createSocial = (
     shareVotes: (send: (target: PeerId) => void) => trust.mutedList().slice(0, 20).forEach(send),
     rows: (): PeerRow[] => {
       const active = activePeers();
-      const links = transport().links();
+      const links = [...new Map(transport().links().filter((l) => l.peerId !== peerId).map((l) => [l.peerId, l])).values()];
       const offline = trust.mutedList().filter((id) => !links.some((l) => l.peerId === id));
       return [...links.map((l) => ({ id: l.peerId, chunk: l.chunk })), ...offline.map((id) => ({ id, chunk: currentChunk() }))]
         .map(({ id, chunk }) => {
           const { votes, eligible, isFlagged } = trust.consensus(id, active);
           return { peerId: id, name: nameOf(id), chunk, isMuted: trust.isMuted(id), isFlagged, isHidden: isHidden(id), votes, eligible,
-            ...reputation().standing(id), isTrusted: reputation().isTrusted(id), isPinned: reputation().isPinned(id) };
+            ...reputation().standing(id), isTrusted: reputation().isTrusted(id), isPinned: reputation().isPinned(id), isListed: isListed(id) };
         });
     },
   };

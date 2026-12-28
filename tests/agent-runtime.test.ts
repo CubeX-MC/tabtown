@@ -69,7 +69,7 @@ describe('智能体控制器', () => {
     const x = await setup(); vi.advanceTimersByTime(900); const r = x.resident()!; expect(r).toBeDefined(); online = 9; vi.advanceTimersByTime(3000); expect(x.deps.speakAs).toHaveBeenCalled(); vi.advanceTimersByTime(6000); expect(x.resident()).toBeUndefined(); expect(x.deps.broadcast).toHaveBeenCalledWith({ type: 'actor_leave', actorId: r.id }); x.c.close(); expect(x.worker.terminate).toHaveBeenCalled();
   });
   test('换区后居民留在原地退场；同名时公钥大者改名', async () => {
-    const x = await setup(); vi.advanceTimersByTime(900); const { name } = x.resident()!; actors.set('o', createActor({ id: 'o', ownerPeerId: B, kind: 'agent', name, avatarSeed: 1, pos: { x: 0, y: 0, z: 0 } }, false)); vi.advanceTimersByTime(3000); expect(x.resident()!.name).not.toBe(name);
+    const x = await setup(); vi.advanceTimersByTime(900); const { name } = x.resident()!; actors.set('o', createActor({ id: x.resident()!.id < actorIdFor(B, 'resident') ? '0' : actorIdFor(B, 'resident'), ownerPeerId: B, kind: 'agent', name, avatarSeed: 1, pos: { x: 0, y: 0, z: 0 } }, false)); vi.advanceTimersByTime(3000); expect(x.resident()!.name).not.toBe(name);
     x.deps.chunk.mockReturnValue('1_0'); vi.advanceTimersByTime(3000); expect(x.resident()).toBeUndefined(); x.c.close();
   });
   test('听到的话随下一次感知送出，区分是否点名', async () => {

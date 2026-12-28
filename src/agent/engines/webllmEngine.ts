@@ -1,4 +1,5 @@
 import { getGpu } from '../gpu';
+import { DEFAULT_SOURCE, mirrored, mirroredLib } from '../modelSource';
 import type { ChatMessage, TextEngine } from '../types';
 
 /** Tier 1：纯浏览器 WebGPU 推理。仅在用户主动启用后才加载库与权重。 */
@@ -32,13 +33,18 @@ const thinkingOff = (modelId: string) =>
 export const createWebllmEngine = async (
   modelId: string,
   onProgress: (progress: number, text: string) => void,
+  source: string = DEFAULT_SOURCE,
 ): Promise<TextEngine> => {
   const support = await detectGpu();
   if (!support.isSupported) throw new Error(support.reason);
   onProgress(0, '正在载入推理引擎');
-  const { CreateMLCEngine } = await import('@mlc-ai/web-llm');
+  const { CreateMLCEngine, prebuiltAppConfig } = await import('@mlc-ai/web-llm');
   const engine = await CreateMLCEngine(resolveModelId(modelId, support.hasF16), {
     initProgressCallback: ({ progress, text }) => onProgress(progress, text),
+    appConfig: {
+      ...prebuiltAppConfig,
+      model_list: prebuiltAppConfig.model_list.map((m) => ({ ...m, model: mirrored(m.model, source), model_lib: mirroredLib(m.model_lib, source) })),
+    },
   });
   return {
     generate: async (messages: ChatMessage[], maxTokens: number) => {

@@ -68,8 +68,9 @@ export const createTrustNetwork = (initialMuted: Iterable<PeerId> = []) => {
       else ballots.delete(target);
     },
     consensus,
-    isHidden: (id: PeerId, active: readonly PeerId[], useConsensus: boolean) =>
-      muted.has(id) || (useConsensus && !overridden.has(id) && consensus(id, active).isIsolated),
+    /** isOpposed：我订阅的名单反对此人。手动解除过的人不再受任何名单影响 */
+    isHidden: (id: PeerId, active: readonly PeerId[], useConsensus: boolean, isOpposed = false) =>
+      muted.has(id) || (!overridden.has(id) && (isOpposed || (useConsensus && consensus(id, active).isIsolated))),
   };
 };
 

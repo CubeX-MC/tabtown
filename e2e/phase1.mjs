@@ -19,8 +19,8 @@ try {
   const idB = (await debug(b)).peerId.slice(0, 24);
   await b.page.evaluate(() => window.__town.moveTo({ x: 5, z: 6 }));
   await sleep(1800);
-  const real = (await debug(b)).actors.find((x) => x.id === `${idB}:self`).pos;
-  const seen = (await debug(a)).actors.find((x) => x.id === `${idB}:self`).pos;
+  const real = (await debug(b)).actors.find((x) => x.id.startsWith(idB) && x.id.endsWith(':self')).pos;
+  const seen = (await debug(a)).actors.find((x) => x.id.startsWith(idB) && x.id.endsWith(':self')).pos;
   r.check('移动同步', Math.hypot(real.x - seen.x, real.z - seen.z) < 0.3, `误差 ${Math.hypot(real.x - seen.x, real.z - seen.z).toFixed(3)}m`);
   await b.page.keyboard.press('Enter');
   await b.page.keyboard.type('你好，邻居！');

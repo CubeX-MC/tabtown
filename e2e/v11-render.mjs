@@ -3,7 +3,7 @@ import { createServer } from 'vite';
 import { createReport, launch, openTown, sleep, until } from './harness.mjs';
 const r = createReport('v1.1：显卡保护与兼容推理运行时');
 const [chrome, dev] = await Promise.all([launch(), createServer({ logLevel: 'error', optimizeDeps: { include: ['@huggingface/transformers', 'onnxruntime-web/wasm'] }, server: { port: 0, host: '127.0.0.1' } }).then((s) => s.listen())]);
-const offline = { nostr: ['wss://127.0.0.1:1'], torrent: [], stun: ['stun:127.0.0.1:1', 'stun:127.0.0.1:2', 'stun:127.0.0.1:3', 'stun:127.0.0.1:4'] };
+const offline = { nostr: ['wss://127.0.0.1:1'], torrent: [], mqtt: [], stun: ['stun:127.0.0.1:1', 'stun:127.0.0.1:2', 'stun:127.0.0.1:3', 'stun:127.0.0.1:4'] };
 try {
   const url = dev.resolvedUrls.local[0];
   const w = await openTown(chrome, url, { name: '甲', relays: offline }); const external = [];

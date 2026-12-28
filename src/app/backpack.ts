@@ -2,7 +2,7 @@ import * as Y from 'yjs';
 import { kvGet, kvSet } from '../crypto/idb';
 import type { AuthedLink, Transport } from '../net/transport';
 import { fromBase64, toBase64 } from '../state/base64';
-import { digestDoc, readCold, writeCold } from '../state/coldStore';
+import { digestDoc, isAheadOf, readCold, writeCold } from '../state/coldStore';
 import type { YjsWorld } from '../state/yjsWorld';
 import type { ChunkDigest, ChunkKey, LinkPayload, PeerId } from '../types/protocol';
 
@@ -14,6 +14,7 @@ const STORE_KEY = 'backpack';
 const MAX_CARRIED = 20;
 const MAX_SEEDED = 40;
 const MAX_HEARD = 200;
+const EMPTY_UPDATE_BYTES = 2;
 const PULL_TTL_MS = 30_000;
 const MAX_ACTIVE_PULLS = 8;
 
@@ -85,7 +86,7 @@ export const createBackpack = (deps: BackpackDeps) => {
   const answerCold = async (payload: Extract<ColdPayload, { type: 'crdt_state_vector' }>, link: AuthedLink) => {
     if (!carried.has(payload.chunk)) return;
     const update = await readCold(payload.chunk, (doc) => Y.encodeStateAsUpdate(doc, fromBase64(payload.vector)));
-    if (update.length <= 2) return;
+    if (update.length <= EMPTY_UPDATE_BYTES) return;
     deps.onServed(link.peerId);
     transport().send(link, { type: 'crdt_update', chunk: payload.chunk, update: toBase64(update) });
   };
@@ -142,6 +143,33 @@ export const createBackpack = (deps: BackpackDeps) => {
     onCold: (payload: ColdPayload, link: AuthedLink) => {
       const work = payload.type === 'crdt_update' ? absorbCold(payload, link) : answerCold(payload, link);
       work.catch((err: unknown) => console.warn('[backpack] 丢弃无法处理的快照', err));
+    },
+    /** 供自己的另一台设备比对：每片荒野的状态向量 */
+    vectors: async (): Promise<Record<string, string>> => {
+      const vectors: Record<string, string> = {};
+      for (const chunk of carried.keys()) vectors[chunk] = await readCold(chunk, (doc) => toBase64(Y.encodeStateVector(doc)));
+      return vectors;
+    },
+    /** 对方缺少的荒野内容 */
+    updatesFor: async (vectors: Readonly<Record<string, string>>): Promise<{ chunk: ChunkKey; update: Uint8Array }[]> => {
+      const updates: { chunk: ChunkKey; update: Uint8Array }[] = [];
+      for (const chunk of [...carried.keys()]) {
+        const vector = vectors[chunk] ? fromBase64(vectors[chunk]) : new Uint8Array([0]);
+        // 差异里总会带上删除记录，只看长度会让两台设备没完没了地互发
+        const update = await readCold(chunk, (doc) =>
+          isAheadOf(Y.decodeStateVector(Y.encodeStateVector(doc)), Y.decodeStateVector(vector)) ? Y.encodeStateAsUpdate(doc, vector) : null);
+        if (update) updates.push({ chunk, update });
+      }
+      return updates;
+    },
+    /** 收下自己另一台设备带来的快照，之后同样由本机带回城里 */
+    adopt: async (chunk: ChunkKey, update: Uint8Array): Promise<void> => {
+      if (chunk === '0_0') return; // 广场由在场的人直接同步
+      await world().absorb(chunk, update);
+      const digest = world().digestOf(chunk) ?? (await readCold(chunk, (doc) => digestDoc(chunk, doc)));
+      if (digest.propCount === 0 || digest.stateHash === carried.get(chunk)?.stateHash) return;
+      carry(digest, true);
+      announce(digest);
     },
     /** 背包里濒危遗迹的总数 */
     ruinCount: () => [...carried.values()].reduce((sum, d) => sum + (d.ruinCount ?? 0), 0),

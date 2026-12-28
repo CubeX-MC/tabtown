@@ -23,6 +23,10 @@ export interface ActorRuntime {
 
 export const actors = new Map<string, ActorRuntime>();
 
+/** 某个身份此刻在场的本人角色；同时用几台设备时会有多个 */
+export const selvesOf = (peerId: PeerId): ActorRuntime[] =>
+  [...actors.values()].filter((a) => a.ownerPeerId === peerId && a.id.endsWith(':self'));
+
 export type ActorInit = Pick<ActorRuntime, 'id' | 'ownerPeerId' | 'kind' | 'name' | 'avatarSeed'> & { pos: Vec3 };
 
 export const createActor = (init: ActorInit, isLocal: boolean): ActorRuntime => ({

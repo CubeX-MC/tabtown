@@ -72,7 +72,8 @@ export type TownEventPayload =
   | MuteSignalPayload
   | ArbiterHeartbeatPayload
   | TownEventPayloadV1_1
-  | TownEventPayloadV1_2;
+  | TownEventPayloadV1_2
+  | TownEventPayloadV1_3;
 
 export type ServiceKind = 'proxy_inference' | 'swarm_query' | 'chunk_seed';
 
@@ -100,6 +101,19 @@ export type TownEventPayloadV1_2 =
   /** 招手呼唤附近的人或智能体 */
   | { type: 'gesture_beckon'; actorId: string; pos: Vec3; intent: BeckonIntent };
 
+/** v1.3 增量事件 */
+export type TownEventPayloadV1_3 =
+  /** 公开自己的信任与拉黑名单，供他人自愿订阅；空名单表示收回 */
+  | { type: 'trust_list'; name: string; entries: TrustListEntry[] }
+  /** 按本机的调度策略谢绝了一次代理推理 */
+  | { type: 'proxy_decline'; requestId: string };
+
+export interface TrustListEntry {
+  target: PeerId;
+  /** 1 信任，-1 拉黑 */
+  stance: 1 | -1;
+}
+
 export type WitnessTarget = 'prop' | 'note';
 export type BeckonIntent = 'help_ritual' | 'follow_me';
 
@@ -109,13 +123,15 @@ export type PortalTransit = Extract<TownEventPayloadV1_1, { type: 'portal_transi
 /** 连接级控制帧，同样走签名信封。 */
 export type LinkControlPayload =
   /** 把 Ed25519 身份绑定到这一条具体连接，防止签名被转移到别的连接上重放 */
-  | { type: 'hello'; from: string; to: string; chunk: ChunkKey; interest: ChunkKey[] }
+  | { type: 'hello'; from: string; to: string; chunk: ChunkKey; interest: ChunkKey[]; device?: string }
   | { type: 'interest'; chunk: ChunkKey; interest: ChunkKey[] }
   /** 合法传送：接收端据此放行一次大位移 */
   | { type: 'portal_jump'; actorId: string; to: ChunkKey }
   | { type: 'actor_leave'; actorId: string }
   | { type: 'crdt_state_vector'; chunk: ChunkKey; vector: string }
-  | { type: 'crdt_update'; chunk: ChunkKey; update: string };
+  | { type: 'crdt_update'; chunk: ChunkKey; update: string }
+  /** 同一身份的两台设备之间的私有同步，内容另以私钥派生的密钥加密 */
+  | { type: 'self_sync'; iv: string; data: string };
 
 export type LinkPayload = TownEventPayload | LinkControlPayload;
 

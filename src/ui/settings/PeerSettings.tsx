@@ -25,7 +25,8 @@ export const PeerSettings = () => {
               {p.isFlagged && <em className="flag" title="本区块过半居民拉黑了此人">社区标记 {p.votes}/{p.eligible}</em>}
               {p.score > 0 && <span className="hint"> 互助分 {Math.round(p.score * 10) / 10}</span>}
               {p.isLighthouse && <em className="flag good">灯塔</em>}
-              {p.isHidden && !p.isMuted && <em className="flag">已自动隐藏</em>}
+              {p.isListed && !p.isMuted && <em className="flag" title="你参考的名单反对此人">名单隐藏</em>}
+              {p.isHidden && !p.isMuted && !p.isListed && <em className="flag">已自动隐藏</em>}
             </div>
             <span className="row">
             {!p.isMuted && !p.isHidden && (

@@ -23,6 +23,7 @@ const arrivalNear = (near: { x: number; z: number }, index: number) => {
 
 export interface ResidencyDeps {
   peerId: PeerId;
+  device?: string;
   zone: Zone;
   chunk: () => ChunkKey;
   broadcast: (payload: LinkPayload) => void;
@@ -43,10 +44,10 @@ interface Guest {
 /** 弹性居民与临时帮手的登场、改名与退场 */
 export const createResidency = (deps: ResidencyDeps) => {
   const { peerId, zone } = deps;
-  const residentId = actorIdFor(peerId, 'resident');
+  const residentId = actorIdFor(peerId, 'resident', deps.device);
   const guests = new Map<string, Guest>();
 
-  const others = () => [...actors.values()].filter((a) => a.kind === 'agent' && a.ownerPeerId !== peerId);
+  const others = () => [...actors.values()].filter((a) => a.kind === 'agent' && !a.isLocal);
   const pickProfile = () => residentProfile(peerId, new Set([...actors.values()].filter((a) => a.kind === 'agent' && a.id !== residentId).map((a) => a.name)));
 
   const spawn = (id: string, at: { x: number; z: number }) => {
@@ -77,7 +78,7 @@ export const createResidency = (deps: ResidencyDeps) => {
 
   /** 双方同时召唤出同名居民时，公钥较大的一方改名，规则确定、无需协商 */
   const resolveNameClash = (actor: ActorRuntime): string | null => {
-    if (!others().some((a) => a.name === actor.name && a.ownerPeerId < peerId)) return null;
+    if (!others().some((a) => a.name === actor.name && a.id < actor.id)) return null;
     const { name, persona } = pickProfile();
     actor.name = name;
     return persona;
@@ -109,7 +110,7 @@ export const createResidency = (deps: ResidencyDeps) => {
     /** 从附近请来至多 count 位临时帮手，返回他们的 ID */
     callHelpers: (count: number, near: { x: number; z: number }): string[] => {
       if (!useTownStore.getState().isHosting) return [];
-      const free = HELPER_SUFFIXES.map((s) => actorIdFor(peerId, s)).filter((id) => !guests.has(id)).slice(0, Math.max(0, count));
+      const free = HELPER_SUFFIXES.map((s) => actorIdFor(peerId, s, deps.device)).filter((id) => !guests.has(id)).slice(0, Math.max(0, count));
       free.forEach((id, i) => {
         spawn(id, arrivalNear(near, i));
       });

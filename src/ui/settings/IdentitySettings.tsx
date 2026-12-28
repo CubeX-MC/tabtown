@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { useTown } from '../../app/context';
 import { deserializeIdentity, saveIdentity, serializeIdentity } from '../../crypto/identity';
+import { DeviceSettings } from './DeviceSettings';
 import { downloadText } from '../download';
 import { showToast, useTownStore } from '../../state/useTownStore';
 import { MAX_NAME_LENGTH } from '../../types/world';
@@ -51,6 +52,7 @@ export const IdentitySettings = () => {
           e.target.value = '';
         }} />
       </div>
+      <DeviceSettings identity={identity} />
     </div>
   );
 };

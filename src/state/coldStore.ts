@@ -60,6 +60,10 @@ export const digestDoc = (chunk: ChunkKey, doc: Y.Doc): ChunkDigest => ({
   ruinCount: Math.min(countRuins(doc), 300),
 });
 
+/** 两个状态向量相比，remote 是否有 local 还没见过的内容 */
+export const isAheadOf = (remote: Map<number, number>, local: Map<number, number>): boolean =>
+  [...remote].some(([client, clock]) => clock > (local.get(client) ?? 0));
+
 /** 早于某一时刻创建的记录 ID，用于区分“被带回的历史”与“正在发生的编辑” */
 export const historyKeys = (doc: Y.Doc, before: number): Set<string> => {
   const keys = new Set<string>();

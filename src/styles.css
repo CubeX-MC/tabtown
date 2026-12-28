@@ -153,3 +153,4 @@ textarea { resize: vertical; }
 @media (max-width: 640px) { .actor-card, .debug { top: 176px; } .actor-card ~ .debug { top: 330px; } }
 .postcard.past { grid-template-columns: 128px 1fr; margin-top: 8px; }
 .postcard.past .narrative { font-size: 15px; line-height: 1.6; }
+.qr { justify-self: center; border-radius: 6px; background: #fff; }

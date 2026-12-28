@@ -3,10 +3,15 @@ import { TownContext } from './app/context';
 import { loadReputation } from './app/mutualAid';
 import { createTownClient, SEEDING_KEY, type TownClient } from './app/townClient';
 import { kvGet } from './crypto/idb';
+import { loadDelegation } from './app/delegation';
+import { enableSelfSync, loadOwnDevices } from './app/ownDevices';
 import { loadMutes } from './app/social';
-import { loadOrCreateIdentity } from './crypto/identity';
+import { sessionDeviceId } from './crypto/device';
+import { decodeDeviceCode, takeDeviceCode } from './crypto/deviceCode';
+import { loadOrCreateIdentity, saveIdentity, type Identity } from './crypto/identity';
 import { loadRelayConfig } from './net/relays';
-import { patchTown, useTownStore } from './state/useTownStore';
+import { resolveTurn } from './net/turn';
+import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { HudOverlay } from './ui/HudOverlay';
 import { TownCanvas } from './world/TownCanvas';
 
@@ -23,6 +28,25 @@ const describeStartupError = (err: unknown): string => {
   return err instanceof Error ? err.message : '启动失败，请刷新重试。';
 };
 
+/**
+ * 从另一台设备的二维码进来：先问清楚再换身份。
+ * 别人也能发来这样的链接，骗人改用一个对方同样掌握私钥的身份，所以必须说明来源要求。
+ */
+const adoptDeviceCode = async (current: Identity): Promise<Identity> => {
+  const code = takeDeviceCode();
+  if (!code) return current;
+  const next = decodeDeviceCode(code);
+  if (next.peerId === current.peerId) return current;
+  if (current.ephemeral) throw new Error('请先关闭其他小镇标签页，再重新扫码');
+  const isConfirmed = window.confirm(
+    `让这台设备改用“${next.displayName}”的身份？\n\n只有当这个二维码是你自己刚在另一台设备上打开的，才点确定。如果是别人发来的，请取消，否则对方也能操作这个身份。\n\n这台设备原来的身份“${current.displayName}”会被替换，没有导出过就找不回来。`,
+  );
+  if (!isConfirmed) return current;
+  await saveIdentity(next);
+  await enableSelfSync();
+  return next;
+};
+
 export const App = () => {
   const [town, setTown] = useState<TownClient | null>(null);
   const status = useTownStore((s) => s.status);
@@ -32,11 +56,17 @@ export const App = () => {
     let client: TownClient | null = null;
     let isDisposed = false;
     const start = async () => {
-      const [identity, relays, mutes, reputation, isSeeding] = await Promise.all([
-        loadOrCreateIdentity(), loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY),
+      const stored = await loadOrCreateIdentity();
+      const identity = await adoptDeviceCode(stored).catch((err: unknown) => {
+        showToast(err instanceof Error ? err.message : '没能读取身份密钥串');
+        return stored;
+      });
+      const [relays, mutes, reputation, isSeeding, delegation, devices] = await Promise.all([
+        loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(),
       ]);
+      const turn = await resolveTurn(relays);
       if (isDisposed) return;
-      client = createTownClient(identity, relays, { mutes, reputation, isSeeding: isSeeding === true });
+      client = createTownClient(identity, relays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn });
       window.__town = client;
       setTown(client);
     };

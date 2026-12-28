@@ -1,4 +1,4 @@
-// 探测公开中介：验证 Nostr 临时事件 pub/sub 与 Tracker 隧道转发是否真的可用。
+// 探测公开中介：验证 Nostr 临时事件、Tracker 隧道转发与 MQTT 收发是否真的可用。
 import { schnorr } from '@noble/secp256k1';
 import { defaultRelayUrls as nostrUrls } from '@trystero-p2p/nostr';
 import { defaultRelayUrls as trackerUrls } from '@trystero-p2p/torrent';
@@ -41,6 +41,21 @@ const tracker = (url) => withTimeout(url, (open, done) => {
     if (b.readyState === 1) send(); else b.onopen = send;
   };
 });
-const out = await Promise.all([...nostrUrls.map(nostr), ...trackerUrls.map(tracker)]);
+const MQTT_URLS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker-cn.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081/mqtt'];
+/** 完整走一遍：握手、订阅、发布、收到自己的消息 */
+const mqtt = (url) => withTimeout(url, (_open, done) => {
+  const s = new WebSocket(url, 'mqtt'); s.binaryType = 'arraybuffer'; s.onerror = () => done('error');
+  const str = (v) => { const b = [...Buffer.from(v)]; return [b.length >> 8, b.length & 255, ...b]; };
+  const send = (head, body) => s.send(new Uint8Array([head, body.length, ...body]));
+  const topic = `tabtown/probe-${rand(16)}`;
+  s.onopen = () => send(0x10, [...str('MQTT'), 4, 2, 0, 30, ...str(`tt${rand(16)}`)]);
+  s.onmessage = (e) => {
+    const b = new Uint8Array(e.data); const type = b[0] >> 4;
+    if (type === 2) return b[3] ? done(`refused ${b[3]}`) : send(0x82, [0, 1, ...str(topic), 0]);
+    if (type === 9) return send(0x30, [...str(topic), ...Buffer.from('hi')]);
+    if (type === 3) { s.close(); done('ok'); }
+  };
+});
+const out = await Promise.all([...nostrUrls.map(nostr), ...trackerUrls.map(tracker), ...MQTT_URLS.map(mqtt)]);
 out.sort((x, y) => (x.status === 'ok' ? 0 : 1) - (y.status === 'ok' ? 0 : 1) || x.ms - y.ms).forEach((r) => console.log(r.status.slice(0, 60).padEnd(12), String(r.ms).padStart(6), r.url));
 process.exit(0);

@@ -8,6 +8,7 @@ import { clampBubble } from '../state/hearing';
 import { loadMemory, remember, saveMemory, summarizeEpisodes } from './memory';
 import { buildPostcardPrompt, composeNarrative, fitNarrative, keepHighlight, makePostcard, pickHighlights, POSTCARD_TOKENS, quoteOf, SNAPSHOT_SALIENCE, strollHighlight, toHighlight } from './postcard';
 import { buildPrompt, cleanOutput, MAX_TOKENS } from './prompt';
+import { stableActorId } from '../net/validator';
 import { createProxyQueue } from './proxyQueue';
 import type { EpisodicHighlight } from '../types/protocol';
 import type { AgentAction, EngineConfig, EngineReport, Episode, ChatMessage, FromWorker, HeardLine, HighlightEvent, Perception, ProxyRequest, TextEngine, ToWorker } from './types';
@@ -54,8 +55,8 @@ const createEngine = (config: Exclude<EngineConfig, { tier: 0 }>, onProgress: (p
   config.backend === 'bridge'
     ? createBridgeEngine(config.baseUrl, config.model)
     : config.backend === 'webllm'
-      ? createWebllmEngine(config.modelId, onProgress)
-      : createTransformersEngine(config.modelId, onProgress);
+      ? createWebllmEngine(config.modelId, onProgress, config.source)
+      : createTransformersEngine(config.modelId, onProgress, config.source);
 
 let activeGenerations = 0;
 /** 统一的生成入口：占用 GPU 期间通知主线程把渲染降到 30 帧 */
@@ -96,7 +97,7 @@ const agentOf = (id: string): Agent => {
   if (existing) return existing;
   const agent: Agent = { mind: createMind(Date.now()), memory: [], isBusy: false, inbox: [], minutesAt: 0, highlights: [], lastSeen: null };
   agents.set(id, agent);
-  loadMemory(id).then(
+  loadMemory(stableActorId(id)).then(
     (stored) => {
       agent.memory = [...stored, ...agent.memory];
     },
@@ -109,7 +110,7 @@ const record = (id: string, agent: Agent, episode: Omit<Episode, 'at'>) => {
   agent.memory = remember(agent.memory, { ...episode, at: Date.now() });
   clearTimeout(agent.saveTimer);
   agent.saveTimer = setTimeout(() => {
-    saveMemory(id, agent.memory).catch((err: unknown) => console.warn('[agent] 记忆保存失败', err));
+    saveMemory(stableActorId(id), agent.memory).catch((err: unknown) => console.warn('[agent] 记忆保存失败', err));
   }, SAVE_DEBOUNCE_MS);
 };
 

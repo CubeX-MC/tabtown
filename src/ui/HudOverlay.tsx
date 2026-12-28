@@ -28,6 +28,9 @@ const StatusCard = () => {
   const isArbiter = useTownStore((s) => s.isArbiter);
   const time = useTownStore((s) => s.worldTime);
   const weather = useTownStore((s) => s.weather);
+  const town = useTown();
+  const ownDevices = useTownStore((s) => s.ownDevices);
+  const isAfk = useTownStore((s) => s.isAfk);
   const alive = network.relays.filter((r) => r.alive).length;
   return (
     <section className="card status" aria-label="连接状态">
@@ -41,6 +44,11 @@ const StatusCard = () => {
         <dt>区块</dt><dd data-testid="chunk">{chunk.replace('_', ', ')}{isArbiter && <em title="你正在为本区块报时">报时人</em>}</dd>
         <dt>算力</dt><dd>{TIER_LABEL[tier]}</dd>
       </dl>
+      {ownDevices > 0 && !isAfk && (
+        <p className="hint" data-testid="own-device-notice">
+          你的另一台设备也在小镇里。<button type="button" className="link" onClick={() => town.setAfk(true)}>把这边交给分身</button>
+        </p>
+      )}
       {alive === 0 && <p className="warn">正在寻找公开信令源…</p>}
       {network.natBlocked && (
         <p className="warn" role="status">网络受限：发现了附近的人，但防火墙或对称 NAT 阻止了直连。可换用其他网络再试。</p>

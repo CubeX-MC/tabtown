@@ -2,6 +2,7 @@ import type { AgentController } from '../agent/agentController';
 import type { ProxyRequest } from '../agent/types';
 import { kvGet, kvSet } from '../crypto/idb';
 import { createReputation, type ReputationState } from '../net/reputation';
+import { actorIdFor } from '../net/validator';
 import type { AuthedLink, Transport } from '../net/transport';
 import { MAX_PROMPT } from '../net/validator';
 import { actors } from '../state/actors';
@@ -30,6 +31,8 @@ export interface MutualAidDeps {
   chunk: () => ChunkKey;
   isMuted: (id: PeerId) => boolean;
   isHosting: () => boolean;
+  /** 按主人选定的策略排队；null 表示谢绝 */
+  priorityOf: (id: PeerId) => number | null;
 }
 
 type ProxyChat = Extract<LinkPayload, { type: 'proxy_chat_request' }>;
@@ -75,7 +78,7 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
       };
       return agents().serve(targetActorId, request);
     }
-    const link = transport().linkOf(target.ownerPeerId);
+    const link = transport().linkOfActor(targetActorId);
     if (!link) return false;
     const now = Date.now();
     for (const [id, p] of pending) if (now - p.at > REQUEST_TTL_MS) pending.delete(id);
@@ -110,12 +113,14 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
       return ask(targetActorId, SUMMON_PROMPT, crypto.randomUUID());
     },
     onRequest: (payload: ProxyChat, link: AuthedLink) => {
-      const askerId = `${link.peerId.slice(0, 24)}:self`;
+      const askerId = actorIdFor(link.peerId, 'self', link.device);
       if (!deps.isHosting() && !agents().hosts(deps.selfActorId)) return;
       if (payload.promptText === SUMMON_PROMPT) return agents().summon(payload.targetAgentActorId, askerId);
+      const priority = deps.priorityOf(link.peerId);
+      if (priority === null) return transport().send(link, { type: 'proxy_decline', requestId: payload.requestId });
       agents().serve(payload.targetAgentActorId, {
         requestId: payload.requestId, fromId: askerId, fromName: actors.get(askerId)?.name ?? '远处的人', prompt: payload.promptText,
-        isSwarm: payload.requestId.startsWith(SWARM_PREFIX), priority: reputation.standing(link.peerId).score,
+        isSwarm: payload.requestId.startsWith(SWARM_PREFIX), priority,
       });
     },
     /** 我补给了对方缺失的世界数据 */
@@ -125,7 +130,7 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
     },
     /** 我方完成了一次代理推理 */
     onServed: (request: ProxyRequest) => {
-      const asker = [...transport().links()].find((l) => request.fromId.startsWith(l.peerId.slice(0, 24)));
+      const asker = transport().linkOfActor(request.fromId);
       if (!asker) return;
       reputation.noteServed(asker.peerId);
       save();
@@ -138,6 +143,8 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
       vouch(sender, replyTo.startsWith(SWARM_PREFIX) ? 'swarm_query' : 'proxy_inference');
       return true;
     },
+    /** 对方按自己的策略谢绝；返回是否确实是我发出的请求 */
+    onDecline: (sender: PeerId, requestId: string): boolean => pending.get(requestId)?.provider === sender && pending.delete(requestId),
     onVouch: (env: SignedEnvelope<LinkPayload>) => {
       const { payload, senderPeerId, seq, timestamp } = env;
       if (payload.type !== 'service_vouch') return;

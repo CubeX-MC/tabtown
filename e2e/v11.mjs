@@ -125,7 +125,7 @@ try {
   await a.page.getByRole('button', { name: '穿过传送门' }).waitFor({ timeout: 6000 }); await a.page.keyboard.press('KeyE');
   await until(a, () => window.__town.debug().chunk === '0_0', null, 5000);
   const target = (await state(b)).portals[0].targetPos;
-  await until(b, ([p, t]) => { const x = window.__town.debug().actors.find((y) => y.id === `${p.slice(0, 24)}:self`); return x && Math.hypot(x.pos.x - t.x, x.pos.z - t.z) < 6; }, [A.peerId, target], 5000);
+  await until(b, ([p, t]) => { const x = window.__town.debug().actors.find((y) => y.id.startsWith(p.slice(0, 24)) && y.id.endsWith(':self')); return x && Math.hypot(x.pos.x - t.x, x.pos.z - t.z) < 6; }, [A.peerId, target], 5000);
   r.check('穿门瞬移被邻居的校验器放行', ((await state(b)).network.rejected.speed ?? 0) === speedBefore);
   await a.page.screenshot({ path: `${OUTPUT}/v11-portal.png` });
   await sleep(500);
@@ -149,7 +149,7 @@ try {
   r.check('做种者收到补全历史的回执', true, `乙的互助分 ${(await state(b)).standing.score}`);
 
   // ---- 补丁 4：记忆光波与切片 ----
-  const offline = { nostr: ['wss://127.0.0.1:1'], torrent: [], stun: ['stun:127.0.0.1:1', 'stun:127.0.0.1:2', 'stun:127.0.0.1:3', 'stun:127.0.0.1:4'] };
+  const offline = { nostr: ['wss://127.0.0.1:1'], torrent: [], mqtt: [], stun: ['stun:127.0.0.1:1', 'stun:127.0.0.1:2', 'stun:127.0.0.1:3', 'stun:127.0.0.1:4'] };
   let d = await openTown(chrome, server.url, { name: '丁', relays: offline });
   const memo = `旧日来信 ${Date.now()}`;
   await d.page.evaluate((t) => { window.__town.post('notes', { title: t, body: '很久以前写下的。', tags: [] }); }, memo);

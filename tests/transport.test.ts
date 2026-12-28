@@ -5,13 +5,13 @@ import { actorIdFor } from '../src/net/validator';
 import { newSigner } from './helpers';
 
 /** 假的 Trystero 房间：直接驱动加入、离开与消息回调 */
-const h = vi.hoisted(() => ({ strategy: null as any, join: null as any, leave: null as any, error: null as any, message: null as any, sent: [] as any[], connection: null as any }));
+const h = vi.hoisted(() => ({ strategy: null as any, join: null as any, leave: null as any, error: null as any, message: null as any, config: null as any, sent: [] as any[], connection: null as any }));
 vi.mock('@trystero-p2p/core', () => ({
-  createTopicStrategy: (def: any) => { h.strategy = def; return () => ({
+  createTopicStrategy: (def: any) => { h.strategy = def; return (config: any) => { h.config = config; return ({
     makeAction: () => ({ send: async (d: any, o: any) => void h.sent.push({ d, to: o.target }), onMessage: (f: any) => { h.message = f; } }),
     getSelf: async () => ({ peerId: 'me' }), getPeers: () => ({ t1: { connection: h.connection } }),
     onPeerJoin: (f: any) => { h.join = f; }, onPeerLeave: (f: any) => { h.leave = f; }, onError: (f: any) => { h.error = f; }, leave: async () => {},
-  }); },
+  }); }; },
 }));
 const relay = { url: 'wss://r', kind: 'nostr', alive: true, subs: new Map<string, any>(), pub: [] as [string, string][], isAlive() { return relay.alive; }, subscribe: (t: string, f: any) => { relay.subs.set(t, f); return () => void relay.subs.delete(t); }, publish: (t: string, c: string) => void relay.pub.push([t, c]), close: vi.fn() };
 vi.mock('../src/net/relays', async (orig) => ({ ...(await orig<object>()), createRelayPool: () => [relay] }));
@@ -23,7 +23,7 @@ const setup = async () => {
   h.connection = { close: vi.fn(), createDataChannel: vi.fn(() => fast) }; h.sent = [];
   const handlers = { onLinkUp: vi.fn(), onLinkDown: vi.fn(), onInterest: vi.fn(), onTransform: vi.fn(), onEvent: vi.fn(), onPulse: vi.fn() } satisfies TransportHandlers;
   const me = newSigner(); const peer = newSigner();
-  const t = createTransport({ nostr: [], torrent: [], stun: ['stun:a'] }, me, handlers);
+  const t = createTransport({ nostr: [], torrent: [], mqtt: [], stun: ['stun:a'], turn: [], turnEndpoint: '' }, me, handlers);
   const receive = (raw: unknown) => h.message(raw, { peerId: 't1' });
   const from = (p: LinkPayload) => receive(peer.sign(p));
   h.join({ peerId: 't1' }); await flush();
@@ -79,6 +79,37 @@ describe('传输层', () => {
     await vi.advanceTimersByTimeAsync(10_500); expect(x.t.stats().natBlocked).toBe(true);
     h.error({ code: 'peer-connect-failed' }); h.error({ code: 'x', message: 'y' }); await x.t.close();
   });
+});
+
+describe('同一身份的多台设备', () => {
+  const twoDevices = async () => {
+    const x = await setup(); const greet = (tid: string, device?: string) => h.message(x.peer.sign({ type: 'hello', from: tid, to: 'me', chunk: '0_0', interest: [], ...(device && { device }) }), { peerId: tid });
+    const join = async (tid: string, device?: string) => { h.join({ peerId: tid }); await flush(); greet(tid, device); };
+    greet('t1', 'aaaaaa'); await join('t2', 'bbbbbb'); return { ...x, join };
+  };
+  test('不同设备并存，同一设备重连则取代旧连接，超过三台时最早的让位', async () => {
+    const x = await twoDevices(); const devices = () => x.t.links().map((l) => l.device); expect(devices()).toEqual(['aaaaaa', 'bbbbbb']);
+    await x.join('t3', 'aaaaaa'); expect(devices()).toEqual(['bbbbbb', 'aaaaaa']); await x.join('t4', 'cccccc'); await x.join('t5', 'dddddd'); expect(devices()).toEqual(['aaaaaa', 'cccccc', 'dddddd']); await x.t.close();
+  });
+  test('时钟落后的那台设备不会被当成重放；一台设备不能替另一台发坐标', async () => {
+    const x = await twoDevices();
+    for (let i = 0; i < 300; i += 1) h.message(x.peer.sign({ type: 'actor_leave', actorId: x.packet.actorId }), { peerId: 't1' });
+    const count = x.handlers.onEvent.mock.calls.length; h.message(x.peer.sign({ type: 'actor_leave', actorId: x.packet.actorId }), { peerId: 't2' }); expect(x.handlers.onEvent).toHaveBeenCalledTimes(count + 1); expect(x.t.stats().rejected.replay).toBeUndefined();
+    const mine = actorIdFor(x.peer.peerId, 'self', 'aaaaaa'); x.fast.onmessage({ data: JSON.stringify({ ...x.packet, actorId: mine }) }); expect(x.handlers.onTransform).toHaveBeenCalledOnce(); expect(x.t.linkOfActor(mine)?.tid).toBe('t1');
+    x.fast.onmessage({ data: JSON.stringify({ ...x.packet, actorId: actorIdFor(x.peer.peerId, 'self', 'bbbbbb') }) }); expect(x.t.stats().rejected.transform).toBe(1); await x.t.close();
+  });
+  test('TURN 与 STUN 一并交给浏览器；hello 带上本机设备标识', async () => {
+    const x = await setup(); const turn = { urls: 'turn:t:443', username: 'u', credential: 'p' };
+    const t = createTransport({ nostr: [], torrent: [], mqtt: [], stun: ['stun:a'], turn: [], turnEndpoint: '' }, newSigner(), x.handlers, { device: 'abcdef', turn: [turn] });
+    expect(h.config.rtcConfig.iceServers).toEqual([{ urls: 'stun:a' }, turn]); h.sent = []; h.join({ peerId: 't1' }); await flush(); expect(h.sent[0].d.payload.device).toBe('abcdef'); await t.close(); await x.t.close();
+  });
+});
+
+test('私有频道：开启即订阅并宣告，每天更名，关闭即退订', async () => {
+  const x = await setup(); let topic = 'day1'; const off = h.strategy.subscribeTopic(relay, 'root', () => {}, { peerId: 'me', kind: 'root' });
+  x.t.setPrivateTopic(() => topic); expect(relay.subs.has('day1')).toBe(true); expect(relay.pub.at(-1)![0]).toBe('day1');
+  topic = 'day2'; h.strategy.publishTopic(relay, 'root', {}, { kind: 'announce' }); expect(relay.subs.has('day1')).toBe(false); expect(relay.subs.has('day2')).toBe(true); expect(relay.pub.at(-1)![0]).toBe('day2');
+  x.t.setPrivateTopic(null); expect(relay.subs.has('day2')).toBe(false); off(); await x.t.close();
 });
 
 test('信令：只在当前区块宣告，窗口内全部监听，跨区立即宣告', async () => {

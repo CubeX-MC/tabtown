@@ -115,6 +115,7 @@ export const createReputation = (deps: ReputationDeps, initial: Partial<Reputati
     setTrusted: (id: PeerId, value: boolean) => void (value ? trusted.add(id) : trusted.delete(id)),
     isTrusted,
     isPinned: (id: PeerId) => trusted.has(id),
+    pinned: (): PeerId[] => [...trusted],
     standing,
     snapshot: (): ReputationState => ({ vouches, trusted: [...trusted], served: [...served] }),
   };

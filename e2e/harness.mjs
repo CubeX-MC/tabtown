@@ -85,6 +85,21 @@ export const openTown = async (browser, url, { context, name, relays, viewport =
 
 export const debug = (w) => w.page.evaluate(() => JSON.parse(JSON.stringify(window.__town.debug())));
 export const until = (w, fn, arg, timeout = 20_000) => w.page.waitForFunction(fn, arg, { timeout, polling: 100 });
+/** 读取本机 IndexedDB 中的一个键 */
+export const readKv = (w, key) => w.page.evaluate((k) => new Promise((ok, no) => {
+  const req = indexedDB.open('symbiotic-town', 1); req.onerror = () => no(req.error);
+  req.onsuccess = () => { const got = req.result.transaction('kv').objectStore('kv').get(k); got.onsuccess = () => { req.result.close(); ok(got.result); }; };
+}), key);
+/** waitForFunction 会把返回的 Promise 当成真值，凡是要查 IndexedDB 的等待都用它 */
+export const untilKv = async (w, key, test, timeout = 20_000) => {
+  const end = Date.now() + timeout;
+  for (;;) {
+    const value = await readKv(w, key);
+    if (test(value)) return value;
+    if (Date.now() > end) throw new Error(`等待本地数据 ${key} 超时`);
+    await sleep(300);
+  }
+};
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const frameStats = (w, ms = 4000) => w.page.evaluate((duration) => new Promise((done) => {

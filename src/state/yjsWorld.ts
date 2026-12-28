@@ -6,7 +6,7 @@ import { isActivationRecord, isBulletinNote, isPlacedProp, isPortalAnchor, isPos
 import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, LinkPayload, PeerId, PlacedProp, PortalAnchor, PoseRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
 import { chunkAt, chunkDistance, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
-import { DB_PREFIX, digestDoc, historyKeys, readCold, writeCold } from './coldStore';
+import { DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, writeCold } from './coldStore';
 import { composeNotes, composePortals, composeProps } from './overlays';
 import { createRecordVerifier, enforceBuildLimits, isFromFuture, readRecords } from './records';
 
@@ -74,9 +74,6 @@ const createdAtOf = (env: unknown): number => {
   const at = Number((env as { payload?: { createdAt?: unknown } } | null)?.payload?.createdAt) || 0;
   return isFromFuture(at) ? 0 : at;
 };
-
-const isAheadOf = (remote: Map<number, number>, local: Map<number, number>): boolean =>
-  [...remote].some(([client, clock]) => clock > (local.get(client) ?? 0));
 
 /**
  * 每个区块一份 Y.Doc，经可靠通道做增量同步：

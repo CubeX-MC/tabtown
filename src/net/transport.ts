@@ -2,9 +2,10 @@ import type { JsonValue, MessageAction, Room } from '@trystero-p2p/core';
 import type { EnvelopeSigner } from '../crypto/signing';
 import type { ChunkKey, EphemeralTransformPacket, LinkPayload, PeerId, SignedEnvelope } from '../types/protocol';
 import { APP_ID, chunkDistance, NAT_TIMEOUT_MS, OUT_OF_RANGE_LINK_MS } from '../types/world';
+import type { TurnServer } from './turn';
 import { createRelayPool, relayHealth, type RelayConfig, type RelayHealth } from './relays';
 import { createSignalingHub } from './signaling';
-import { createEnvelopeGate, createRateLimiter, parseTransform, RATE_RULES, type RejectReason } from './validator';
+import { createEnvelopeGate, createRateLimiter, isActorOn, parseTransform, RATE_RULES, type RejectReason } from './validator';
 
 const FAST_CHANNEL_ID = 100;
 const FAST_BUFFER_LIMIT = 64 * 1024;
@@ -13,10 +14,16 @@ const HELLO_TIMEOUT_MS = 10_000;
 const HOUSEKEEPING_MS = 1_000;
 const MAX_VIOLATIONS = 50;
 const ROOM_ID = 'town';
+/** 同一身份最多几台设备同时在场 */
+const MAX_DEVICES = 3;
 
 export interface Link {
   readonly tid: string; // Trystero 会话 ID
   peerId: PeerId | null; // 通过 hello 验签后才有值
+  /** 同一身份的不同设备由它区分；旧版客户端为空字符串 */
+  device: string;
+  /** 每条连接各自防重放：同一身份的两台设备时钟不同步，序号不能混在一起比较 */
+  gate: ReturnType<typeof createEnvelopeGate>;
   chunk: ChunkKey;
   interest: ChunkKey[];
   lastSeen: number;
@@ -45,22 +52,26 @@ export interface NetworkStats {
   rejected: Partial<Record<RejectReason | 'rate' | 'transform' | 'speed', number>>;
 }
 
+export interface TransportOptions {
+  device?: string;
+  turn?: readonly TurnServer[];
+}
+
 const rateRuleFor = (type: LinkPayload['type']) => {
   if (type === 'chat') return RATE_RULES.chat;
   if (type === 'portal_jump' || type === 'portal_transit') return RATE_RULES.portal;
   if (type === 'proxy_chat_request') return RATE_RULES.proxy;
   if (type === 'gesture_beckon' || type === 'bell_broadcast' || type === 'chat_echo') return RATE_RULES.gesture;
-  return type.startsWith('crdt_') ? RATE_RULES.crdt : RATE_RULES.control;
+  return type.startsWith('crdt_') || type === 'self_sync' ? RATE_RULES.crdt : RATE_RULES.control;
 };
 
 /**
  * P2P 传输：Trystero 负责撮合与可靠有序通道；
  * 另在同一条 RTCPeerConnection 上协商一条 `ordered:false, maxRetransmits:0` 的低延迟通道。
  */
-export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, handlers: TransportHandlers) => {
+export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, handlers: TransportHandlers, { device = '', turn = [] }: TransportOptions = {}) => {
   const pool = createRelayPool(config);
   const links = new Map<string, Link>();
-  const gate = createEnvelopeGate();
   const limiter = createRateLimiter();
   const pendingPeers = new Map<string, number>(); // 已在信令层看到但尚未直连
   const rejected: NetworkStats['rejected'] = {};
@@ -68,13 +79,14 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
   let current: ChunkKey = '0_0';
   let interest: ChunkKey[] = [];
   let hasNatFailure = false;
+  let keepsOwnDevices = false;
 
   const hub = createSignalingHub(pool, (tid) => {
     if (!links.has(tid) && !pendingPeers.has(tid)) pendingPeers.set(tid, Date.now());
   });
 
   const room: Room = hub.joinRoom(
-    { appId: APP_ID, rtcConfig: { iceServers: config.stun.map((urls) => ({ urls })) } },
+    { appId: APP_ID, rtcConfig: { iceServers: [...config.stun.map((urls) => ({ urls })), ...turn] } },
     ROOM_ID,
   );
   const reliable: MessageAction<JsonValue> = room.makeAction<JsonValue>('ev');
@@ -121,7 +133,7 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
       return reject(link, 'transform');
     }
     const packet = parseTransform(raw, link.peerId);
-    if (!packet) return reject(link, 'transform');
+    if (!packet || !isActorOn(packet.actorId, link)) return reject(link, 'transform');
     link.lastSeen = Date.now();
     handlers.onTransform(packet, link);
   };
@@ -141,12 +153,17 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
   const handleHello = (link: Link, env: SignedEnvelope<LinkPayload>) => {
     const { payload, senderPeerId } = env;
     if (payload.type !== 'hello' || payload.from !== link.tid || payload.to !== selfTid) return reject(link, 'sender');
-    // 同一身份的旧连接（例如对方刷新页面后残留）由新连接取代
-    authed().filter((l) => l.peerId === senderPeerId && l !== link).forEach((stale) => {
+    const senderDevice = payload.device ?? '';
+    const siblings = authed().filter((l) => l.peerId === senderPeerId && l !== link);
+    const others = siblings.filter((l) => l.device !== senderDevice);
+    // 同一设备的旧连接（例如刷新页面后残留）由新连接取代；另一台设备则并存，超出上限时让位给新来的
+    const stales = [...siblings.filter((l) => l.device === senderDevice), ...others.slice(0, Math.max(0, others.length - MAX_DEVICES + 1))];
+    stales.forEach((stale) => {
       stale.connection?.close();
       dropLink(stale.tid);
     });
     link.peerId = senderPeerId;
+    link.device = senderDevice;
     link.chunk = payload.chunk;
     link.interest = payload.interest;
     link.lastSeen = Date.now();
@@ -154,7 +171,7 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
   };
 
   const sendHello = (link: Link) =>
-    sendTo(link, { type: 'hello', from: selfTid, to: link.tid, chunk: current, interest });
+    sendTo(link, { type: 'hello', from: selfTid, to: link.tid, chunk: current, interest, ...(device && { device }) });
 
   reliable.onMessage((raw, { peerId: tid }) => {
     const link = links.get(tid);
@@ -164,7 +181,7 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
     if (typeof type !== 'string') return reject(link, 'shape');
     const rule = rateRuleFor(type);
     if (!limiter.allow(`${tid}|${rule.limit}/${rule.windowMs}`, rule)) return reject(link, 'rate');
-    const verdict = gate(raw, link.peerId);
+    const verdict = link.gate(raw, link.peerId);
     if (!verdict.ok) return reject(link, verdict.reason);
     const { env } = verdict;
     if (!isAuthed(link)) return handleHello(link, env);
@@ -190,6 +207,8 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
       const link: Link = {
         tid,
         peerId: null,
+        device: '',
+        gate: createEnvelopeGate(),
         chunk: '0_0',
         interest: [],
         lastSeen: now,
@@ -217,7 +236,8 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
     const now = Date.now();
     for (const link of [...links.values()]) {
       const isHelloOverdue = !link.peerId && now - link.connectedAt > HELLO_TIMEOUT_MS;
-      const isInRange = !link.peerId || chunkDistance(link.chunk, current) <= 1;
+      const isOwnDevice = keepsOwnDevices && link.peerId === signer.peerId;
+      const isInRange = !link.peerId || isOwnDevice || chunkDistance(link.chunk, current) <= 1;
       link.outOfRangeSince = isInRange ? null : (link.outOfRangeSince ?? now);
       const isExpired = link.outOfRangeSince !== null && now - link.outOfRangeSince > OUT_OF_RANGE_LINK_MS;
       if (isHelloOverdue || isExpired) {
@@ -233,6 +253,13 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
   return {
     links: authed,
     linkOf: (peerId: PeerId) => authed().find((l) => l.peerId === peerId),
+    /** 托管着这个角色的那条连接 */
+    linkOfActor: (actorId: string) => authed().find((l) => isActorOn(actorId, l)),
+    /** 开启后，自己的设备之间不受距离限制，始终保持连接 */
+    setPrivateTopic: (topic: (() => string | null) | null) => {
+      keepsOwnDevices = topic !== null;
+      hub.setPrivateTopic(topic ?? (() => null));
+    },
     setInterest: (nextCurrent: ChunkKey, nextInterest: ChunkKey[]) => {
       current = nextCurrent;
       interest = nextInterest;

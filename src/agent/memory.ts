@@ -49,5 +49,6 @@ export const recall = (episodes: readonly Episode[], limit = 6): string =>
   }).join('\n');
 
 const keyOf = (agentId: string) => `memory:${agentId}`;
+/** 传入的 agentId 须先去掉设备段，否则换一次会话就认不出自己的记忆 */
 export const loadMemory = async (agentId: string): Promise<Episode[]> => (await kvGet<Episode[]>(keyOf(agentId))) ?? [];
 export const saveMemory = (agentId: string, episodes: Episode[]) => kvSet(keyOf(agentId), episodes);

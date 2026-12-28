@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import type { Identity } from '../crypto/identity';
+import type { ServeMode } from '../net/policy';
 import type { NetworkStats } from '../net/transport';
 import { EMPTY_TURING, type TuringState } from './turingScore';
 import type { PostcardDelivery } from '../app/postcards';
@@ -41,6 +42,18 @@ export interface PeerRow {
   isTrusted: boolean;
   /** 用户手动信任 */
   isPinned: boolean;
+  /** 因订阅的名单反对而隐藏 */
+  isListed: boolean;
+}
+
+export interface TrustListRow {
+  peerId: PeerId;
+  name: string;
+  count: number;
+  /** 0 表示未订阅 */
+  weight: number;
+  /** 已收到过对方的名单 */
+  isKnown: boolean;
 }
 
 export interface AgentRef {
@@ -122,6 +135,14 @@ export interface TownState {
   isHosting: boolean;
   /** 自愿为荒野区块保存备份 */
   isSeeding: boolean;
+  /** 此刻同时在线的、使用同一身份的其他设备数 */
+  ownDevices: number;
+  isSelfSync: boolean;
+  serveMode: ServeMode;
+  isPublishingTrust: boolean;
+  trustLists: TrustListRow[];
+  /** 本次会话可用的 TURN 服务器数 */
+  turnServers: number;
   toast: string | null;
 }
 
@@ -175,6 +196,12 @@ export const useTownStore = create<TownState>(() => ({
   useConsensus: true,
   isHosting: true,
   isSeeding: false,
+  ownDevices: 0,
+  isSelfSync: false,
+  serveMode: 'mutual',
+  isPublishingTrust: false,
+  trustLists: [],
+  turnServers: 0,
   toast: null,
 }));
 

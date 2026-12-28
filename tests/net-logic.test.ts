@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test } from 'vitest';
 import { createAoiManager, resolveChunk, windowAround, type AoiChange } from '../src/net/aoiManager';
-import { createWorldClock, dayFraction, electArbiter, weatherAt } from '../src/net/arbiter';
+import { createWorldClock, dayFraction, electArbiter, rankOf, weatherAt } from '../src/net/arbiter';
 import { createRelayPool, DEFAULT_RELAYS, isValidRelayUrl, loadRelayConfig, relayHealth, sanitizeRelayConfig, saveRelayConfig } from '../src/net/relays';
 import { createTrustNetwork, evaluateConsensus } from '../src/net/trust';
 import { chunkAt, chunkDistance, isChunkKey } from '../src/types/world';
@@ -18,9 +18,18 @@ describe('兴趣区', () => {
 });
 
 describe('仲裁者与时钟', () => {
-  test('选最小且活跃的节点，掉线后顺位接管', () => {
-    const c = [{ peerId: 'b', lastSeen: 9000 }, { peerId: 'a', lastSeen: 1000 }, { peerId: 'c', lastSeen: 9000 }];
-    expect(electArbiter(c, 5000)).toBe('a'); expect(electArbiter(c, 9000)).toBe('b'); expect(electArbiter([], 0)).toBeNull();
+  test('按哈希排位选出活跃节点，掉线后顺位接管，与列表顺序无关', () => {
+    const at = (peerId: string, lastSeen: number, device = '') => ({ peerId, device, lastSeen });
+    const [first, second, third] = [at('a', 9000), at('b', 9000), at('c', 9000)].sort((x, y) => (rankOf(x, '0_0', 0) < rankOf(y, '0_0', 0) ? -1 : 1));
+    const stale = { ...first!, lastSeen: 1000 };
+    expect(electArbiter([third!, stale, second!], '0_0', 5000)).toBe(stale); expect(electArbiter([third!, stale, second!], '0_0', 9000)).toBe(second); expect(electArbiter([], '0_0', 0)).toBeNull();
+  });
+  test('每小时、每个区块重新洗牌，公钥再小也不会长期当选；两台同身份设备只选出一台', () => {
+    const c = ['0'.repeat(64), 'f'.repeat(64), 'a'.repeat(64)].map((peerId) => ({ peerId, device: '', lastSeen: 0 }));
+    const winners = Array.from({ length: 60 }, (_, h) => electArbiter(c.map((x) => ({ ...x, lastSeen: h * 3_600_000 })), '0_0', h * 3_600_000)!.peerId);
+    expect(new Set(winners).size).toBe(3); expect(winners.filter((w) => w === c[0]!.peerId).length).toBeLessThan(40);
+    expect(rankOf(c[0]!, '0_0', 0)).toBe(rankOf(c[0]!, '0_0', 3_599_999)); expect(rankOf(c[0]!, '0_0', 0)).not.toBe(rankOf(c[0]!, '1_0', 0));
+    const twins = [{ peerId: 'a', device: 'aaaaaa', lastSeen: 0 }, { peerId: 'a', device: 'bbbbbb', lastSeen: 0 }]; expect(electArbiter(twins, '0_0', 0)).toBe(electArbiter([...twins].reverse(), '0_0', 0));
   });
   test('跟随心跳，接管时不跳变', () => {
     let t = 0; const k = createWorldClock(() => t); k.follow(300, 'rain'); t = 2000;
@@ -70,8 +79,9 @@ describe('中介配置', () => {
   test('默认满足双策略与至少 4 个 STUN', () => { expect(DEFAULT_RELAYS.stun.length).toBeGreaterThanOrEqual(4); expect(DEFAULT_RELAYS.nostr.length).toBeGreaterThan(1); expect(DEFAULT_RELAYS.torrent.length).toBeGreaterThan(1); });
   test('清洗、回落与读写', async () => {
     expect(await loadRelayConfig()).toEqual(DEFAULT_RELAYS); expect(sanitizeRelayConfig(null)).toEqual(DEFAULT_RELAYS);
-    const c = await saveRelayConfig({ nostr: ['wss://a.b', 'wss://a.b', 'ws://evil'], torrent: [], stun: ['stun:x.y:1', 'http://z'] });
-    expect(c).toEqual({ nostr: ['wss://a.b'], torrent: [], stun: ['stun:x.y:1'] }); expect(await loadRelayConfig()).toEqual(c);
-    const pool = createRelayPool({ ...c, torrent: ['wss://t.t'] }); expect(relayHealth(pool).map((r) => r.kind)).toEqual(['nostr', 'torrent']); pool.forEach((p) => p.close());
+    const c = await saveRelayConfig({ nostr: ['wss://a.b', 'wss://a.b', 'ws://evil'], torrent: [], mqtt: [], stun: ['stun:x.y:1', 'http://z'], turn: [], turnEndpoint: 'http://evil' });
+    expect(c).toEqual({ nostr: ['wss://a.b'], torrent: [], mqtt: [], stun: ['stun:x.y:1'], turn: [], turnEndpoint: '' }); expect(await loadRelayConfig()).toEqual(c);
+    const pool = createRelayPool({ ...c, torrent: ['wss://t.t'], mqtt: ['wss://m.m'] }); expect(relayHealth(pool).map((r) => r.kind)).toEqual(['nostr', 'torrent', 'mqtt']);
+    expect(sanitizeRelayConfig({ nostr: ['wss://a.b'], torrent: [], stun: [] }).mqtt).toEqual(DEFAULT_RELAYS.mqtt); expect(sanitizeRelayConfig({ nostr: [], torrent: [], mqtt: ['wss://m.m'] }).nostr).toEqual([]); pool.forEach((p) => p.close());
   });
 });

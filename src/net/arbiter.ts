@@ -1,16 +1,35 @@
-import type { PeerId, Weather } from '../types/protocol';
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import type { ChunkKey, PeerId, Weather } from '../types/protocol';
 import { ARBITER_TIMEOUT_MS, DAY_LENGTH_S } from '../types/world';
 
 export interface ArbiterCandidate {
   peerId: PeerId;
+  /** 同一身份的两台设备各算一个候选，避免双方都以为自己当选 */
+  device: string;
   lastSeen: number;
 }
 
-/** 字典序最小且 5 秒内活跃的节点即仲裁者；掉线者超时后自动顺位接管，无需投票。 */
-export const electArbiter = (candidates: readonly ArbiterCandidate[], now: number): PeerId | null =>
+const TERM_MS = 3_600_000;
+const MAX_CACHED_RANKS = 500;
+const ranks = new Map<string, string>();
+
+/** 每小时、每个区块重新洗牌：谁当选取决于哈希，而不是公钥本身的大小 */
+export const rankOf = ({ peerId, device }: Pick<ArbiterCandidate, 'peerId' | 'device'>, chunk: ChunkKey, now: number): string => {
+  const seed = `${peerId}:${device}:${chunk}:${Math.floor(now / TERM_MS)}`;
+  const known = ranks.get(seed);
+  if (known) return known;
+  const rank = bytesToHex(sha256(utf8ToBytes(seed)));
+  if (ranks.size >= MAX_CACHED_RANKS) ranks.clear();
+  ranks.set(seed, rank);
+  return rank;
+};
+
+/** 本小时哈希最小且 5 秒内活跃的节点即仲裁者；掉线者超时后自动顺位接管，无需投票。 */
+export const electArbiter = <T extends ArbiterCandidate>(candidates: readonly T[], chunk: ChunkKey, now: number): T | null =>
   candidates
     .filter((c) => now - c.lastSeen <= ARBITER_TIMEOUT_MS)
-    .reduce<PeerId | null>((min, c) => (min === null || c.peerId < min ? c.peerId : min), null);
+    .reduce<T | null>((min, c) => (min === null || rankOf(c, chunk, now) < rankOf(min, chunk, now) ? c : min), null);
 
 const DUSK_START = 0.5;
 const NIGHT_START = 0.62;

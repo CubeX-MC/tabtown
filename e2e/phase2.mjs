@@ -34,7 +34,7 @@ try {
 
   await sleep(4000);
   const [da, dbg] = await Promise.all([debug(a), debug(b)]);
-  r.check('仲裁者选举一致且为字典序最小', da.state.arbiter === dbg.state.arbiter && da.state.arbiter === [da.peerId, dbg.peerId].sort()[0]);
+  r.check('仲裁者选举一致', da.state.arbiter === dbg.state.arbiter && [da.peerId, dbg.peerId].includes(da.state.arbiter));
   const drift = await Promise.all([a, b].map((w) => w.page.evaluate(() => window.__town.clock.seconds() - Date.now() / 1000)));
   r.check('昼夜时钟同步', Math.abs(drift[0] - drift[1]) < 0.5, `偏差 ${Math.abs(drift[0] - drift[1]).toFixed(3)}s`);
 

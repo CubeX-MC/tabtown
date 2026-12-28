@@ -1,6 +1,6 @@
 // 带指数退避自动重连的 WebSocket，以及各类信令中介的统一抽象。
 
-export type RelayKind = 'nostr' | 'torrent';
+export type RelayKind = 'nostr' | 'torrent' | 'mqtt';
 export type TopicHandler = (content: string) => void;
 
 export interface RelayClient {
@@ -16,24 +16,27 @@ const MIN_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 60_000;
 const MAX_QUEUE = 32;
 
+export type SocketData = string | Uint8Array<ArrayBuffer>;
+
 export interface ReconnectingSocket {
   isOpen: () => boolean;
   /** 未连上时进入小队列，连上后补发 */
-  send: (data: string) => void;
+  send: (data: SocketData) => void;
   /** 中介明确拒绝服务时停用，不再重连骚扰对方 */
   close: () => void;
 }
 
 export const createReconnectingSocket = (
   url: string,
-  onMessage: (data: string) => void,
+  onMessage: (data: string | ArrayBuffer) => void,
   onOpen: () => void,
+  { protocol }: { protocol?: string } = {},
 ): ReconnectingSocket => {
   let socket: WebSocket | null = null;
   let retryMs = MIN_RETRY_MS;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   let closed = false;
-  let queue: string[] = [];
+  let queue: SocketData[] = [];
 
   const isOpen = () => socket?.readyState === WebSocket.OPEN;
 
@@ -41,7 +44,8 @@ export const createReconnectingSocket = (
     if (closed) return;
     let current: WebSocket;
     try {
-      current = new WebSocket(url);
+      current = new WebSocket(url, protocol);
+      current.binaryType = 'arraybuffer';
     } catch (err) {
       console.warn(`[relay] 无法创建连接 ${url}`, err);
       closed = true;
@@ -56,7 +60,7 @@ export const createReconnectingSocket = (
       pending.forEach((data) => current.send(data));
     };
     current.onmessage = (event) => {
-      if (typeof event.data === 'string') onMessage(event.data);
+      if (typeof event.data === 'string' || event.data instanceof ArrayBuffer) onMessage(event.data);
     };
     current.onclose = () => {
       if (closed) return;
@@ -113,7 +117,8 @@ export const createTopicRegistry = (onChange: (topic: string, isActive: boolean)
   };
 };
 
-export const parseJson = (data: string): unknown => {
+export const parseJson = (data: unknown): unknown => {
+  if (typeof data !== 'string') return null;
   try {
     return JSON.parse(data);
   } catch {

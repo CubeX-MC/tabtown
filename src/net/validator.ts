@@ -12,6 +12,7 @@ import type {
   PortalTransit,
   PoseRecord,
   SignedEnvelope,
+  TrustListEntry,
   Vec3,
   Weather,
   WitnessRecord,
@@ -62,9 +63,18 @@ const isVec3 = (v: unknown): v is Vec3 => {
 };
 
 /** 角色 ID 必须以所有者公钥前缀开头，任何人都无法冒用他人的角色 */
-export const actorIdFor = (peerId: PeerId, suffix: string): string => `${peerId.slice(0, 24)}:${suffix}`;
+export const actorIdFor = (peerId: PeerId, suffix: string, device = ''): string =>
+  `${peerId.slice(0, 24)}:${device && `${device}:`}${suffix}`;
+/** 去掉设备段：智能体的记忆属于身份，不属于某一次会话 */
+export const stableActorId = (actorId: string): string => actorId.replace(/^([0-9a-f]{24}):[0-9a-f]{6}:/, '$1:');
+const isDeviceId = (v: unknown): boolean => typeof v === 'string' && /^[0-9a-f]{6}$/.test(v);
 export const isActorOf = (actorId: unknown, peerId: PeerId): actorId is string =>
   isId(actorId) && actorId.startsWith(`${peerId.slice(0, 24)}:`);
+/** 角色确实属于这台设备，同一身份的另一台设备也不能替它发坐标 */
+export const isActorOn = (actorId: string, { peerId, device }: { peerId: PeerId; device: string }): boolean => {
+  const prefix = actorIdFor(peerId, '', device);
+  return actorId.startsWith(prefix) && !actorId.slice(prefix.length).includes(':');
+};
 
 export const parseTransform = (raw: unknown, peerId: PeerId): EphemeralTransformPacket | null => {
   const p = raw as Partial<EphemeralTransformPacket> | null;
@@ -80,6 +90,12 @@ export const parseTransform = (raw: unknown, peerId: PeerId): EphemeralTransform
 
 const isInterest = (v: unknown): boolean => Array.isArray(v) && v.length <= MAX_INTEREST && v.every(isChunkKey);
 
+export const MAX_TRUST_ENTRIES = 100;
+const isTrustEntry = (v: unknown, sender: PeerId): boolean => {
+  const e = v as Partial<TrustListEntry> | null;
+  return !!e && isPeerId(e.target) && e.target !== sender && (e.stance === 1 || e.stance === -1);
+};
+
 const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) => boolean } = {
   chat: (p, s) =>
     isActorOf(p.actorId, s) && (p.channel === 'proximity' || p.channel === 'chunk') &&
@@ -90,7 +106,7 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   arbiter_heartbeat: (p) =>
     isChunkKey(p.chunk) && isNum(p.worldTimeSeconds) && p.worldTimeSeconds >= 0 &&
     WEATHERS.includes(p.weather as Weather),
-  hello: (p) => isId(p.from) && isId(p.to) && isChunkKey(p.chunk) && isInterest(p.interest),
+  hello: (p) => isId(p.from) && isId(p.to) && isChunkKey(p.chunk) && isInterest(p.interest) && (p.device === undefined || isDeviceId(p.device)),
   interest: (p) => isChunkKey(p.chunk) && isInterest(p.interest),
   portal_jump: (p, s) => isActorOf(p.actorId, s) && isChunkKey(p.to),
   actor_leave: (p, s) => isActorOf(p.actorId, s),
@@ -109,6 +125,9 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   gesture_beckon: (p, s) => isActorOf(p.actorId, s) && isVec3(p.pos) && (p.intent === 'help_ritual' || p.intent === 'follow_me'),
   crdt_state_vector: (p) => isChunkKey(p.chunk) && isStr(p.vector, 200_000),
   crdt_update: (p) => isChunkKey(p.chunk) && isStr(p.update, MAX_CRDT_B64),
+  self_sync: (p) => isStr(p.iv, 32, 16) && isStr(p.data, MAX_CRDT_B64, 1),
+  trust_list: (p, s) => isStr(p.name, MAX_NAME_LENGTH, 1) && Array.isArray(p.entries) && p.entries.length <= MAX_TRUST_ENTRIES && p.entries.every((e) => isTrustEntry(e, s)),
+  proxy_decline: (p) => isId(p.requestId),
 };
 
 export const isLinkPayload = (payload: unknown, sender: PeerId): payload is LinkPayload => {

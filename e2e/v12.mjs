@@ -32,7 +32,7 @@ const tapWire = () => {
   };
 };
 const setQuirk = (w, quirk) => w.page.evaluate((q) => window.__town.setQuirk(q), quirk);
-const mine = (d) => d.actors.find((x) => x.id === `${d.peerId.slice(0, 24)}:resident`);
+const mine = (d) => d.actors.find((x) => x.id.startsWith(d.peerId.slice(0, 24)) && x.id.endsWith(':resident'));
 const decay = async () => {
   const a = await openTown(chrome, server.url, { name: '甲', init: tapWire });
   await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 8000);
@@ -93,7 +93,7 @@ const ritual = async () => {
   await a.page.evaluate(() => window.__town.say('谁来修桥？', 'proximity')); await b.page.locator('.chat li', { hasText: '谁来修桥？' }).getByRole('button', { name: '附议' }).click({ timeout: 5000 });
   await until(b, () => window.__town.debug().state.chat.some((c) => c.text === '谁来修桥？' && c.isEchoed), null, 3000); r.check('邻居可以附议', !(await state(b)).chat.find((c) => c.text === '谁来修桥？').isAmplified, '一人附议尚未升级');
   r.check('默认迷雾：聊天栏不标注身份', (await b.page.locator('.chat .kind.agent, .chat .kind.hybrid_afk').count()) === 0);
-  const selfOf = (await debug(a)).peerId.slice(0, 24); await b.page.evaluate((p) => { const s = [...window.__town.debug().actors].find((x) => x.id === `${p}:self`); window.__pick = s.id; }, selfOf);
+  const selfOf = (await debug(a)).peerId.slice(0, 24); await b.page.evaluate((p) => { const s = [...window.__town.debug().actors].find((x) => x.id.startsWith(p) && x.id.endsWith(':self')); window.__pick = s.id; }, selfOf);
   // 在画面中央附近逐点点击，直到点中对方
   for (let i = 0; i < 60 && !(await state(b)).inspectedId; i += 1) await b.page.mouse.click(420 + (i % 10) * 45, 260 + Math.floor(i / 10) * 45);
   const card = b.page.locator('.actor-card'); await card.waitFor({ timeout: 3000 }); await card.getByRole('button', { name: '猜是真人' }).click(); await card.getByRole('button', { name: '揭晓身份' }).click(); await sleep(200); await shot(b, 'card');
@@ -107,7 +107,7 @@ const quirks = async () => {
   const b = await openTown(edge, server.url, { name: '乙', init: tapWire });
   await until(b, () => window.__town.debug().links.length === 1, null, 25_000);
   // ---- 验收 2：零文字分辨怪癖，且聊天不刷屏 ----
-  for (const w of [a, b]) await until(w, () => { const d = window.__town.debug(); return d.actors.some((x) => x.id === `${d.peerId.slice(0, 24)}:resident`); }, null, 15_000).catch(() => {});
+  for (const w of [a, b]) await until(w, () => { const d = window.__town.debug(); return d.actors.some((x) => x.id.startsWith(d.peerId.slice(0, 24)) && x.id.endsWith(':resident')); }, null, 15_000).catch(() => {});
   const c = await openTown(chrome, server.url, { name: '丙' }); await until(c, () => window.__town.debug().links.length === 2, null, 25_000);
   await stand(a, 20, 12); await build(a, 'stall', 20, 15, '老茶摊'); await stand(b, 24, 24); await stand(c, 20, 27); await sleep(1500);
   for (const [i, x, z] of [[0, 17, 20], [1, 20, 23], [2, 23, 20]]) { const out = await build(b, 'bench', x, z); if (out) r.info(`长椅 ${i}：${out}`); await sleep(200); }
@@ -124,7 +124,7 @@ const quirks = async () => {
     if (s === 25) await shot(c, 'quirks'); await sleep(1000);
   }
   const [A, B, C] = await Promise.all([a, b, c].map(debug)); const benches = C.state.props.filter((p) => p.prefabId === 'bench');
-  const symmetrist = `${A.peerId.slice(0, 24)}:resident`; const keeper = `${B.peerId.slice(0, 24)}:resident`;
+  const symmetrist = A.selfId.replace(/self$/, 'resident'); const keeper = B.selfId.replace(/self$/, 'resident');
   const movedBySym = benches.filter((p) => p.movedBy === symmetrist); const rows = new Set(movedBySym.map((p) => p.pos.z.toFixed(1)));
   r.check('对称狂把长椅摆成一排', movedBySym.length >= 2 && rows.size === 1, movedBySym.map((p) => `${p.pos.x.toFixed(1)},${p.pos.z.toFixed(1)}`).join(' '));
   r.check('守墓人蹲下端详并救回虚影', seen.get(keeper)?.has('inspect') && B.state.props.some((p) => p.lastWitnessedAt > p.createdAt), [...(seen.get(keeper) ?? [])].join(','));
@@ -149,7 +149,7 @@ const afk = async () => {
   const A = await debug(a);
   await stand(a, 3, 8); await stand(b, 5, 8); await a.page.bringToFront(); await a.page.getByRole('button', { name: '托管给分身' }).click(); const t0 = Date.now(); await sleep(4000);
   for (let i = 0; Date.now() - t0 < AFK_MS; i += 1) {
-    const me = (await debug(b)).actors.find((x) => x.id === `${A.peerId.slice(0, 24)}:self`); if (i < 4 && me) { await stand(b, me.pos.x + 1.5, me.pos.z); await sleep(400); await b.page.evaluate(() => window.__town.say('甲，喷泉边有什么新鲜事？', 'proximity')); }
+    const me = (await debug(b)).actors.find((x) => x.id.startsWith(A.peerId.slice(0, 24)) && x.id.endsWith(':self')); if (i < 4 && me) { await stand(b, me.pos.x + 1.5, me.pos.z); await sleep(400); await b.page.evaluate(() => window.__town.say('甲，喷泉边有什么新鲜事？', 'proximity')); }
     await sleep(8000);
   }
   await a.page.getByRole('button', { name: '收回控制' }).click(); await a.page.getByRole('heading', { name: '分身见闻明信片' }).waitFor({ timeout: 6000 });

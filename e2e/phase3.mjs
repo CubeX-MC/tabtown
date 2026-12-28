@@ -1,6 +1,6 @@
 // Phase 3 验收：居民自动活跃并对话、AFK 托管与摘要、Mesh 透视、Tier 3 本机桥接、Tier 1 优雅降级。
 import { createServer } from 'node:http';
-import { createReport, debug, frameStats, launch, openTown, OUTPUT, serveDist, sleep, until } from './harness.mjs';
+import { createReport, debug, frameStats, launch, openTown, OUTPUT, serveDist, sleep, until, untilKv } from './harness.mjs';
 const r = createReport('Phase 3：共生智能体');
 // 模拟本机 OpenAI 兼容服务
 const llm = createServer((req, res) => {
@@ -16,7 +16,7 @@ try {
   a.page.on('request', (q) => { if (/huggingface|raw\.github|\.wasm/.test(q.url())) downloads.push(q.url()); });
   await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 5000);
   r.check('单人打开即有本地智能体居民', true, (await debug(a)).actors.find((x) => x.kind === 'agent').name);
-  await until(a, () => window.__town.debug().state.chat.some((c) => c.kind === 'agent'), null, 25_000);
+  await until(a, () => window.__town.debug().state.chat.some((c) => c.kind === 'agent'), null, 50_000); // 搭话时机带随机性，实测偶尔要三十多秒
   r.check('居民主动与玩家打招呼', true);
   await sleep(2600);
   await a.page.evaluate(() => { const t = window.__town; const n = t.debug().actors.find((x) => x.kind === 'agent'); t.self.pos.x = n.pos.x + 1.5; t.self.pos.z = n.pos.z; t.say('你是谁？', 'proximity'); });
@@ -38,7 +38,10 @@ try {
   r.check('分身主动与其他窗口的角色对话', true, (await debug(a)).state.chat.find((c) => c.kind === 'hybrid_afk').text);
   await a.page.evaluate(() => window.__town.say('乙，现在几点了？', 'proximity'));
   await a.page.keyboard.press('Tab');
-  await until(b, () => { const me = window.__town.self.pos; return Math.hypot(me.x - 8.5, me.z + 8.5) < 4; }, null, 45_000); await sleep(2500);
+  await until(b, () => { const me = window.__town.self.pos; return Math.hypot(me.x - 8.5, me.z + 8.5) < 4; }, null, 45_000);
+  // 走近不等于读完：等分身确实把这条留言记进记忆（记忆延迟数秒落盘）
+  const memoryKey = `memory:${(await debug(b)).peerId.slice(0, 24)}:self`;
+  await untilKv(b, memoryKey, (list) => list?.some((e) => e.kind === 'read' && e.text.includes('周末市集')), 60_000);
   r.check('分身走到公告板阅读留言', true);
   await a.page.screenshot({ path: `${OUTPUT}/phase3-mesh.png` });
   const to = (await debug(b)).actors.find((x) => x.name === '乙').pos;

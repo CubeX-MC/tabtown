@@ -16,7 +16,7 @@ try {
   const mixed = all.flatMap((w) => w.logs).filter((l) => /mixed content|insecure/i.test(l));
   r.check('无混合内容报错', mixed.length === 0, mixed[0] ?? '');
   const [idA, idB, idC] = await Promise.all(all.map((w) => w.page.evaluate(() => window.__town.peerId)));
-  const selfC = `${idC.slice(0, 24)}:self`;
+  const selfC = (await debug(c)).selfId; const selfB = (await debug(b)).selfId;
   await until(a, (id) => window.__town.debug().actors.some((x) => x.id === id), selfC);
 
   // ---------- 伪造坐标 ----------
@@ -29,10 +29,10 @@ try {
   for (let i = 0; i < 10; i += 1) { const now = await actorOf(a, selfC); jump = Math.max(jump, Math.hypot(now.pos.x - before.pos.x, now.pos.z - before.pos.z)); await sleep(100); }
   await sleep(500);
   r.check('超速坐标被静默拦截且画面不跳变', jump < 0.5 && (await rejected(a)).speed >= 1, `最大偏移 ${jump.toFixed(2)}m，拦截 ${(await rejected(a)).speed}`);
-  await c.page.evaluate((victim) => {
+  await c.page.evaluate(([victim, victimActor]) => {
     const t = window.__town;
-    t.transport.sendTransform({ type: 'transform', actorId: `${victim.slice(0, 24)}:self`, ownerPeerId: victim, kind: 'human', displayName: '冒充者', avatarSeed: 1, pos: { x: 0, y: 0, z: 0 }, rotY: 0, anim: 'idle', ts: Date.now() });
-  }, idB);
+    t.transport.sendTransform({ type: 'transform', actorId: victimActor, ownerPeerId: victim, kind: 'human', displayName: '冒充者', avatarSeed: 1, pos: { x: 0, y: 0, z: 0 }, rotY: 0, anim: 'idle', ts: Date.now() });
+  }, [idB, selfB]);
   await sleep(800);
   r.check('冒用他人角色被拦截', (await rejected(a)).transform >= 1 && !(await debug(a)).actors.some((x) => x.name === '冒充者'));
 
@@ -86,7 +86,7 @@ try {
   // ---------- 更换形象 ----------
   const seedOf = (w, id) => w.page.evaluate((x) => window.__town.debug().state.avatarSeeds[x], id);
   await b.page.evaluate(() => window.__town.updateProfile({ avatarSeed: 424242 })); await sleep(1500);
-  r.check('更换形象后自己与他人都会更新', (await seedOf(a, `${idB.slice(0, 24)}:self`)) === 424242 && (await seedOf(b, `${idB.slice(0, 24)}:self`)) === 424242);
+  r.check('更换形象后自己与他人都会更新', (await seedOf(a, selfB)) === 424242 && (await seedOf(b, selfB)) === 424242);
 
   // ---------- 身份迁移 ----------
   await b.page.getByRole('button', { name: '设置' }).click();

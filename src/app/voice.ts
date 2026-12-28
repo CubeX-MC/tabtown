@@ -1,4 +1,4 @@
-import { actors } from '../state/actors';
+import { actors, selvesOf } from '../state/actors';
 import { bell } from '../state/fx';
 import { patchTown, pushChat, useTownStore, type ChatEntry } from '../state/useTownStore';
 import type { LinkPayload, PeerId, Vec3 } from '../types/protocol';
@@ -43,11 +43,10 @@ export const createEchoLedger = () => {
 export interface VoiceDeps {
   peerId: PeerId;
   broadcast: (payload: LinkPayload) => void;
-  actorIdOf: (peerId: PeerId) => string;
 }
 
 /** 突破近场的两种方式：广场钟楼，以及邻居附议 */
-export const createVoice = ({ peerId, broadcast, actorIdOf }: VoiceDeps) => {
+export const createVoice = ({ peerId, broadcast }: VoiceDeps) => {
   const ledger = createEchoLedger();
   let rungAt = 0;
   let bannerTimer: ReturnType<typeof setTimeout> | undefined;
@@ -66,8 +65,7 @@ export const createVoice = ({ peerId, broadcast, actorIdOf }: VoiceDeps) => {
   };
 
   const applyEcho = (author: PeerId, seq: number, by: PeerId) => {
-    const actor = actors.get(actorIdOf(by));
-    const isNear = (pos: Vec3) => !!actor && Math.hypot(actor.pos.x - pos.x, actor.pos.z - pos.z) <= HEARING_LIMIT;
+    const isNear = (pos: Vec3) => selvesOf(by).some((a) => Math.hypot(a.pos.x - pos.x, a.pos.z - pos.z) <= HEARING_LIMIT);
     const upgraded = ledger.echo(author, seq, by, Date.now(), isNear);
     if (upgraded) amplify(upgraded);
   };
