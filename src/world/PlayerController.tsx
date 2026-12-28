@@ -37,7 +37,6 @@ export const PlayerController = () => {
   const marker = useRef<THREE.Mesh>(null);
   const markerUntil = useRef(0);
   const wasAirborne = useRef(false);
-  const hearts = useRef(town.self.hearts);
   const observerPos = useRef(new THREE.Vector3(town.self.pos.x, 22, town.self.pos.z + 24));
   const wasObserver = useRef(false);
 
@@ -144,15 +143,13 @@ export const PlayerController = () => {
     town.input.x = right * Math.cos(yaw) - forward * Math.sin(yaw);
     town.input.z = -right * Math.sin(yaw) - forward * Math.cos(yaw);
     body.controls.isRunning = isRunning;
-    body.controls.facing = isFirstPerson || (isLocked && (isBuilding || self.hearts !== null)) ? facingOf(yaw) : null;
+    body.controls.facing = isFirstPerson || (isLocked && isBuilding) ? facingOf(yaw) : null;
     town.tick(dt);
     if (wasAirborne.current !== body.isAirborne()) {
       wasAirborne.current = !wasAirborne.current;
       playEffect(wasAirborne.current ? 'jump' : 'land');
       if (!wasAirborne.current) jolt.land(body.landingSpeed());
     }
-    if ((self.hearts ?? 0) < (hearts.current ?? 0) && self.hearts !== null) jolt.hit(self.hearts === 0 ? 1 : 0.6);
-    hearts.current = self.hearts;
     moveCamera(camera, rig, { isFirstPerson, isLocked }, dt, !wasAirborne.current);
     if (isLocked) picker.current?.aimCenter();
     if (marker.current) marker.current.visible = performance.now() < markerUntil.current;

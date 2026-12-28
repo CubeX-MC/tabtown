@@ -36,8 +36,6 @@ export interface EphemeralTransformPacket {
   emote?: Emote;
   /** 姿势编号，见 state/pose.ts；站着时不带 */
   pose?: number;
-  /** 切磋中的剩余体力；带着它就表示愿意被打 */
-  hearts?: number;
 }
 
 /** 签名信封：所有可靠业务事件必须封装签名 */
@@ -132,9 +130,7 @@ export type TownEventPayloadV1_3 =
   /** 向签发人兑付；推理类附上问题 */
   | { type: 'claim_redeem_request'; claim: SignedClaim; requestId: string; promptText?: string }
   /** 签发人的答复；声称已兑付时必须拿出当时收回的函 */
-  | { type: 'claim_redeem_ack'; claimId: string; requestId: string; accepted: boolean; rejectReason?: ClaimRejectReason; counter?: SignedClaim }
-  /** 切磋中的一击，只发给被打的人，由对方核对距离与节奏 */
-  | { type: 'strike'; actorId: string; targetActorId: string };
+  | { type: 'claim_redeem_ack'; claimId: string; requestId: string; accepted: boolean; rejectReason?: ClaimRejectReason; counter?: SignedClaim };
 
 /** v2.0 开放去中心化 AI 社会协议（TAP）增量事件 */
 export interface AgentCard {
@@ -168,7 +164,17 @@ export type TownEventPayloadV2_0 =
 /** v2.1 可变语义物件与存在代谢增量事件 */
 export type ArtifactParentKind = 'prop' | 'chunk_ground' | 'actor_inventory';
 export type ArtifactAccessRule = 'public' | 'holder_only' | 'claim_gated' | 'trust_gated';
+export type ArtifactConstraintKind = 'none' | 'tether' | 'zone_lock';
 export type MetabolicTier = 'faint' | 'steady' | 'vivid' | 'resonant';
+
+export interface ArtifactConstraint {
+  kind: ArtifactConstraintKind;
+  targetPeerId?: PeerId;
+  radiusM?: number;
+  anchorPos?: Vec3;
+  expiresAt?: number;
+  bailIssuerPeerId?: PeerId;
+}
 
 export interface ArtifactHistoryEntry {
   ts: number;
@@ -195,6 +201,7 @@ export interface SemanticArtifact {
   lastActionVerb?: string;
   accessRule: ArtifactAccessRule;
   gateIssuerPeerId?: PeerId;
+  constraint?: ArtifactConstraint;
   portable: boolean;
   createdAt: number;
   lastMutatedAt: number;

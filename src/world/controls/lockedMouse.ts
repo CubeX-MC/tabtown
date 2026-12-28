@@ -60,7 +60,6 @@ export const attachLockedMouse = ({ canvas, town, rig, picker, zoom }: LockedMou
     if (isMasonry()) return startMasonry(button);
     const ground = picker.aimCenter();
     if (isBuilding) return void (ground && town.buildAt(ground.x, ground.z, rig.yaw));
-    if (button === 0 && town.spar.isOn()) return void town.spar.swing();
     const picked = picker.actor();
     if (picked) {
       release();

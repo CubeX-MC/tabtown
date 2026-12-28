@@ -95,7 +95,6 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
   const tap = (e: PointerEvent) => {
     const ground = picker.aimAt(e);
     const { isBuilding } = useTownStore.getState();
-    if (!isBuilding && town.spar.isOn() && town.spar.swing()) return;
     const picked = isBuilding ? null : picker.actor();
     if (picked) return patchTown({ inspectedId: picked });
     if (!ground) return;

@@ -62,7 +62,7 @@ export const ViewSettings = () => {
       <h3>{t('声音')}</h3>
       <label className="check">
         <input type="checkbox" checked={hasSound} onChange={(e) => { setSoundOn(e.target.checked); setHasSound(e.target.checked); }} />
-        {t('脚步、搭建与切磋的音效')}
+        {t('脚步与搭建的音效')}
       </label>
       <label className="check">
         <input type="checkbox" checked={hasAmbience} onChange={(e) => { setAmbienceOn(e.target.checked); setHasAmbience(e.target.checked); }} />

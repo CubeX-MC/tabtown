@@ -1,5 +1,5 @@
 import type { ActorAnim, ActorKind, Emote, EphemeralTransformPacket, PeerId, Vec3 } from '../types/protocol';
-import { MAX_HEARTS, poseCode, poseFrom, type Pose } from './pose';
+import { poseCode, poseFrom, type Pose } from './pose';
 import { createInterpolator, type Interpolator } from '../world/interpolation';
 
 /**
@@ -17,8 +17,6 @@ export interface ActorRuntime {
   rotY: number;
   anim: ActorAnim;
   pose: Pose;
-  /** 正在切磋时的体力；不参加切磋为 null */
-  hearts: number | null;
   lastSeen: number;
   bubble: string | null;
   bubbleUntil: number;
@@ -45,7 +43,6 @@ export const createActor = (init: ActorInit, isLocal: boolean): ActorRuntime => 
   rotY: 0,
   anim: 'idle',
   pose: 'none',
-  hearts: null,
   lastSeen: Date.now(),
   bubble: null,
   bubbleUntil: 0,
@@ -66,7 +63,6 @@ export const applyTransform = (actor: ActorRuntime, packet: EphemeralTransformPa
   actor.avatarSeed = packet.avatarSeed;
   actor.anim = packet.anim;
   actor.pose = poseFrom(packet.pose);
-  actor.hearts = packet.hearts ?? null;
   actor.lastSeen = now;
   actor.restingSince = packet.kind === 'hybrid_afk' ? packet.restingSince ?? null : null;
   if (packet.emote) Object.assign(actor, { emote: packet.emote, emoteUntil: now + EMOTE_LINGER_MS });
@@ -96,9 +92,8 @@ export const toPacket = (actor: ActorRuntime, ts: number): EphemeralTransformPac
   rotY: round(actor.rotY),
   anim: actor.anim,
   ts,
-  // 只在摆姿势或切磋时才多带这两个小整数
+  // 只在摆姿势时才多带这个小整数
   ...(actor.pose !== 'none' && { pose: poseCode(actor.pose) }),
-  ...(actor.hearts !== null && { hearts: Math.min(MAX_HEARTS, actor.hearts) }),
   ...(actor.restingSince && { restingSince: actor.restingSince }),
   ...(actor.emote && ts < actor.emoteUntil && { emote: actor.emote }),
 });

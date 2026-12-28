@@ -45,7 +45,6 @@ const contactShadowTexture = (): THREE.CanvasTexture | null => {
 };
 /** 关掉图灵迷雾后，由模型操作的人在名字后面标明是哪一种 */
 const nameOf = (actor: ActorRuntime, isSelf: boolean, isTuring: boolean): string => {
-  if (actor.hearts !== null) return `${isSelf ? '' : `${actor.name} `}❤ ${actor.hearts}`;
   if (isSelf) return '';
   if (isTuring || actor.kind === 'human') return actor.name;
   return `${actor.name} · ${actor.restingSince ? t('休息中') : KIND_LABEL[actor.kind]}`;
@@ -121,7 +120,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     }
     // 渐隐连续变化，残缺分档变化：贴图只在跨档时重绘
     const clarity = clarityAt(Math.hypot(actor.pos.x - town.self.pos.x, actor.pos.z - town.self.pos.z));
-    // 第一人称看不见自己；自己的名字只在切磋时显示体力
+    // 第一人称看不见自己
     const isShown = !isSelf || !isFirstPerson;
     torso.current.visible = isShown && !mbtiRig;
     if (mbtiRig) mbtiRig.root.visible = isShown;
