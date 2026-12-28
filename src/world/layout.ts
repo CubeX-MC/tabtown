@@ -73,8 +73,6 @@ export const LANDMARKS = {
   lawn: { x: 19, z: 18, half: 10.5 },
 } as const;
 
-const WALLS = ['#f0dfc0', '#e8cfa4', '#eadfcf', '#d9b38c', '#e3d3bd'] as const;
-const ROOFS = ['#c8553d', '#b5653f', '#5b7a8c', '#7a5c61', '#cf9240'] as const;
 const PLAYER_RADIUS = 0.45;
 
 export const portalPosition = (key: ChunkKey): Vec3 => {
@@ -136,21 +134,13 @@ const obstaclesOf = (it: LayoutItem): Collider[] => {
   return slabs.map((s) => ({ type: 'box', ...turnSlab(s, it.x, it.z, it.rotY) }));
 };
 
-const house = (rng: Rng, x: number, z: number): LayoutItem => {
-  const size = [between(rng, 5.5, 8), between(rng, 3, 5), between(rng, 5, 6.5)] as const;
-  // 门朝向最近的道路
-  const isFacingX = Math.abs(x) < Math.abs(z);
-  const rotY = isFacingX ? (x > 0 ? -Math.PI / 2 : Math.PI / 2) : z > 0 ? Math.PI : 0;
-  return item('house', x, z, size, choose(rng, WALLS), choose(rng, ROOFS), rotY);
-};
-
 const lampRing = (radius: number, count: number, phase: number): LayoutItem[] =>
   Array.from({ length: count }, (_, i) => {
     const a = phase + (i / count) * Math.PI * 2;
     return item('lamp', Math.cos(a) * radius, Math.sin(a) * radius, [1, 1, 1]);
   });
 
-const townItems = (rng: Rng): LayoutItem[] => [
+const townItems = (): LayoutItem[] => [
   item('fountain', 0, 0, [1, 1, 1]),
   item('board', LANDMARKS.board.x, LANDMARKS.board.z, [1, 1, 1], '#a8683f', '#f0dfc0', -Math.PI / 4),
   item('library', LANDMARKS.library.x, LANDMARKS.library.z, [12, 6, 9], '#eadfcf', '#5b7a8c'),
@@ -158,7 +148,6 @@ const townItems = (rng: Rng): LayoutItem[] => [
   item('stall', LANDMARKS.stall.x, LANDMARKS.stall.z, [1, 1, 1], '#a8683f', '#5b7a8c', Math.atan2(-LANDMARKS.stall.x, -LANDMARKS.stall.z)),
   item('notebox', LANDMARKS.noteBox.x, LANDMARKS.noteBox.z, [1, 1, 1], '#8a5f3e', '#c8553d', Math.atan2(-LANDMARKS.noteBox.x, -LANDMARKS.noteBox.z)),
   item('portal', LANDMARKS.portal.x, LANDMARKS.portal.z, [1, 1, 1], '#d2cabd', '#ffcf8a'),
-  house(rng, 14, -24), house(rng, 25, -15), house(rng, -14, 20), house(rng, -24.5, 12), house(rng, -25, 24),
   ...lampRing(TOWN_PLAZA_RADIUS - 0.6, 8, Math.PI / 8),
   ...[-1, 1].flatMap((s) => [
     item('fence', LANDMARKS.lawn.x, LANDMARKS.lawn.z + s * LANDMARKS.lawn.half, [21, 1, 1], '#c9a77a'),
@@ -166,20 +155,10 @@ const townItems = (rng: Rng): LayoutItem[] => [
   ]),
 ];
 
-const HOUSE_SLOTS: readonly (readonly [number, number])[] = [
-  [13, 13], [25, 12], [13, 25], [-13, 13], [-25, 12], [-13, 25],
-  [13, -13], [25, -12], [13, -25], [-13, -13], [-25, -12], [-13, -25],
+const countrysideItems = (): LayoutItem[] => [
+  item('portal', 0, -3.5, [1, 1, 1], '#d2cabd', '#ffcf8a'),
+  ...lampRing(SMALL_PLAZA_RADIUS - 0.4, 4, Math.PI / 4),
 ];
-
-const countrysideItems = (rng: Rng): LayoutItem[] => {
-  const density = between(rng, 0.15, 0.7);
-  return [
-    item('portal', 0, -3.5, [1, 1, 1], '#d2cabd', '#ffcf8a'),
-    ...lampRing(SMALL_PLAZA_RADIUS - 0.4, 4, Math.PI / 4),
-    ...HOUSE_SLOTS.filter(() => rng() < density).map(([x, z]) =>
-      house(rng, x + between(rng, -1, 1), z + between(rng, -1, 1))),
-  ];
-};
 
 /** 四个象限里各有一处能放下地块的位置；中心区块固定用东南草坪 */
 const PLOT_CORNERS: readonly PlotCorner[] = [{ x: 11, z: 10 }, { x: -27, z: 10 }, { x: 11, z: -26 }, { x: -27, z: -26 }];
@@ -245,7 +224,7 @@ export const generateLayout = (key: ChunkKey): ChunkLayout => {
   const rng = mulberry32(hashSeed(TOWN_SEED, cx, cz));
   const isTown = key === '0_0';
   const plazaRadius = isTown ? TOWN_PLAZA_RADIUS : SMALL_PLAZA_RADIUS;
-  const planned = isTown ? townItems(rng) : countrysideItems(rng);
+  const planned = isTown ? townItems() : countrysideItems();
   const plot = choosePlot(planned, isTown);
   const { biome } = regionOf(key);
   const local = mulberry32(hashSeed(TOWN_SEED, cx, cz, 404));

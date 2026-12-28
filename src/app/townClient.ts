@@ -1,5 +1,6 @@
 import { createAgentController } from '../agent/agentController';
 import type { EngineConfig } from '../agent/types';
+import { stripThinking } from '../../packages/core/src/thinking';
 import { kvSet } from '../crypto/idb';
 import { sanitizeName, saveIdentity, type Identity } from '../crypto/identity';
 import { createSigner } from '../crypto/signing';
@@ -22,6 +23,75 @@ import { requiredOf } from '../state/overlays';
 import { pushRipple } from '../state/ripples';
 import { createYjsWorld, type Restoration } from '../state/yjsWorld';
 import { computeMetabolicSnapshot, mutateArtifactIfAllowed, recordWitnessReceipt, transferArtifactIfAllowed, validateAndCreateArtifact, type WitnessReceipt } from '../../packages/core/src/protocol/v2_1';
+import {
+  addSlotToInventory,
+  canOpenContainer,
+  CONTAINER_BASE_DURABILITY,
+  CONTAINER_RANGE_M,
+  CRAFT_RECIPES,
+  craftItemInInventory,
+  equipInventorySlot,
+  GATHER_RANGE_M,
+  GIVE_RANGE_M,
+  heldItemIdOf,
+  PICKUP_RANGE_M,
+  pickKoDrops,
+  removeSlotFromInventory,
+  RESOURCE_RESPAWN_MS,
+  resourceNodesForChunk,
+  spillContainerSlots,
+  type ContainerKind,
+  type ContainerLockKind,
+  type CraftableItemId,
+  type GroundItemRecord,
+  type ItemSlot,
+  type PhysicalContainer,
+} from '../../packages/core/src/protocol/items';
+import {
+  compileHollowBoxMacro,
+  computeDeltaOverride,
+  dropItemForVoxel,
+  encodeSubchunkOverrides,
+  isVoxelCoordInChunk,
+  parseSubchunkKey,
+  SUBCHUNK_SIZE,
+  subchunkKeyOf,
+  sumVoxelCosts,
+  unpackVoxelIndexKey,
+  VOXEL_HEAR_RADIUS_M,
+  VOXEL_INTERACT_RANGE_M,
+  voxelIndexKey,
+  worldToChunkLocalVoxel,
+  chunkLocalVoxelToWorld,
+  type VoxelEntry,
+  type VoxelMatId,
+} from '../../packages/core/src/protocol/voxels';
+import { countItemInInventory, consumeItemCount } from '../../packages/core/src/protocol/items';
+import { detectVoxelClusters, upsertPlaceNameEntry } from '../../packages/core/src/world/clusters';
+import { clustersOf, mergedVoxelGridOf, placeNamesOf, seedVoxelsOf, setChunkClusters, setChunkPlaceNames, setChunkVoxelOverrides, voxelOverridesOf } from '../state/voxelWorld';
+import {
+  buildIncidentEvidence,
+  createPoiseTracker,
+  DAMAGE_PROP_RANGE_M,
+  DAMAGE_PROP_STAMINA_COST,
+  effectiveDurability,
+  HEAR_COMBAT_RADIUS_M,
+  HEAR_PILFER_RADIUS_M,
+  MAX_POISE,
+  MAX_STAMINA,
+  PILFER_RANGE_M,
+  POISE_REGEN_DELAY_MS,
+  POISE_REGEN_PER_SEC,
+  propDamageFor,
+  spillMaterialsOnBreak,
+  STAGGER_DURATION_MS,
+  STAMINA_REGEN_PER_SEC,
+  STRIKE_COOLDOWN_MS,
+  STRIKE_RANGE_M,
+  STRIKE_STAMINA_COST,
+  strikeDamageFor,
+  type IncidentEvidence,
+} from '../../packages/core/src/protocol/conflict';
 import { BLUEPRINT_SPECS, blueprintCells } from '../../packages/core/src/protocol/blueprints';
 import type { AgentCard, ArtifactAccessRule, ArtifactParentKind, BeckonIntent, BulletinNote, ChatPayload, ChunkKey, EphemeralTransformPacket, LinkPayload, MetabolicSnapshot, PeerId, PortalTransit, SignedEnvelope, Vec3 } from '../types/protocol';
 import {
@@ -109,6 +179,7 @@ export interface StoredTownState {
   materials: unknown;
   claims: unknown;
   sovereign?: SovereignIdentity | null;
+  roomId?: string;
 }
 
 export const createTownClient = (initialIdentity: Identity, relays: RelayConfig, stored: StoredTownState) => {
@@ -200,14 +271,40 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         mergedMap.set(seeded.artifactId, seeded);
       }
     }
-    patchTown({
+    const nextGround = world.allGroundItems();
+    const nextContainers = world.allContainers();
+    const curChunk = aoi.current();
+    let clusterList = [] as ReturnType<typeof detectVoxelClusters>;
+    for (const ck of aoi.window()) {
+      const view = world.view(ck);
+      setChunkVoxelOverrides(ck, view.voxelOverrides);
+      setChunkPlaceNames(ck, view.placeNames);
+      const cls = detectVoxelClusters(ck, mergedVoxelGridOf(ck), {
+        placeNames: view.placeNames,
+        trustWeightOf: (pid) => (pid === peerId ? 1 : 0),
+        containers: nextContainers
+          .filter((c) => c.chunk === ck)
+          .map((c) => ({ id: c.id, ...worldToChunkLocalVoxel(c.pos.x, c.pos.y, c.pos.z, ck) })),
+        artifacts: [...mergedMap.values()]
+          .filter((a) => a.pos && chunkAt(a.pos) === ck)
+          .map((a) => ({ id: a.artifactId, ...worldToChunkLocalVoxel(a.pos!.x, a.pos!.y, a.pos!.z, ck) })),
+      });
+      setChunkClusters(ck, cls);
+      if (ck === curChunk) clusterList = cls;
+    }
+    patchTown((s) => ({
       props: world.allProps().filter((p) => !social.isHidden(p.creatorPeerId)),
       notes: town.notes.filter(visible),
       knowledge: town.knowledge.filter(visible),
       portals: effectivePortals(world.portals().filter((a) => !social.isHidden(a.creatorPeerId))),
-      worldLog: world.view(aoi.current()).log.filter((e) => !social.isHidden(e.authorPeerId)),
+      worldLog: world.view(curChunk).log.filter((e) => !social.isHidden(e.authorPeerId)),
       artifacts: [...mergedMap.values()],
-    });
+      groundItems: nextGround,
+      containers: nextContainers,
+      incidents: world.allIncidents().slice(-60),
+      voxelClusters: clusterList,
+      voxelRev: s.voxelRev + 1,
+    }));
     mason.sync();
     natives.sync();
     if (aoi.window().includes(TOWN_CHUNK)) exchange.onDisputes(town.disputes);
@@ -231,6 +328,125 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   actors.set(self.id, self);
   const body = createBody(self);
   const materials = createMaterials(stored.materials);
+  // v2.4: physical vitals, resource cooldowns, and witness poise anti-cheat tracker
+  const nodeReadyAt = new Map<string, number>();
+  const propDurability = new Map<string, number>();
+  const poiseTracker = createPoiseTracker();
+  let lastStaminaAt = Date.now();
+  let lastHitAt = 0;
+  let lastStrikeAt = 0;
+  const syncSelfHeld = () => {
+    const inv = useTownStore.getState().inventory;
+    self.heldItemId = heldItemIdOf(inv);
+    self.poise = Math.round(useTownStore.getState().poise);
+    self.isStaggered = Date.now() < useTownStore.getState().staggeredUntil;
+  };
+  const regenVitals = (at = Date.now()) => {
+    const s = useTownStore.getState();
+    const dtS = Math.max(0, (at - lastStaminaAt) / 1000);
+    lastStaminaAt = at;
+    const stamina = Math.min(MAX_STAMINA, s.stamina + dtS * STAMINA_REGEN_PER_SEC);
+    const isStag = at < s.staggeredUntil;
+    const poise = !isStag && at - lastHitAt > POISE_REGEN_DELAY_MS
+      ? Math.min(MAX_POISE, s.poise + dtS * POISE_REGEN_PER_SEC)
+      : s.poise;
+    if (Math.abs(stamina - s.stamina) > 0.4 || Math.abs(poise - s.poise) > 0.4) {
+      patchTown({ stamina, poise });
+    }
+    syncSelfHeld();
+  };
+  const dropToGround = (slot: ItemSlot, dropPos: Vec3, reason: GroundItemRecord['reason'] = 'drop', chunk = chunkAt(dropPos)) => {
+    const rec: GroundItemRecord = {
+      id: crypto.randomUUID(),
+      chunk,
+      pos: { x: dropPos.x, y: 0, z: dropPos.z },
+      slot,
+      droppedByPeerId: peerId,
+      reason,
+      createdAt: Date.now(),
+    };
+    world.putGroundItem(chunk, rec);
+    patchTown((s) => ({ groundItems: [...s.groundItems, rec] }));
+    return rec;
+  };
+  const logIncident = (inc: IncidentEvidence) => {
+    world.addIncident(inc.chunk, inc);
+    patchTown((s) => ({ incidents: [...s.incidents.filter((x) => x.id !== inc.id), inc].slice(-60) }));
+  };
+    const emitSound = (kind: string, targetId: string | undefined, atPos: Vec3, radiusM: number) => {
+      const evt = { kind, actorPeerId: peerId, ...(targetId && { targetId }), pos: { ...atPos }, radiusM, ts: Date.now() };
+      patchTown((s) => ({ soundEvents: [...s.soundEvents, evt].slice(-30) }));
+      broadcast({ type: 'sensory_sound', ...evt });
+    };
+    const commitVoxelBatch = (chunk: ChunkKey, entries: readonly VoxelEntry[]): string | null => {
+      if (!entries.length) return null;
+      const valid = entries.filter((e) => isVoxelCoordInChunk(e.x, e.y, e.z) && e.mat >= 1 && e.mat <= 15);
+      if (!valid.length) return t('体素坐标或材质无效');
+      const costs = sumVoxelCosts(valid);
+      let nextInv = useTownStore.getState().inventory;
+      for (const [id, need] of Object.entries(costs)) {
+        if (countItemInInventory(nextInv, id as never) < (need ?? 0)) return t('材料不足');
+        const consumed = consumeItemCount(nextInv, id as never, need ?? 0);
+        if (!consumed) return t('材料不足');
+        nextInv = consumed;
+      }
+      const overrides = voxelOverridesOf(chunk);
+      const seed = seedVoxelsOf(chunk);
+      const dirtySubs = new Set<string>();
+      for (const e of valid) {
+        const k = voxelIndexKey(e.x, e.y, e.z);
+        const delta = computeDeltaOverride(seed, e.x, e.y, e.z, e.mat);
+        if (delta === null) overrides.delete(k);
+        else overrides.set(k, delta);
+        dirtySubs.add(subchunkKeyOf(e.x, e.z));
+      }
+      setChunkVoxelOverrides(chunk, overrides);
+      for (const sk of dirtySubs) {
+        const parsed = parseSubchunkKey(sk)!;
+        const bucket = [...overrides.entries()]
+          .map(([ek, em]) => ({ ...unpackVoxelIndexKey(ek), mat: em }))
+          .filter((e) => e.x >= parsed.sx * SUBCHUNK_SIZE && e.x < (parsed.sx + 1) * SUBCHUNK_SIZE && e.z >= parsed.sz * SUBCHUNK_SIZE && e.z < (parsed.sz + 1) * SUBCHUNK_SIZE)
+          .map((e) => ({ lx: e.x & 0xf, y: e.y, lz: e.z & 0xf, mat: e.mat }));
+        world.putVoxelSubchunk(chunk, sk, bucket.length ? encodeSubchunkOverrides(bucket) : null);
+      }
+      const cls = detectVoxelClusters(chunk, mergedVoxelGridOf(chunk), { placeNames: placeNamesOf(chunk), trustWeightOf: (pid) => (pid === peerId ? 1 : 0) });
+      setChunkClusters(chunk, cls);
+      patchTown((s) => ({ inventory: nextInv, voxelClusters: chunk === aoi.current() ? cls : s.voxelClusters, voxelRev: s.voxelRev + 1 }));
+      syncSelfHeld();
+      return null;
+    };
+    const namePlaceLocal = (clusterId: string, label: string): string | null => {
+      const clean = stripThinking(label).trim().slice(0, 28);
+      if (!clusterId.startsWith('vox_') || !clean) return t('地名不能为空');
+      const chunk = aoi.current();
+      const map = placeNamesOf(chunk);
+      map.set(clusterId, upsertPlaceNameEntry(map.get(clusterId) ?? [], { peerId, label: clean, ts: Date.now() }));
+      setChunkPlaceNames(chunk, map);
+      const cls = detectVoxelClusters(chunk, mergedVoxelGridOf(chunk), { placeNames: map, trustWeightOf: (pid) => (pid === peerId ? 1 : 0) });
+      setChunkClusters(chunk, cls);
+      world.putPlaceName(chunk, clusterId, clean);
+      patchTown((s) => ({ voxelClusters: cls, voxelRev: s.voxelRev + 1 }));
+      return null;
+    };
+    const withdrawFromContainer = (containerId: string, slotIndex: number): string | null => {
+      const cont = useTownStore.getState().containers.find((c) => c.id === containerId);
+      if (!cont) return t('找不到容器');
+      if (Math.hypot(self.pos.x - cont.pos.x, self.pos.z - cont.pos.z) > CONTAINER_RANGE_M) return t('距离太远');
+      const inv = useTownStore.getState().inventory;
+      if (!canOpenContainer(cont, peerId, inv)) return t('容器已上锁');
+      const item = cont.slots[slotIndex];
+      if (!item) return t('空槽位');
+      const added = addSlotToInventory(inv, item);
+      if (!added.ok) return t('背包已满');
+      const nextSlots = [...cont.slots];
+      nextSlots[slotIndex] = null;
+      const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: Date.now() };
+      world.putContainer(cont.chunk, updated);
+      patchTown((s) => ({ inventory: added.inventory, containers: s.containers.map((c) => (c.id === cont.id ? updated : c)) }));
+      syncSelfHeld();
+      emitSound('container_withdraw', cont.id, cont.pos, HEAR_PILFER_RADIUS_M);
+      return null;
+    };
   const exchange = createExchange(stored.claims, {
     signer, materials, transport: () => transport, displayName: () => identity.displayName, isHidden: social.isHidden,
     serve: aid.serveClaim, expect: aid.expect, publishDispute: (record) => world.addDispute(TOWN_CHUNK, record),
@@ -343,6 +559,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (social.isHidden(link.peerId)) return;
     if (!movement.accept(packet.actorId, packet.pos)) return transport.reportViolation(link, 'speed');
     const existing = actors.get(packet.actorId);
+    if (packet.isStaggered) poiseTracker.observeStagger(packet.actorId, true);
     if (existing) {
       applyTransform(existing, packet, Date.now());
       return;
@@ -563,19 +780,115 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'agent_card':
         return patchTown((s) => ({ agentCards: { ...s.agentCards, [payload.card.actorId]: payload.card } }));
       case 'thought_trace':
-        return patchTown((s) => ({
-          thoughtTraces: {
-            ...s.thoughtTraces,
-            [payload.actorId]: [...(s.thoughtTraces[payload.actorId] ?? []), payload].slice(-30),
-          },
-        }));
+        return patchTown((s) => {
+          if (s.agentCards[payload.actorId]?.transparency === 'fog') return s;
+          const summary = stripThinking(payload.summary).trim().slice(0, 280);
+          if (!summary) return s;
+          const cleanTrace = { ...payload, summary, activeGoal: stripThinking(payload.activeGoal).trim().slice(0, 140) };
+          return {
+            thoughtTraces: {
+              ...s.thoughtTraces,
+              [payload.actorId]: [...(s.thoughtTraces[payload.actorId] ?? []), cleanTrace].slice(-30),
+            },
+          };
+        });
       case 'crdt_state_vector':
       case 'crdt_update': return world.receive(payload, link);
       case 'native_lease_bid':
       case 'native_tick_commit':
       case 'native_claim_redeem':
       case 'native_doc_request':
-      case 'native_doc_state': return natives.receive(env as never, link);
+      case 'native_doc_state':
+      case 'native_cosign_request':
+      case 'native_cosign': return natives.receive(env as never, link);
+      case 'item_give': {
+        if (payload.targetPeerId !== peerId) return undefined;
+        const added = addSlotToInventory(useTownStore.getState().inventory, payload.slot);
+        patchTown({ inventory: added.inventory });
+        syncSelfHeld();
+        if (!added.ok) dropToGround(payload.slot, self.pos, 'drop');
+        showToast(t('收到物品：{0}', payload.slot.kind === 'item' ? payload.slot.itemId : payload.slot.name));
+        return undefined;
+      }
+      case 'sensory_sound': {
+        if (Math.hypot(payload.pos.x - self.pos.x, payload.pos.z - self.pos.z) > payload.radiusM) return undefined;
+        patchTown((s) => ({ soundEvents: [...s.soundEvents, { kind: payload.kind, actorPeerId: senderPeerId, pos: payload.pos, radiusM: payload.radiusM, ts: payload.ts }].slice(-30) }));
+        return undefined;
+      }
+      case 'strike': {
+        const attacker = actors.get(payload.actorId);
+        if (attacker) attacker.lastSwingAt = Date.now();
+        const at = Date.now();
+        logIncident(buildIncidentEvidence({
+          id: `strike:${env.seq}:${senderPeerId.slice(0, 8)}`,
+          kind: 'strike',
+          perpetratorPeerId: senderPeerId,
+          targetId: payload.targetActorId,
+          chunk: payload.chunk,
+          pos: payload.pos,
+          eventSeq: env.seq,
+          eventSignature: env.signature,
+          detail: `strike dmg=${payload.damage}`,
+          ts: at,
+        }));
+        poiseTracker.recordHit(payload.targetActorId, payload.damage, at);
+        if (payload.targetActorId === self.id) {
+          regenVitals(at);
+          lastHitAt = at;
+          const nextPoise = Math.max(0, useTownStore.getState().poise - payload.damage);
+          if (nextPoise <= 0 && at >= useTownStore.getState().staggeredUntil) {
+            const ko = pickKoDrops(useTownStore.getState().inventory);
+            patchTown({ poise: 0, staggeredUntil: at + STAGGER_DURATION_MS, inventory: ko.inventory });
+            ko.dropped.forEach((slot, idx) => {
+              const angle = (idx / Math.max(1, ko.dropped.length)) * Math.PI * 2;
+              dropToGround(slot, { x: self.pos.x + Math.cos(angle) * 0.9, y: 0, z: self.pos.z + Math.sin(angle) * 0.9 }, 'ko_drop');
+            });
+            showToast(t('失衡倒地 20 秒！'));
+          } else {
+            patchTown({ poise: nextPoise });
+          }
+          syncSelfHeld();
+        }
+        return undefined;
+      }
+      case 'damage_prop': {
+        logIncident(buildIncidentEvidence({
+          id: `dmg:${env.seq}:${senderPeerId.slice(0, 8)}`,
+          kind: 'damage_prop',
+          perpetratorPeerId: senderPeerId,
+          targetId: payload.targetId,
+          chunk: payload.chunk,
+          pos: payload.pos,
+          eventSeq: env.seq,
+          eventSignature: env.signature,
+          detail: `damage_prop ${payload.targetKind} dmg=${payload.damage}`,
+          ts: Date.now(),
+        }));
+        return undefined;
+      }
+      case 'pilfer': {
+        logIncident(buildIncidentEvidence({
+          id: `pilfer:${env.seq}:${senderPeerId.slice(0, 8)}`,
+          kind: 'pilfer',
+          perpetratorPeerId: senderPeerId,
+          targetId: payload.targetId,
+          chunk: payload.chunk,
+          pos: payload.pos,
+          eventSeq: env.seq,
+          eventSignature: env.signature,
+          detail: `pilfer ${payload.targetKind}:${payload.slotIndex}`,
+          ts: Date.now(),
+        }));
+        if (payload.targetKind === 'actor' && payload.targetId === self.id && Date.now() < useTownStore.getState().staggeredUntil) {
+          const rem = removeSlotFromInventory(useTownStore.getState().inventory, payload.slotIndex);
+          if (rem.ok && rem.removed) {
+            patchTown({ inventory: rem.inventory });
+            syncSelfHeld();
+            transport.send(link, { type: 'item_give', targetPeerId: senderPeerId, slot: rem.removed });
+          }
+        }
+        return undefined;
+      }
       default: return undefined;
     }
   };
@@ -601,7 +914,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     onTransform,
     onEvent,
     onPulse: zone.onPulse,
-  }, { device, turn: stored.turn, probe: probeReach });
+  }, { device, roomId: stored.roomId, turn: stored.turn, probe: probeReach });
 
   // ---------- 我的名单与我的设备 ----------
   /** 名单变化后，立即重算谁可见、谁有分数 */
@@ -761,10 +1074,48 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     placeVoxelAs: (_actor, x, y, z, material) => {
       mason.placeVoxelAt(aoi.current(), x, y, z, material);
     },
+    buildVoxelShelterAs: (_actor, x, z) => {
+      const chunk = aoi.current();
+      const origin = worldToChunkLocalVoxel(x, 0, z, chunk);
+      const macro = compileHollowBoxMacro(origin.x, 0, origin.z, origin.x + 3, 2, origin.z + 3, 1, 'south');
+      if (!macro.ok) return;
+      commitVoxelBatch(chunk, macro.entries);
+    },
+    patchVoxelWallAs: (_actor, clusterId) => {
+      const chunk = aoi.current();
+      const cluster = clustersOf(chunk).find((c) => c.clusterId === clusterId);
+      if (!cluster) return;
+      const grid = mergedVoxelGridOf(chunk);
+      const patches: VoxelEntry[] = [];
+      const { minX, minY, minZ, maxX, maxZ } = cluster.bounds;
+      for (let gz = minZ; gz <= maxZ && patches.length < 4; gz += 1) {
+        for (let gx = minX; gx <= maxX && patches.length < 4; gx += 1) {
+          if (gx !== minX && gx !== maxX && gz !== minZ && gz !== maxZ) continue;
+          if ((grid.get(voxelIndexKey(gx, minY, gz)) ?? 0) === 0) {
+            patches.push({ x: gx, y: minY, z: gz, mat: 3 });
+          }
+        }
+      }
+      if (patches.length) commitVoxelBatch(chunk, patches);
+    },
+    namePlaceAs: (_actor, clusterId, label) => {
+      namePlaceLocal(clusterId, label);
+    },
     onThoughtTrace: (actor, trace) => {
-      const payload = { type: 'thought_trace' as const, actorId: actor.id, summary: trace.summary, activeGoal: trace.activeGoal, ...(trace.recalledMemoryIds && { recalledMemoryIds: trace.recalledMemoryIds }), ...(trace.choices && { choices: trace.choices }), ts: Date.now() };
+      const summary = stripThinking(trace.summary).trim().slice(0, 280);
+      if (!summary) return;
+      const choices = trace.choices?.map((c) => stripThinking(c).trim().slice(0, 120)).filter(Boolean).slice(0, 8);
+      const payload = {
+        type: 'thought_trace' as const,
+        actorId: actor.id,
+        summary,
+        activeGoal: stripThinking(trace.activeGoal).trim().slice(0, 140),
+        ...(trace.recalledMemoryIds && { recalledMemoryIds: trace.recalledMemoryIds }),
+        ...(choices?.length && { choices }),
+        ts: Date.now(),
+      };
       patchTown((s) => ({ thoughtTraces: { ...s.thoughtTraces, [actor.id]: [...(s.thoughtTraces[actor.id] ?? []), payload].slice(-30) } }));
-      broadcast(payload);
+      if (!useTownStore.getState().isTuring) broadcast(payload);
     },
     onProxyReply: (request) => {
       aid.onServed(request);
@@ -923,6 +1274,26 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   };
 
   timers.push(
+    setInterval(() => {
+      regenVitals();
+      for (const violatorActorId of poiseTracker.checkDesyncs(Date.now())) {
+        const actor = actors.get(violatorActorId);
+        if (actor && !actor.isLocal) {
+          logIncident(buildIncidentEvidence({
+            id: `desync:${Date.now()}:${actor.ownerPeerId.slice(0, 8)}`,
+            kind: 'combat_desync',
+            perpetratorPeerId: actor.ownerPeerId,
+            targetId: violatorActorId,
+            chunk: chunkAt(actor.pos),
+            pos: { ...actor.pos },
+            eventSeq: 0,
+            eventSignature: 'witness_detected',
+            detail: 'combat_desync: failed to stagger after KO poise',
+            ts: Date.now(),
+          }));
+        }
+      }
+    }, 500),
     setInterval(syncStatus, STATS_MS),
     setInterval(() => {
       void natives.step()
@@ -1099,6 +1470,269 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       broadcast({ type: 'artifact_mutate', artifactId, actionVerb: res.artifact.lastActionVerb ?? 'update', newStateText: res.artifact.stateText, ...(attachedClaim && { attachedClaim }), chunk: aoi.current() });
       return null;
     },
+    /** v2.4: 采集、合成、装备、丢弃、拾取、赠与、容器、自然冲突 */
+    gatherNearest: (): string | null => {
+      const now = Date.now();
+      if (now < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      const chunk = aoi.current();
+      const nodes = resourceNodesForChunk(chunk)
+        .filter((n) => (nodeReadyAt.get(n.nodeId) ?? 0) <= now)
+        .map((n) => ({ n, d: Math.hypot(self.pos.x - n.pos.x, self.pos.z - n.pos.z) }))
+        .filter((x) => x.d <= GATHER_RANGE_M)
+        .sort((a, b) => a.d - b.d);
+      const hit = nodes[0]?.n;
+      if (!hit) return t('3 米内没有可采集的资源点');
+      const added = addSlotToInventory(useTownStore.getState().inventory, { kind: 'item', itemId: hit.itemId, qty: hit.yieldQty });
+      if (added.slotIndex < 0) return t('背包已满');
+      nodeReadyAt.set(hit.nodeId, now + RESOURCE_RESPAWN_MS);
+      patchTown({ inventory: added.inventory });
+      syncSelfHeld();
+      if (added.remainder > 0) dropToGround({ kind: 'item', itemId: hit.itemId, qty: added.remainder }, hit.pos, 'harvest', chunk);
+      showToast(t('采集到 {0} ×{1}', hit.itemId, hit.yieldQty - added.remainder));
+      return null;
+    },
+    craftItem: (itemId: CraftableItemId): string | null => {
+      if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      const res = craftItemInInventory(useTownStore.getState().inventory, itemId);
+      if (!res.ok) return res.error === 'backpack_full' ? t('背包已满') : t('材料不足');
+      patchTown({ inventory: res.inventory });
+      syncSelfHeld();
+      showToast(t('已合成 {0}', itemId));
+      return null;
+    },
+    equipSlot: (slotIndex: number) => {
+      const res = equipInventorySlot(useTownStore.getState().inventory, slotIndex);
+      if (!res.ok) return;
+      patchTown({ inventory: res.inventory });
+      syncSelfHeld();
+    },
+    dropItem: (slotIndex: number, qty?: number): string | null => {
+      if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      const rem = removeSlotFromInventory(useTownStore.getState().inventory, slotIndex, qty);
+      if (!rem.ok || !rem.removed) return t('该格为空');
+      patchTown({ inventory: rem.inventory });
+      syncSelfHeld();
+      dropToGround(rem.removed, { x: self.pos.x + Math.sin(self.rotY) * 0.9, y: 0, z: self.pos.z + Math.cos(self.rotY) * 0.9 }, 'drop');
+      return null;
+    },
+    pickupNearest: (): string | null => {
+      if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      const item = useTownStore.getState().groundItems
+        .map((g) => ({ g, d: Math.hypot(self.pos.x - g.pos.x, self.pos.z - g.pos.z) }))
+        .filter((x) => x.d <= PICKUP_RANGE_M)
+        .sort((a, b) => a.d - b.d)[0]?.g;
+      if (!item) return t('脚边没有可拾取的物品');
+      const added = addSlotToInventory(useTownStore.getState().inventory, item.slot);
+      if (added.slotIndex < 0) return t('背包已满');
+      patchTown({ inventory: added.inventory });
+      syncSelfHeld();
+      if (added.remainder > 0 && item.slot.kind === 'item') {
+        const updated: GroundItemRecord = { ...item, slot: { ...item.slot, qty: added.remainder } };
+        world.putGroundItem(item.chunk, updated);
+        patchTown((s) => ({ groundItems: s.groundItems.map((x) => (x.id === item.id ? updated : x)) }));
+      } else {
+        world.removeGroundItem(item.chunk, item.id);
+        patchTown((s) => ({ groundItems: s.groundItems.filter((x) => x.id !== item.id) }));
+      }
+      return null;
+    },
+    giveItem: (targetPeerId: PeerId, slotIndex: number, qty?: number): string | null => {
+      if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      const target = [...actors.values()].find((a) => a.ownerPeerId === targetPeerId && a !== self);
+      if (!target || Math.hypot(self.pos.x - target.pos.x, self.pos.z - target.pos.z) > GIVE_RANGE_M) return t('目标不在 3 米内');
+      const rem = removeSlotFromInventory(useTownStore.getState().inventory, slotIndex, qty);
+      if (!rem.ok || !rem.removed) return t('该格为空');
+      const link = transport.links().find((l) => l.peerId === targetPeerId);
+      if (!link) return t('未连接到对方');
+      patchTown({ inventory: rem.inventory });
+      syncSelfHeld();
+      transport.send(link, { type: 'item_give', targetPeerId, slot: rem.removed });
+      return null;
+    },
+    placeContainer: (slotIndex: number, lockKind: ContainerLockKind = 'unlocked'): string | null => {
+      const inv = useTownStore.getState().inventory;
+      const slot = inv.slots[slotIndex];
+      if (!slot || slot.kind !== 'item' || (slot.itemId !== 'crate' && slot.itemId !== 'lockbox')) return t('请选择木箱或铁锁箱');
+      const id = crypto.randomUUID();
+      const cap = slot.itemId === 'lockbox' ? 8 : 10;
+      const box: PhysicalContainer = {
+        id,
+        kind: slot.itemId as ContainerKind,
+        chunk: aoi.current(),
+        pos: { x: self.pos.x + Math.sin(self.rotY) * 1.1, y: 0, z: self.pos.z + Math.cos(self.rotY) * 1.1 },
+        rotY: self.rotY,
+        creatorPeerId: peerId,
+        capacity: cap,
+        durability: CONTAINER_BASE_DURABILITY,
+        maxDurability: CONTAINER_BASE_DURABILITY,
+        lockKind,
+        ...(lockKind === 'key_locked' && { boundKeyId: id }),
+        ...(lockKind === 'claim_gated' && { gateIssuerPeerId: peerId }),
+        slots: Array.from({ length: cap }, () => null),
+        createdAt: Date.now(),
+        lastMutatedAt: Date.now(),
+      };
+      const rem = removeSlotFromInventory(inv, slotIndex, 1);
+      patchTown((s) => ({ inventory: rem.inventory, containers: [...s.containers, box] }));
+      syncSelfHeld();
+      world.putContainer(box.chunk, box);
+      return null;
+    },
+    containerDeposit: (containerId: string, slotIndex: number): string | null => {
+      const cont = useTownStore.getState().containers.find((c) => c.id === containerId);
+      if (!cont) return t('找不到容器');
+      if (Math.hypot(self.pos.x - cont.pos.x, self.pos.z - cont.pos.z) > CONTAINER_RANGE_M) return t('距离太远');
+      const inv = useTownStore.getState().inventory;
+      if (!canOpenContainer(cont, peerId, inv)) return t('容器已上锁');
+      const emptyIdx = cont.slots.findIndex((s) => s === null);
+      if (emptyIdx < 0) return t('容器已满');
+      const rem = removeSlotFromInventory(inv, slotIndex);
+      if (!rem.ok || !rem.removed) return t('该格为空');
+      const nextSlots = [...cont.slots];
+      nextSlots[emptyIdx] = rem.removed;
+      const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: Date.now() };
+      world.putContainer(cont.chunk, updated);
+      patchTown((s) => ({ inventory: rem.inventory, containers: s.containers.map((c) => (c.id === cont.id ? updated : c)) }));
+      syncSelfHeld();
+      return null;
+    },
+    containerWithdraw: withdrawFromContainer,
+    strikeNearest: (): string | null => {
+      const at = Date.now();
+      if (at < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      if (at - lastStrikeAt < STRIKE_COOLDOWN_MS) return t('挥击冷却中');
+      regenVitals(at);
+      if (useTownStore.getState().stamina < STRIKE_STAMINA_COST) return t('体力不足');
+      const target = [...actors.values()]
+        .filter((a) => a !== self && a.kind !== 'sprite')
+        .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos.x, self.pos.z - a.pos.z) }))
+        .filter((x) => x.d <= STRIKE_RANGE_M)
+        .sort((a, b) => a.d - b.d)[0]?.a;
+      if (!target) return t('2.6 米内没有目标');
+      const damage = strikeDamageFor(self.heldItemId);
+      lastStrikeAt = at;
+      self.lastSwingAt = at;
+      patchTown((s) => ({ stamina: Math.max(0, s.stamina - STRIKE_STAMINA_COST) }));
+      const env = transport.broadcast({ type: 'strike', actorId: self.id, targetActorId: target.id, damage, pos: { ...self.pos }, chunk: aoi.current() });
+      emitSound('strike', target.id, self.pos, HEAR_COMBAT_RADIUS_M);
+      logIncident(buildIncidentEvidence({
+        id: `strike:${env.seq}:${peerId.slice(0, 8)}`,
+        kind: 'strike',
+        perpetratorPeerId: peerId,
+        targetId: target.id,
+        chunk: aoi.current(),
+        pos: { ...self.pos },
+        eventSeq: env.seq,
+        eventSignature: env.signature,
+        detail: `strike dmg=${damage}`,
+        ts: at,
+      }));
+      return null;
+    },
+    damageNearest: (): string | null => {
+      const at = Date.now();
+      if (at < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      regenVitals(at);
+      if (useTownStore.getState().stamina < DAMAGE_PROP_STAMINA_COST) return t('体力不足');
+      const dmg = propDamageFor(self.heldItemId);
+      const cont = useTownStore.getState().containers
+        .map((c) => ({ c, d: Math.hypot(self.pos.x - c.pos.x, self.pos.z - c.pos.z) }))
+        .filter((x) => x.d <= DAMAGE_PROP_RANGE_M && x.c.durability > 0)
+        .sort((a, b) => a.d - b.d)[0]?.c;
+      if (cont) {
+        self.lastSwingAt = at;
+        patchTown((s) => ({ stamina: Math.max(0, s.stamina - DAMAGE_PROP_STAMINA_COST) }));
+        const nextDur = Math.max(0, cont.durability - dmg);
+        const updated: PhysicalContainer = {
+          ...cont,
+          durability: nextDur,
+          lastMutatedAt: at,
+          ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}),
+        };
+        if (nextDur <= 0) {
+          spillContainerSlots(cont).forEach((s, i) => dropToGround(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
+        }
+        world.putContainer(cont.chunk, updated);
+        patchTown((s) => ({ containers: s.containers.map((c) => (c.id === cont.id ? updated : c)) }));
+        const env = transport.broadcast({ type: 'damage_prop', targetKind: 'container', targetId: cont.id, damage: dmg, pos: { ...cont.pos }, chunk: cont.chunk });
+        emitSound('damage_prop', cont.id, cont.pos, HEAR_COMBAT_RADIUS_M);
+        logIncident(buildIncidentEvidence({ id: `dmg:${env.seq}:${peerId.slice(0, 8)}`, kind: 'damage_prop', perpetratorPeerId: peerId, targetId: cont.id, chunk: cont.chunk, pos: { ...cont.pos }, eventSeq: env.seq, eventSignature: env.signature, detail: `damage_prop container dmg=${dmg}`, ts: at }));
+        return null;
+      }
+      const prop = useTownStore.getState().props
+        .map((p) => ({ p, d: Math.hypot(self.pos.x - p.pos.x, self.pos.z - p.pos.z) }))
+        .filter((x) => x.d <= DAMAGE_PROP_RANGE_M)
+        .sort((a, b) => a.d - b.d)[0]?.p;
+      if (!prop) return t('3 米内没有可破坏的物件或容器');
+      self.lastSwingAt = at;
+      patchTown((s) => ({ stamina: Math.max(0, s.stamina - DAMAGE_PROP_STAMINA_COST) }));
+      const maxDur = effectiveDurability(CONTAINER_BASE_DURABILITY, useTownStore.getState().metabolicByPeer[prop.creatorPeerId]?.tier);
+      const nextDur = Math.max(0, (propDurability.get(prop.id) ?? maxDur) - dmg);
+      if (nextDur <= 0) {
+        propDurability.delete(prop.id);
+        world.removeProp(prop);
+        for (const r of spillMaterialsOnBreak(CRAFT_RECIPES.crate.ingredients, prop.id.charCodeAt(0))) {
+          dropToGround({ kind: 'item', itemId: r.itemId, qty: r.qty }, prop.pos, 'spill', chunkAt(prop.pos));
+        }
+      } else {
+        propDurability.set(prop.id, nextDur);
+      }
+      const env = transport.broadcast({ type: 'damage_prop', targetKind: 'prop', targetId: prop.id, damage: dmg, pos: { ...prop.pos }, chunk: chunkAt(prop.pos) });
+      emitSound('damage_prop', prop.id, prop.pos, HEAR_COMBAT_RADIUS_M);
+      logIncident(buildIncidentEvidence({ id: `dmg:${env.seq}:${peerId.slice(0, 8)}`, kind: 'damage_prop', perpetratorPeerId: peerId, targetId: prop.id, chunk: chunkAt(prop.pos), pos: { ...prop.pos }, eventSeq: env.seq, eventSignature: env.signature, detail: `damage_prop prop dmg=${dmg}`, ts: at }));
+      return null;
+    },
+    pilferTarget: (targetKind: 'actor' | 'container', targetId: string, slotIndex: number): string | null => {
+      if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      if (targetKind === 'container') {
+        const cont = useTownStore.getState().containers.find((c) => c.id === targetId);
+        if (!cont || Math.hypot(self.pos.x - cont.pos.x, self.pos.z - cont.pos.z) > PILFER_RANGE_M) return t('目标不在 2.2 米内');
+        if (cont.durability > 0 && cont.lockKind !== 'unlocked') return t('容器已上锁');
+        return withdrawFromContainer(targetId, slotIndex);
+      }
+      const target = [...actors.values()].find((a) => a.id === targetId);
+      if (!target || Math.hypot(self.pos.x - target.pos.x, self.pos.z - target.pos.z) > PILFER_RANGE_M) return t('目标不在 2.2 米内');
+      const link = transport.links().find((l) => l.peerId === target.ownerPeerId);
+      if (!link) return t('未连接到对方');
+      transport.send(link, { type: 'pilfer', targetKind: 'actor', targetId, slotIndex, pos: { ...target.pos }, chunk: aoi.current() });
+      emitSound('pilfer', targetId, target.pos, HEAR_PILFER_RADIUS_M);
+      return null;
+    },
+    /** v2.5: 全区块体素建造、挖掘、主观命名与层高切换 */
+    placeVoxel: (x: number, y: number, z: number, mat: VoxelMatId): string | null => {
+      if (!isVoxelCoordInChunk(x, y, z) || mat < 1 || mat > 15) return t('体素坐标或材质无效');
+      return commitVoxelBatch(aoi.current(), [{ x, y, z, mat }]);
+    },
+    breakVoxel: (x: number, y: number, z: number): string | null => {
+      if (!isVoxelCoordInChunk(x, y, z)) return t('体素坐标或材质无效');
+      const chunk = aoi.current();
+      const worldPt = chunkLocalVoxelToWorld(x, y, z, chunk);
+      if (Math.hypot(self.pos.x - worldPt.x, self.pos.z - worldPt.z) > VOXEL_INTERACT_RANGE_M) return t('距离太远');
+      const grid = mergedVoxelGridOf(chunk);
+      const k = voxelIndexKey(x, y, z);
+      const oldMat = grid.get(k) ?? 0;
+      if (oldMat === 0) return t('此处没有方块');
+      const overrides = voxelOverridesOf(chunk);
+      const seed = seedVoxelsOf(chunk);
+      const delta = computeDeltaOverride(seed, x, y, z, 0);
+      if (delta === null) overrides.delete(k);
+      else overrides.set(k, delta);
+      setChunkVoxelOverrides(chunk, overrides);
+      const sk = subchunkKeyOf(x, z);
+      const parsed = parseSubchunkKey(sk)!;
+      const bucket = [...overrides.entries()]
+        .map(([ek, em]) => ({ ...unpackVoxelIndexKey(ek), mat: em }))
+        .filter((e) => e.x >= parsed.sx * SUBCHUNK_SIZE && e.x < (parsed.sx + 1) * SUBCHUNK_SIZE && e.z >= parsed.sz * SUBCHUNK_SIZE && e.z < (parsed.sz + 1) * SUBCHUNK_SIZE)
+        .map((e) => ({ lx: e.x & 0xf, y: e.y, lz: e.z & 0xf, mat: e.mat }));
+      world.putVoxelSubchunk(chunk, sk, bucket.length ? encodeSubchunkOverrides(bucket) : null);
+      const dropId = dropItemForVoxel(oldMat);
+      if (dropId) dropToGround({ kind: 'item', itemId: dropId, qty: 1 }, worldPt, 'spill', chunk);
+      emitSound('voxel_break', `${x}:${y}:${z}`, worldPt, VOXEL_HEAR_RADIUS_M);
+      patchTown((s) => ({ voxelRev: s.voxelRev + 1 }));
+      return null;
+    },
+    namePlace: namePlaceLocal,
+    setVoxelElevation: (y: number) => patchTown({ voxelElevation: Math.max(0, Math.min(15, Math.floor(y))) }),
     setThoughtsPerMinute: (n: number) => agents.setThoughtsPerMinute(n),
     setSovereignEnabled,
     rotateSovereignKey: async () => {
@@ -1148,6 +1782,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       chunk: aoi.current(),
       openDocs: world.openChunks(),
       carried: backpack.carriedChunks(),
+      voxelAt: (x: number, y: number, z: number) => mergedVoxelGridOf(aoi.current()).get(voxelIndexKey(x, y, z)) ?? 0,
       links: transport.links().map((l) => ({ peerId: l.peerId, device: l.device, chunk: l.chunk, fast: l.fast?.readyState })),
       actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pose: a.pose, pos: { ...a.pos }, bubble: a.bubble, emote: Date.now() < a.emoteUntil ? a.emote : null, restingSince: a.restingSince })),
       state: useTownStore.getState(),

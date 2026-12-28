@@ -172,5 +172,5 @@ export const PixelTownCanvas = () => {
     };
   }, [town]);
 
-  return <canvas ref={canvasRef} className="pixel-canvas" onContextMenu={(e) => e.preventDefault()} />;
+  return <canvas ref={canvasRef} className="pixel-canvas" style={{ imageRendering: 'pixelated' }} onContextMenu={(e) => e.preventDefault()} />;
 };

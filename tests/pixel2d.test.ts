@@ -147,7 +147,7 @@ describe('像素 2D 渲染体系（Stanford Town / Stardew 风格）', () => {
   test('程序化具名建筑绑定 SemanticArtifact 与掀顶透视绘制', () => {
     const ctx = makeFakeCtx();
     const townBlds = buildingsOfChunk('0_0');
-    expect(townBlds.length).toBeGreaterThanOrEqual(5);
+    expect(townBlds.length).toBeGreaterThanOrEqual(1);
     expect(townBlds).toBe(buildingsOfChunk('0_0'));
     expect(townBlds.some((b) => b.role === 'library' && b.artifacts.length >= 2)).toBe(true);
     expect(districtsOfChunk('0_0').length).toBeGreaterThan(2);
@@ -156,7 +156,7 @@ describe('像素 2D 渲染体系（Stanford Town / Stardew 风格）', () => {
     expect(Array.isArray(outerBlds)).toBe(true);
 
     const seeded = seedBuildingArtifacts('0_0', new Set());
-    expect(seeded.length).toBeGreaterThanOrEqual(6);
+    expect(seeded.length).toBeGreaterThanOrEqual(2);
     expect(seedBuildingArtifacts('0_0', new Set(seeded.map((s) => s.artifactId)))).toHaveLength(0);
 
     castShadowPoly(ctx, 0, 0, 20, 20);

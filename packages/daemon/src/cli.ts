@@ -1,18 +1,30 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { generateSecretKeyHex, publicKeyFromSecret, type ChunkKey } from 'tabtown-core';
+import { DEFAULT_ROOM_ID, generateSecretKeyHex, publicKeyFromSecret, type ChunkKey } from 'tabtown-core';
 import { createFileStorage } from './adapters/fileStorage.js';
-import { createNostrTransportAdapter } from './adapters/nostrRelay.js';
-import { createLoopbackBus, createWsRelayAdapter, tryLoadNodeWebRtc } from './adapters/transport.js';
-import { createDaemonCitizen } from './daemon.js';
 import { createLlmGenerate } from './adapters/llm.js';
+import { createNostrTransportAdapter } from './adapters/nostrRelay.js';
+import { createLoopbackBus, createWsRelayAdapter } from './adapters/transport.js';
+import {
+  buildRelayConfig,
+  createWebRtcTransportAdapter,
+  loadNodeWebRtcPlatform,
+  parseIceServers,
+} from './adapters/webrtc.js';
+import { createDaemonCitizen } from './daemon.js';
 import { startHttpMcp, startStdioMcp } from './mcp/server.js';
 import type { BudgetConfig } from './sandbox/budgetGate.js';
 
 const argOf = (flag: string): string | undefined => {
   const idx = process.argv.indexOf(flag);
   return idx >= 0 ? process.argv[idx + 1] : undefined;
+};
+
+const listArgOf = (flag: string): string[] | undefined => {
+  const raw = argOf(flag);
+  if (raw === undefined) return undefined;
+  return raw.split(',').map((s) => s.trim()).filter(Boolean);
 };
 
 const readJson = async <T>(file: string | undefined): Promise<T | undefined> => {
@@ -24,7 +36,6 @@ const readJson = async <T>(file: string | undefined): Promise<T | undefined> => 
     if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw err;
   }
-  // 文件在但写坏了：宁可启动失败，也不悄悄退回默认额度
   return JSON.parse(text) as T;
 };
 
@@ -33,10 +44,22 @@ const main = async () => {
   const budgetFile = argOf('--budget') ?? './budget.json';
   const chunks = (argOf('--chunks') ?? '0_0').split(',').filter(Boolean) as ChunkKey[];
   const mcpPort = Number(argOf('--mcp-port') ?? 0);
+  const transportMode = argOf('--transport') ?? 'webrtc';
+  const roomId = argOf('--room')?.trim() || DEFAULT_ROOM_ID;
+  const iceServersArg = argOf('--ice-servers');
   const relayUrl = argOf('--relay');
-  const nostrUrls = argOf('--nostr')?.split(',').map((s) => s.trim()).filter(Boolean) ?? [];
+  const nostrUrls = listArgOf('--nostr');
+  const mqttUrls = listArgOf('--mqtt');
+  const torrentUrls = listArgOf('--torrent');
   const isLighthouse = process.argv.includes('--lighthouse');
   const useStdio = process.argv.includes('--stdio') || !mcpPort;
+
+  if (transportMode !== 'webrtc' && transportMode !== 'relay') {
+    throw new Error('--transport expects webrtc | relay');
+  }
+  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(roomId)) {
+    throw new Error('--room must match /^[a-zA-Z0-9_-]{1,64}$/');
+  }
 
   const rentScope = argOf('--rent');
   const pricing = argOf('--pricing') ?? 'charity';
@@ -49,16 +72,29 @@ const main = async () => {
   const identity = await readJson<{ secretKeyHex?: string; displayName?: string; bio?: string }>(identityFile);
   const budget = await readJson<Partial<BudgetConfig>>(budgetFile);
   const storage = createFileStorage(dirname(resolve(identityFile)));
-  const webrtcStatus = await tryLoadNodeWebRtc();
-  if (!webrtcStatus.available) console.error(`[tabtown-daemon] ${webrtcStatus.reason}`);
-
   const secretKeyHex = identity?.secretKeyHex ?? (await storage.get<string>('identity:secretKeyHex')) ?? generateSecretKeyHex();
   const peerId = publicKeyFromSecret(secretKeyHex);
-  const transport = nostrUrls.length
-    ? createNostrTransportAdapter(peerId, nostrUrls)
-    : relayUrl
-      ? createWsRelayAdapter(peerId, [relayUrl])
-      : createLoopbackBus().connect(peerId);
+
+  let transport;
+  if (transportMode === 'webrtc') {
+    const webrtc = await loadNodeWebRtcPlatform();
+    const relays = buildRelayConfig({ nostr: nostrUrls, mqtt: mqttUrls, torrent: torrentUrls });
+    const iceServers = await parseIceServers(iceServersArg);
+    transport = createWebRtcTransportAdapter({
+      secretKeyHex,
+      roomId,
+      relays,
+      iceServers,
+      platform: webrtc.platform,
+      onCleanup: webrtc.cleanup,
+    });
+  } else {
+    transport = nostrUrls?.length
+      ? createNostrTransportAdapter(peerId, nostrUrls)
+      : relayUrl
+        ? createWsRelayAdapter(peerId, [relayUrl])
+        : createLoopbackBus().connect(peerId);
+  }
 
   const citizen = await createDaemonCitizen({
     secretKeyHex,
@@ -82,23 +118,36 @@ const main = async () => {
   });
 
   await citizen.start();
-  console.error(`[tabtown-daemon] Citizen ${citizen.displayName} (${citizen.peerId.slice(0, 12)}) online on chunks ${chunks.join(',')}`);
+  console.error(
+    `[tabtown-daemon] Citizen ${citizen.displayName} (${citizen.peerId.slice(0, 12)}) online ` +
+    `via ${transportMode} (room=${roomId}) on chunks ${chunks.join(',')}`,
+  );
 
-  const closeStdio = useStdio ? startStdioMcp(citizen) : undefined;
-  const httpServer = mcpPort > 0 ? await startHttpMcp(citizen, mcpPort) : undefined;
+  let shuttingDown = false;
+  let closeStdio: (() => void) | undefined;
+  let httpServer: Awaited<ReturnType<typeof startHttpMcp>> | undefined;
+  const shutdown = async () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    closeStdio?.();
+    httpServer?.closeAllConnections?.();
+    httpServer?.close();
+    try {
+      await citizen.stop();
+    } finally {
+      process.exit(0);
+    }
+  };
+
+  closeStdio = useStdio ? startStdioMcp(citizen, () => void shutdown()) : undefined;
+  httpServer = mcpPort > 0 ? await startHttpMcp(citizen, mcpPort) : undefined;
   if (httpServer) console.error(`[tabtown-daemon] MCP HTTP listening on http://127.0.0.1:${mcpPort}/mcp`);
 
-  const shutdown = async () => {
-    closeStdio?.();
-    httpServer?.close();
-    await citizen.stop();
-    process.exit(0);
-  };
   process.on('SIGINT', () => void shutdown());
   process.on('SIGTERM', () => void shutdown());
 };
 
 main().catch((err) => {
-  console.error('[tabtown-daemon] Fatal error:', err);
+  console.error('[tabtown-daemon] Fatal error:', err instanceof Error ? err.message : err);
   process.exit(1);
 });
