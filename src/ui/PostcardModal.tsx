@@ -4,9 +4,10 @@ import { patchTown } from '../state/useTownStore';
 import type { EpisodicHighlight, EpisodicPostcard } from '../types/protocol';
 import { useEffect, useState } from 'react';
 import { Modal } from './Modal';
+import { t } from '../i18n';
 
 const KIND_TITLE: Record<EpisodicHighlight['kind'], string> = {
-  ritual: '共鸣时刻', rescue_ruin: '抢救旧物', human_chat: '有人搭话', quirk_clash: '小小摩擦', portal_found: '新的门', encounter: '路上偶遇',
+  ritual: t('共鸣时刻'), rescue_ruin: t('抢救旧物'), human_chat: t('有人搭话'), quirk_clash: t('小小摩擦'), portal_found: t('新的门'), encounter: t('路上偶遇'),
 };
 const SKIES = [['#f6c995', '#f3e3c3'], ['#9cc7d8', '#e8f1ea'], ['#c9a6c8', '#f4dccf'], ['#6d7fae', '#d9c7d8']] as const;
 
@@ -17,7 +18,7 @@ const Illustration = ({ card: { leadChunk, highlights } }: { card: EpisodicPostc
   const kind = highlights[0]?.kind ?? 'encounter';
   const id = `sky-${leadChunk}`;
   return (
-    <svg viewBox="0 0 320 180" role="img" aria-label={`${KIND_TITLE[kind]}的插画`}>
+    <svg viewBox="0 0 320 180" role="img" aria-label={t('{0}的插画', KIND_TITLE[kind])}>
       <defs><linearGradient id={id} x2="0" y2="1"><stop stopColor={top} /><stop offset="1" stopColor={low} /></linearGradient></defs>
       <rect width="320" height="180" fill={`url(#${id})`} />
       <circle cx={70 + (Math.abs(cx) * 37) % 180} cy="48" r="17" fill="#fff4d6" />
@@ -49,30 +50,30 @@ export const PostcardModal = ({ delivery: { postcard: card, friends, lines } }: 
     close();
   };
   return (
-    <Modal title="分身见闻明信片" onClose={close}>
+    <Modal title={t('分身见闻明信片')} onClose={close}>
       <article className="postcard" data-testid="postcard">
-        {card.thumbnailDataUrl ? <img src={card.thumbnailDataUrl} width={320} height={180} alt="分身拍下的画面" /> : <Illustration card={card} />}
+        {card.thumbnailDataUrl ? <img src={card.thumbnailDataUrl} width={320} height={180} alt={t('分身拍下的画面')} /> : <Illustration card={card} />}
         <div className="postcard-text">
-          {shown ? <><h3>{KIND_TITLE[shown.kind]}</h3><p>{shown.rawSummary}{shown.otherActorName && `，同行的是${shown.otherActorName}`}</p></> : <p className="narrative" data-testid="narrative">{card.narrativeText}</p>}
-          <p className="hint">离开 {card.afkDurationMinutes} 分钟，寄自 ({lead.chunk.replace('_', ', ')})</p>
+          {shown ? <><h3>{KIND_TITLE[shown.kind]}</h3><p>{shown.rawSummary}{shown.otherActorName && t('，同行的是{0}', shown.otherActorName)}</p></> : <p className="narrative" data-testid="narrative">{card.narrativeText}</p>}
+          <p className="hint">{t('离开')}{' '}{card.afkDurationMinutes}{' '}{t('分钟，寄自 (')}{lead.chunk.replace('_', ', ')})</p>
         </div>
       </article>
       <div className="row">
-        <button type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</button>
+        <button type="button" disabled={page === 0} onClick={() => setPage(page - 1)}>{t('上一页')}</button>
         <span className="hint">{page + 1}/{pages}</span>
-        <button type="button" disabled={page === pages - 1} onClick={() => setPage(page + 1)}>下一页</button>
-        <button type="button" className="primary push" onClick={follow}>循着线索前往</button>
+        <button type="button" disabled={page === pages - 1} onClick={() => setPage(page + 1)}>{t('下一页')}</button>
+        <button type="button" className="primary push" onClick={follow}>{t('循着线索前往')}</button>
       </div>
-      {friends.length > 0 && <p data-testid="friends">结识了：{friends.join('、')}</p>}
+      {friends.length > 0 && <p data-testid="friends">{t('结识了：')}{friends.join(t('、'))}</p>}
       {lines.length > 0 && (
         <details>
-          <summary>完整经历</summary>
+          <summary>{t('完整经历')}</summary>
           <ul className="summary">{lines.map((line, i) => <li key={i}>{line}</li>)}</ul>
         </details>
       )}
       {album.length > 0 && (
         <details>
-          <summary>以往的明信片（{album.length}）</summary>
+          <summary>{t('以往的明信片（')}{album.length}{t('）')}</summary>
           {album.map((old) => (
             <article key={old.id} className="postcard past">
               {old.thumbnailDataUrl ? <img src={old.thumbnailDataUrl} width={320} height={180} alt="" /> : <Illustration card={old} />}

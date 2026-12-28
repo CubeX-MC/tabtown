@@ -7,6 +7,7 @@ import { actors } from '../state/actors';
 import { useTownStore, type PeerRow } from '../state/useTownStore';
 import type { ChunkKey, PeerId } from '../types/protocol';
 import { isPeerId } from '../crypto/signing';
+import { t } from '../i18n';
 
 const MUTED_KEY = 'muted-peers';
 const NAMES_KEY = 'muted-names';
@@ -40,7 +41,7 @@ export const createSocial = (stored: StoredMutes, { peerId, transport, currentCh
     [...new Set(transport().links().filter((l) => l.chunk === currentChunk()).map((l) => l.peerId))].filter((id) => id !== peerId);
   const isListed = (id: PeerId): boolean => isOpposed(opinion(id)) && !reputation().isTrusted(id);
   const nameOf = (id: PeerId): string =>
-    [...actors.values()].find((a) => a.ownerPeerId === id && a.id.endsWith(':self'))?.name ?? names.get(id) ?? '未知居民';
+    [...actors.values()].find((a) => a.ownerPeerId === id && a.id.endsWith(':self'))?.name ?? names.get(id) ?? t('未知居民');
   const isHidden = (id: PeerId): boolean => trust.isHidden(id, activePeers(), useTownStore.getState().useConsensus, isListed(id));
 
   const persist = () => {

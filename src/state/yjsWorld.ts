@@ -11,6 +11,7 @@ import { DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, writeCold } fro
 import { composeNotes, composePortals, composeProps } from './overlays';
 import { createRecordVerifier, enforceBuildLimits, isFromFuture, readRecords } from './records';
 import { supersededEdits } from './voxelSync';
+import { t } from '../i18n';
 
 const REFRESH_DEBOUNCE_MS = 40;
 const EMPTY_UPDATE_BYTES = 2;
@@ -353,8 +354,8 @@ export const wipeLocalWorld = async (): Promise<void> => {
     names.map((name) => new Promise<void>((resolve, reject) => {
       const req = indexedDB.deleteDatabase(name);
       req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error ?? new Error('删除失败'));
-      req.onblocked = () => reject(new Error('另一个标签页正在使用小镇，请先关闭它'));
+      req.onerror = () => reject(req.error ?? new Error(t('删除失败')));
+      req.onblocked = () => reject(new Error(t('另一个标签页正在使用小镇，请先关闭它')));
     })),
   );
 };

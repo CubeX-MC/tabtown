@@ -57,6 +57,7 @@ import { createSocial, type StoredMutes } from './social';
 import { createTuring, type Guess } from './turing';
 import { createVoice } from './voice';
 import { createZone } from './zone';
+import { t } from '../i18n';
 
 const STATS_MS = 500;
 const RITUAL_TICK_MS = 200;
@@ -273,7 +274,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       seq: env.seq,
       actorId: chat.actorId,
       peerId: env.senderPeerId,
-      name: actor?.name ?? '远处的人',
+      name: actor?.name ?? t('远处的人'),
       kind: actor?.kind ?? 'human',
       text: chat.text,
       channel: chat.channel,
@@ -298,7 +299,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (actor !== self && !replyToEventId && !chatLimiter.allow('idle', IDLE_TALK_RULE)) return;
     // 与接收端同一条限频规则：超出的消息别人也会丢弃，不如直接告诉自己
     if (!chatLimiter.allow('chat', RATE_RULES.chat)) {
-      if (actor === self && !agents.isAfk()) showToast('说得太快了，歇一会儿再发');
+      if (actor === self && !agents.isAfk()) showToast(t('说得太快了，歇一会儿再发'));
       return;
     }
     const payload: ChatPayload = { type: 'chat', actorId: actor.id, channel, text, pos: { ...actor.pos }, ...(replyToEventId && { replyToEventId }), ...(useTownStore.getState().isQuizzable && { isQuizzable: true as const }) };
@@ -310,7 +311,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   const echoQuestion = (text: string, targetName: string) => {
     say(self, text);
     pushChat({
-      id: crypto.randomUUID(), seq: 0, actorId: self.id, peerId, name: self.name, kind: self.kind, text: `（对${targetName}）${text}`,
+      id: crypto.randomUUID(), seq: 0, actorId: self.id, peerId, name: self.name, kind: self.kind, text: t('（对{0}）{1}', targetName, text),
       channel: 'proximity', at: Date.now(), isSelf: true,
     });
   };
@@ -320,11 +321,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const targets = everyone.filter((t) => actors.get(t.id)?.kind !== 'human');
     // 对方是真人时就当面说；迷雾模式下两种情形看起来一样
     if (!targets.length) return speakAs(self, everyone.length > 1 ? text : `${everyone[0]!.name}，${text}`);
-    if (!chatLimiter.allow('ask', RATE_RULES.chat)) return showToast('问得太快了，歇一会儿再发');
+    if (!chatLimiter.allow('ask', RATE_RULES.chat)) return showToast(t('问得太快了，歇一会儿再发'));
     const isSwarm = targets.length > 1;
     const sent = isSwarm ? aid.askSwarm(targets.map((t) => t.id), text) : Number(aid.askAgent(targets[0]!.id, text));
-    if (!sent) return showToast('对方刚刚离开，没有收到你的问题');
-    echoQuestion(text, isSwarm ? '身边的大家' : targets[0]!.name);
+    if (!sent) return showToast(t('对方刚刚离开，没有收到你的问题'));
+    echoQuestion(text, isSwarm ? t('身边的大家') : targets[0]!.name);
   };
 
   // ---------- 记忆重现 ----------
@@ -337,7 +338,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const carrier = actors.get(actorIdFor(link.peerId, 'self', link.device));
     const origin = carrier?.pos ?? self.pos;
     pushRipple(origin.x, origin.z);
-    showToast(`旅人 ${carrier?.name ?? '远方来客'} 带回了 ${count} 条遗失的街区记忆`);
+    showToast(t('旅人 {0} 带回了 {1} 条遗失的街区记忆', carrier?.name ?? t('远方来客'), count));
   };
 
   // ---------- 网络 ----------
@@ -379,7 +380,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         return refreshTrust();
       case 'melody_play': return void recital.onRemote(payload);
       case 'proxy_decline':
-        if (aid.onDecline(senderPeerId, payload.requestId)) showToast(payload.reason === 'failed' ? '对方的模型没能答出来，换个问法再试' : '对方现在只替自己信任的人推理');
+        if (aid.onDecline(senderPeerId, payload.requestId)) showToast(payload.reason === 'failed' ? t('对方的模型没能答出来，换个问法再试') : t('对方现在只替自己信任的人推理'));
         return undefined;
       case 'strike': return void spar.onStrike(payload, senderPeerId);
       case 'claim_transfer':
@@ -585,7 +586,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const intent: BeckonIntent = prop ? 'help_ritual' : 'follow_me';
     broadcast({ type: 'gesture_beckon', actorId: self.id, pos: { ...self.pos }, intent });
     const answered = agents.onBeckon(intent, self, prop);
-    if (prop) showToast(answered ? `${answered} 位居民正赶来帮忙` : `要 ${requiredOf(prop)} 人同时站进光圈，已向附近的人招手`);
+    if (prop) showToast(answered ? t('{0} 位居民正赶来帮忙', answered) : t('要 {0} 人同时站进光圈，已向附近的人招手', requiredOf(prop)));
   };
 
   timers.push(
@@ -628,10 +629,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       builder.post(self, collection, draft),
     setMuted: (id: PeerId, isMuted: boolean) => decide({ kind: 'mute', peerId: id, value: Number(isMuted) }),
     teleport: (to: ChunkKey) => {
-      if (!teleport(to)) showToast('传送门还在充能，请稍候');
+      if (!teleport(to)) showToast(t('传送门还在充能，请稍候'));
     },
     transit: () => {
-      if (!transit()) showToast('传送门还在充能，请稍候');
+      if (!transit()) showToast(t('传送门还在充能，请稍候'));
     },
     ask: (target: { id: string; name: string }, text: string) => askAgents([target], text),
     /** 群体提问：由身边多位智能体各自作答 */
@@ -639,7 +640,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     /** 本区块内可召唤的智能体 */
     summonable: () => charactersWithin(self, CHUNK_SIZE, social.isHidden, false),
     summon: (target: { id: string; name: string }) =>
-      showToast(aid.summon(target.id) ? `已请 ${target.name} 过来` : `${target.name} 刚刚离开了`),
+      showToast(aid.summon(target.id) ? t('已请 {0} 过来', target.name) : t('{0} 刚刚离开了', target.name)),
     setTrusted: (id: PeerId, isTrusted: boolean) => decide({ kind: 'trust', peerId: id, value: Number(isTrusted) }),
     /** 参考某人公开的名单；权重 0 即取消，影响立即消失 */
     followList: (id: PeerId, weight: number) => decide({ kind: 'follow', peerId: id, value: weight }),
@@ -683,22 +684,22 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     /** 在身边的长椅、凳子或床沿坐下 */
     sit: () => {
       const seat = seatNear(self);
-      if (!seat) return showToast('旁边没有空座位');
+      if (!seat) return showToast(t('旁边没有空座位'));
       body.sitOn(seat);
       playEffect('sit');
     },
     /** 铭记身边正在褪色的东西 */
     remember: () => {
       const prop = keeper.decayingNear(self.pos);
-      if (prop) showToast(keeper.restoreProp(self, prop.id) ? '它重新鲜活了起来' : '刚刚才照看过，过一会儿再来');
+      if (prop) showToast(keeper.restoreProp(self, prop.id) ? t('它重新鲜活了起来') : t('刚刚才照看过，过一会儿再来'));
     },
     rememberNote: keeper.restoreNote,
     /** 敲钟：返回错误说明，成功为 null */
     ringBell: (rawText: string): string | null => {
       const text = rawText.trim().slice(0, MAX_BELL_TEXT);
-      if (!text) return '写一句想让大家听见的话';
+      if (!text) return t('写一句想让大家听见的话');
       const wait = Math.ceil(voice.cooldownMs() / 1000);
-      if (wait > 0) return `钟声还没散，${wait} 秒后再敲`;
+      if (wait > 0) return t('钟声还没散，{0} 秒后再敲', wait);
       voice.ring(self.id, text);
       return null;
     },

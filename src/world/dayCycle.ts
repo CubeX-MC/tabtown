@@ -1,5 +1,6 @@
 import type { Weather } from '../types/protocol';
 import { DAY_LENGTH_S } from '../types/world';
+import { t } from '../i18n';
 
 export interface SkyKey {
   at: number;
@@ -42,7 +43,7 @@ export const skyAt = (worldTimeSeconds: number): SkyBlend => {
   return { from, to, k: (f - from.at) / (to.at - from.at) };
 };
 
-export const WEATHER_LABEL: Record<Weather, string> = { sunny: '晴', dusk: '黄昏', night: '夜晚', rain: '小雨' };
+export const WEATHER_LABEL: Record<Weather, string> = { sunny: t('晴'), dusk: t('黄昏'), night: t('夜晚'), rain: t('小雨') };
 
 /** 以清晨 6 点为一天起点的钟面时间 */
 export const clockLabel = (worldTimeSeconds: number): string => {

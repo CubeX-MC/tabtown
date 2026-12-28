@@ -2,6 +2,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useRef } from 'react';
 import { useTown } from '../app/context';
 import { showToast } from '../state/useTownStore';
+import { t } from '../i18n';
 
 const INFERENCE_FRAME_MS = 1000 / 30;
 /** rAF 时间戳略有抖动，留出余量避免 60Hz 屏幕上掉到 20 帧 */
@@ -70,13 +71,13 @@ export const GpuGuard = ({ onUnrecoverable }: { onUnrecoverable: () => void }) =
     let timer: ReturnType<typeof setTimeout> | undefined;
     const onLost = (event: Event) => {
       event.preventDefault(); // 允许浏览器稍后恢复上下文
-      showToast(town.releaseGpu() ? '显存不足，已停用本地模型，正在恢复画面' : '画面中断，正在恢复');
+      showToast(town.releaseGpu() ? t('显存不足，已停用本地模型，正在恢复画面') : t('画面中断，正在恢复'));
       clearTimeout(timer);
       timer = setTimeout(onUnrecoverable, RESTORE_TIMEOUT_MS);
     };
     const onRestored = () => {
       clearTimeout(timer);
-      showToast('画面已恢复');
+      showToast(t('画面已恢复'));
     };
     canvas.addEventListener('webglcontextlost', onLost);
     canvas.addEventListener('webglcontextrestored', onRestored);

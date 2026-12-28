@@ -5,6 +5,7 @@ import { TOWN_CHUNK } from './builder';
 import { playMelody, type MelodyPlayback } from './noteAudio';
 import { decodeMelody, encodeMelody, hasSound, melodyDurationMs, type Melody } from './noteBox';
 import { LANDMARKS } from '../world/layout';
+import { t } from '../i18n';
 
 export type MelodyEvent = Extract<LinkPayload, { type: 'melody_play' }>;
 /** 离音符盒多远还能听见，以及要站多近才能奏响 */
@@ -45,10 +46,10 @@ export const createRecital = ({ self, chunk, broadcast, positionOf }: RecitalDep
   return {
     /** 返回错误说明，成功为 null */
     perform: (melody: Melody): string | null => {
-      if (!hasSound(melody)) return '旋律里还没有音，先敲几根音条';
-      if (chunk() !== TOWN_CHUNK || distanceToBox(self.pos) > PLAYING_M) return '走到音符盒旁边再奏响';
+      if (!hasSound(melody)) return t('旋律里还没有音，先敲几根音条');
+      if (chunk() !== TOWN_CHUNK || distanceToBox(self.pos) > PLAYING_M) return t('走到音符盒旁边再奏响');
       const wait = Math.ceil((busyUntil - Date.now()) / 1000);
-      if (wait > 0) return `音符盒还在响，${wait} 秒后再来`;
+      if (wait > 0) return t('音符盒还在响，{0} 秒后再来', wait);
       broadcast({ type: 'melody_play', actorId: self.id, code: encodeMelody(melody) });
       start(melody);
       return null;
@@ -59,7 +60,7 @@ export const createRecital = ({ self, chunk, broadcast, positionOf }: RecitalDep
       if (!player || !melody || !hasSound(melody) || chunk() !== TOWN_CHUNK || Date.now() < busyUntil) return false;
       if (distanceToBox(player.pos) > PLAYING_M + SLACK_M || isMelodyMuted() || loudnessAt(distanceToBox(self.pos)) === 0) return false;
       start(melody);
-      showToast(`${player.name} 在音符盒奏响了一段旋律`);
+      showToast(t('{0} 在音符盒奏响了一段旋律', player.name));
       return true;
     },
     close: () => current?.stop(),

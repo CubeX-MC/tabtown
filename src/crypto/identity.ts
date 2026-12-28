@@ -2,6 +2,7 @@ import { MAX_NAME_LENGTH } from '../types/world';
 import type { PeerId } from '../types/protocol';
 import { kvGet, kvSet } from './idb';
 import { generateSecretKeyHex, publicKeyFromSecret } from './signing';
+import { lang, t } from '../i18n';
 
 const IDENTITY_KEY = 'identity';
 const SNAPSHOT_FORMAT = 'symbiotic-town-identity';
@@ -21,22 +22,22 @@ export interface Identity {
   ephemeral?: boolean;
 }
 
-const NAME_HEADS = ['晴', '小满', '阿禾', '青柚', '木木', '南风', '栗子', '云朵', '团子', '小舟', '石榴', '白露'];
-const NAME_TAILS = ['邮差', '面包师', '园丁', '钟表匠', '画师', '旅人', '木匠', '渔夫', '乐手', '裁缝'];
+const NAME_HEADS = [t('晴'), t('小满'), t('阿禾'), t('青柚'), t('木木'), t('南风'), t('栗子'), t('云朵'), t('团子'), t('小舟'), t('石榴'), t('白露')];
+const NAME_TAILS = [t('邮差'), t('面包师'), t('园丁'), t('钟表匠'), t('画师'), t('旅人'), t('木匠'), t('渔夫'), t('乐手'), t('裁缝')];
 
 const pick = <T>(list: readonly T[]): T => list[Math.floor(Math.random() * list.length)]!;
 
 export const sanitizeName = (raw: string): string =>
-  raw.replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, MAX_NAME_LENGTH) || '无名旅人';
+  raw.replace(/[\p{C}\s]+/gu, ' ').trim().slice(0, MAX_NAME_LENGTH) || t('无名旅人');
 
 export const createIdentity = (): Identity => {
   const secretKeyHex = generateSecretKeyHex();
   return {
     peerId: publicKeyFromSecret(secretKeyHex),
     secretKeyHex,
-    displayName: `${pick(NAME_HEADS)}${pick(NAME_TAILS)}`,
+    displayName: `${pick(NAME_HEADS)}${lang === 'zh' ? '' : ' '}${pick(NAME_TAILS)}`,
     avatarSeed: Math.floor(Math.random() * 1_000_000),
-    persona: '友善、好奇，喜欢听别人聊最近在做的事',
+    persona: t('友善、好奇，喜欢听别人聊最近在做的事'),
   };
 };
 
@@ -44,7 +45,7 @@ export const createIdentity = (): Identity => {
 export const parseIdentity = (raw: unknown): Identity => {
   const data = raw as Partial<Identity> | null;
   if (!data || typeof data !== 'object' || !/^[0-9a-f]{64}$/.test(String(data.secretKeyHex))) {
-    throw new Error('身份文件无效：缺少正确的私钥');
+    throw new Error(t('身份文件无效：缺少正确的私钥'));
   }
   const secretKeyHex = String(data.secretKeyHex);
   return {
@@ -64,9 +65,9 @@ export const deserializeIdentity = (json: string): Identity => {
   try {
     data = JSON.parse(json);
   } catch {
-    throw new Error('身份文件不是有效的 JSON');
+    throw new Error(t('身份文件不是有效的 JSON'));
   }
-  if ((data as { format?: string } | null)?.format !== SNAPSHOT_FORMAT) throw new Error('这不是 TabTown 的身份文件');
+  if ((data as { format?: string } | null)?.format !== SNAPSHOT_FORMAT) throw new Error(t('这不是 TabTown 的身份文件'));
   return parseIdentity(data);
 };
 

@@ -5,6 +5,7 @@ import { answerTag, DRAFT_TAG, QUESTION_TAG } from '../types/tags';
 import { PREFABS } from '../types/world';
 import { closePanel, Modal } from './Modal';
 import { NoteCard } from './NoteList';
+import { t } from '../i18n';
 
 const MAX_TOPICS = 5;
 const MAX_MINUTES = 3;
@@ -27,15 +28,15 @@ export const LandmarkModal = () => {
   const topics = topicsOf(knowledge);
   const minutes = notes.filter((n) => n.tags.includes(DRAFT_TAG)).slice(0, MAX_MINUTES);
   return (
-    <Modal title={prop?.label || (prop ? PREFABS[prop.prefabId].name : '公共议题')}>
-      <h3>正在讨论</h3>
+    <Modal title={prop?.label || (prop ? PREFABS[prop.prefabId].name : t('公共议题'))}>
+      <h3>{t('正在讨论')}</h3>
       <ul className="summary">
-        {topics.map(({ question, answers }) => <li key={question.id}>{question.title}（{answers} 个回答）</li>)}
-        {topics.length === 0 && <li>还没有公共议题。可以去图书馆提一个问题。</li>}
+        {topics.map(({ question, answers }) => <li key={question.id}>{question.title}{t('（')}{answers}{' '}{t('个回答）')}</li>)}
+        {topics.length === 0 && <li>{t('还没有公共议题。可以去图书馆提一个问题。')}</li>}
       </ul>
-      {minutes.length > 0 && <h3>近期纪要</h3>}
+      {minutes.length > 0 && <h3>{t('近期纪要')}</h3>}
       <div className="notes">{minutes.map((n) => <NoteCard key={n.id} note={n} collection="notes" />)}</div>
-      <h3>请智能体过来</h3>
+      <h3>{t('请智能体过来')}</h3>
       <div className="row wrap">
         {agents.map((a) => (
           <button key={a.id} type="button" onClick={() => {
@@ -43,7 +44,7 @@ export const LandmarkModal = () => {
             closePanel();
           }}>{a.name}</button>
         ))}
-        {agents.length === 0 && <p className="empty">附近没有正在托管的智能体。</p>}
+        {agents.length === 0 && <p className="empty">{t('附近没有正在托管的智能体。')}</p>}
       </div>
     </Modal>
   );

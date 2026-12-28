@@ -27,13 +27,15 @@ export const BUBBLE_STYLE: TextStyle = {
 export const wrap = (ctx: CanvasRenderingContext2D, text: string, { maxWidth, maxLines }: Pick<TextStyle, 'maxWidth' | 'maxLines'>): string[] => {
   const lines: string[] = [];
   let line = '';
-  for (const char of text) {
+  // 中文逐字断行，西文整词断行；一个词就比一行还长时才拆开
+  const pieces = (text.match(/\n|[ \t]+|[^\s\u2e80-\uffff]+|[\s\S]/gu) ?? []).flatMap((p) => (ctx.measureText(p).width > maxWidth ? [...p] : [p]));
+  for (const char of pieces) {
     if (char !== '\n' && ctx.measureText(line + char).width <= maxWidth) {
       line += char;
       continue;
     }
     lines.push(line);
-    line = char === '\n' ? '' : char;
+    line = char.trim();
     if (lines.length === maxLines) break;
   }
   if (lines.length < maxLines) return [...lines, line];

@@ -11,12 +11,12 @@ export default defineConfig({
   build: { target: 'es2022', chunkSizeWarningLimit: 1400 },
   test: {
     include: ['tests/**/*.test.ts'],
-    setupFiles: ['fake-indexeddb/auto'],
+    setupFiles: ['fake-indexeddb/auto', './tests/setup.ts'],
     coverage: {
       provider: 'v8',
       // 渲染层与浏览器网络胶水由 e2e/ 的真实浏览器验收覆盖
       thresholds: { statements: 80, branches: 80, functions: 80, lines: 80 },
-      include: ['src/crypto/**', 'src/net/**', 'src/state/**', 'src/agent/**', 'src/world/*.ts'],
+      include: ['src/crypto/**', 'src/net/**', 'src/state/**', 'src/agent/**', 'src/i18n/**', 'src/world/*.ts'],
     },
   },
 });

@@ -13,6 +13,7 @@ import { VOXEL_CELLS, VOXEL_SIZE, VoxelDelta, voxelIndex, type VoxelEntry } from
 import { addCells, cellOnFace, floodPlane, isInPlot, type GridCell, type VoxelHit } from '../world/voxelPick';
 import type { Materials } from './materials';
 import { playEffect } from './sounds';
+import { t } from '../i18n';
 
 const REACH_M = 24;
 /** 连续点击与拖动合并成一条记录再提交，省下频率额度 */
@@ -133,12 +134,12 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
   const write = (chunk: ChunkKey, entries: readonly VoxelEntry[]): string | null => {
     const now = Date.now();
     const batches = Math.ceil(entries.length / MAX_VOXEL_CELLS_PER_EDIT);
-    if (batches > editsLeft(now)) return '搭得太快了，稍等一下';
-    if (!world.openChunks().includes(chunk)) return '区块尚未载入，请稍后再试';
+    if (batches > editsLeft(now)) return t('搭得太快了，稍等一下');
+    if (!world.openChunks().includes(chunk)) return t('区块尚未载入，请稍后再试');
     const solid = entries.filter((e) => e.material).length;
-    if (solid && liveCells(chunk) + solid > MAX_VOXEL_CELLS_PER_AUTHOR) return `你在这块地上最多保留 ${MAX_VOXEL_CELLS_PER_AUTHOR} 格`;
+    if (solid && liveCells(chunk) + solid > MAX_VOXEL_CELLS_PER_AUTHOR) return t('你在这块地上最多保留 {0} 格', MAX_VOXEL_CELLS_PER_AUTHOR);
     const cost = costOf(chunk, entries);
-    if (!materials.settle(cost)) return `建材不够，还差 ${cost - materials.blocks()}。去新街区走走，或照看褪色的东西`;
+    if (!materials.settle(cost)) return t('建材不够，还差 {0}。去新街区走走，或照看褪色的东西', cost - materials.blocks());
     for (let i = 0; i < batches; i += 1) {
       const delta = new VoxelDelta();
       entries.slice(i * MAX_VOXEL_CELLS_PER_EDIT, (i + 1) * MAX_VOXEL_CELLS_PER_EDIT).forEach((e) => delta.set(e));
@@ -172,13 +173,13 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
 
   /** 画一格；不合适时返回原因 */
   const dab = (chunk: ChunkKey, cell: GridCell, material: number): string | null => {
-    if (isFar({ chunk, ...cell })) return '太远了，走近一点再搭';
-    if (material && !isSolidAt(chunk, cell) && isOccupied(chunk, cell)) return '这里已经有东西了';
+    if (isFar({ chunk, ...cell })) return t('太远了，走近一点再搭');
+    if (material && !isSolidAt(chunk, cell) && isOccupied(chunk, cell)) return t('这里已经有东西了');
     paint(chunk, cell, material);
     return null;
   };
   const fill = (chunk: ChunkKey, hit: VoxelHit, from: GridCell, material: number): string | null => {
-    if (isFar({ chunk, ...from })) return '太远了，走近一点再搭';
+    if (isFar({ chunk, ...from })) return t('太远了，走近一点再搭');
     const back = opposite(hit.normal);
     const isSupported = (c: GridCell) => isSolidAt(chunk, addCells(c, back)) || (hit.normal.y === 1 && c.y === 0);
     const accepts = material
@@ -186,21 +187,21 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
       : (c: GridCell) => isSolidAt(chunk, c) && !isSolidAt(chunk, addCells(c, hit.normal));
     const cells = floodPlane(from, hit.normal, accepts, MAX_VOXEL_CELLS_PER_EDIT);
     cells.forEach((c) => paint(chunk, c, material));
-    return cells.length ? null : '这里已经有东西了';
+    return cells.length ? null : t('这里已经有东西了');
   };
 
   /** 给一块方块写上用途；空文本撤下自己的标签 */
   const tag = (chunk: ChunkKey, cell: GridCell, rawText: string): string | null => {
     const text = rawText.trim().slice(0, MAX_PROP_LABEL);
     const { cells, tags } = plotAt(chunk);
-    if (isFar({ chunk, ...cell })) return '太远了，走近一点再写';
-    if (!cells[voxelIndex(cell.x, cell.y, cell.z)]) return '先搭一块方块，再给它写标签';
+    if (isFar({ chunk, ...cell })) return t('太远了，走近一点再写');
+    if (!cells[voxelIndex(cell.x, cell.y, cell.z)]) return t('先搭一块方块，再给它写标签');
     const current = tags.find((t) => t.x === cell.x && t.y === cell.y && t.z === cell.z);
-    if (current && current.authorPeerId !== peerId) return '这块方块上已经有别人写的标签';
-    if (!text && !current) return '先在下面写几个字';
-    if (editsLeft(Date.now()) < 1) return '写得太快了，稍等一下';
+    if (current && current.authorPeerId !== peerId) return t('这块方块上已经有别人写的标签');
+    if (!text && !current) return t('先在下面写几个字');
+    if (editsLeft(Date.now()) < 1) return t('写得太快了，稍等一下');
     const isWritten = world.writeVoxelTag(chunk, { id: crypto.randomUUID(), cell: voxelIndex(cell.x, cell.y, cell.z), text, authorPeerId: peerId, createdAt: Date.now() });
-    if (!isWritten) return '区块尚未载入，请稍后再试';
+    if (!isWritten) return t('区块尚未载入，请稍后再试');
     editedAt.push(Date.now());
     return null;
   };
@@ -214,11 +215,11 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
       const material = override ?? buildMaterial;
       gesture = null;
       if (brush === 'tag') {
-        const problem = hit.solid ? tag(chunk, hit.solid, buildTag) : '先点一块方块';
-        return showToast(problem ?? (buildTag.trim() ? '标签写好了' : '标签撤下了'));
+        const problem = hit.solid ? tag(chunk, hit.solid, buildTag) : t('先点一块方块');
+        return showToast(problem ?? (buildTag.trim() ? t('标签写好了') : t('标签撤下了')));
       }
       const from = material ? hit.empty : hit.solid;
-      if (!from) return showToast(material ? '到地块边上了' : '这里没有可以拆的方块');
+      if (!from) return showToast(material ? t('到地块边上了') : t('这里没有可以拆的方块'));
       const problem = brush === 'fill' ? fill(chunk, hit, from, material) : dab(chunk, from, material);
       show(chunk);
       if (problem) return showToast(problem);
@@ -254,15 +255,15 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
     /** 不经视线拾取、直接在某一列顶上搭或拆 */
     stackAt: (x: number, z: number): string | null => {
       const spot = voxelAtWorld(x, z);
-      if (!spot) return '方块只能搭在木框围出的地块里';
-      if (isFar(spot)) return '太远了，走近一点再搭';
+      if (!spot) return t('方块只能搭在木框围出的地块里');
+      if (isFar(spot)) return t('太远了，走近一点再搭');
       flush();
       const { buildMaterial: material } = useTownStore.getState();
       const top = columnTop(plotAt(spot.chunk).cells, spot.x, spot.z);
       const cell = { x: spot.x, y: material ? top + 1 : top, z: spot.z };
-      if (cell.y < 0) return '这一列已经空了';
-      if (cell.y >= VOXEL_SIZE) return `这一列搭到顶了（${VOXEL_SIZE} 格）`;
-      if (material && isOccupied(spot.chunk, cell)) return '这里已经有东西了';
+      if (cell.y < 0) return t('这一列已经空了');
+      if (cell.y >= VOXEL_SIZE) return t('这一列搭到顶了（{0} 格）', VOXEL_SIZE);
+      if (material && isOccupied(spot.chunk, cell)) return t('这里已经有东西了');
       const problem = write(spot.chunk, [{ ...cell, material }]);
       show(spot.chunk);
       return problem;
@@ -272,19 +273,19 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
       const chunk = chunkAt(self.pos);
       const origin = plotOriginOf(chunk);
       const near = (v: number, min: number) => Math.min(Math.max(v, min), min + PLOT_SIZE);
-      if (Math.hypot(self.pos.x - near(self.pos.x, origin.x), self.pos.z - near(self.pos.z, origin.z)) > REACH_M) return '走近方块地块再立画';
+      if (Math.hypot(self.pos.x - near(self.pos.x, origin.x), self.pos.z - near(self.pos.z, origin.z)) > REACH_M) return t('走近方块地块再立画');
       flush();
       const { cells } = plotAt(chunk);
       const changes = pixelBoardChanges(board, cells);
-      if (!changes.length) return '画板和墙上现在一样，没有要改的';
-      if (changes.some((e) => e.material && !cells[voxelIndex(e.x, e.y, e.z)] && isOccupied(chunk, e))) return '画墙的位置有摆件或站着人，挪开再试';
+      if (!changes.length) return t('画板和墙上现在一样，没有要改的');
+      if (changes.some((e) => e.material && !cells[voxelIndex(e.x, e.y, e.z)] && isOccupied(chunk, e))) return t('画墙的位置有摆件或站着人，挪开再试');
       const now = Date.now();
       paintedAt = paintedAt.filter((t) => now - t < EDIT_WINDOW_MS);
-      if (paintedAt.length >= PIXELS_PER_MINUTE) return '立画太频繁了，稍等一下';
+      if (paintedAt.length >= PIXELS_PER_MINUTE) return t('立画太频繁了，稍等一下');
       const problem = write(chunk, changes);
       if (problem) return problem;
       paintedAt = [...paintedAt, now];
-      world.addLog(chunk, { id: crypto.randomUUID(), text: `${self.name} 在方块地上立了一幅像素画`, authorPeerId: peerId, createdAt: now });
+      world.addLog(chunk, { id: crypto.randomUUID(), text: t('{0} 在方块地上立了一幅像素画', self.name), authorPeerId: peerId, createdAt: now });
       show(chunk);
       return null;
     },

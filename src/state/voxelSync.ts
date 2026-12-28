@@ -3,6 +3,7 @@ import { chunkAt, chunkCenter } from '../types/world';
 import { plotOf } from '../world/layout';
 import { VOXEL_CELLS, VOXEL_SIZE, VOXEL_PALETTE, VoxelDelta, voxelIndex } from '../world/voxel';
 import { fromBase64, toBase64 } from './base64';
+import { t } from '../i18n';
 
 /**
  * 体素编辑的同步规则：每条编辑是一份签名差分记录（RLE base64），
@@ -136,7 +137,7 @@ export const describePlot = (plot: Pick<PlotView, 'cells' | 'tags'> | undefined)
   const counts = new Map<number, number>();
   plot.cells.forEach((m) => m && counts.set(m, (counts.get(m) ?? 0) + 1));
   if (!counts.size) return '';
-  const materials = [...counts].sort((a, b) => b[1] - a[1]).slice(0, MAX_LISTED_MATERIALS).map(([m, n]) => `${VOXEL_PALETTE[m]?.name ?? '方块'} ${n} 格`);
+  const materials = [...counts].sort((a, b) => b[1] - a[1]).slice(0, MAX_LISTED_MATERIALS).map(([m, n]) => t('{0} {1} 格', VOXEL_PALETTE[m]?.name ?? t('方块'), n));
   const tags = plot.tags.slice(0, MAX_LISTED_TAGS).map((t) => t.text);
-  return `用料：${materials.join('、')}${tags.length ? `；标签：${tags.join('、')}` : ''}`;
+  return t('用料：{0}{1}', materials.join('、'), tags.length ? t('；标签：{0}', tags.join('、')) : '');
 };

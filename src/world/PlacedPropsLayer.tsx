@@ -15,6 +15,7 @@ import { createStager, isSolid, MORPH_MS, type ChunkStage, type StagedProp } fro
 import { SIGN_H, SIGN_W, signTexture } from './signTexture';
 import { createTextSprite, NAME_STYLE } from './textSprite';
 import { heightAt } from './relief';
+import { t } from '../i18n';
 
 /** 衰变是时间的函数，需要定时重新取样；多数时候外观没有变化，不会触发渲染 */
 const SAMPLE_MS = 400;
@@ -27,7 +28,7 @@ const shapeOf = (p: PlacedProp) => place(buildPrefab(p.prefabId, p.colorHex), p)
 const PropLabel = ({ staged: { prop, look } }: { staged: StagedProp }) => {
   const label = useMemo(() => createTextSprite(NAME_STYLE), []);
   useEffect(() => () => label.dispose(), [label]);
-  label.set(look === 'blueprint' ? `${prop.label || PREFABS[prop.prefabId].name}（待共鸣）` : prop.label ?? '');
+  label.set(look === 'blueprint' ? t('{0}（待共鸣）', prop.label || PREFABS[prop.prefabId].name) : prop.label ?? '');
   label.setOpacity(look === 'phantom' ? 0.45 : 1);
   return <primitive object={label.sprite} position={[prop.pos.x, (LABEL_Y[prop.prefabId] ?? 1.6) + heightAt(prop.pos.x, prop.pos.z), prop.pos.z]} />;
 };

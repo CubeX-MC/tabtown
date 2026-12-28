@@ -6,6 +6,7 @@ import { patchTown, showToast } from '../state/useTownStore';
 import type { LinkPayload, PeerId } from '../types/protocol';
 import type { Body } from './body';
 import { playEffect } from './sounds';
+import { t } from '../i18n';
 
 /**
  * 切磋：双方都亮出架势才打得起来。体力各算各的，由挨打的一方核对后自己扣，
@@ -62,16 +63,16 @@ export const createSpar = ({ self, body, links, send, isHidden, now = Date.now }
       if (body.isDown()) return;
       const isOn = self.hearts === null;
       setHearts(isOn ? MAX_HEARTS : null);
-      showToast(isOn ? '亮出架势：只有同样亮出架势的人能和你过招' : '收起架势，别人打不到你了');
+      showToast(isOn ? t('亮出架势：只有同样亮出架势的人能和你过招') : t('收起架势，别人打不到你了'));
     },
     stop: () => {
       if (self.hearts !== null) setHearts(null);
     },
     /** 出一拳。返回是否打中了人 */
     swing: (): boolean => {
-      const t = now();
-      if (!canFight(self) || body.isDown() || t - swungAt < SWING_GAP_MS) return false;
-      swungAt = t;
+      const at = now();
+      if (!canFight(self) || body.isDown() || at - swungAt < SWING_GAP_MS) return false;
+      swungAt = at;
       body.swing();
       playEffect('swing');
       const rival = rivalAhead();
@@ -83,29 +84,29 @@ export const createSpar = ({ self, body, links, send, isHidden, now = Date.now }
     },
     /** 收到一击：双方都在切磋、够得着、节奏正常才算数 */
     onStrike: ({ actorId, targetActorId }: Extract<LinkPayload, { type: 'strike' }>, sender: PeerId): boolean => {
-      const t = now();
+      const at = now();
       const rival = actors.get(actorId);
       if (targetActorId !== self.id || !rival || rival.ownerPeerId !== sender || !canFight(self) || !canFight(rival) || body.isDown()) return false;
       if (flat(rival, self) > REACH_M + REACH_SLACK_M || Math.abs(rival.pos.y - self.pos.y) > REACH_Y_M) return false;
-      if (t - (struckAt.get(sender) ?? 0) < STRIKE_GAP_MS) return false;
-      struckAt.set(sender, t);
-      hurtAt = t;
+      if (at - (struckAt.get(sender) ?? 0) < STRIKE_GAP_MS) return false;
+      struckAt.set(sender, at);
+      hurtAt = at;
       setHearts(self.hearts! - 1);
       body.shove(self.pos.x - rival.pos.x, self.pos.z - rival.pos.z);
       playEffect('hurt');
       if (self.hearts === 0) {
         body.knockDown();
-        recoverAt = t + RECOVER_MS;
-        showToast(`${rival.name} 赢了这一回合，歇口气再来`);
+        recoverAt = at + RECOVER_MS;
+        showToast(t('{0} 赢了这一回合，歇口气再来', rival.name));
       }
       return true;
     },
     /** 每半秒左右调用：倒下后恢复，久未挨打时慢慢回血 */
     tick: () => {
-      const t = now();
-      if (self.hearts === 0 && t >= recoverAt) setHearts(MAX_HEARTS);
-      else if (self.hearts !== null && self.hearts > 0 && self.hearts < MAX_HEARTS && t - hurtAt > REGEN_MS) {
-        hurtAt = t - REGEN_MS + 1_000;
+      const at = now();
+      if (self.hearts === 0 && at >= recoverAt) setHearts(MAX_HEARTS);
+      else if (self.hearts !== null && self.hearts > 0 && self.hearts < MAX_HEARTS && at - hurtAt > REGEN_MS) {
+        hurtAt = at - REGEN_MS + 1_000;
         setHearts(self.hearts + 1);
       }
     },

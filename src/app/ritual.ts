@@ -7,6 +7,7 @@ import { patchIfChanged, showToast, useTownStore } from '../state/useTownStore';
 import type { YjsWorld } from '../state/yjsWorld';
 import type { ChunkKey, LinkPayload, PeerId, PlacedProp } from '../types/protocol';
 import { chunkAt, PREFABS, RITUAL_HOLD_MS, RITUAL_RADIUS } from '../types/world';
+import { t } from '../i18n';
 
 const PULSE_MS = 1_000;
 /** 允许丢失一次心跳；本地角色每拍都会重新确认，离开立即失效 */
@@ -101,7 +102,7 @@ export const createRitual = ({ world, peerId, broadcast, isHidden, onLit }: Ritu
 
   const celebrate = (prop: PlacedProp, present: readonly string[]) => {
     pushRipple(prop.pos.x, prop.pos.z, { isGolden: true });
-    showToast(`${prop.label || PREFABS[prop.prefabId].name}在众人的共鸣中点亮了`);
+    showToast(t('{0}在众人的共鸣中点亮了', prop.label || PREFABS[prop.prefabId].name));
     onLit(prop, present);
   };
 

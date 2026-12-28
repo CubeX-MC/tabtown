@@ -14,9 +14,10 @@ import { flatMaterial } from './geometry';
 import { heightAt } from './relief';
 import { SpriteMesh } from './SpriteMesh';
 import { BUBBLE_STYLE, createTextSprite, NAME_STYLE } from './textSprite';
+import { t } from '../i18n';
 
 const KIND_BADGE: Record<ActorKind, string> = { human: '#c8553d', agent: '#4f8a8b', hybrid_afk: '#d9a441', sprite: '#8f8577' };
-export const KIND_LABEL: Record<ActorKind, string> = { human: '人类', agent: '智能体', hybrid_afk: '分身托管', sprite: '小精灵' };
+export const KIND_LABEL: Record<ActorKind, string> = { human: t('人类'), agent: t('智能体'), hybrid_afk: t('分身托管'), sprite: t('小精灵') };
 
 const NAME_Y = 2.12;
 const BUBBLE_Y = 2.6;
