@@ -38,9 +38,19 @@ vec3 groundColor(vec2 p, vec2 w, vec3 low, vec3 high, vec3 stoneTint, vec3 surfa
   vec4 road = roadStones(abs(p.x) < abs(p.y) ? p : p.yx, blur);
   vec4 square = plazaStones(p, r, blur);
   float rim = smoothstep(plaza - 0.95, plaza - 0.9, r);
-  float star = smoothstep(0.04, 0.0, abs(r - plaza * 0.62) - 0.22);
+  float band = abs(r - plaza * 0.62);
+  float inset = 1.0 - smoothstep(0.20, 0.26 + blur * 0.3, band);
   vec3 roadTint = mix(stoneTint * 0.7, stoneTint * road.rgb, mix(1.0, road.a, 0.8 * gapShow));
-  vec3 slab = mix(stoneTint, vec3(0.60, 0.54, 0.43), 0.45); vec3 stone = mix(slab, slab * vec3(0.7, 0.66, 0.63), max(rim, star * 0.7));
+  roadTint *= 0.82 + 0.18 * smoothstep(0.12, 0.26, -edge);
+  vec3 slab = mix(stoneTint, vec3(0.60, 0.54, 0.43), 0.45);
+  vec3 stone = mix(slab, slab * vec3(0.7, 0.66, 0.63), rim);
+  if (inset > 0.0) {
+    float sector = atan(p.y, p.x) * (24.0 / 6.2831853);
+    float along = abs(fract(sector + 0.5) - 0.5) * r * (6.2831853 / 24.0);
+    float diamond = 1.0 - smoothstep(0.13, 0.18 + blur, band + along);
+    vec3 tile = mix(vec3(0.12, 0.30, 0.29), vec3(0.97, 0.80, 0.49), diamond * gapShow);
+    stone = mix(stone, tile, inset * 0.85);
+  }
   vec3 plazaTint = mix(slab * 0.6, stone * square.rgb, mix(1.0, square.a, 0.8 * gapShow));
   float wear = 0.9 + 0.2 * airNoise(w * 0.35);
   return mix(mix(grass, roadTint * wear, inRoad), plazaTint * wear, inPlaza);
