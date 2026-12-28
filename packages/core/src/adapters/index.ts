@@ -21,7 +21,7 @@ export interface SignedEnvelope<T> {
 }
 
 export interface TransportAdapter {
-  readonly kind: 'browser-webrtc' | 'node-datachannel' | 'ws-relay' | 'loopback';
+  readonly kind: 'browser-webrtc' | 'node-datachannel' | 'ws-relay' | 'nostr-nip01' | 'loopback';
   start: () => Promise<void>;
   stop: () => Promise<void>;
   setChunks: (current: ChunkKey, interest: readonly ChunkKey[]) => void;

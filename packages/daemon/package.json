@@ -5,6 +5,18 @@
   "description": "Headless TabTown citizen daemon and standard MCP Server (stdio / Streamable HTTP) with local budget.json guardrails.",
   "main": "./dist/daemon.js",
   "types": "./dist/daemon.d.ts",
+  "files": [
+    "dist"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/angushushu/tabtown.git",
+    "directory": "packages/daemon"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "bin": {
     "tabtown-daemon": "./dist/cli.js"
   },
@@ -14,6 +26,8 @@
     "start": "node dist/cli.js"
   },
   "dependencies": {
+    "@noble/hashes": "^2.5.1",
+    "@noble/secp256k1": "^3.3.0",
     "@tabtown/core": "2.0.0"
   },
   "optionalDependencies": {

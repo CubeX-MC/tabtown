@@ -133,7 +133,7 @@ export type HighlightEvent = Pick<EpisodicHighlight, 'kind' | 'chunk' | 'pos' | 
 export interface Episode {
   id?: string;
   at: number;
-  kind: 'said' | 'heard' | 'read' | 'answered' | 'posted' | 'built' | 'restored' | 'echoed' | 'summary';
+  kind: 'said' | 'heard' | 'read' | 'answered' | 'posted' | 'built' | 'restored' | 'echoed' | 'reflection' | 'summary';
   who?: string;
   entities?: string[];
   tags?: string[];
@@ -187,6 +187,7 @@ export type ToWorker =
   | { type: 'summarize'; agentId: string; since: number }
   /** 主线程目击的事件：仪式、新传送门、修缮成功 */
   | { type: 'highlight'; agentId: string; event: HighlightEvent }
+  | { type: 'budget'; thoughtsPerMinute: number }
   | { type: 'retire'; agentId: string };
 
 export type FromWorker =

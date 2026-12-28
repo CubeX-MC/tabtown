@@ -48,6 +48,7 @@ const ResidentForm = () => {
 export const CastSettings = () => {
   const town = useTown();
   const casting = useTownStore((s) => s.casting);
+  const sovereignPeerId = useTownStore((s) => s.sovereignPeerId);
   const isReady = useTownStore((s) => s.engine.tier > 0 && s.engine.state === 'ready');
   return (
     <>
@@ -62,6 +63,17 @@ export const CastSettings = () => {
         <p className="hint">{t('代玩时的人设与名字用你自己的，')}<button type="button" className="link" onClick={() => patchTown({ settingsTab: 'identity' })}>{t('去“身份”里改')}</button></p>
       )}
       {castsResident(casting) && <ResidentForm />}
+      <h3>{t('主权 AI 独立身份')}</h3>
+      <p className="hint">{t('开启后，你的托管 AI 居民将拥有独立的 Ed25519 密钥、限频桶与信用账本，不受补位退场限制并可自由跨区探索（刷新后生效）。')}</p>
+      <div className="row wrap">
+        <button type="button" onClick={() => void town.setSovereignEnabled(!sovereignPeerId)}>
+          {sovereignPeerId ? t('切回临时居民身份') : t('启用独立主权身份')}
+        </button>
+        {sovereignPeerId && (
+          <button type="button" onClick={() => void town.rotateSovereignKey()}>{t('轮换密钥')}</button>
+        )}
+      </div>
+      {sovereignPeerId && <p className="peer-id"><code>{sovereignPeerId}</code></p>}
       <p className="hint">{t('别人能看出区别：临时居民标为“临时居民”，你的角色由模型操作时标为“模型代玩”。没关掉迷雾的人要先猜再揭晓。')}</p>
     </>
   );

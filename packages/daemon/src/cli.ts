@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { generateSecretKeyHex, publicKeyFromSecret, type ChunkKey } from '@tabtown/core';
 import { createFileStorage } from './adapters/fileStorage.js';
+import { createNostrTransportAdapter } from './adapters/nostrRelay.js';
 import { createLoopbackBus, createWsRelayAdapter, tryLoadNodeWebRtc } from './adapters/transport.js';
 import { createDaemonCitizen } from './daemon.js';
 import { startHttpMcp, startStdioMcp } from './mcp/server.js';
@@ -28,6 +29,7 @@ const main = async () => {
   const chunks = (argOf('--chunks') ?? '0_0').split(',').filter(Boolean) as ChunkKey[];
   const mcpPort = Number(argOf('--mcp-port') ?? 0);
   const relayUrl = argOf('--relay');
+  const nostrUrls = argOf('--nostr')?.split(',').map((s) => s.trim()).filter(Boolean) ?? [];
   const isLighthouse = process.argv.includes('--lighthouse');
   const useStdio = process.argv.includes('--stdio') || !mcpPort;
 
@@ -39,9 +41,11 @@ const main = async () => {
 
   const secretKeyHex = identity?.secretKeyHex ?? (await storage.get<string>('identity:secretKeyHex')) ?? generateSecretKeyHex();
   const peerId = publicKeyFromSecret(secretKeyHex);
-  const transport = relayUrl
-    ? createWsRelayAdapter(peerId, [relayUrl])
-    : createLoopbackBus().connect(peerId);
+  const transport = nostrUrls.length
+    ? createNostrTransportAdapter(peerId, nostrUrls)
+    : relayUrl
+      ? createWsRelayAdapter(peerId, [relayUrl])
+      : createLoopbackBus().connect(peerId);
 
   const citizen = await createDaemonCitizen({
     secretKeyHex,
