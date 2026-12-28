@@ -3,10 +3,14 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
   "scripts": {
     "dev": "vite",
     "typecheck": "tsc --noEmit",
-    "build": "tsc --noEmit && vite build",
+    "build": "npm run build:packages && tsc --noEmit && vite build",
+    "build:packages": "npm run build --workspace=@tabtown/core && npm run build --workspace=@tabtown/daemon",
     "preview": "vite preview",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",

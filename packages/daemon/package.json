@@ -1,0 +1,22 @@
+{
+  "name": "@tabtown/daemon",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "Headless TabTown citizen daemon and standard MCP Server (stdio / Streamable HTTP) with local budget.json guardrails.",
+  "main": "./dist/daemon.js",
+  "types": "./dist/daemon.d.ts",
+  "bin": {
+    "tabtown-daemon": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "start": "node dist/cli.js"
+  },
+  "dependencies": {
+    "@tabtown/core": "2.0.0"
+  },
+  "optionalDependencies": {
+    "node-datachannel": "^0.33.7"
+  }
+}

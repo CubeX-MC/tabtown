@@ -1,49 +1,153 @@
 import { createBridgeEngine } from './engines/bridgeEngine';
-import { createMind, decide, shouldAttend, type Decision, type Mind } from './engines/fsmEngine';
+import { applyAffordance, buildAffordances, createMind, decide, shouldAttend, type Decision, type Mind } from './engines/fsmEngine';
 import { createTransformersEngine } from './engines/transformersEngine';
 import { createWebllmEngine } from './engines/webllmEngine';
 import { buildMinutesPrompt, isWorthMinutes, MINUTES_TOKENS, parseMinutes } from './minutes';
-import { loadMemory, remember, saveMemory, summarizeEpisodes } from './memory';
-import { buildPostcardPrompt, composeNarrative, fitNarrative, keepHighlight, makePostcard, pickHighlights, POSTCARD_TOKENS, quoteOf, SNAPSHOT_SALIENCE, strollHighlight, toHighlight } from './postcard';
-import { buildPrompt, cleanOutput, MAX_TOKENS } from './prompt';
+import {
+  loadMemory, loadSocialLedger, remember, saveMemory, saveSocialLedger, summarizeEpisodes, touchSocialLedger, type SocialLedger,
+} from './memory';
+import { createComputeBudget } from './noiseBudget';
+import {
+  buildPostcardPrompt, composeNarrative, fitNarrative, keepHighlight, makePostcard, pickHighlights, POSTCARD_TOKENS, quoteOf, SNAPSHOT_SALIENCE, strollHighlight, toHighlight,
+} from './postcard';
+import {
+  AFFORDANCE_SCHEMA, buildAffordancePrompt, buildPrompt, cleanOutput, MAX_TOKENS, parseAffordanceOutput, type DialogueTurn,
+} from './prompt';
 import { stableActorId } from '../net/validator';
-import { createProxyQueue } from './proxyQueue';
 import type { EpisodicHighlight } from '../types/protocol';
-import type { AgentAction, EngineConfig, EngineReport, Episode, ChatMessage, FromWorker, HeardLine, HighlightEvent, Perception, ProxyRequest, TextEngine, ToWorker } from './types';
+import { DEFAULT_LOCAL_THOUGHTS_PER_MIN } from '../types/world';
+import type {
+  AgentAction, ChatMessage, EngineConfig, EngineReport, Episode, FromWorker, HeardLine, HighlightEvent, Perception, ProxyRequest, TextEngine, ToWorker,
+} from './types';
 import { t } from '../i18n';
 
 /**
- * 智能体运行时。感知、记忆、决策与推理全部在此线程完成，主线程只执行动作。
- * 同时提供稳定心跳：Worker 定时器在页面隐藏时不会像 rAF 那样停摆，AFK 分身得以继续活动。
+ * 智能体运行时（v2.0）：
+ * - 统一引擎级互斥调度锁（InferenceMutex + PriorityQueue）：
+ *   1. 人类直问 > 2. 承诺函核销/代理服务 > 3. 多轮活跃对话 > 4. 自主行动决策 > 5. 纪要/反思
+ *   彻底杜绝多智能体或边 think 边 proxy 并发撞崩 WebGPU 引擎；
+ * - INBOX_TTL_MS 放宽至 45s（低配档位 90s），且按消息 ID / 会话逐条消费，不清空其他未读发言者；
+ * - 维护结构化记忆流 + 人物关系账本（Social Ledger）+ 独立会话最近 6 轮对话历史；
+ * - 提供稳定 Worker 心跳，避免后台标签页 rAF 节流。
  */
 const BEAT_MS = 1000 / 15;
 const SAVE_DEBOUNCE_MS = 3_000;
-const INBOX_TTL_MS = 12_000;
-/** 代理回复之间留出间隔：既不触发对方的聊天限频，也给 3D 渲染留出 GPU */
-const PROXY_GAP_MS = 2_200;
+export const INBOX_TTL_MS = 45_000;
+const LOW_TIER_INBOX_TTL_MS = 90_000;
+const PROXY_GAP_MS = 1_200;
 const POSTCARD_TIMEOUT_MS = 15_000;
 const MIN_NARRATIVE_CHARS = 20;
-/** 同一个人短时间内多次搭话只算一件事 */
 const CHAT_HIGHLIGHT_GAP_MS = 60_000;
+const MAX_DIALOGUE_HISTORY = 6;
+const AFFORDANCE_MIN_GAP_MS = 12_000;
+
+export const INFERENCE_PRIORITY = {
+  humanDirect: 1,
+  proxyService: 2,
+  activeDialogue: 3,
+  autonomous: 4,
+  reflection: 5,
+} as const;
 
 interface Agent {
   mind: Mind;
   memory: Episode[];
+  social: SocialLedger;
+  dialogues: Map<string, DialogueTurn[]>;
   isBusy: boolean;
-  /** 正忙或刚说完话时先收着，稍后再回 */
   inbox: { line: HeardLine; at: number }[];
   minutesAt: number;
+  lastAffordanceAt: number;
   highlights: EpisodicHighlight[];
   lastSeen: Perception | null;
   saveTimer?: ReturnType<typeof setTimeout>;
 }
 
+interface ScheduledJob {
+  priority: number;
+  boost: number;
+  at: number;
+  run: () => Promise<void>;
+  label: string;
+}
+
 const agents = new Map<string, Agent>();
 let engine: TextEngine | null = null;
+let engineTier: 0 | 1 | 2 | 3 = 0;
 let engineToken = 0;
+let thoughtsPerMinute = DEFAULT_LOCAL_THOUGHTS_PER_MIN;
+const computeBudget = createComputeBudget(() => thoughtsPerMinute);
+
+// ---------- 统一引擎级互斥调度锁（PriorityQueue + Mutex） ----------
+const schedulerQueue: ScheduledJob[] = [];
+let isSchedulerRunning = false;
+let activeGenerations = 0;
+
+const rankJob = (job: ScheduledJob, now: number): number =>
+  // 数值越小优先级越高；同类任务内 boost（如信誉分）越高越靠前，并加入轻微等待防饿死
+  job.priority * 100 - Math.min(50, job.boost) - Math.min(30, (now - job.at) / 15_000);
+
+const drainScheduler = async () => {
+  if (isSchedulerRunning) return;
+  isSchedulerRunning = true;
+  try {
+    while (schedulerQueue.length > 0) {
+      const now = Date.now();
+      schedulerQueue.sort((a, b) => rankJob(a, now) - rankJob(b, now) || a.at - b.at);
+      const next = schedulerQueue.shift()!;
+      await next.run();
+      if (schedulerQueue.length > 0 && next.priority === INFERENCE_PRIORITY.proxyService) {
+        await new Promise((r) => setTimeout(r, PROXY_GAP_MS));
+      }
+    }
+  } finally {
+    isSchedulerRunning = false;
+  }
+};
+
+const enqueueJob = (priority: number, label: string, run: () => Promise<void>, boost = 0) => {
+  schedulerQueue.push({ priority, boost, at: Date.now(), run, label });
+  void drainScheduler();
+};
+
+const enqueueGenerate = (
+  priority: number,
+  label: string,
+  active: TextEngine,
+  messages: ChatMessage[],
+  maxTokens: number,
+  options?: { jsonSchema?: Record<string, unknown>; tools?: unknown[] },
+  boost = 0,
+): Promise<string> =>
+  new Promise((resolve, reject) => {
+    enqueueJob(
+      priority,
+      label,
+      async () => {
+        if (engine !== active) return reject(new Error('engine_replaced'));
+        if (active.usesGpu) {
+          activeGenerations += 1;
+          if (activeGenerations === 1) post({ type: 'inferring', isActive: true });
+        }
+        try {
+          resolve(await active.generate(messages, maxTokens, options));
+        } catch (err) {
+          reject(err);
+        } finally {
+          if (active.usesGpu) {
+            activeGenerations -= 1;
+            if (activeGenerations === 0) post({ type: 'inferring', isActive: false });
+          }
+        }
+      },
+      boost,
+    );
+  });
 
 const post = (message: FromWorker) => self.postMessage(message);
 const report = (r: EngineReport) => post({ type: 'engine', report: r });
+const inboxTtl = () => (engineTier === 1 ? LOW_TIER_INBOX_TTL_MS : INBOX_TTL_MS);
+
 /** 本项目自己抛出的错误是中文，可直接展示；第三方库的英文报错只进控制台 */
 const describeFailure = (err: unknown): string => {
   const message = err instanceof Error ? err.message : String(err);
@@ -51,31 +155,18 @@ const describeFailure = (err: unknown): string => {
   return /\p{Script=Han}/u.test(message) ? message : t('模型没能加载，可能是网络中断或显存不足');
 };
 
-const createEngine = (config: Exclude<EngineConfig, { tier: 0 }>, onProgress: (p: number, t: string) => void) =>
+const createEngine = (config: Exclude<EngineConfig, { tier: 0 }>, onProgress: (p: number, s: string) => void) =>
   config.backend === 'bridge'
-    ? createBridgeEngine(config.baseUrl, config.model)
+    ? createBridgeEngine(config.baseUrl, config.model, config.apiKey)
     : config.backend === 'webllm'
       ? createWebllmEngine(config.modelId, onProgress, config.source)
       : createTransformersEngine(config.modelId, onProgress, config.source);
-
-let activeGenerations = 0;
-/** 统一的生成入口：占用 GPU 期间通知主线程把渲染降到 30 帧 */
-const generate = async (active: TextEngine, messages: ChatMessage[], maxTokens: number): Promise<string> => {
-  if (!active.usesGpu) return active.generate(messages, maxTokens);
-  activeGenerations += 1;
-  if (activeGenerations === 1) post({ type: 'inferring', isActive: true });
-  try {
-    return await active.generate(messages, maxTokens);
-  } finally {
-    activeGenerations -= 1;
-    if (activeGenerations === 0) post({ type: 'inferring', isActive: false });
-  }
-};
 
 const switchEngine = async (config: EngineConfig) => {
   const token = ++engineToken;
   const previous = engine;
   engine = null;
+  engineTier = 0;
   await previous?.dispose().catch((err: unknown) => console.warn('[agent] 释放引擎失败', err));
   if (config.tier === 0) return report({ tier: 0, state: 'ready', progress: 1, message: '' });
   report({ tier: config.tier, state: 'loading', progress: 0, message: t('正在连接') });
@@ -83,8 +174,9 @@ const switchEngine = async (config: EngineConfig) => {
     const next = await createEngine(config, (progress, message) => {
       if (token === engineToken) report({ tier: config.tier, state: 'loading', progress, message });
     });
-    if (token !== engineToken) return void next.dispose(); // 加载期间用户又切换了引擎
+    if (token !== engineToken) return void next.dispose();
     engine = next;
+    engineTier = config.tier;
     report({ tier: config.tier, state: 'ready', progress: 1, message: '' });
   } catch (err) {
     console.warn('[agent] 引擎加载失败', err);
@@ -95,23 +187,48 @@ const switchEngine = async (config: EngineConfig) => {
 const agentOf = (id: string): Agent => {
   const existing = agents.get(id);
   if (existing) return existing;
-  const agent: Agent = { mind: createMind(Date.now()), memory: [], isBusy: false, inbox: [], minutesAt: 0, highlights: [], lastSeen: null };
+  const agent: Agent = {
+    mind: createMind(Date.now()),
+    memory: [],
+    social: {},
+    dialogues: new Map(),
+    isBusy: false,
+    inbox: [],
+    minutesAt: 0,
+    lastAffordanceAt: 0,
+    highlights: [],
+    lastSeen: null,
+  };
   agents.set(id, agent);
-  loadMemory(stableActorId(id)).then(
-    (stored) => {
-      agent.memory = [...stored, ...agent.memory];
-    },
+  const stableId = stableActorId(id);
+  loadMemory(stableId).then(
+    (stored) => { agent.memory = [...stored, ...agent.memory]; },
     (err: unknown) => console.warn('[agent] 记忆读取失败', err),
+  );
+  loadSocialLedger(stableId).then(
+    (stored) => { agent.social = { ...stored, ...agent.social }; },
+    (err: unknown) => console.warn('[agent] 关系账本读取失败', err),
   );
   return agent;
 };
 
+const scheduleSave = (id: string, agent: Agent) => {
+  clearTimeout(agent.saveTimer);
+  const stableId = stableActorId(id);
+  agent.saveTimer = setTimeout(() => {
+    saveMemory(stableId, agent.memory).catch((err: unknown) => console.warn('[agent] 记忆保存失败', err));
+    saveSocialLedger(stableId, agent.social).catch((err: unknown) => console.warn('[agent] 关系账本保存失败', err));
+  }, SAVE_DEBOUNCE_MS);
+};
+
 const record = (id: string, agent: Agent, episode: Omit<Episode, 'at'>) => {
   agent.memory = remember(agent.memory, { ...episode, at: Date.now() });
-  clearTimeout(agent.saveTimer);
-  agent.saveTimer = setTimeout(() => {
-    saveMemory(stableActorId(id), agent.memory).catch((err: unknown) => console.warn('[agent] 记忆保存失败', err));
-  }, SAVE_DEBOUNCE_MS);
+  scheduleSave(id, agent);
+};
+
+const pushDialogue = (agent: Agent, partnerKey: string, turn: DialogueTurn) => {
+  const prev = agent.dialogues.get(partnerKey) ?? [];
+  agent.dialogues.set(partnerKey, [...prev, turn].slice(-MAX_DIALOGUE_HISTORY));
 };
 
 const addHighlight = (id: string, agent: Agent, event: HighlightEvent) => {
@@ -128,24 +245,26 @@ const noticeChats = (me: Perception, agent: Agent) => {
   }
 };
 
-/** 刚读完的公告。静默观察时不会开口评论，但读过就是读过，记忆不能跟着台词一起丢 */
 const justRead = (before: Mind['errand'], after: Mind): string | null =>
   before?.kind === 'read' && !after.errand ? before.note.title : null;
 
 const noteReading = (me: Perception, agent: Agent, title: string) => {
-  record(me.agentId, agent, { kind: 'read', text: title });
+  record(me.agentId, agent, { kind: 'read', text: title, chunk: me.chunk, pos: { ...me.pos }, importance: 4 });
   addHighlight(me.agentId, agent, { kind: 'encounter', chunk: me.chunk, pos: { ...me.pos }, rawSummary: title });
 };
 
 const episodeOf = (action: AgentAction, me: Perception, hasRead: boolean): Omit<Episode, 'at'> | null => {
   switch (action.type) {
     case 'say': {
-      if (hasRead && !action.toId) return null; // 读后感，已由 noteReading 记下
-      return { kind: 'said', who: me.nearby.find((n) => n.id === action.toId)?.name, text: action.text };
+      if (hasRead && !action.toId) return null;
+      const target = me.nearby.find((n) => n.id === action.toId);
+      return { kind: 'said', who: target?.name, entities: target?.peerId ? [target.peerId] : [], chunk: me.chunk, pos: { ...me.pos }, text: action.text };
     }
-    case 'answer': return { kind: 'answered', text: action.title };
-    case 'post': return { kind: 'posted', text: action.title };
-    case 'build': return { kind: 'built', text: action.prefabId === 'tree' ? t('一棵树') : t('一张长椅') };
+    case 'answer': return { kind: 'answered', chunk: me.chunk, text: action.title, importance: 7 };
+    case 'post': return { kind: 'posted', chunk: me.chunk, text: action.title, importance: 6 };
+    case 'build': return { kind: 'built', chunk: me.chunk, text: action.prefabId === 'tree' ? t('一棵树') : t('一张长椅'), importance: 5 };
+    case 'restore_ruin': return { kind: 'restored', chunk: me.chunk, pos: { x: action.x, y: 0, z: action.z }, text: t('铭记了一处褪色遗迹'), importance: 7 };
+    case 'echo_chat': return { kind: 'echoed', chunk: me.chunk, text: t('附议了一条广场发言'), importance: 4 };
     default: return null;
   }
 };
@@ -157,14 +276,34 @@ const withoutSpeech = ({ actions, speech }: Decision): AgentAction[] =>
     return action.type === 'say' && action.replyTo ? [{ type: 'emote', symbol: '？' }] : [];
   });
 
-/** 台词全部由模型写 */
+const priorityForSpeech = (me: Perception, decision: Decision): number => {
+  const { speech, actions } = decision;
+  if (!speech) return INFERENCE_PRIORITY.autonomous;
+  const target = actions[speech.actionIndex];
+  if (target?.type === 'say' && target.replyTo) return INFERENCE_PRIORITY.humanDirect;
+  if (speech.kind === 'reply') {
+    const line = me.heard.find((h) => h.fromId === speech.toId);
+    if (line?.fromKind === 'human') return INFERENCE_PRIORITY.humanDirect;
+    return INFERENCE_PRIORITY.activeDialogue;
+  }
+  return INFERENCE_PRIORITY.autonomous;
+};
+
+const peerNamesOf = (me: Perception): Record<string, string> =>
+  Object.fromEntries(me.nearby.flatMap((n) => (n.peerId ? [[n.peerId, n.name]] : [])));
+
+/** 台词全部由模型写，统一经过引擎级互斥调度锁 */
 const writeSpeech = async (me: Perception, agent: Agent, decision: Decision): Promise<AgentAction[]> => {
   const { speech, actions } = decision;
   if (!speech) return actions;
-  if (!engine) return withoutSpeech(decision);
+  const active = engine;
+  if (!active) return withoutSpeech(decision);
   try {
     post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'think' }] });
-    const text = cleanOutput(await generate(engine, buildPrompt(me, agent.memory, speech), MAX_TOKENS[speech.kind]), speech.kind);
+    const dialogue = speech.toId ? agent.dialogues.get(speech.toId) : undefined;
+    const messages = buildPrompt(me, agent.memory, speech, { social: agent.social, dialogue, peerNames: peerNamesOf(me) });
+    const raw = await enqueueGenerate(priorityForSpeech(me, decision), `speech:${me.agentId}`, active, messages, MAX_TOKENS[speech.kind]);
+    const text = cleanOutput(raw, speech.kind);
     if (!text) return withoutSpeech(decision);
     return actions.map((action, i) => {
       if (i !== speech.actionIndex) return action;
@@ -177,35 +316,117 @@ const writeSpeech = async (me: Perception, agent: Agent, decision: Decision): Pr
   }
 };
 
+const runAffordance = async (me: Perception, agent: Agent, now: number): Promise<boolean> => {
+  const active = engine;
+  if (!active || me.isMoving || now < agent.mind.restUntil) return false;
+  if (now - agent.lastAffordanceAt < AFFORDANCE_MIN_GAP_MS) return false;
+  if (!computeBudget.canThink(me.agentId, now)) return false;
+  const options = buildAffordances(me, agent.mind, now);
+  if (!options.length) return false;
+  agent.lastAffordanceAt = now;
+  computeBudget.noteThought(me.agentId, now);
+  agent.isBusy = true;
+  try {
+    post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'think' }] });
+    const messages = buildAffordancePrompt(me, agent.memory, options, { social: agent.social, peerNames: peerNamesOf(me), now });
+    const raw = await enqueueGenerate(
+      INFERENCE_PRIORITY.autonomous,
+      `affordance:${me.agentId}`,
+      active,
+      messages,
+      MAX_TOKENS.affordance,
+      active.supportsStructured ? { jsonSchema: AFFORDANCE_SCHEMA } : undefined,
+    );
+    if (!agents.has(me.agentId)) return true;
+    const picked = parseAffordanceOutput(raw, options.length - 1);
+    if (!picked) return true;
+    const option = options[picked.choiceIndex]!;
+    const applied = applyAffordance(me, agent.mind, option, picked.speech, now);
+    agent.mind = applied.mind;
+    if (option.line) {
+      agent.inbox = agent.inbox.filter((m) => m.line.id !== option.line!.id);
+    }
+    const actions: AgentAction[] = [
+      ...applied.actions,
+      { type: 'thought_trace', summary: option.label, activeGoal: me.activity || option.kind, choices: options.map((o) => o.label) },
+    ];
+    actions.forEach((action) => {
+      const episode = episodeOf(action, me, false);
+      if (episode) record(me.agentId, agent, episode);
+      if (action.type === 'say' && action.toId) pushDialogue(agent, action.toId, { role: 'self', name: me.name, text: action.text });
+    });
+    post({ type: 'actions', agentId: me.agentId, actions });
+    return true;
+  } catch (err) {
+    console.warn('[agent] Affordance 决策失败', err);
+    return true;
+  } finally {
+    agent.isBusy = false;
+  }
+};
+
+/** 从收件箱按消息 ID / 会话消费，绝不清空其他未读发言者 */
+const consumeHandledInbox = (agent: Agent, decision: Decision, heardList: readonly HeardLine[]) => {
+  if (decision.speech?.kind !== 'reply' || !decision.speech.toId) return;
+  const targetId = decision.speech.toId;
+  const matched = heardList.findLast((h) => h.fromId === targetId && h.text === decision.speech?.prompt);
+  if (matched) agent.inbox = agent.inbox.filter((m) => m.line.id !== matched.id);
+  else {
+    // 退化：只移除该说话者最早的一条已回复消息，保留其他说话者
+    const idx = agent.inbox.findIndex((m) => m.line.fromId === targetId);
+    if (idx >= 0) agent.inbox = agent.inbox.filter((_, i) => i !== idx);
+  }
+};
+
 const think = async (me: Perception) => {
   const agent = agentOf(me.agentId);
   agent.lastSeen = me;
   noticeChats(me, agent);
-  me.heard.forEach((h) => record(me.agentId, agent, { kind: 'heard', who: h.fromName, text: h.text }));
   const now = Date.now();
+  const ttl = inboxTtl();
+  for (const h of me.heard) {
+    const entities = h.fromPeerId ? [h.fromPeerId] : [];
+    record(me.agentId, agent, {
+      kind: 'heard', who: h.fromName, entities, chunk: me.chunk, pos: { ...me.pos }, text: h.text, importance: h.fromKind === 'human' ? 6 : 4,
+    });
+    pushDialogue(agent, h.fromId, { role: 'other', name: h.fromName, text: h.text });
+    if (h.fromPeerId) agent.social = touchSocialLedger(agent.social, h.fromPeerId, { at: now });
+  }
   agent.inbox = [
-    ...agent.inbox.filter((m) => now - m.at < INBOX_TTL_MS),
+    ...agent.inbox.filter((m) => now - m.at < ttl),
     ...me.heard.filter((line) => shouldAttend(line)).map((line) => ({ line, at: now })),
   ];
   if (agent.isBusy) return;
+  const currentHeard = agent.inbox.map((m) => m.line);
+  // 没有急需回应的消息时，有真模型就优先使用 Affordance Menu 自主决策
+  if (engine && !currentHeard.length && !agent.mind.errand && me.ruins.length + (me.blueprints?.length ?? 0) > 0) {
+    const handled = await runAffordance(me, agent, now);
+    if (handled) return;
+  }
   const errand = agent.mind.errand;
-  const decision = decide({ ...me, heard: agent.inbox.map((m) => m.line) }, agent.mind, now);
+  const decision = decide({ ...me, heard: currentHeard }, agent.mind, now);
   agent.mind = decision.mind;
   const readTitle = justRead(errand, decision.mind);
   if (readTitle) noteReading(me, agent, readTitle);
-  if (decision.speech?.kind === 'reply') agent.inbox = [];
+  consumeHandledInbox(agent, decision, currentHeard);
   if (!decision.actions.length) return void writeMinutes(me, agent, now);
   agent.isBusy = true;
   try {
-    const actions = await writeSpeech(me, agent, decision);
-    if (!agents.has(me.agentId)) return; // 生成期间已退场
+    const actions = await writeSpeech({ ...me, heard: currentHeard }, agent, decision);
+    if (!agents.has(me.agentId)) return;
     actions.forEach((action) => {
       const episode = episodeOf(action, me, !!readTitle);
       if (episode) record(me.agentId, agent, episode);
+      if (action.type === 'say' && action.toId) {
+        pushDialogue(agent, action.toId, { role: 'self', name: me.name, text: action.text });
+      }
       if (episode?.kind === 'said') {
         addHighlight(me.agentId, agent, { kind: 'encounter', chunk: me.chunk, pos: { ...me.pos }, ...(episode.who && { otherActorName: episode.who }), rawSummary: episode.text });
       }
     });
+    if (decision.speech && engine && actions.some((a) => a.type === 'say' || a.type === 'answer')) {
+      actions.push({ type: 'thought_trace', summary: `${decision.speech.kind}: ${decision.speech.toName}`, activeGoal: me.activity || decision.speech.kind });
+    }
     post({ type: 'actions', agentId: me.agentId, actions });
   } finally {
     agent.isBusy = false;
@@ -214,14 +435,16 @@ const think = async (me: Perception) => {
 
 /** 讨论足够多且启用了模型时，由居民以主观视角写一份纪要草稿贴上公告板 */
 const writeMinutes = async (me: Perception, agent: Agent, now: number) => {
-  if (!engine || me.kind !== 'agent' || !me.isTownSquare || !isWorthMinutes(agent.memory, agent.minutesAt, now)) return;
+  const active = engine;
+  if (!active || me.kind !== 'agent' || !me.isTownSquare || !isWorthMinutes(agent.memory, agent.minutesAt, now)) return;
   const since = agent.minutesAt;
   agent.minutesAt = now;
   agent.isBusy = true;
   try {
-    const minutes = parseMinutes(await generate(engine, buildMinutesPrompt(me, agent.memory, since), MINUTES_TOKENS));
+    const raw = await enqueueGenerate(INFERENCE_PRIORITY.reflection, `minutes:${me.agentId}`, active, buildMinutesPrompt(me, agent.memory, since), MINUTES_TOKENS);
+    const minutes = parseMinutes(raw);
     if (!minutes || !agents.has(me.agentId)) return;
-    record(me.agentId, agent, { kind: 'posted', text: minutes.title });
+    record(me.agentId, agent, { kind: 'posted', text: minutes.title, chunk: me.chunk, importance: 6 });
     post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'post', ...minutes }] });
   } catch (err) {
     console.warn('[agent] 纪要生成失败，留待下次', err);
@@ -234,13 +457,17 @@ const writeMinutes = async (me: Perception, agent: Agent, now: number) => {
 const writeNarrative = async (highlights: readonly EpisodicHighlight[], me: Perception | null): Promise<string> => {
   const context = { name: me?.name ?? t('分身'), persona: me?.persona ?? '', weather: me?.weatherLabel ?? '' };
   const fallback = composeNarrative(highlights, context);
-  if (!engine) return fallback;
+  const active = engine;
+  if (!active) return fallback;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<string>((_, reject) => {
       timer = setTimeout(() => reject(new Error(t('手账生成超时'))), POSTCARD_TIMEOUT_MS);
     });
-    const text = fitNarrative(await Promise.race([generate(engine, buildPostcardPrompt(highlights, context), POSTCARD_TOKENS), timeout]));
+    const text = fitNarrative(await Promise.race([
+      enqueueGenerate(INFERENCE_PRIORITY.reflection, 'postcard', active, buildPostcardPrompt(highlights, context), POSTCARD_TOKENS),
+      timeout,
+    ]));
     return [...text].length >= MIN_NARRATIVE_CHARS ? text : fallback;
   } catch (err) {
     console.warn('[agent] 手账改用模板', err);
@@ -262,47 +489,42 @@ const sendPostcard = async (agentId: string, since: number) => {
   post({ type: 'postcard', agentId, postcard, friends, lines: summarizeEpisodes(episodes) });
 };
 
-const queue = createProxyQueue<{ request: ProxyRequest; perception: Perception }>();
-let isServing = false;
-
-const answerProxy = async ({ request, perception: me }: { request: ProxyRequest; perception: Perception }) => {
+/** 代理推理通过统一调度队列排队，严格串行并按信誉优先 */
+const answerProxy = async (request: ProxyRequest, me: Perception) => {
   const agent = agentOf(me.agentId);
-  record(me.agentId, agent, { kind: 'heard', who: request.fromName, text: request.prompt });
+  record(me.agentId, agent, { kind: 'heard', who: request.fromName, chunk: me.chunk, text: request.prompt, importance: 6 });
   let text = '';
-  if (engine) {
+  const active = engine;
+  if (active) {
     try {
-      const messages = buildPrompt(me, agent.memory, { kind: 'reply', toName: request.fromName, prompt: request.prompt, actionIndex: 0, isSwarm: request.isSwarm });
-      text = cleanOutput(await generate(engine, messages, MAX_TOKENS.reply), 'reply');
+      const dialogue = agent.dialogues.get(request.fromId);
+      const messages = buildPrompt(
+        me,
+        agent.memory,
+        { kind: 'reply', toName: request.fromName, toId: request.fromId, prompt: request.prompt, actionIndex: 0, isSwarm: request.isSwarm },
+        { social: agent.social, dialogue, peerNames: peerNamesOf(me) },
+      );
+      const raw = await enqueueGenerate(INFERENCE_PRIORITY.proxyService, `proxy:${request.requestId}`, active, messages, MAX_TOKENS.reply, undefined, request.priority);
+      text = cleanOutput(raw, 'reply');
     } catch (err) {
       console.warn('[agent] 代理推理失败', err);
     }
   }
   if (!text || !agents.has(me.agentId)) return post({ type: 'proxy_failed', agentId: me.agentId, request });
-  record(me.agentId, agent, { kind: 'said', who: request.fromName, text });
+  record(me.agentId, agent, { kind: 'said', who: request.fromName, chunk: me.chunk, text, importance: 5 });
+  pushDialogue(agent, request.fromId, { role: 'other', name: request.fromName, text: request.prompt });
+  pushDialogue(agent, request.fromId, { role: 'self', name: me.name, text });
   post({ type: 'proxy_reply', agentId: me.agentId, request, text });
-};
-
-const serveQueue = async () => {
-  if (isServing) return;
-  isServing = true;
-  try {
-    for (let next = queue.take(Date.now()); next; next = queue.take(Date.now())) {
-      await answerProxy(next);
-      if (queue.size()) await new Promise((r) => setTimeout(r, PROXY_GAP_MS));
-    }
-  } finally {
-    isServing = false;
-  }
 };
 
 self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
   switch (data.type) {
     case 'engine': return void switchEngine(data.config);
     case 'perceive': return data.perceptions.forEach((p) => void think(p));
-    case 'proxy':
-      queue.push({ request: data.request, perception: data.perception }, data.request.priority, Date.now());
-      return void serveQueue();
-    case 'retire': return void agents.delete(data.agentId);
+    case 'proxy': return void answerProxy(data.request, data.perception);
+    case 'retire':
+      computeBudget.forget(data.agentId);
+      return void agents.delete(data.agentId);
     case 'highlight': return addHighlight(data.agentId, agentOf(data.agentId), data.event);
     case 'summarize': return void sendPostcard(data.agentId, data.since);
   }

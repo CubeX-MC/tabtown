@@ -6,10 +6,10 @@ import { describePlot } from '../state/voxelSync';
 import { canNudge } from '../state/overlays';
 import { useTownStore } from '../state/useTownStore';
 import { answerTag, QUESTION_TAG } from '../types/tags';
-import type { BulletinNote, ChunkKey, PeerId, PlacedProp } from '../types/protocol';
+import type { BulletinNote, ChunkKey, CitizenKind, PeerId, PlacedProp } from '../types/protocol';
 import { chunkAt, PREFABS, PROXIMITY_RADIUS } from '../types/world';
 import { clockLabel, WEATHER_LABEL } from '../world/dayCycle';
-import type { FurnitureBrief, HeardLine, NoteBrief, Perception, RuinBrief } from './types';
+import type { ArtifactBrief, BlueprintBrief, FurnitureBrief, HeardLine, NoteBrief, Perception, RuinBrief } from './types';
 
 const MAX_BRIEFS = 12;
 const MAX_FURNITURE = 40;
@@ -21,6 +21,7 @@ export interface Sensed {
   home: { x: number; z: number };
   isMoving: boolean;
   activity: string;
+  citizenKind?: CitizenKind;
 }
 
 export interface SensesDeps {
@@ -37,6 +38,7 @@ export interface Surroundings {
   cards: NoteBrief[];
   notes: NoteBrief[];
   ruins: RuinBrief[];
+  blueprints: BlueprintBrief[];
   props: PlacedProp[];
   /** 这片街区里的方块作品，没有则为空 */
   blocks: string;
@@ -64,6 +66,10 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
         .sort((a, b) => b.ageMs - a.ageMs)
         .slice(0, MAX_BRIEFS)
         .map(({ p, ageMs }) => ({ id: p.id, name: p.label || PREFABS[p.prefabId].name, x: p.pos.x, z: p.pos.z, chunk: chunkAt(p.pos), ageMs })),
+      blueprints: props
+        .filter((p) => p.activationState === 'blueprint')
+        .slice(0, MAX_BRIEFS)
+        .map((p) => ({ id: p.id, name: p.label || PREFABS[p.prefabId].name, x: p.pos.x, z: p.pos.z, chunk: chunkAt(p.pos), required: p.requiredResonators ?? 3 })),
     };
   };
 
@@ -83,16 +89,34 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
         return { id: p.id, prefabId: p.prefabId, x: p.pos.x, z: p.pos.z, rotY: p.rotY, origin: { x: origin.x, z: origin.z }, ...moverOf(p.movedBy, me) };
       });
 
-  const perceive = ({ actor, persona, home, isMoving, activity }: Sensed, around: Surroundings, heard: HeardLine[] = []): Perception => ({
-    agentId: actor.id, name: actor.name, kind: actor.kind, persona, pos: { ...actor.pos }, home, isMoving,
+  const artifactBriefs = (actor: ActorRuntime): ArtifactBrief[] => {
+    const { artifacts, props } = useTownStore.getState();
+    return artifacts
+      .flatMap((a) => {
+        const spot = a.parentKind === 'chunk_ground'
+          ? a.pos
+          : a.parentKind === 'prop'
+            ? props.find((p) => p.id === a.parentId)?.pos
+            : undefined;
+        if (!spot) return [];
+        const dist = Math.hypot(spot.x - actor.pos.x, spot.z - actor.pos.z);
+        return dist <= 8 ? [{ artifactId: a.artifactId, name: a.name, stateText: a.stateText, ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }), accessRule: a.accessRule, x: spot.x, z: spot.z, dist }] : [];
+      })
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 6);
+  };
+
+  const perceive = ({ actor, persona, home, isMoving, activity, citizenKind }: Sensed, around: Surroundings, heard: HeardLine[] = []): Perception => ({
+    agentId: actor.id, ownerPeerId: actor.ownerPeerId, ...(citizenKind && { citizenKind }), name: actor.name, kind: actor.kind, persona, pos: { ...actor.pos }, home, isMoving,
     isTownSquare: chunk() === TOWN_CHUNK, heard, chunk: chunkAt(actor.pos), activity, isHushed: isHushed(),
     nearby: [...actors.values()]
       .filter((a) => a.id !== actor.id && a.kind !== 'sprite' && !isHidden(a.ownerPeerId))
-      .map((a) => ({ id: a.id, name: a.name, kind: a.kind, pos: { ...a.pos }, anim: a.anim, dist: Math.hypot(a.pos.x - actor.pos.x, a.pos.z - actor.pos.z) }))
+      .map((a) => ({ id: a.id, peerId: a.ownerPeerId, name: a.name, kind: a.kind, pos: { ...a.pos }, anim: a.anim, dist: Math.hypot(a.pos.x - actor.pos.x, a.pos.z - actor.pos.z) }))
       .filter((a) => a.dist < PROXIMITY_RADIUS)
       .sort((a, b) => a.dist - b.dist)
       .slice(0, MAX_BRIEFS),
-    notes: around.notes, questions: around.questions, knowledge: around.cards, ruins: around.ruins,
+    notes: around.notes, questions: around.questions, knowledge: around.cards, ruins: around.ruins, blueprints: around.blueprints,
+    artifacts: artifactBriefs(actor),
     furniture: furnitureFor(actor, around.props),
     ...(around.blocks && { blocks: around.blocks }),
     timeLabel: clockLabel(zone.clock.seconds()), weatherLabel: WEATHER_LABEL[zone.clock.weather()],

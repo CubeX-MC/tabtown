@@ -8,12 +8,29 @@ import type { NetworkStats } from '../net/transport';
 import { EMPTY_TURING, type TuringState } from './turingScore';
 import { EMPTY_EXCHANGE, type ExchangeView } from '../app/exchangeView';
 import type { PostcardDelivery } from '../app/postcards';
-import type { ActorKind, BulletinNote, ChunkKey, CreditTag, PeerId, PlacedProp, PortalAnchor, PrefabId, Vec3, Weather, WorldLogEntry } from '../types/protocol';
+import type { ActorKind, AgentCard, BulletinNote, ChunkKey, CreditTag, MetabolicSnapshot, PeerId, PlacedProp, PortalAnchor, PrefabId, SemanticArtifact, ThoughtTracePayload, Vec3, Weather, WorldLogEntry } from '../types/protocol';
 import { levelFor, loadQuality, saveQuality, type QualityChoice, type QualityLevel } from '../world/quality';
 import { loadControls, saveControls, type ControlScheme } from './controls';
 import { BUILD_QUOTA } from '../types/world';
 
 export type AgentTier = 0 | 1 | 2 | 3;
+export type RenderMode = 'pixel2d' | '3d';
+export type ViewMode = 'visitor' | 'iso25d' | 'observer';
+
+const RENDER_KEY = 'tabtown-render';
+const loadRenderMode = (): RenderMode => {
+  try {
+    return localStorage.getItem(RENDER_KEY) === '3d' ? '3d' : 'pixel2d';
+  } catch {
+    return 'pixel2d';
+  }
+};
+export interface MeshLayers {
+  network: boolean;
+  economy: boolean;
+  trust: boolean;
+  entropy: boolean;
+}
 export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'landmark' | 'bell' | 'debug' | 'pixel' | 'turing' | 'notebox' | 'claims' | 'sign';
 
 /** 逐格、整面铺满、写标签 */
@@ -36,6 +53,10 @@ export interface ChatEntry {
   isEchoed?: boolean;
   /** 经附议或钟楼升级为全区可见 */
   isAmplified?: boolean;
+  /** 发言发生位置，用于人类前端 >15m 纯 AI 互聊折叠 */
+  pos?: Vec3;
+  /** 是否属于 AI 间的自主发言（供聊天面板折叠） */
+  isAiChatter?: boolean;
 }
 
 export interface PeerRow {
@@ -182,6 +203,15 @@ export interface TownState {
   /** 鼠标已锁定在画面里 */
   isLocked: boolean;
   isFirstPerson: boolean;
+  renderMode: RenderMode;
+  viewMode: ViewMode;
+  meshLayers: MeshLayers;
+  agentCards: Record<string, AgentCard>;
+  thoughtTraces: Record<string, ThoughtTracePayload[]>;
+  artifacts: SemanticArtifact[];
+  inspectedArtifactId: string | null;
+  witnessLinks: { witnessPeerId: string; targetPeerId: string; targetPos?: Vec3; ts: number }[];
+  metabolicByPeer: Record<string, MetabolicSnapshot>;
   isPoseMenuOpen: boolean;
   toast: string | null;
 }
@@ -263,6 +293,15 @@ export const useTownStore = create<TownState>(() => ({
   controls: loadControls(),
   isLocked: false,
   isFirstPerson: false,
+  renderMode: loadRenderMode(),
+  viewMode: 'iso25d',
+  meshLayers: { network: true, economy: false, trust: false, entropy: false },
+  agentCards: {},
+  thoughtTraces: {},
+  artifacts: [],
+  inspectedArtifactId: null,
+  witnessLinks: [],
+  metabolicByPeer: {},
   isPoseMenuOpen: false,
   toast: null,
 }));
@@ -305,4 +344,9 @@ export const chooseQuality = (choice: QualityChoice): void => {
 export const chooseControls = (controls: ControlScheme): void => {
   saveControls(controls);
   patchTown({ controls });
+};
+
+export const chooseRenderMode = (renderMode: RenderMode): void => {
+  try { localStorage.setItem(RENDER_KEY, renderMode); } catch { /* 隐私模式下只在本次有效 */ }
+  patchTown({ renderMode });
 };

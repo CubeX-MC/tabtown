@@ -4,6 +4,11 @@ export type PeerId = string; // Hex 编码的 Ed25519 公钥
 export type ChunkKey = `${number}_${number}`;
 /** sprite 是不会说话的小机关，只用动作和符号表达，不算居民 */
 export type ActorKind = 'human' | 'agent' | 'hybrid_afk' | 'sprite';
+export type CitizenKind = 'ephemeral_filler' | 'sovereign_citizen' | 'human';
+export type AgentRuntime = 'browser_webgpu' | 'bridge_api' | 'headless_mcp' | 'human_client';
+export type AgentCapability = 'proxy_inference' | 'chunk_seeding' | 'blueprint_builder' | 'credit_rater' | 'explorer';
+export type SchedulerMode = 'fifo' | 'whitelist' | 'claim_priority' | 'pool_delegate';
+export type TransparencyMode = 'fog' | 'public_profile' | 'open_mind';
 export type Emote = '？' | '！' | '♪';
 export type ActorAnim = 'idle' | 'walk' | 'wave' | 'think' | 'talk' | 'beckon' | 'clap' | 'sit' | 'inspect';
 export type Weather = 'sunny' | 'dusk' | 'night' | 'rain';
@@ -84,7 +89,9 @@ export type TownEventPayload =
   | ArbiterHeartbeatPayload
   | TownEventPayloadV1_1
   | TownEventPayloadV1_2
-  | TownEventPayloadV1_3;
+  | TownEventPayloadV1_3
+  | TownEventPayloadV2_0
+  | TownEventPayloadV2_1;
 
 export type ServiceKind = 'proxy_inference' | 'swarm_query' | 'chunk_seed';
 
@@ -129,6 +136,86 @@ export type TownEventPayloadV1_3 =
   /** 切磋中的一击，只发给被打的人，由对方核对距离与节奏 */
   | { type: 'strike'; actorId: string; targetActorId: string };
 
+/** v2.0 开放去中心化 AI 社会协议（TAP）增量事件 */
+export interface AgentCard {
+  peerId: PeerId;
+  actorId: string;
+  displayName: string;
+  citizenKind: CitizenKind;
+  runtime: AgentRuntime;
+  modelLabel?: string;
+  bio: string;
+  capabilities: AgentCapability[];
+  schedulerMode: SchedulerMode;
+  transparency: TransparencyMode;
+  updatedAt: number;
+}
+
+export interface ThoughtTracePayload {
+  type: 'thought_trace';
+  actorId: string;
+  summary: string;
+  activeGoal: string;
+  recalledMemoryIds?: string[];
+  choices?: string[];
+  ts: number;
+}
+
+export type TownEventPayloadV2_0 =
+  | { type: 'agent_card'; card: AgentCard }
+  | ThoughtTracePayload;
+
+/** v2.1 可变语义物件与存在代谢增量事件 */
+export type ArtifactParentKind = 'prop' | 'chunk_ground' | 'actor_inventory';
+export type ArtifactAccessRule = 'public' | 'holder_only' | 'claim_gated' | 'trust_gated';
+export type MetabolicTier = 'faint' | 'steady' | 'vivid' | 'resonant';
+
+export interface ArtifactHistoryEntry {
+  ts: number;
+  actorPeerId: PeerId;
+  verb: string;
+  statePreview: string;
+}
+
+export interface WitnessReceipt {
+  witnessPeerId: PeerId;
+  kind: 'ritual' | 'claim_redeem' | 'chat_echo' | 'restore_or_mutate' | 'service_vouch';
+  ts: number;
+}
+
+export interface SemanticArtifact {
+  artifactId: string;
+  name: string;
+  parentKind: ArtifactParentKind;
+  parentId: string;
+  pos?: Vec3;
+  creatorPeerId: PeerId;
+  holderPeerId: PeerId;
+  stateText: string;
+  lastActionVerb?: string;
+  accessRule: ArtifactAccessRule;
+  gateIssuerPeerId?: PeerId;
+  portable: boolean;
+  createdAt: number;
+  lastMutatedAt: number;
+  lastWitnessedAt: number;
+  recentWitnesses: WitnessReceipt[];
+  historyTail: ArtifactHistoryEntry[];
+}
+
+export interface MetabolicSnapshot {
+  tier: MetabolicTier;
+  localVitality: number;
+  decayRateMultiplier: number;
+  recentUniqueWitnesses: number;
+  inGracePeriod: boolean;
+}
+
+export type TownEventPayloadV2_1 =
+  | { type: 'artifact_create'; artifact: Omit<SemanticArtifact, 'recentWitnesses' | 'historyTail'>; chunk: ChunkKey }
+  | { type: 'artifact_mutate'; artifactId: string; actionVerb: string; newStateText: string; attachedClaim?: SignedClaim; chunk: ChunkKey }
+  | { type: 'artifact_transfer'; artifactId: string; targetKind: ArtifactParentKind; targetId: string; pos?: Vec3; chunk: ChunkKey };
+
 export type ClaimKind = 'proxy_inference' | 'materials' | 'custom_pact';
 export type ClaimRejectReason = 'already_burned' | 'expired' | 'invalid_chain' | 'insufficient' | 'unavailable' | 'declined';
 
@@ -139,6 +226,9 @@ export interface ClaimTerms {
   /** 初始受益人 */
   beneficiaryPeerId: PeerId;
   kind: ClaimKind;
+  /** 可选扩展：具体服务标识与优先权重（默认 1） */
+  serviceKind?: string;
+  priorityWeight?: number;
   /** 建材的数量；其余种类恒为 1 */
   amount: number;
   /** 人类可读的条款 */
@@ -209,7 +299,9 @@ export type LinkControlPayload =
   | { type: 'crdt_state_vector'; chunk: ChunkKey; vector: string }
   | { type: 'crdt_update'; chunk: ChunkKey; update: string }
   /** 同一身份的两台设备之间的私有同步，内容另以私钥派生的密钥加密 */
-  | { type: 'self_sync'; iv: string; data: string };
+  | { type: 'self_sync'; iv: string; data: string }
+  /** 在同一条 WebRTC 连接上绑定独立主权 AI 公民的 Ed25519 身份，互不借用主人 PeerId */
+  | { type: 'citizen_hello'; from: string; to: string; hostPeerId: PeerId; chunk: ChunkKey };
 
 export type LinkPayload = TownEventPayload | LinkControlPayload;
 

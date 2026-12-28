@@ -6,10 +6,18 @@ import { t } from '../i18n';
 
 export type ResidentPlan = 'spawn' | 'keep' | 'retire';
 
-/** 弹性居民：人少时补位，人多时退场；两个阈值之间保持现状，避免来回增减 */
-export const planResident = (online: number, isWilling: boolean, hasResident: boolean, hasRealLlm = false): ResidentPlan => {
+export const planResident = (
+  online: number,
+  isWilling: boolean,
+  hasResident: boolean,
+  hasRealLlm = false,
+  citizenKind: 'ephemeral_filler' | 'sovereign_citizen' = 'ephemeral_filler',
+): ResidentPlan => {
   // 没有真模型就不生成会说话的人形居民：宁可广场安静，也不摆模板假人
-  if (!hasRealLlm || !isWilling || online > RESIDENT_RETIRE_ABOVE) return hasResident ? 'retire' : 'keep';
+  if (!hasRealLlm || !isWilling) return hasResident ? 'retire' : 'keep';
+  // 独立主权 AI 公民（sovereign_citizen）不受在线人数 8 人退场限制
+  if (citizenKind === 'sovereign_citizen') return hasResident ? 'keep' : 'spawn';
+  if (online > RESIDENT_RETIRE_ABOVE) return hasResident ? 'retire' : 'keep';
   return !hasResident && online < RESIDENT_SPAWN_BELOW ? 'spawn' : 'keep';
 };
 

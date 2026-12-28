@@ -34,7 +34,10 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
   let masonChunk: ChunkKey | null = null;
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const wantsLock = (e: PointerEvent) => e.pointerType === 'mouse' && useTownStore.getState().controls === 'mc';
+  const wantsLock = (e: PointerEvent) => {
+    const { controls, viewMode } = useTownStore.getState();
+    return e.pointerType === 'mouse' && controls === 'mc' && viewMode === 'visitor';
+  };
   const stopMasonry = () => {
     clearTimeout(holdTimer);
     mason = null;

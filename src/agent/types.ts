@@ -1,8 +1,9 @@
-import type { ActorAnim, ActorKind, ChunkKey, Emote, EpisodicHighlight, EpisodicPostcard, PrefabId, Vec3 } from '../types/protocol';
+import type { ActorAnim, ActorKind, ChunkKey, CitizenKind, Emote, EpisodicHighlight, EpisodicPostcard, PrefabId, Vec3 } from '../types/protocol';
 
 /** 主线程每秒送给 Worker 的感知快照（纯数据，可结构化克隆） */
 export interface NearbyActor {
   id: string;
+  peerId?: string;
   name: string;
   kind: ActorKind;
   dist: number;
@@ -13,10 +14,12 @@ export interface NearbyActor {
 export interface HeardLine {
   id: string;
   fromId: string;
+  fromPeerId?: string;
+  seq?: number;
   fromName: string;
   fromKind: ActorKind;
   text: string;
-  /** 被点名，或自己是离说话者最近的智能体 */
+  /** 被点名，或正在进行对话 / 面对面邻近 */
   isAddressed: boolean;
 }
 
@@ -50,8 +53,32 @@ export interface RuinBrief {
   ageMs: number;
 }
 
+/** 尚未激活的三人共鸣蓝图 */
+export interface BlueprintBrief {
+  id: string;
+  name: string;
+  x: number;
+  z: number;
+  chunk: ChunkKey;
+  required: number;
+}
+
+/** 附近的可变语义物件（文本字段在 prompt.ts 中强制包裹不可信引用边界） */
+export interface ArtifactBrief {
+  artifactId: string;
+  name: string;
+  stateText: string;
+  lastActionVerb?: string;
+  accessRule: 'public' | 'holder_only' | 'claim_gated' | 'trust_gated';
+  x: number;
+  z: number;
+  dist: number;
+}
+
 export interface Perception {
   agentId: string;
+  ownerPeerId?: string;
+  citizenKind?: CitizenKind;
   name: string;
   kind: ActorKind;
   persona: string;
@@ -68,7 +95,9 @@ export interface Perception {
   chunk: ChunkKey;
   furniture: FurnitureBrief[];
   ruins: RuinBrief[];
-  /** AI 噪音预算已用完：只做动作，除非真人直接点名 */
+  blueprints?: BlueprintBrief[];
+  artifacts?: ArtifactBrief[];
+  /** 软信号：周围 AI 闲聊密度较高（仅用于人类前端折叠提示，不再全区硬禁言） */
   isHushed: boolean;
   /** 附近方块作品的用料与标签，内容由访客书写 */
   blocks?: string;
@@ -81,7 +110,7 @@ export interface Perception {
 export type AgentAction =
   | { type: 'goto'; x: number; z: number; isSlow?: boolean }
   | { type: 'halt' }
-  /** replyTo：正在回答真人的哪一句；没有即为自主发言，受噪音预算约束 */
+  /** replyTo：正在回答真人的哪一句；没有即为自主发言 */
   | { type: 'say'; text: string; toId?: string; topic?: string; replyTo?: string }
   | { type: 'gesture'; anim: Gesture; ms: number }
   | { type: 'emote'; symbol: Emote }
@@ -89,23 +118,35 @@ export type AgentAction =
   | { type: 'think' }
   | { type: 'post'; title: string; body: string; tags?: string[] }
   | { type: 'answer'; questionId: string; title: string; body: string }
-  | { type: 'build'; prefabId: PrefabId };
+  | { type: 'build'; prefabId: PrefabId }
+  | { type: 'restore_ruin'; propId: string; x: number; z: number }
+  | { type: 'echo_chat'; targetPeerId: string; targetSeq: number; lineId: string }
+  | { type: 'join_ritual'; blueprintPropId: string; x: number; z: number }
+  | { type: 'travel_chunk'; cx: number; cz: number }
+  | { type: 'mutate_artifact'; artifactId: string; actionVerb: string; newStateText: string }
+  | { type: 'thought_trace'; summary: string; activeGoal: string; recalledMemoryIds?: string[]; choices?: string[] };
 
 export type Gesture = Extract<ActorAnim, 'beckon' | 'clap' | 'sit' | 'inspect'>;
 
 export type HighlightEvent = Pick<EpisodicHighlight, 'kind' | 'chunk' | 'pos' | 'otherActorName' | 'rawSummary'>;
 
 export interface Episode {
+  id?: string;
   at: number;
-  kind: 'said' | 'heard' | 'read' | 'answered' | 'posted' | 'built' | 'summary';
+  kind: 'said' | 'heard' | 'read' | 'answered' | 'posted' | 'built' | 'restored' | 'echoed' | 'summary';
   who?: string;
+  entities?: string[];
+  tags?: string[];
+  importance?: number;
+  chunk?: ChunkKey;
+  pos?: Vec3;
   text: string;
 }
 
 export type EngineConfig =
   | { tier: 0 }
   | { tier: 1 | 2 | 3; backend: 'webllm' | 'transformers'; modelId: string; source?: string }
-  | { tier: 3; backend: 'bridge'; baseUrl: string; model: string };
+  | { tier: 3; backend: 'bridge'; baseUrl: string; model: string; apiKey?: string };
 
 /** 代理推理请求：来自低配邻居、群体提问，或本机玩家 */
 export interface ProxyRequest {
@@ -124,9 +165,11 @@ export interface ChatMessage {
 }
 
 export interface TextEngine {
-  generate: (messages: ChatMessage[], maxTokens: number) => Promise<string>;
+  generate: (messages: ChatMessage[], maxTokens: number, options?: { jsonSchema?: Record<string, unknown>; tools?: unknown[] }) => Promise<string>;
   /** 是否占用与 3D 渲染相同的 GPU */
   usesGpu: boolean;
+  /** 是否支持原生 tools / JSON Schema 结构化输出（外部 Bridge 强脑） */
+  supportsStructured?: boolean;
   dispose: () => Promise<void>;
 }
 
