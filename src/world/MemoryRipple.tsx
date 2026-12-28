@@ -2,6 +2,7 @@ import { useFrame } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { RIPPLE_LIFETIME_MS, ripples } from '../state/ripples';
+import { heightAt } from './relief';
 
 const POOL = 4;
 const MAX_RADIUS = 34;
@@ -34,7 +35,7 @@ export const MemoryRipple = () => {
       mesh.visible = !!ripple && life < 1;
       if (!ripple || !mesh.visible) return;
       const radius = 1 + (1 - (1 - life) ** 2.4) * MAX_RADIUS;
-      mesh.position.set(ripple.x, RIPPLE_Y, ripple.z);
+      mesh.position.set(ripple.x, RIPPLE_Y + heightAt(ripple.x, ripple.z), ripple.z);
       mesh.scale.setScalar(radius);
       mesh.geometry = ripple.isGolden ? bold : ring;
       materials[i]!.color.set(ripple.isGolden ? GOLD : PALE);

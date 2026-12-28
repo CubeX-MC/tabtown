@@ -5,29 +5,49 @@ import { useTownStore } from '../state/useTownStore';
 import type { ChunkKey } from '../types/protocol';
 import { chunkCenter } from '../types/world';
 import { FountainWater } from './FountainWater';
-import { flatMaterial, foliageMaterial, glowMaterial, setWind } from './geometry';
+import { air } from './atmosphere';
+import { layoutOf } from './layout';
+import { leafCardMaterial, leafCards } from './leafCards';
+import { MILL_HUB, millSails } from './wonders';
+import { foliageMaterial, glowMaterial, mergeParts, setWind, structureMaterial } from './geometry';
+import { groundMaterial } from './groundMaterial';
 import { ResonanceBell } from './ResonanceBell';
 import { buildChunkGeometry } from './terrainGeometry';
 
-const Chunk = memo(({ chunk }: { chunk: ChunkKey }) => {
-  const geometry = useMemo(() => buildChunkGeometry(chunk), [chunk]);
+const Chunk = memo(({ chunk, hasLeafCards }: { chunk: ChunkKey; hasLeafCards: boolean }) => {
+  const geometry = useMemo(() => {
+    const built = buildChunkGeometry(chunk);
+    return hasLeafCards ? { ...built, leaves: leafCards(built.foliage) } : { ...built, leaves: null };
+  }, [chunk, hasLeafCards]);
+  const { wonder } = layoutOf(chunk);
   useEffect(() => () => {
-    geometry.solid.dispose();
-    geometry.glow.dispose();
-    geometry.foliage.dispose();
+    Object.values(geometry).forEach((g) => g?.dispose());
   }, [geometry]);
   const { x, z } = chunkCenter(chunk);
   return (
     <group position={[x, 0, z]}>
-      <mesh geometry={geometry.solid} material={flatMaterial} castShadow receiveShadow />
+      <mesh geometry={geometry.ground} material={groundMaterial} receiveShadow />
+      <mesh geometry={geometry.solid} material={structureMaterial} castShadow receiveShadow />
       <mesh geometry={geometry.foliage} material={foliageMaterial} castShadow receiveShadow />
+      {geometry.leaves && <mesh geometry={geometry.leaves} material={leafCardMaterial()} castShadow receiveShadow />}
       <mesh geometry={geometry.glow} material={glowMaterial} />
+      {wonder?.kind === 'windmill' && <MillSails x={wonder.x} z={wonder.z} />}
     </group>
   );
 });
 Chunk.displayName = 'Chunk';
 
-const DROPLETS = 60;
+/** 风车慢慢转 */
+const MillSails = ({ x, z }: { x: number; z: number }) => {
+  const mesh = useRef<THREE.Mesh>(null);
+  const geometry = useMemo(() => mergeParts(millSails()), []);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  useFrame(() => void (mesh.current && (mesh.current.rotation.z = -air.time.value * 0.45)));
+  const [hx, hy, hz] = MILL_HUB;
+  return <mesh ref={mesh} geometry={geometry} material={structureMaterial} position={[x + hx, hy, z + hz]} castShadow />;
+};
+
+const DROPLETS = 130;
 
 /** 喷泉水花与地面光环：在线节点越多，光环越亮、脉动越快 */
 const FountainLife = () => {
@@ -61,14 +81,14 @@ const FountainLife = () => {
         <meshBasicMaterial ref={ring} color="#ffd27a" transparent depthWrite={false} toneMapped={false} />
       </mesh>
       <instancedMesh ref={water} args={[undefined, undefined, DROPLETS]} frustumCulled={false}>
-        <icosahedronGeometry args={[0.09, 0]} />
+        <icosahedronGeometry args={[0.045, 0]} />
         <meshBasicMaterial color="#d9f1f3" transparent opacity={0.8} />
       </instancedMesh>
     </>
   );
 };
 
-export const ProceduralTerrain = () => {
+export const ProceduralTerrain = ({ hasLeafCards }: { hasLeafCards: boolean }) => {
   const chunks = useTownStore((s) => s.window);
   const isStill = useMemo(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches, []);
   useFrame(({ clock }) => {
@@ -76,7 +96,7 @@ export const ProceduralTerrain = () => {
   });
   return (
     <>
-      {chunks.map((chunk) => <Chunk key={chunk} chunk={chunk} />)}
+      {chunks.map((chunk) => <Chunk key={chunk} chunk={chunk} hasLeafCards={hasLeafCards} />)}
       {chunks.includes('0_0') && <FountainLife />}
       {chunks.includes('0_0') && <FountainWater />}
       {chunks.includes('0_0') && <ResonanceBell />}

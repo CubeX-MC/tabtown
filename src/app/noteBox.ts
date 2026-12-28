@@ -3,6 +3,7 @@
  * 不碰 WebAudio 与 DOM——发声在 noteAudio.ts，界面在 NoteBoxModal。
  * 五声音阶的好处：随便敲都不刺耳，访客不用懂乐理也能拼出像样的调子。
  */
+import { t } from '../i18n';
 
 export interface NoteDef {
   /** 唱名 */
@@ -14,14 +15,14 @@ export interface NoteDef {
 
 /** C 大调五声音阶一个八度多三个音：宫 商 角 徵 羽 宫 商 角 */
 export const NOTE_SCALE: readonly NoteDef[] = [
-  { name: '宫', semitones: 0, color: '#c8553d' },
-  { name: '商', semitones: 2, color: '#cf9240' },
-  { name: '角', semitones: 4, color: '#94ad4e' },
-  { name: '徵', semitones: 7, color: '#5b8a72' },
-  { name: '羽', semitones: 9, color: '#5b7a8c' },
-  { name: '宫′', semitones: 12, color: '#7a5c8c' },
-  { name: '商′', semitones: 14, color: '#b5657f' },
-  { name: '角′', semitones: 16, color: '#c8553d' },
+  { name: t('宫'), semitones: 0, color: '#c8553d' },
+  { name: t('商'), semitones: 2, color: '#cf9240' },
+  { name: t('角'), semitones: 4, color: '#94ad4e' },
+  { name: t('徵'), semitones: 7, color: '#5b8a72' },
+  { name: t('羽'), semitones: 9, color: '#5b7a8c' },
+  { name: t('宫′'), semitones: 12, color: '#7a5c8c' },
+  { name: t('商′'), semitones: 14, color: '#b5657f' },
+  { name: t('角′'), semitones: 16, color: '#c8553d' },
 ] as const;
 
 const C4_HZ = 261.63;
@@ -90,17 +91,17 @@ export interface PresetTune {
 /** 预置小调：传统曲调改编到五声音阶，敲开就能听，也可在此基础上改 */
 export const PRESET_TUNES: readonly PresetTune[] = [
   {
-    title: '茉莉花（片段）',
+    title: t('茉莉花（片段）'),
     // 徵 羽 宫′ 羽 宫′ 商′ 宫′ 羽 徵 徵 羽 宫′ 羽 徵 商
     melody: [3, 4, 5, 4, 5, 6, 5, 4, 3, 3, 4, 5, 4, 3, 1],
   },
   {
-    title: '小星星（片段）',
+    title: t('小星星（片段）'),
     // 宫 宫 徵 徵 羽 羽 徵— 角 角 商 商 宫 宫 商—
     melody: [0, 0, 3, 3, 4, 4, 3, REST, 2, 2, 1, 1, 0, 0, 1, REST],
   },
   {
-    title: '广场晨光（原创示例）',
+    title: t('广场晨光（原创示例）'),
     melody: [0, 2, 3, 4, 5, 4, 3, 2, 3, 4, 5, 6, 5, REST, 3, REST],
   },
 ] as const;

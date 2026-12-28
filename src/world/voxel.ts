@@ -4,6 +4,7 @@
  * 网络只同步稀疏差分：每个方块打包为一个 Uint16（x4|z4|y4|mat4），
  * 再按“间隔+连续段+材质”做 RLE，绝不把每方块塞进 Y.Map 独立键值。
  */
+import { t } from '../i18n';
 export const VOXEL_SIZE = 16;
 export const VOXEL_CELLS = VOXEL_SIZE ** 3;
 export const VOXEL_MATERIALS = 16;
@@ -117,22 +118,22 @@ export const diffVoxels = (before: Uint8Array, after: Uint8Array): VoxelDelta =>
 /** 语义材质表：下标即材质编号，0 为空气。颜色与小镇现有配色同源 */
 export interface VoxelMaterial { name: string; color: string; emissive?: string; opacity?: number }
 export const VOXEL_PALETTE: readonly VoxelMaterial[] = [
-  { name: '空气', color: '#000000', opacity: 0 },
-  { name: '木板', color: '#b98a52' },
-  { name: '原木', color: '#7a5230' },
-  { name: '石砖', color: '#8d9299' },
-  { name: '红砖', color: '#b0563f' },
-  { name: '白墙', color: '#f2ead8' },
-  { name: '青瓦', color: '#4f6d7a' },
-  { name: '草皮', color: '#6d9a4f' },
-  { name: '泥土', color: '#8a6642' },
-  { name: '沙', color: '#e3cf9e' },
-  { name: '玻璃', color: '#a8d8dc', opacity: 0.45 },
-  { name: '灯芯', color: '#ffd98a', emissive: '#ffb84d' },
-  { name: '陶土', color: '#c8553d' },
-  { name: '竹', color: '#a9b86b' },
-  { name: '深岩', color: '#4a4f57' },
-  { name: '雪', color: '#f7fafc' },
+  { name: t('空气'), color: '#000000', opacity: 0 },
+  { name: t('木板'), color: '#b98a52' },
+  { name: t('原木'), color: '#7a5230' },
+  { name: t('石砖'), color: '#8d9299' },
+  { name: t('红砖'), color: '#b0563f' },
+  { name: t('白墙'), color: '#f2ead8' },
+  { name: t('青瓦'), color: '#4f6d7a' },
+  { name: t('草皮'), color: '#6d9a4f' },
+  { name: t('泥土'), color: '#8a6642' },
+  { name: t('沙'), color: '#e3cf9e' },
+  { name: t('玻璃'), color: '#a8d8dc', opacity: 0.45 },
+  { name: t('灯芯'), color: '#ffd98a', emissive: '#ffb84d' },
+  { name: t('陶土'), color: '#c8553d' },
+  { name: t('竹'), color: '#a9b86b' },
+  { name: t('深岩'), color: '#4a4f57' },
+  { name: t('雪'), color: '#f7fafc' },
 ];
 
 const NEIGHBOURS: readonly (readonly [number, number, number])[] = [

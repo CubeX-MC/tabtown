@@ -1,5 +1,6 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { patchTown } from '../state/useTownStore';
+import { t } from '../i18n';
 
 export const closePanel = () => patchTown({ panel: 'none' });
 
@@ -25,7 +26,7 @@ export const Modal = ({ title, children, onClose = closePanel }: { title: string
       <div className="modal-body">
         <header>
           <h2>{title}</h2>
-          <button type="button" onClick={onClose}>关闭</button>
+          <button type="button" onClick={onClose}>{t('关闭')}</button>
         </header>
         {children}
       </div>

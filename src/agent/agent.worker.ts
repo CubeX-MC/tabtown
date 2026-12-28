@@ -10,6 +10,7 @@ import { stableActorId } from '../net/validator';
 import { createProxyQueue } from './proxyQueue';
 import type { EpisodicHighlight } from '../types/protocol';
 import type { AgentAction, EngineConfig, EngineReport, Episode, ChatMessage, FromWorker, HeardLine, HighlightEvent, Perception, ProxyRequest, TextEngine, ToWorker } from './types';
+import { t } from '../i18n';
 
 /**
  * 智能体运行时。感知、记忆、决策与推理全部在此线程完成，主线程只执行动作。
@@ -46,7 +47,8 @@ const report = (r: EngineReport) => post({ type: 'engine', report: r });
 /** 本项目自己抛出的错误是中文，可直接展示；第三方库的英文报错只进控制台 */
 const describeFailure = (err: unknown): string => {
   const message = err instanceof Error ? err.message : String(err);
-  return /\p{Script=Han}/u.test(message) ? message : '模型没能加载，可能是网络中断或显存不足';
+  if (/'Cache'|quota/i.test(message)) return t('浏览器存不下这个模型。无痕窗口放不了大模型，请换普通窗口，或清出磁盘空间后再试');
+  return /\p{Script=Han}/u.test(message) ? message : t('模型没能加载，可能是网络中断或显存不足');
 };
 
 const createEngine = (config: Exclude<EngineConfig, { tier: 0 }>, onProgress: (p: number, t: string) => void) =>
@@ -76,7 +78,7 @@ const switchEngine = async (config: EngineConfig) => {
   engine = null;
   await previous?.dispose().catch((err: unknown) => console.warn('[agent] 释放引擎失败', err));
   if (config.tier === 0) return report({ tier: 0, state: 'ready', progress: 1, message: '' });
-  report({ tier: config.tier, state: 'loading', progress: 0, message: '正在连接' });
+  report({ tier: config.tier, state: 'loading', progress: 0, message: t('正在连接') });
   try {
     const next = await createEngine(config, (progress, message) => {
       if (token === engineToken) report({ tier: config.tier, state: 'loading', progress, message });
@@ -143,7 +145,7 @@ const episodeOf = (action: AgentAction, me: Perception, hasRead: boolean): Omit<
     }
     case 'answer': return { kind: 'answered', text: action.title };
     case 'post': return { kind: 'posted', text: action.title };
-    case 'build': return { kind: 'built', text: action.prefabId === 'tree' ? '一棵树' : '一张长椅' };
+    case 'build': return { kind: 'built', text: action.prefabId === 'tree' ? t('一棵树') : t('一张长椅') };
     default: return null;
   }
 };
@@ -230,13 +232,13 @@ const writeMinutes = async (me: Perception, agent: Agent, now: number) => {
 
 /** 有模型时由分身自己写，超时或失败都改用模板 */
 const writeNarrative = async (highlights: readonly EpisodicHighlight[], me: Perception | null): Promise<string> => {
-  const context = { name: me?.name ?? '分身', persona: me?.persona ?? '', weather: me?.weatherLabel ?? '' };
+  const context = { name: me?.name ?? t('分身'), persona: me?.persona ?? '', weather: me?.weatherLabel ?? '' };
   const fallback = composeNarrative(highlights, context);
   if (!engine) return fallback;
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     const timeout = new Promise<string>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('手账生成超时')), POSTCARD_TIMEOUT_MS);
+      timer = setTimeout(() => reject(new Error(t('手账生成超时'))), POSTCARD_TIMEOUT_MS);
     });
     const text = fitNarrative(await Promise.race([generate(engine, buildPostcardPrompt(highlights, context), POSTCARD_TOKENS), timeout]));
     return [...text].length >= MIN_NARRATIVE_CHARS ? text : fallback;

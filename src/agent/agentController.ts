@@ -22,6 +22,7 @@ import { seatFor, type Seat } from './rest';
 import { createSenses } from './senses';
 import { createSprites } from './sprites';
 import type { AgentAction, EngineConfig, FromWorker, Gesture, HeardLine, HighlightEvent, ProxyRequest, ToWorker } from './types';
+import { lang, t } from '../i18n';
 
 const PERCEIVE_MS = 1_000;
 const RESIDENT_CHECK_MS = 3_000;
@@ -93,7 +94,7 @@ const face = (actor: ActorRuntime, to: { x: number; z: number }) => {
 /** 主线程与智能体 Worker 的桥接：汇集感知、执行动作、AFK 托管与弹性居民。 */
 export const createAgentController = (deps: AgentDeps) => {
   const { peerId, self, zone, builder } = deps;
-  const worker = new Worker(new URL('./agent.worker.ts', import.meta.url), { type: 'module', name: 'town-agents' });
+  const worker = new Worker(new URL('./agent.worker.ts', import.meta.url), { type: 'module', name: `town-agents:${lang}` });
   const puppets = new Map<string, Puppet>();
   const budget = createNoiseBudget();
   const send = (message: ToWorker) => worker.postMessage(message);
@@ -165,7 +166,7 @@ export const createAgentController = (deps: AgentDeps) => {
     for (const { actor, heard } of puppets.values()) {
       if (actor.id === chat.actorId || distance(chat.pos, actor.pos) > PROXIMITY_RADIUS) continue;
       heard.push({
-        id: eventId, fromId: chat.actorId, fromName: speaker?.name ?? '有人', fromKind: speaker?.kind ?? 'human',
+        id: eventId, fromId: chat.actorId, fromName: speaker?.name ?? t('有人'), fromKind: speaker?.kind ?? 'human',
         text: chat.text, isAddressed: isAddressed(actor, speaker, chat.text),
       });
     }
@@ -245,7 +246,7 @@ export const createAgentController = (deps: AgentDeps) => {
         return void builder.post(actor, 'notes', { title: action.title, body: action.body, tags: action.tags ?? [] });
       case 'answer':
         puppet.thinkUntil = 0;
-        return void builder.post(actor, 'knowledge', { title: `答：${action.title}`, body: action.body, tags: [answerTag(action.questionId)] });
+        return void builder.post(actor, 'knowledge', { title: t('答：{0}', action.title), body: action.body, tags: [answerTag(action.questionId)] });
       case 'build':
         return buildNearby(actor, action.prefabId);
     }
@@ -315,7 +316,7 @@ export const createAgentController = (deps: AgentDeps) => {
       assist: { propId: prop.id, until: Date.now() + ASSIST_MS }, isSlow: false, gesture: null, thinkUntil: 0,
       target: spotIn(prop, puppet), route: [],
     });
-    busyWith(puppet, '帮忙点亮法阵');
+    busyWith(puppet, t('帮忙点亮法阵'));
   };
   const isIdle = (p: Puppet) => p.actor !== self && !p.assist && !residency.isRetiring(p.actor.id);
   /** 帮完忙的临时帮手退场，其余恢复自由 */
@@ -424,7 +425,7 @@ export const createAgentController = (deps: AgentDeps) => {
   };
   worker.onerror = (event) => {
     console.error('[agent] Worker 异常', event.message);
-    patchTown({ engine: { tier: 0, state: 'error', progress: 0, message: '智能体线程启动失败' } });
+    patchTown({ engine: { tier: 0, state: 'error', progress: 0, message: t('智能体线程启动失败') } });
   };
 
   const manageResidents = () => {

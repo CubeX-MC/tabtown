@@ -82,6 +82,18 @@ describe('推理引擎', () => {
     f.mockResolvedValueOnce(ok({ choices: [{ message: { content: '嗨' } }] })); expect(await e.generate([], 9)).toBe('嗨'); f.mockResolvedValueOnce(ok({}, 500)); await expect(e.generate([], 9)).rejects.toThrow('500'); f.mockResolvedValueOnce(ok({})); await expect(e.generate([], 9)).rejects.toThrow('无法识别');
     f.mockRejectedValueOnce(new Error('down')); await expect(createBridgeEngine('http://127.0.0.1:1', 'm')).rejects.toThrow('连不上'); await e.dispose();
   });
+  test('桥接默认关闭思考；服务不认识该参数时去掉重试，且只重试一次', async () => {
+    const f = vi.fn(async (url: string, init?: RequestInit) => {
+      if (url.endsWith('/models')) return new Response('{}');
+      return String(init?.body).includes('reasoning_effort') ? new Response('{}', { status: 400 }) : new Response(JSON.stringify({ choices: [{ message: { content: '好' } }] }));
+    });
+    vi.stubGlobal('fetch', f);
+    const engine = await createBridgeEngine('http://127.0.0.1:1', 'm');
+    expect(await engine.generate([], 9)).toBe('好');
+    expect(f).toHaveBeenCalledTimes(3);
+    expect(await engine.generate([], 9)).toBe('好');
+    expect(f).toHaveBeenCalledTimes(4);
+  });
   test('显卡检测与半精度回退', async () => {
     const gpu = (adapter: unknown) => vi.stubGlobal('navigator', { gpu: { requestAdapter: async () => adapter } }); vi.stubGlobal('navigator', {}); expect((await detectGpu()).isSupported).toBe(false); await expect(createWebllmEngine('m', () => {})).rejects.toThrow('WebGPU');
     gpu(null); expect((await detectGpu()).reason).toContain('显卡'); gpu({ features: new Set(), limits: { maxStorageBufferBindingSize: 1 } }); expect((await detectGpu()).isSupported).toBe(false); gpu({ features: new Set(['shader-f16']), limits: { maxStorageBufferBindingSize: 2 ** 30 } }); expect(await detectGpu()).toMatchObject({ isSupported: true, hasF16: true }); expect(resolveModelId('a-q4f16_1', false)).toBe('a-q4f32_1');

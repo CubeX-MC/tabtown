@@ -7,6 +7,7 @@ import type { AuthedLink, Transport } from '../net/transport';
 import { MAX_PROMPT } from '../net/validator';
 import { actors } from '../state/actors';
 import type { ChunkKey, LinkPayload, PeerId, ServiceKind, SignedEnvelope } from '../types/protocol';
+import { t } from '../i18n';
 
 /** 算力互助：代理对话、群体提问、感谢回执。不涉及任何代币，只有签名的“谢谢”。 */
 
@@ -79,7 +80,7 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
     if (!target) return false;
     if (agents().hosts(targetActorId)) {
       const request: ProxyRequest = {
-        requestId, fromId: deps.selfActorId, fromName: actors.get(deps.selfActorId)?.name ?? '主人',
+        requestId, fromId: deps.selfActorId, fromName: actors.get(deps.selfActorId)?.name ?? t('主人'),
         prompt: promptText, isSwarm: requestId.startsWith(SWARM_PREFIX), priority: Number.MAX_SAFE_INTEGER,
       };
       return agents().serve(targetActorId, request);
@@ -123,7 +124,7 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
       const priority = deps.priorityOf(link.peerId);
       if (priority === null) return transport().send(link, { type: 'proxy_decline', requestId: payload.requestId });
       agents().serve(payload.targetAgentActorId, {
-        requestId: payload.requestId, fromId: askerId, fromName: actors.get(askerId)?.name ?? '远处的人', prompt: payload.promptText,
+        requestId: payload.requestId, fromId: askerId, fromName: actors.get(askerId)?.name ?? t('远处的人'), prompt: payload.promptText,
         isSwarm: payload.requestId.startsWith(SWARM_PREFIX), priority,
       });
     },
@@ -134,7 +135,7 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
       const priority = deps.priorityOf(link.peerId, true);
       if (!speaker || priority === null) return false;
       const fromId = actorIdFor(link.peerId, 'self', link.device);
-      return agents().serve(speaker, { requestId, fromId, fromName: actors.get(fromId)?.name ?? '远处的人', prompt, isSwarm: false, priority });
+      return agents().serve(speaker, { requestId, fromId, fromName: actors.get(fromId)?.name ?? t('远处的人'), prompt, isSwarm: false, priority });
     },
     /** 我补给了对方缺失的世界数据 */
     onSeeded: (receiver: PeerId) => {

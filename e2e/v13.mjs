@@ -137,7 +137,7 @@ const modelSource = async () => {
   });
   await openSettings(w, '智能体'); const model = w.page.getByLabel('模型', { exact: true }); await model.waitFor({ timeout: 20_000 });
   r.check('选择来源前不发起任何模型请求', asked.length === 0);
-  await model.selectOption('onnx-community/Qwen2.5-0.5B-Instruct'); await w.page.getByLabel('下载源', { exact: true }).selectOption('https://hf-mirror.com');
+  await model.selectOption('onnx-community/Qwen3.5-0.8B-Text-ONNX'); await w.page.getByLabel('下载源', { exact: true }).selectOption('https://hf-mirror.com');
   await w.page.getByRole('button', { name: '下载并启用' }).click(); r.check('确认框写明实际来源', (await w.page.getByRole('alertdialog').innerText()).includes('hf-mirror.com'));
   await w.page.screenshot({ path: `${OUTPUT}/v13-source.png` });
   await w.page.getByRole('button', { name: '确认下载' }).click(); await until(w, () => window.__town.debug().state.toast?.includes('hf-mirror.com'), null, 12_000);

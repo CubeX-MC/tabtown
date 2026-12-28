@@ -1,10 +1,13 @@
 import type { ChunkKey, PrefabId, Vec3 } from './protocol';
+import { t } from '../i18n';
 
 export const APP_ID = 'symbiotic-town-v2';
 export const TOWN_SEED = 20260101;
 
 // 区块：0_0 以世界原点为中心，覆盖 [-32, 32)
 export const CHUNK_SIZE = 64;
+/** 方块地块的边长，单位为格，一格一米 */
+export const PLOT_SIZE = 16;
 export const CHUNK_HYSTERESIS = 4;
 export const WORLD_RADIUS_CHUNKS = 12;
 
@@ -42,6 +45,7 @@ export const MAX_LOG_PER_CHUNK = 120;
 export const MAX_NOTE_TITLE = 60;
 export const MAX_NOTE_BODY = 800;
 export const MAX_PROP_LABEL = 24;
+export const MAX_SIGN_TEXT = 80;
 export const BUILDS_PER_MINUTE = 10;
 /** 单区块建造配额：普通访客 / 灯塔节点。后者同时是接收端对任何人的硬上限 */
 export const BUILD_QUOTA = 5;
@@ -66,16 +70,16 @@ export const RESIDENT_SPAWN_BELOW = 3;
 export const RESIDENT_RETIRE_ABOVE = 8;
 
 export const PREFABS: Record<PrefabId, { name: string; defaultColor: string; radius: number; isExclusive?: boolean }> = {
-  bench: { name: '长椅', defaultColor: '#a8683f', radius: 0.9 },
-  lamp: { name: '路灯', defaultColor: '#3f4a4a', radius: 0.3 },
-  tree: { name: '树', defaultColor: '#6d9a4f', radius: 0.5 },
-  signpost: { name: '标识牌', defaultColor: '#b98a52', radius: 0.3 },
-  stall: { name: '摊位', defaultColor: '#c8553d', radius: 1.4 },
-  cube_block: { name: '方块', defaultColor: '#d9a441', radius: 0.6 },
-  lighthouse: { name: '灯塔', defaultColor: '#c8553d', radius: 1.5, isExclusive: true },
-  knowledge_pavilion: { name: '知识亭', defaultColor: '#4f8a8b', radius: 1.9, isExclusive: true },
-  portal_gate: { name: '传送门', defaultColor: '#6fb7b0', radius: 1.5 },
-  sculpture: { name: '雕塑', defaultColor: '#d9a441', radius: 1.5 },
+  bench: { name: t('长椅'), defaultColor: '#a8683f', radius: 0.9 },
+  lamp: { name: t('路灯'), defaultColor: '#3f4a4a', radius: 0.3 },
+  tree: { name: t('树'), defaultColor: '#6d9a4f', radius: 0.5 },
+  signpost: { name: t('告示牌'), defaultColor: '#b98a52', radius: 0.3 },
+  stall: { name: t('摊位'), defaultColor: '#c8553d', radius: 1.4 },
+  cube_block: { name: t('方块'), defaultColor: '#d9a441', radius: 0.6 },
+  lighthouse: { name: t('灯塔'), defaultColor: '#c8553d', radius: 1.5, isExclusive: true },
+  knowledge_pavilion: { name: t('知识亭'), defaultColor: '#4f8a8b', radius: 1.9, isExclusive: true },
+  portal_gate: { name: t('传送门'), defaultColor: '#6fb7b0', radius: 1.5 },
+  sculpture: { name: t('雕塑'), defaultColor: '#d9a441', radius: 1.5 },
 };
 
 export const chunkKey = (cx: number, cz: number): ChunkKey => `${cx}_${cz}`;

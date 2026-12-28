@@ -16,6 +16,7 @@ import { resolveTurn } from './net/turn';
 import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { HudOverlay } from './ui/HudOverlay';
 import { TownCanvas } from './world/TownCanvas';
+import { t } from './i18n';
 
 declare global {
   interface Window {
@@ -25,9 +26,9 @@ declare global {
 }
 
 const describeStartupError = (err: unknown): string => {
-  if (!window.isSecureContext) return '当前页面不是安全上下文，请通过 HTTPS 或 localhost 打开。';
-  if (typeof RTCPeerConnection === 'undefined') return '这个浏览器不支持 WebRTC，无法加入小镇。';
-  return err instanceof Error ? err.message : '启动失败，请刷新重试。';
+  if (!window.isSecureContext) return t('当前页面不是安全上下文，请通过 HTTPS 或 localhost 打开。');
+  if (typeof RTCPeerConnection === 'undefined') return t('这个浏览器不支持 WebRTC，无法加入小镇。');
+  return err instanceof Error ? err.message : t('启动失败，请刷新重试。');
 };
 
 /**
@@ -41,7 +42,7 @@ const adoptDeviceCode = async (current: Identity): Promise<Identity> => {
   if (next.peerId === current.peerId) return current;
   if (current.ephemeral) throw new Error('请先关闭其他小镇标签页，再重新扫码');
   const isConfirmed = window.confirm(
-    `让这台设备改用“${next.displayName}”的身份？\n\n只有当这个二维码是你自己刚在另一台设备上打开的，才点确定。如果是别人发来的，请取消，否则对方也能操作这个身份。\n\n这台设备原来的身份“${current.displayName}”会被替换，没有导出过就找不回来。`,
+    t('让这台设备改用“{0}”的身份？\n\n只有当这个二维码是你自己刚在另一台设备上打开的，才点确定。如果是别人发来的，请取消，否则对方也能操作这个身份。\n\n这台设备原来的身份“{1}”会被替换，没有导出过就找不回来。', next.displayName, current.displayName),
   );
   if (!isConfirmed) return current;
   await saveIdentity(next);
@@ -60,7 +61,7 @@ export const App = () => {
     const start = async () => {
       const stored = await loadOrCreateIdentity();
       const identity = await adoptDeviceCode(stored).catch((err: unknown) => {
-        showToast(err instanceof Error ? err.message : '没能读取身份密钥串');
+        showToast(err instanceof Error ? err.message : t('没能读取身份密钥串'));
         return stored;
       });
       const [relays, mutes, reputation, isSeeding, delegation, devices, materials, claims] = await Promise.all([
@@ -85,13 +86,13 @@ export const App = () => {
   if (status === 'error') {
     return (
       <main className="splash" role="alert">
-        <h1>进不了小镇</h1>
+        <h1>{t('进不了小镇')}</h1>
         <p>{error}</p>
-        <button type="button" onClick={() => window.location.reload()}>重新加载</button>
+        <button type="button" onClick={() => window.location.reload()}>{t('重新加载')}</button>
       </main>
     );
   }
-  if (!town) return <main className="splash"><h1>TabTown</h1><p>正在点亮路灯…</p></main>;
+  if (!town) return <main className="splash"><h1>TabTown</h1><p>{t('正在点亮路灯…')}</p></main>;
   return (
     <TownContext.Provider value={town}>
       <TownCanvas />

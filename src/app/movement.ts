@@ -16,7 +16,7 @@ const STUCK_RATIO = 0.15;
 
 const step = (actor: Mover, dx: number, dz: number, speed: number, dt: number): number => {
   const from = actor.pos;
-  const next = resolveCollisions(from.x + dx * speed * dt, from.z + dz * speed * dt);
+  const next = resolveCollisions(from.x + dx * speed * dt, from.z + dz * speed * dt, undefined, from.y);
   const moved = Math.hypot(next.x - from.x, next.z - from.z);
   actor.pos.x = next.x;
   actor.pos.z = next.z;

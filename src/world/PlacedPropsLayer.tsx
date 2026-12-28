@@ -12,22 +12,42 @@ import { blob, flatMaterial, glowMaterial, mergeParts } from './geometry';
 import { pointer } from './pointer';
 import { buildPrefab, BULBS } from './prefabs';
 import { createStager, isSolid, MORPH_MS, type ChunkStage, type StagedProp } from './propStages';
+import { SIGN_H, SIGN_W, signTexture } from './signTexture';
 import { createTextSprite, NAME_STYLE } from './textSprite';
+import { heightAt } from './relief';
+import { t } from '../i18n';
 
 /** 衰变是时间的函数，需要定时重新取样；多数时候外观没有变化，不会触发渲染 */
 const SAMPLE_MS = 400;
 const LABEL_Y: Partial<Record<PlacedProp['prefabId'], number>> = { signpost: 1.95, stall: 3.1, lighthouse: 6.4, knowledge_pavilion: 3.95, portal_gate: 3.05, sculpture: 3.8 };
 
 const place = (geometry: THREE.BufferGeometry, { rotY, pos }: PlacedProp) =>
-  geometry.rotateY(rotY).translate(pos.x, pos.y, pos.z);
+  geometry.rotateY(rotY).translate(pos.x, pos.y + heightAt(pos.x, pos.z), pos.z);
 const shapeOf = (p: PlacedProp) => place(buildPrefab(p.prefabId, p.colorHex), p);
 
 const PropLabel = ({ staged: { prop, look } }: { staged: StagedProp }) => {
   const label = useMemo(() => createTextSprite(NAME_STYLE), []);
   useEffect(() => () => label.dispose(), [label]);
-  label.set(look === 'blueprint' ? `${prop.label || PREFABS[prop.prefabId].name}（待共鸣）` : prop.label ?? '');
+  label.set(look === 'blueprint' ? t('{0}（待共鸣）', prop.label || PREFABS[prop.prefabId].name) : prop.label ?? '');
   label.setOpacity(look === 'phantom' ? 0.45 : 1);
-  return <primitive object={label.sprite} position={[prop.pos.x, LABEL_Y[prop.prefabId] ?? 1.6, prop.pos.z]} />;
+  return <primitive object={label.sprite} position={[prop.pos.x, (LABEL_Y[prop.prefabId] ?? 1.6) + heightAt(prop.pos.x, prop.pos.z), prop.pos.z]} />;
+};
+
+/** 告示牌正文直接画在牌面上，两面都能读 */
+const SignText = ({ prop }: { prop: PlacedProp }) => {
+  const texture = useMemo(() => signTexture(prop.text ?? '', prop.colorHex), [prop.text, prop.colorHex]);
+  useEffect(() => () => texture.dispose(), [texture]);
+  const { x, z } = prop.pos;
+  return (
+    <group position={[x, heightAt(x, z), z]} rotation-y={prop.rotY}>
+      {[[0.112, 0], [0.008, Math.PI]].map(([depth, turn]) => (
+        <mesh key={turn} position={[0, 1.5, depth!]} rotation-y={turn!}>
+          <planeGeometry args={[SIGN_W, SIGN_H]} />
+          <meshLambertMaterial map={texture} />
+        </mesh>
+      ))}
+    </group>
+  );
 };
 
 /** 实体与虚影之间的过渡：单独一份半透明网格渐显或渐隐 */
@@ -77,6 +97,7 @@ const ChunkProps = memo(({ stage: { props } }: { stage: ChunkStage }) => {
       {has(layers.residue) && <mesh geometry={layers.residue} material={residueMaterial} />}
       {has(layers.blueprint) && <mesh geometry={layers.blueprint} material={blueprintMaterial} />}
       {props.filter((s) => s.morph).map((s) => <Morph key={s.prop.id} staged={s} />)}
+      {props.filter((s) => s.prop.text && isSolid(s.look)).map((s) => <SignText key={s.prop.id} prop={s.prop} />)}
       {props.filter((s) => (s.prop.label && s.look !== 'forgotten') || s.look === 'blueprint').map((s) => <PropLabel key={s.prop.id} staged={s} />)}
     </>
   );
@@ -101,7 +122,7 @@ const BuildGhost = () => {
   useFrame(({ camera }) => {
     if (!mesh.current) return;
     mesh.current.visible = pointer.isValid;
-    mesh.current.position.set(pointer.x, 0, pointer.z);
+    mesh.current.position.set(pointer.x, heightAt(pointer.x, pointer.z), pointer.z);
     mesh.current.rotation.y = Math.atan2(camera.position.x - town.self.pos.x, camera.position.z - town.self.pos.z);
     if (tool === 'voxel') {
       // 搭建时停在点中那一面的外侧，拆除与写标签时罩住点中的方块

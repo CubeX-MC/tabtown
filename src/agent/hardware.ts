@@ -1,4 +1,5 @@
 import { getGpu, type GpuAdapterLike } from './gpu';
+import { t } from '../i18n';
 
 /**
  * 启动硬件体检。浏览器不提供显存容量，只能由适配器上限与微型基准估计，
@@ -100,7 +101,7 @@ export const probeHardware = async (): Promise<HardwareReport> => {
   return {
     hasWebGpu: !!adapter,
     hasF16: adapter?.features.has('shader-f16') ?? false,
-    gpuName: [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' ') || '未知显卡',
+    gpuName: [info?.vendor, info?.architecture, info?.description].filter(Boolean).join(' ') || t('未知显卡'),
     isApple: /apple/i.test(info?.vendor ?? ''),
     maxBufferMB: Math.round((adapter?.limits.maxBufferSize ?? 0) / 1_048_576),
     memoryGB: (navigator as { deviceMemory?: number }).deviceMemory ?? null,
@@ -123,11 +124,11 @@ const capabilityOf = (r: HardwareReport): HardwareTier => {
 export const adviseTier = (report: HardwareReport): TierAdvice => {
   const capability = capabilityOf(report);
   const recommended = Math.max(0, capability - 1) as HardwareTier;
-  if (report.isMobile) return { capability, recommended, reason: '移动设备不建议运行本地模型，附近的居民会替你推理。' };
-  if (capability === 0) return { capability, recommended, reason: '没有检测到合适的 WebGPU 显卡，不接模型也能游玩。' };
+  if (report.isMobile) return { capability, recommended, reason: t('移动设备不建议运行本地模型，附近的居民会替你推理。') };
+  if (capability === 0) return { capability, recommended, reason: t('没有检测到合适的 WebGPU 显卡，不接模型也能游玩。') };
   return {
     capability,
     recommended,
-    reason: `设备能力约为 Tier ${capability}。3D 画面与模型共用显卡，因此推荐降一档到 Tier ${recommended}。`,
+    reason: t('设备能力约为 Tier {0}。3D 画面与模型共用显卡，因此推荐降一档到 Tier {1}。', capability, recommended),
   };
 };
