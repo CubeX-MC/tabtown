@@ -1,14 +1,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { createBody, RUN_SPEED } from '../src/app/body';
 import { seatNear } from '../src/app/seats';
-import { createSpar } from '../src/app/spar';
-import type { AuthedLink } from '../src/net/transport';
-import { actorIdFor, isLinkPayload, isPlacedProp, parseTransform } from '../src/net/validator';
+import { actorIdFor, isPlacedProp, parseTransform } from '../src/net/validator';
 import { actors, applyTransform, createActor, toPacket } from '../src/state/actors';
 import { loadControls, saveControls } from '../src/state/controls';
 import { lookOf, lookSeed, MBTI } from '../src/state/looks';
-import { MAX_HEARTS, poseCode, poseFrom, POSES } from '../src/state/pose';
-import { useTownStore } from '../src/state/useTownStore';
+import { poseCode, poseFrom, POSES } from '../src/state/pose';
 import { WALK_SPEED } from '../src/types/world';
 import { BIOMES, regionName, regionOf, sharesAt } from '../src/world/biomes';
 import { floorAt, isHeadBlocked } from '../src/world/blockWalls';
@@ -166,101 +163,29 @@ describe('座位', () => {
   });
 });
 
-describe('切磋', () => {
-  const setup = () => {
-    const { self, body } = makeBody();
-    const rival = person(YOU, 1.5, 26, false);
-    actors.set(rival.id, rival);
-    self.rotY = Math.PI / 2;
-    const sent: unknown[] = [];
-    const link = { peerId: YOU, device: DEVICE } as AuthedLink;
-    const spar = createSpar({ self, body, links: () => [link], send: (_, p) => sent.push(p), isHidden: () => false, now: () => clock });
-    const hit = { type: 'strike' as const, actorId: rival.id, targetActorId: self.id };
-    return { self, body, rival, sent, spar, hit };
-  };
-
-  test('双方都亮出架势才打得到，且受出手间隔限制', () => {
-    const { spar, rival, sent } = setup();
-    expect(spar.swing()).toBe(false);
-    spar.toggle();
-    expect(useTownStore.getState().hearts).toBe(MAX_HEARTS);
-    expect(spar.swing()).toBe(false);
-    rival.hearts = MAX_HEARTS;
-    clock += 500;
-    expect(spar.swing()).toBe(true);
-    expect(spar.swing()).toBe(false);
-    expect(sent).toHaveLength(1);
-    rival.pos.x = -1.5; // 身后
-    clock += 500;
-    expect(spar.swing()).toBe(false);
-  });
-
-  test('挨打由自己核对：没参加、太远、太快、冒名都不算', () => {
-    const { self, spar, rival, hit } = setup();
-    rival.hearts = MAX_HEARTS;
-    expect(spar.onStrike(hit, YOU)).toBe(false);
-    spar.toggle();
-    expect(spar.onStrike(hit, ME)).toBe(false);
-    expect(spar.onStrike({ ...hit, targetActorId: 'x' }, YOU)).toBe(false);
-    rival.pos.x = 9;
-    expect(spar.onStrike(hit, YOU)).toBe(false);
-    rival.pos.x = 1.5;
-    expect(spar.onStrike(hit, YOU)).toBe(true);
-    expect(spar.onStrike(hit, YOU)).toBe(false);
-    expect(self.hearts).toBe(MAX_HEARTS - 1);
-  });
-
-  test('体力打空会倒下，歇一会儿恢复；久不挨打慢慢回血', () => {
-    const { self, body, spar, rival, hit } = setup();
-    rival.hearts = MAX_HEARTS;
-    spar.toggle();
-    for (let i = 0; i < MAX_HEARTS; i += 1) {
-      clock += 400;
-      Object.assign(self.pos, { x: 0, z: 26 });
-      expect(spar.onStrike(hit, YOU)).toBe(true);
-      body.step(STEP);
-    }
-    expect(self).toMatchObject({ hearts: 0, pose: 'down' });
-    clock += 3_500;
-    spar.tick();
-    expect(self.hearts).toBe(MAX_HEARTS);
-    spar.onStrike(hit, YOU);
-    clock += 7_000;
-    spar.tick();
-    expect(self.hearts).toBe(MAX_HEARTS);
-    spar.stop();
-    expect(self.hearts).toBeNull();
-    expect(spar.challenger()).toBe('你');
-  });
-});
-
 describe('同步', () => {
   const packet = () => toPacket(person(ME, 0, 0, true), 5);
 
   test('站着不多带字段；姿势只是一个小整数', () => {
     const self = person(ME, 0, 0, true);
     expect(packet()).not.toHaveProperty('pose');
-    expect(packet()).not.toHaveProperty('hearts');
-    Object.assign(self, { pose: 'dance', hearts: 7 });
+    Object.assign(self, { pose: 'dance' });
     const sent = toPacket(self, 5);
-    expect(sent).toMatchObject({ pose: POSES.indexOf('dance'), hearts: 7 });
+    expect(sent).toMatchObject({ pose: POSES.indexOf('dance') });
     expect(JSON.stringify(sent).length - JSON.stringify(packet()).length).toBeLessThan(24);
     const seen = person(ME, 0, 0, false);
     applyTransform(seen, sent, 6);
-    expect(seen).toMatchObject({ pose: 'dance', hearts: 7 });
+    expect(seen).toMatchObject({ pose: 'dance' });
   });
 
-  test('超范围的姿势与体力被拒收，没见过的编号当作站姿', () => {
+  test('超范围的姿势被拒收，没见过的编号当作站姿', () => {
     expect(parseTransform({ ...packet(), pose: 3 }, ME)).not.toBeNull();
-    for (const bad of [{ pose: -1 }, { pose: 1.5 }, { pose: 999 }, { hearts: 11 }, { hearts: '9' }]) expect(parseTransform({ ...packet(), ...bad }, ME)).toBeNull();
+    for (const bad of [{ pose: -1 }, { pose: 1.5 }, { pose: 999 }]) expect(parseTransform({ ...packet(), ...bad }, ME)).toBeNull();
     expect(poseFrom(60)).toBe('none');
     expect(poseFrom(poseCode('lie'))).toBe('lie');
   });
 
-  test('出拳事件只能以自己的角色发出；告示牌正文有长度上限', () => {
-    const actorId = actorIdFor(ME, 'self', DEVICE);
-    expect(isLinkPayload({ type: 'strike', actorId, targetActorId: 'x' }, ME)).toBe(true);
-    expect(isLinkPayload({ type: 'strike', actorId, targetActorId: 'x' }, YOU)).toBe(false);
+  test('告示牌正文有长度上限', () => {
     const sign = { id: '1', prefabId: 'signpost', pos: { x: 0, y: 0, z: 0 }, rotY: 0, colorHex: '#ffffff', creatorPeerId: ME, createdAt: 1 };
     expect(isPlacedProp({ ...sign, text: '你好' })).toBe(true);
     expect(isPlacedProp({ ...sign, text: '长'.repeat(81) })).toBe(false);

@@ -359,6 +359,7 @@ const drawMeshOverlay2D = (
   if (meshLayers.trust) {
     for (const actor of actors.values()) {
       if (actor.kind === 'sprite' || hiddenFn(actor.ownerPeerId)) continue;
+      if (viewMode === 'observer' && Math.hypot(actor.pos.x - selfPos.x, actor.pos.z - selfPos.z) < 0.01 && actor.isLocal && actor.id.endsWith(':self')) continue;
       const tag = credits[actor.ownerPeerId];
       const peer = peers.find((p) => p.peerId === actor.ownerPeerId);
       const color = tag === 'defaulted' || peer?.isListed || peer?.isFlagged ? '#d9483b' : tag === 'reliable' || peer?.isTrusted ? '#3ea87b' : '#4f8a8b';

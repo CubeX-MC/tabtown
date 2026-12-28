@@ -290,6 +290,17 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
       return null;
     },
     tag,
+    /** 供 AI 居民与自动化工具直接放置/拆除地块内体素，遵守完全相同的边界、占用、配额与建材规则 */
+    placeVoxelAt: (chunk: ChunkKey, x: number, y: number, z: number, material: number): string | null => {
+      const cell = { x, y, z };
+      if (!isInPlot(cell) || !Number.isInteger(material) || material < 0 || material > 15) return t('体素坐标或材质无效');
+      if (isFar({ chunk, ...cell })) return t('太远了，走近一点再搭');
+      if (material > 0 && !isSolidAt(chunk, cell) && isOccupied(chunk, cell)) return t('这里已经有东西了');
+      flush();
+      const problem = write(chunk, [{ ...cell, material }]);
+      show(chunk);
+      return problem;
+    },
     /** 摆件不能压在方块上 */
     isBuiltOver: (x: number, z: number, radius: number): boolean => {
       const chunk = chunkAt({ x, z });

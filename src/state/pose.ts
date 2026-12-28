@@ -13,6 +13,3 @@ export const poseFrom = (code: number | undefined): Pose => POSES[code ?? 0] ?? 
 /** 动作菜单里可以主动摆的姿势 */
 export const MENU_POSES = ['lounge', 'lie', 'belly', 'spin', 'dance', 'bow', 'cheer'] as const satisfies readonly Pose[];
 export type MenuPose = (typeof MENU_POSES)[number];
-
-/** 切磋时的满格体力 */
-export const MAX_HEARTS = 10;

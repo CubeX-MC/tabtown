@@ -27,7 +27,7 @@ export interface PromptContext {
 const cueOf = ({ kind, toName, prompt }: SpeechRequest): string => {
   const quoted = `「${prompt.slice(0, 500)}」`;
   switch (kind) {
-    case 'greet': return t('你在路上遇到了{0}。自然地打个招呼，最好提到眼前的一件具体的事，不要问“需要帮忙吗”。', toName);
+    case 'greet': return t('你在路上遇到了@{0}。自然地打个招呼（开头带上 @{0}），最好提到眼前的一件具体的事，不要问“需要帮忙吗”。', toName);
     case 'comment': return t('你刚读完{0}贴在公告板上的话：\n{1}\n说一句你真实的想法。', toName, quoted);
     case 'reply': return t('{0}对你说：\n{1}', toName, quoted);
     case 'answer': return t('{0}提问：\n{1}', toName, quoted);
@@ -149,7 +149,7 @@ export const buildAffordancePrompt = (
 export const AFFORDANCE_SCHEMA: Record<string, unknown> = {
   type: 'object',
   properties: {
-    choiceIndex: { type: 'integer', minimum: 0, maximum: 4 },
+    choiceIndex: { type: 'integer', minimum: 0, maximum: 5 },
     speech: { type: 'string', maxLength: 100 },
   },
   required: ['choiceIndex'],
@@ -167,7 +167,7 @@ export const parseAffordanceOutput = (raw: string, maxIndex: number): { choiceIn
       }
     } catch { /* fallback below */ }
   }
-  const digit = cleaned.match(/\b([0-4])\b/);
+  const digit = cleaned.match(/\b([0-5])\b/);
   if (!digit) return null;
   const idx = Number(digit[1]);
   return idx >= 0 && idx <= maxIndex ? { choiceIndex: idx, speech: '' } : null;
