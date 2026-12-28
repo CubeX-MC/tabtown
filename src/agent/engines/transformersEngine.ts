@@ -28,6 +28,9 @@ export const loadTransformers = async () => {
   return library;
 };
 
+/** 权重可能与计算图分开存放（.onnx_data） */
+const isWeightFile = (file: string) => /\.onnx(_data(_\d+)?)?$/.test(file);
+
 export const createTransformersEngine = async (
   modelId: string,
   onProgress: (progress: number, text: string) => void,
@@ -38,10 +41,10 @@ export const createTransformersEngine = async (
   env.remoteHost = `${source}/`;
   const generator = await pipeline('text-generation', modelId, {
     device: 'wasm',
-    dtype: 'int8',
+    dtype: 'q4',
     progress_callback: (info: unknown) => {
       const { status, file, loaded, total } = info as ProgressInfo;
-      if (status === 'progress' && file?.endsWith('.onnx') && loaded && total) {
+      if (status === 'progress' && file && isWeightFile(file) && loaded && total) {
         onProgress(loaded / total, `正在下载 ${Math.round(loaded / 1e6)} / ${Math.round(total / 1e6)} MB`);
       }
     },
@@ -49,7 +52,9 @@ export const createTransformersEngine = async (
   return {
     usesGpu: false,
     generate: async (messages: ChatMessage[], maxTokens: number) =>
-      readGenerated(await generator(messages, { max_new_tokens: maxTokens, do_sample: true, temperature: 0.8 })),
+      readGenerated(await generator(messages, {
+        max_new_tokens: maxTokens, do_sample: true, temperature: 0.8, tokenizer_encode_kwargs: { enable_thinking: false },
+      })),
     dispose: async () => void (await generator.dispose()),
   };
 };

@@ -46,6 +46,7 @@ const report = (r: EngineReport) => post({ type: 'engine', report: r });
 /** 本项目自己抛出的错误是中文，可直接展示；第三方库的英文报错只进控制台 */
 const describeFailure = (err: unknown): string => {
   const message = err instanceof Error ? err.message : String(err);
+  if (/'Cache'|quota/i.test(message)) return '浏览器存不下这个模型。无痕窗口放不了大模型，请换普通窗口，或清出磁盘空间后再试';
   return /\p{Script=Han}/u.test(message) ? message : '模型没能加载，可能是网络中断或显存不足';
 };
 

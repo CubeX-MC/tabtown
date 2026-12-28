@@ -78,9 +78,9 @@
 | 档位 | 内容 | 下载 |
 | --- | --- | --- |
 | Tier 0 | 不用模型，默认 | 0 |
-| Tier 1 | 0.5B–1.5B，WebGPU；或 CPU 兼容版 | 0.3–0.9 GB |
-| Tier 2 | 3B–4B，WebGPU | 1.7–2.3 GB |
-| Tier 3 | 7B–8B，WebGPU；或本机 Ollama 等服务 | 4.3–4.6 GB，或 0 |
+| Tier 1 | MiniCPM5 2B 或 Qwen3.5 0.8B，WebGPU；或 CPU 兼容版 | 0.4–1.4 GB |
+| Tier 2 | Qwen3.5 4B，WebGPU | 2.4 GB |
+| Tier 3 | Qwen3.5 9B，WebGPU；或本机 Ollama 等服务 | 5.1 GB，或 0 |
 
 **显卡保护。** 浏览器内的 WebGPU 模型生成文字时，画面限为 30 帧。WebGL 上下文丢失时先停用本地模型，再等待恢复；3 秒内没有恢复就重建画布。角色与世界数据都在画布之外，不受影响。
 

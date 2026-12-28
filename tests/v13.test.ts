@@ -92,7 +92,7 @@ describe('模型下载源', () => {
     vi.stubGlobal('fetch', async () => ({ ok: false, status: 404 })); await expect(checkSource('https://m.example', MODELS[2]!)).rejects.toThrow('m.example');
   });
   test('缓存只认当前来源', async () => {
-    const model = MODELS.find((m) => m.backend === 'transformers')!; const url = `${DEFAULT_SOURCE}/${model.repo}/resolve/main/onnx/m.onnx`;
+    const model = MODELS.find((m) => m.backend === 'transformers')!; const url = `${DEFAULT_SOURCE}/${model.repo}/resolve/main/onnx/m.onnx_data`;
     vi.stubGlobal('caches', { has: async () => true, open: async () => ({ keys: async () => [{ url }] }) }); expect(await cacheStateOf(model, true)).toBe('cached'); expect(await cacheStateOf(model, true, 'https://hf-mirror.com')).toBe('none');
   });
 });

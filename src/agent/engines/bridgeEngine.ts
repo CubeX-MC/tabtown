@@ -28,14 +28,22 @@ export const createBridgeEngine = async (rawUrl: string, model: string): Promise
   const baseUrl = normalizeBridgeUrl(rawUrl);
   const probe = await fetch(`${baseUrl}/models`, { signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) }).catch(() => null);
   if (!probe?.ok) throw new Error('连不上本机模型服务。请确认它已启动，并允许本页面跨域访问（Ollama 需设置 OLLAMA_ORIGINS）');
+  const post = (messages: ChatMessage[], maxTokens: number, extra: object) => fetch(`${baseUrl}/chat/completions`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature: 0.8, stream: false, ...extra }),
+    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+  });
+  /** 新模型默认先长段思考，会耗尽短回复的额度；有的服务不认识这个参数，被拒后就不再附带 */
+  let thinking: object = { reasoning_effort: 'none' };
   return {
     generate: async (messages: ChatMessage[], maxTokens: number) => {
-      const res = await fetch(`${baseUrl}/chat/completions`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ model, messages, max_tokens: maxTokens, temperature: 0.8, stream: false }),
-        signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-      });
+      let res = await post(messages, maxTokens, thinking);
+      if (res.status === 400 && 'reasoning_effort' in thinking) {
+        const retry = await post(messages, maxTokens, {});
+        if (retry.ok) thinking = {};
+        res = retry;
+      }
       if (!res.ok) throw new Error(`本机模型返回 ${res.status}`);
       const content = ((await res.json()) as CompletionResponse).choices?.[0]?.message?.content;
       if (typeof content !== 'string') throw new Error('本机模型返回了无法识别的内容');
