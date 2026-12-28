@@ -25,9 +25,22 @@ const block = ({ x, z, hx, hz }: Slab, from: number, to: number, color: string) 
 /** 屋顶随区域而变；都比墙体宽出一圈檐 */
 const roofOf = ({ size: [w, h, d], accent, color, roof = 'gable' }: LayoutItem): THREE.BufferGeometry[] => {
   const ridge = (rise: number, tone: string, lift = 0, grow = 0) => gable(w + 0.9 + grow, rise, d + 1.1 + grow, tone, { at: [0, h + lift, 0] });
-  const eaves = (rise: number) => [
-    ...[-1, 1].map((s) => box(w + 1, 0.14, 0.16, TIMBER, { at: [0, h + 0.03, s * (d / 2 + 0.5)] })), box(w + 1, 0.16, 0.26, TIMBER, { at: [0, h + rise, 0] }),
-  ];
+  const eaves = (rise: number) => {
+    const run = (d + 1.1) / 2;
+    const slope = Math.atan2(rise, run);
+    return [
+      box(w + 1.26, 0.18, 0.28, TIMBER, { at: [0, h + rise, 0] }),
+      ...[-1, 1].flatMap((s) => [
+        box(w + 1.1, 0.2, 0.2, TIMBER, { at: [0, h, s * run] }),
+        ...[-1, 1].map((end) => box(0.16, 0.18, Math.hypot(run, rise), CREAM, {
+          at: [end * (w / 2 + 0.47), h + rise / 2, s * run / 2], rot: [s * slope, 0, 0],
+        })),
+        ...[0.33, 0.66].map((t) => box(w + 0.87, 0.09, 0.14, accent, {
+          at: [0, h + rise * t, s * run * (1 - t)], rot: [s * slope, 0, 0],
+        })),
+      ]),
+    ];
+  };
   switch (roof) {
     case 'snowy': return [ridge(d * 0.5, accent), gable(w + 1.05, d * 0.5 * 0.86, (d + 1.1) * 0.86, '#f2f7fb', { at: [0, h + d * 0.5 * 0.2, 0] })];
     case 'tall': return [ridge(d * 0.62, accent), ...eaves(d * 0.62)];
@@ -125,6 +138,11 @@ export const house = (item: LayoutItem): Parts => {
   return {
     solid: [
       ...shell('house', item),
+      box(2.42, 0.16, 1.12, accent, { at: [0, DOOR_HEIGHT + 0.27, d / 2 + 0.45], rot: [0.22, 0, 0] }),
+      box(2.48, 0.12, 0.12, CREAM, { at: [0, DOOR_HEIGHT + 0.14, d / 2 + 1] }),
+      ...[-1, 1].map((s) => box(0.12, 0.15, 0.94, TIMBER, {
+        at: [s * (doorHalf('house') + 0.09), DOOR_HEIGHT - 0.14, d / 2 + 0.39], rot: [-0.54, 0, 0],
+      })),
       ...panes.solid,
       ...(hasChimney(item.roof) ? [box(0.7, d * 0.5, 0.7, '#a58a73', { at: [w * 0.28, h + d * 0.28, -d * 0.18] }), box(0.86, 0.14, 0.86, STONE_DARK, { at: [w * 0.28, h + d * 0.53, -d * 0.18] })] : []),
       // 窗下花箱

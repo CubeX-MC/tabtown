@@ -72,15 +72,25 @@ const ribs = (): Parts => ({
 const windmill = (): Parts => ({
   solid: [
     cylinder(1.35, 1.95, 5.6, 10, '#f0e6d2', { at: [0, 2.8, 0] }), cylinder(2.02, 2.1, 0.5, 10, '#b5a890', { at: [0, 0.22, 0] }), cone(1.7, 1.6, 10, '#b5653f', { at: [0, 6.4, 0] }),
+    cylinder(1.7, 1.58, 0.18, 10, '#764831', { at: [0, 5.52, 0] }),
+    cylinder(1.78, 1.83, 0.14, 10, '#9c6541', { at: [0, 2.55, 0] }),
+    cone(0.27, 0.55, 8, '#efb653', { at: [0, 7.18, 0] }),
     box(1, 1.8, 0.2, '#7a5236', { at: [0, 0.95, 1.86], rot: [-0.1, 0, 0] }), cylinder(0.12, 0.12, 1.1, 6, '#5a4a3a', { at: [0, 5.4, 1.6], rot: [Math.PI / 2, 0, 0] }),
   ],
   glow: [box(0.5, 0.6, 0.06, '#ffd98a', { at: [0, 3.6, 1.62], rot: [-0.1, 0, 0] })],
 });
 /** 风车的叶轮单独转动 */
 export const MILL_HUB = [0, 5.4, 2.15] as const;
-export const millSails = (): THREE.BufferGeometry[] => ring(4, (a) => [
-  box(0.12, 3.6, 0.08, '#7a5236', { at: [0, 1.8, 0] }), box(0.85, 2.7, 0.03, '#f7f0e2', { at: [0.46, 2.1, 0] }),
-].map((g) => g.rotateZ(a))).flat();
+export const millSails = (): THREE.BufferGeometry[] => [
+  cylinder(0.27, 0.32, 0.28, 10, '#714730', { at: [0, 0, 0.08], rot: [Math.PI / 2, 0, 0] }),
+  cylinder(0.12, 0.15, 0.09, 8, '#ecb558', { at: [0, 0, 0.23], rot: [Math.PI / 2, 0, 0] }),
+  ...ring(4, (a) => [
+    box(0.12, 3.6, 0.08, '#7a5236', { at: [0, 1.8, 0] }),
+    box(0.85, 2.7, 0.03, '#f7f0e2', { at: [0.46, 2.1, 0] }),
+    box(0.06, 2.78, 0.07, '#9d6037', { at: [0.89, 2.1, 0] }),
+    ...[0.75, 1.65, 2.55, 3.45].map((y) => box(1.02, 0.07, 0.08, '#9d6037', { at: [0.47, y, 0.02] })),
+  ].map((g) => g.rotateZ(a))).flat(),
+];
 
 const spire = ({ color }: LayoutItem): Parts => {
   const shards = [

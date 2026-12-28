@@ -19,8 +19,11 @@ const limb = (from: readonly [number, number, number], to: readonly [number, num
 const oak = ({ size: [s], color }: LayoutItem): Parts => ({
   solid: [cylinder(0.16 * s, 0.3 * s, 1.7 * s, 6, TRUNK, { at: [0, 0.85 * s, 0] }), limb([0, 1.3 * s, 0], [0.75 * s, 2.6 * s, 0.2 * s], 0.1 * s, TRUNK), limb([0, 1.2 * s, 0], [-0.7 * s, 2.2 * s, -0.35 * s], 0.09 * s, TRUNK)],
   foliage: [
-    leaf(1.3 * s, color, { at: [0, 2.7 * s, 0], scale: [1, 1.05, 1] }), leaf(0.95 * s, color, { at: [0.8 * s, 3.2 * s, 0.25 * s] }),
-    leaf(0.85 * s, color, { at: [-0.75 * s, 2.4 * s, -0.4 * s] }), leaf(0.75 * s, color, { at: [-0.1 * s, 3.75 * s, -0.35 * s] }),
+    shade(leaf(1.3 * s, color, { at: [0, 2.55 * s, 0], scale: [1, 0.86, 1] }), () => 0.78),
+    leaf(1.04 * s, color, { at: [0.8 * s, 3.12 * s, 0.25 * s], scale: [1, 0.87, 1] }),
+    leaf(0.92 * s, color, { at: [-0.82 * s, 2.74 * s, -0.44 * s] }),
+    blob(0.7 * s, color, { at: [-0.48 * s, 2.72 * s, 0.86 * s], scale: [1.2, 0.86, 1] }),
+    shade(leaf(1.02 * s, color, { at: [-0.1 * s, 3.64 * s, -0.26 * s], scale: [1.15, 0.86, 1] }), () => 1.22),
   ],
   glow: [],
 });
@@ -129,7 +132,15 @@ const flowers = ({ size: [s], color }: LayoutItem): Parts => ({
     const at = (dx: number, dz: number, y: number): [number, number, number] => [Math.cos(a) * r + dx, y, Math.sin(a) * r + dz];
     return [
       cylinder(0.012, 0.016, h, 3, '#5f8f46', { at: at(0, 0, h / 2) }),
-      ...[0, 1, 2, 3, 4].map((k) => blob(0.05 * s, color, { at: at(Math.cos(k * 1.257) * 0.055 * s, Math.sin(k * 1.257) * 0.055 * s, h), scale: [1, 0.45, 1] })),
+      paint(new THREE.OctahedronGeometry(0.105 * s), '#75a349', {
+        at: at(Math.cos(a) * 0.072 * s, Math.sin(a) * 0.072 * s, h * 0.55), scale: [1, 0.17, 0.45], rot: [0, -a, 0.55],
+      }),
+      ...Array.from({ length: 5 }, (_, k) => {
+        const turn = a + k * Math.PI * 0.4;
+        return paint(new THREE.OctahedronGeometry(0.072 * s), color, {
+          at: at(Math.cos(turn) * 0.059 * s, Math.sin(turn) * 0.059 * s, h), scale: [1, 0.36, 0.7], rot: [0, -turn, 0.38],
+        });
+      }),
       blob(0.035 * s, '#f2cc5f', { at: at(0, 0, h + 0.02) }),
     ];
   }).flat(),
