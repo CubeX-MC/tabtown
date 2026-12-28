@@ -57,7 +57,7 @@ describe('智能体控制器', () => {
   class FakeWorker { static last: FakeWorker; posted: ToWorker[] = []; onmessage: ((e: { data: FromWorker }) => void) | null = null; onerror: ((e: { message: string }) => void) | null = null; terminate = vi.fn(); constructor() { FakeWorker.last = this; } postMessage(m: ToWorker) { this.posted.push(m); } }
   let online = 1;
   const setup = async () => {
-    vi.useFakeTimers(); vi.stubGlobal('Worker', FakeWorker); vi.stubGlobal('window', { matchMedia: () => ({ matches: false }) }); vi.stubGlobal('navigator', { hardwareConcurrency: 8 }); actors.clear(); online = 1;
+    vi.useFakeTimers(); vi.stubGlobal('Worker', FakeWorker); vi.stubGlobal('window', { matchMedia: () => ({ matches: false }) }); vi.stubGlobal('navigator', { hardwareConcurrency: 8 }); actors.clear(); online = 1; useTownStore.setState({ engine: { tier: 2, state: 'ready', progress: 1, message: '' } });
     const { createAgentController } = await import('../src/agent/agentController'); const self = createActor({ id: actorIdFor(A, 'self'), ownerPeerId: A, kind: 'human', name: '甲', avatarSeed: 1, pos: { x: 0, y: 0, z: 8 } }, true); actors.set(self.id, self);
     const deps = { peerId: A, self, zone: { online: () => online, clock: { seconds: () => 0, weather: () => 'sunny' } }, builder: { place: vi.fn(), post: vi.fn(), usedQuota: vi.fn(() => 0), nudge: vi.fn(() => true) }, chunk: vi.fn(() => '0_0'), persona: () => '人设', speakAs: vi.fn(), broadcast: vi.fn(), isHidden: () => false, syncActorIds: vi.fn(), onBeat: vi.fn(), onProxyReply: vi.fn(), onSnapshot: vi.fn(), onPostcard: vi.fn(), keeper: { restoreProp: vi.fn(() => null as PlacedProp | null) } };
     const c = createAgentController(deps as unknown as AgentDeps); const act = (agentId: string, ...actions: Extract<FromWorker, { type: 'actions' }>['actions']) => FakeWorker.last.onmessage!({ data: { type: 'actions', agentId, actions } }); const resident = () => [...actors.values()].find((a) => a.kind === 'agent' && a.isLocal);
@@ -66,7 +66,7 @@ describe('智能体控制器', () => {
   const chat = (actorId: string, text: string) => ({ type: 'chat', actorId, channel: 'proximity', text, pos: { x: 0, y: 0, z: 8 } }) as const;
 
   test('独处时居民出现，人多后告辞离场', async () => {
-    const x = await setup(); vi.advanceTimersByTime(900); const r = x.resident()!; expect(r).toBeDefined(); online = 9; vi.advanceTimersByTime(3000); expect(x.deps.speakAs).toHaveBeenCalled(); vi.advanceTimersByTime(6000); expect(x.resident()).toBeUndefined(); expect(x.deps.broadcast).toHaveBeenCalledWith({ type: 'actor_leave', actorId: r.id }); x.c.close(); expect(x.worker.terminate).toHaveBeenCalled();
+    const x = await setup(); vi.advanceTimersByTime(900); const r = x.resident()!; expect(r).toBeDefined(); online = 9; vi.advanceTimersByTime(3000); expect(x.deps.speakAs).not.toHaveBeenCalled(); // 退场不模板告别 vi.advanceTimersByTime(6000); expect(x.resident()).toBeUndefined(); expect(x.deps.broadcast).toHaveBeenCalledWith({ type: 'actor_leave', actorId: r.id }); x.c.close(); expect(x.worker.terminate).toHaveBeenCalled();
   });
   test('换区后居民留在原地退场；同名时公钥大者改名', async () => {
     const x = await setup(); vi.advanceTimersByTime(900); const { name } = x.resident()!; actors.set('o', createActor({ id: x.resident()!.id < actorIdFor(B, 'resident') ? '0' : actorIdFor(B, 'resident'), ownerPeerId: B, kind: 'agent', name, avatarSeed: 1, pos: { x: 0, y: 0, z: 0 } }, false)); vi.advanceTimersByTime(3000); expect(x.resident()!.name).not.toBe(name);

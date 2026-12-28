@@ -2,13 +2,14 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import * as Y from 'yjs';
 import type { EnvelopeSigner } from '../crypto/signing';
 import type { AuthedLink } from '../net/transport';
-import { isActivationRecord, isBulletinNote, isPlacedProp, isPortalAnchor, isPoseRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
-import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, LinkPayload, PeerId, PlacedProp, PortalAnchor, PoseRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
+import { isActivationRecord, isBulletinNote, isPlacedProp, isPortalAnchor, isPoseRecord, isVoxelEditRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
+import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, LinkPayload, PeerId, PlacedProp, PortalAnchor, PoseRecord, VoxelEditRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
 import { chunkAt, chunkDistance, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
 import { DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, writeCold } from './coldStore';
 import { composeNotes, composePortals, composeProps } from './overlays';
 import { createRecordVerifier, enforceBuildLimits, isFromFuture, readRecords } from './records';
+import { composeVoxelCells } from './voxelSync';
 
 const REFRESH_DEBOUNCE_MS = 40;
 const EMPTY_UPDATE_BYTES = 2;
@@ -17,7 +18,7 @@ const RESTORE_SETTLE_MS = 800;
 const CARRIER_LEAD_MS = 4_000;
 const IMPORT_ORIGIN = 'memory-slice';
 
-type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses';
+type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels';
 /** 依附于某个摆件的记录，拆除时一并清理 */
 const ATTACHED: readonly Collection[] = ['witness', 'activations', 'poses'];
 export type NoteCollection = 'notes' | 'knowledge';
@@ -28,6 +29,8 @@ export interface ChunkView {
   knowledge: BulletinNote[];
   log: WorldLogEntry[];
   portals: PortalAnchor[];
+  /** 体素地块快照（4096 字节），由签名差分记录确定性合成 */
+  voxels: Uint8Array;
 }
 
 interface ChunkDoc {
@@ -58,7 +61,7 @@ export interface WorldDeps {
   onCold?: (payload: Extract<LinkPayload, { type: 'crdt_state_vector' | 'crdt_update' }>, link: AuthedLink) => void;
 }
 
-const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [] };
+const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: new Uint8Array(4096) };
 const SOFT_CAPS: Partial<Record<Collection, number>> = {
   notes: MAX_NOTES_PER_CHUNK,
   knowledge: MAX_NOTES_PER_CHUNK,
@@ -66,6 +69,7 @@ const SOFT_CAPS: Partial<Record<Collection, number>> = {
   witness: 400,
   activations: 100,
   poses: 200,
+  voxels: 4000,
 };
 
 const byNewest = <T extends { createdAt: number }>(a: T, b: T) => b.createdAt - a.createdAt;
@@ -98,6 +102,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       knowledge: notesOf('knowledge'),
       log: readRecords(entries('log'), isWorldLogEntry, (e) => e.authorPeerId, verifier).sort(byNewest).slice(0, MAX_LOG_PER_CHUNK),
       portals: composePortals(readRecords(entries('portals'), isPortalAnchor, (a) => a.creatorPeerId, verifier), activations),
+      voxels: composeVoxelCells(readRecords(entries('voxels'), isVoxelEditRecord, (r) => r.authorPeerId, verifier)),
     };
   };
 
@@ -299,6 +304,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       else await writeCold(chunk, (doc) => Y.applyUpdate(doc, update));
     },
     addLog: (chunk: ChunkKey, entry: WorldLogEntry) => write(chunk, 'log', entry),
+    writeVoxelEdit: (chunk: ChunkKey, record: VoxelEditRecord) => write(chunk, 'voxels', record),
     openChunks: (): ChunkKey[] => [...chunks.keys()],
     close: () => {
       clearTimeout(refreshTimer);

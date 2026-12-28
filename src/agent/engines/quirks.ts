@@ -105,7 +105,7 @@ const noticeClash = (me: Perception, quirk: QuirkState, now: number): QuirkDecis
   if (quirk.task?.kind === 'arrange' && quirk.task.propId === crooked.id) return null;
   return {
     quirk: { ...quirk, task: arrangeTask(crooked, quirk.arranged[crooked.id]!, now, now + SIGH_MS) },
-    actions: [{ type: 'halt' }, { type: 'think' }, { type: 'say', text: '唉……又歪了。' }],
+    actions: [{ type: 'halt' }, { type: 'think' }, { type: 'say', text: '！' }],
     clash: { otherName: crooked.movedByName ?? '有人' },
   };
 };

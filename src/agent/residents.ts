@@ -4,8 +4,9 @@ import { RESIDENT_RETIRE_ABOVE, RESIDENT_SPAWN_BELOW } from '../types/world';
 export type ResidentPlan = 'spawn' | 'keep' | 'retire';
 
 /** 弹性居民：人少时补位，人多时退场；两个阈值之间保持现状，避免来回增减 */
-export const planResident = (online: number, isWilling: boolean, hasResident: boolean): ResidentPlan => {
-  if (!isWilling || online > RESIDENT_RETIRE_ABOVE) return hasResident ? 'retire' : 'keep';
+export const planResident = (online: number, isWilling: boolean, hasResident: boolean, hasRealLlm = false): ResidentPlan => {
+  // 没有真模型就不生成会说话的人形居民：宁可广场安静，也不摆模板假人
+  if (!hasRealLlm || !isWilling || online > RESIDENT_RETIRE_ABOVE) return hasResident ? 'retire' : 'keep';
   return !hasResident && online < RESIDENT_SPAWN_BELOW ? 'spawn' : 'keep';
 };
 

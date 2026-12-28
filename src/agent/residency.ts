@@ -97,7 +97,8 @@ export const createResidency = (deps: ResidencyDeps) => {
         if (guest.retireAt ? Date.now() >= guest.retireAt : guest.chunk !== deps.chunk()) remove(guest.id);
       }
       if (guests.get(residentId)?.retireAt || (hadResident && !guests.has(residentId))) return null; // 刚离场，下一轮再决定是否补位
-      const plan = planResident(zone.online(), useTownStore.getState().isHosting, guests.has(residentId));
+      const { engine, isHosting } = useTownStore.getState();
+      const plan = planResident(zone.online(), isHosting, guests.has(residentId), engine.tier > 0 && engine.state === 'ready');
       if (plan === 'spawn') {
         const center = chunkCenter(deps.chunk());
         const angle = Math.random() * Math.PI * 2;
@@ -109,7 +110,8 @@ export const createResidency = (deps: ResidencyDeps) => {
     },
     /** 从附近请来至多 count 位临时帮手，返回他们的 ID */
     callHelpers: (count: number, near: { x: number; z: number }): string[] => {
-      if (!useTownStore.getState().isHosting) return [];
+      const { engine, isHosting } = useTownStore.getState();
+      if (!isHosting || !(engine.tier > 0 && engine.state === 'ready')) return []; // 无真模型不召唤人形帮手
       const free = HELPER_SUFFIXES.map((s) => actorIdFor(peerId, s, deps.device)).filter((id) => !guests.has(id)).slice(0, Math.max(0, count));
       free.forEach((id, i) => {
         spawn(id, arrivalNear(near, i));

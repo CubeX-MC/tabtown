@@ -106,6 +106,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   const root = useRef<THREE.Group>(null);
   const torso = useRef<THREE.Group>(null);
   const crown = useRef<THREE.Mesh>(null);
+  const selfRing = useRef<THREE.Mesh>(null);
   const limbs = useRef<Limbs>({ armL: null, armR: null, legL: null, legR: null });
   const seed = useTownStore((s) => s.avatarSeeds[id]) ?? actors.get(id)?.avatarSeed ?? 0;
   const avatar = useMemo(() => buildAvatar(seed), [seed]);
@@ -134,6 +135,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     const isSpeaking = !!actor.bubble && Date.now() < actor.bubbleUntil && clarity > 0;
     labels.bubble.set(isSpeaking ? garble(actor.bubble!, clarityStep(clarity)) : '');
     labels.bubble.setOpacity(clarity);
+    if (selfRing.current) { const isSelf = actor.id === town.self.id; selfRing.current.visible = isSelf; if (isSelf) { const s = 1 + Math.sin(clock.elapsedTime * 3) * 0.07; selfRing.current.scale.set(s, s, 1); } }
     if (crown.current) {
       crown.current.visible = isMeshVisible && town.isArbiterActor(actor);
       crown.current.rotation.z = clock.elapsedTime;
@@ -152,6 +154,10 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       <mesh ref={crown} position={[0, 2.02, 0]} rotation-x={Math.PI / 2} visible={false}>
         <torusGeometry args={[0.42, 0.045, 6, 24]} />
         <meshBasicMaterial color="#ffcf4a" toneMapped={false} />
+      </mesh>
+      <mesh ref={selfRing} position={[0, 0.06, 0]} rotation-x={-Math.PI / 2} visible={false}>
+        <ringGeometry args={[0.52, 0.66, 40]} />
+        <meshBasicMaterial color="#ffb84d" transparent opacity={0.9} depthWrite={false} toneMapped={false} />
       </mesh>
       <primitive object={labels.name.sprite} position={[0, NAME_Y, 0]} />
       <primitive object={labels.bubble.sprite} position={[0, BUBBLE_Y, 0]} renderOrder={2} />

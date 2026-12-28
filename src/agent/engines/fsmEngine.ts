@@ -229,7 +229,19 @@ const choose = (me: Perception, mind: Mind, now: number, rng: Rng): Decision => 
     ?? wander(me, mind, now, rng);
 };
 
+const SILENT_ACTIONS = new Set(['say', 'post', 'answer']);
+/** 无真模型：绝不模板发言/贴帖，只保留动作与单字符符号气泡 */
+const silence = (decision: Decision): Decision => ({
+  ...decision,
+  actions: decision.actions.flatMap((a) => {
+    if (!SILENT_ACTIONS.has(a.type)) return [a];
+    return a.type === 'say' && a.replyTo ? [{ type: 'say' as const, text: '？', toId: a.toId, replyTo: a.replyTo }] : [];
+  }),
+  speech: null,
+});
+
 export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): Decision => {
   const decision = choose(me, mind, now, rng);
+  if (!me.hasRealLlm) return silence(decision);
   return me.isHushed ? hush(decision) : decision;
 };

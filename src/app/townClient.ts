@@ -158,6 +158,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       knowledge: town.knowledge.filter(visible),
       portals: effectivePortals(world.portals().filter((a) => !social.isHidden(a.creatorPeerId))),
       worldLog: world.view(aoi.current()).log.filter((e) => !social.isHidden(e.authorPeerId)),
+      voxelCells: town.voxels,
     });
   };
 

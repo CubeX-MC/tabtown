@@ -15,6 +15,7 @@ import type {
   TrustListEntry,
   Vec3,
   Weather,
+  VoxelEditRecord,
   WitnessRecord,
   WorldLogEntry,
 } from '../types/protocol';
@@ -193,6 +194,15 @@ export const isActivationRecord = (v: unknown): v is ActivationRecord => {
 export const isPoseRecord = (v: unknown): v is PoseRecord => {
   const p = v as Partial<PoseRecord> | null;
   return !!p && isId(p.id) && isVec3(p.pos) && isNum(p.rotY) && isPeerId(p.moverPeerId) && isActorOf(p.actorId, p.moverPeerId) && isNum(p.createdAt);
+};
+
+const MAX_VOXEL_DELTA_B64 = 512;
+export const isVoxelEditRecord = (v: unknown): v is VoxelEditRecord => {
+  const r = v as Partial<VoxelEditRecord> | null;
+  return (
+    !!r && isId(r.id) && isStr(r.delta, MAX_VOXEL_DELTA_B64, 1) && /^[A-Za-z0-9+/]+={0,2}$/.test(r.delta) &&
+    isPeerId(r.authorPeerId) && isNum(r.createdAt)
+  );
 };
 
 export const isWorldLogEntry = (v: unknown): v is WorldLogEntry => {

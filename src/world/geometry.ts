@@ -62,6 +62,6 @@ export const gable = (w: number, h: number, d: number, color: string, place?: Pl
 };
 
 /** 全场景共用材质：颜色全部来自顶点色 */
-export const flatMaterial = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+export const flatMaterial = new THREE.MeshPhongMaterial({ vertexColors: true, flatShading: true, shininess: 8, specular: new THREE.Color('#2a2118') });
 /** 夜间发光的窗户与灯罩，强度由昼夜系统统一驱动 */
 export const glowMaterial = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });

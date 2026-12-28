@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest';
 import { kvDelete, kvGet, kvSet } from '../src/crypto/idb';
-import { createIdentity, deserializeIdentity, loadOrCreateIdentity, parseIdentity, sanitizeName, saveIdentity, serializeIdentity } from '../src/crypto/identity';
+import { createIdentity, deserializeIdentity, loadOrCreateIdentity, parseIdentity, resetIdentityCacheForTests, sanitizeName, saveIdentity, serializeIdentity } from '../src/crypto/identity';
 import { canonicalJson, isEnvelopeShape, isPeerId, publicKeyFromSecret, verifyEnvelope } from '../src/crypto/signing';
 import { newSigner } from './helpers';
 
@@ -35,7 +35,7 @@ describe('签名', () => {
 });
 
 describe('身份', () => {
-  beforeEach(async () => { vi.stubGlobal('navigator', {}); await kvDelete('identity'); });
+  beforeEach(async () => { resetIdentityCacheForTests(); vi.stubGlobal('navigator', {}); await kvDelete('identity'); });
   test('导出后导入得到同一身份，公钥由私钥推导', () => {
     const id = createIdentity();
     expect(deserializeIdentity(serializeIdentity(id))).toEqual(id);
