@@ -17,6 +17,15 @@ export type AgentTier = 0 | 1 | 2 | 3;
 export type RenderMode = 'pixel2d' | '3d';
 export type ViewMode = 'visitor' | 'iso25d' | 'observer';
 
+const THOUGHTS_KEY = 'tabtown-thoughts-pm';
+const loadThoughtsPerMinute = (): number => {
+  try {
+    const n = Number(localStorage.getItem(THOUGHTS_KEY));
+    return Number.isFinite(n) && n >= 1 && n <= 12 ? Math.round(n) : 4;
+  } catch {
+    return 4;
+  }
+};
 const RENDER_KEY = 'tabtown-render';
 const loadRenderMode = (): RenderMode => {
   try {
@@ -205,6 +214,8 @@ export interface TownState {
   isFirstPerson: boolean;
   renderMode: RenderMode;
   viewMode: ViewMode;
+  sovereignPeerId: PeerId | null;
+  thoughtsPerMinute: number;
   meshLayers: MeshLayers;
   agentCards: Record<string, AgentCard>;
   thoughtTraces: Record<string, ThoughtTracePayload[]>;
@@ -295,6 +306,8 @@ export const useTownStore = create<TownState>(() => ({
   isFirstPerson: false,
   renderMode: loadRenderMode(),
   viewMode: 'iso25d',
+  sovereignPeerId: null,
+  thoughtsPerMinute: loadThoughtsPerMinute(),
   meshLayers: { network: true, economy: false, trust: false, entropy: false },
   agentCards: {},
   thoughtTraces: {},
@@ -349,4 +362,10 @@ export const chooseControls = (controls: ControlScheme): void => {
 export const chooseRenderMode = (renderMode: RenderMode): void => {
   try { localStorage.setItem(RENDER_KEY, renderMode); } catch { /* 隐私模式下只在本次有效 */ }
   patchTown({ renderMode });
+};
+
+export const chooseThoughtsPerMinute = (value: number): void => {
+  const clamped = Math.max(1, Math.min(12, Math.round(value)));
+  try { localStorage.setItem(THOUGHTS_KEY, String(clamped)); } catch { /* 隐私模式下只在本次有效 */ }
+  patchTown({ thoughtsPerMinute: clamped });
 };

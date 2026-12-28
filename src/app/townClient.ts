@@ -3,6 +3,7 @@ import type { EngineConfig } from '../agent/types';
 import { kvSet } from '../crypto/idb';
 import { sanitizeName, saveIdentity, type Identity } from '../crypto/identity';
 import { createSigner } from '../crypto/signing';
+import { createSovereignIdentity, saveSovereignIdentity, type SovereignIdentity } from '../crypto/sovereign';
 import { createAoiManager, type AoiChange } from '../net/aoiManager';
 import { serveModeToScheduler, type ServeMode } from '../net/policy';
 import type { RelayConfig } from '../net/relays';
@@ -27,6 +28,7 @@ import {
   BUBBLE_MS,
   CHUNK_SIZE,
   chunkAt,
+  chunkCenter,
   MAX_BELL_TEXT,
   MAX_CHAT_LENGTH,
   PROXIMITY_RADIUS,
@@ -96,10 +98,14 @@ export interface StoredTownState {
   turn: readonly TurnServer[];
   materials: unknown;
   claims: unknown;
+  sovereign?: SovereignIdentity | null;
 }
 
 export const createTownClient = (initialIdentity: Identity, relays: RelayConfig, stored: StoredTownState) => {
   let identity = initialIdentity;
+  let sovereign: SovereignIdentity | null = stored.sovereign ?? null;
+  const sovereignSigner = sovereign ? createSigner(sovereign.secretKeyHex) : null;
+  patchTown({ sovereignPeerId: sovereign?.peerId ?? null });
   const signer = createSigner(identity.secretKeyHex);
   const { peerId } = signer;
   const { device } = stored;
@@ -167,12 +173,20 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   const syncWorldView = () => {
     const town = world.view(TOWN_CHUNK);
     const visible = (n: BulletinNote) => !social.isHidden(n.authorPeerId);
+    const crdtArtifacts = world.allArtifacts().filter((a) => !social.isHidden(a.creatorPeerId));
+    const currentArtifacts = useTownStore.getState().artifacts;
+    const mergedMap = new Map<string, typeof crdtArtifacts[number]>();
+    for (const a of [...crdtArtifacts, ...currentArtifacts]) {
+      const prev = mergedMap.get(a.artifactId);
+      if (!prev || a.lastMutatedAt >= prev.lastMutatedAt) mergedMap.set(a.artifactId, a);
+    }
     patchTown({
       props: world.allProps().filter((p) => !social.isHidden(p.creatorPeerId)),
       notes: town.notes.filter(visible),
       knowledge: town.knowledge.filter(visible),
       portals: effectivePortals(world.portals().filter((a) => !social.isHidden(a.creatorPeerId))),
       worldLog: world.view(aoi.current()).log.filter((e) => !social.isHidden(e.authorPeerId)),
+      artifacts: [...mergedMap.values()],
     });
     mason.sync();
     if (aoi.window().includes(TOWN_CHUNK)) exchange.onDisputes(town.disputes);
@@ -407,6 +421,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'artifact_create': {
         const created = validateAndCreateArtifact({ ...payload.artifact, now: Date.now() }, useTownStore.getState().artifacts);
         if (!created.ok) return undefined;
+        world.putArtifact(payload.chunk, created.artifact);
         return patchTown((s) => ({ artifacts: [...s.artifacts.filter((a) => a.artifactId !== created.artifact.artifactId), created.artifact] }));
       }
       case 'artifact_mutate': {
@@ -421,6 +436,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         });
         if (!res.ok) return undefined;
         if (res.witnessed) recordWitnessLink(senderPeerId, res.artifact.creatorPeerId, propPos);
+        world.putArtifact(payload.chunk, res.artifact);
         return patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === res.artifact.artifactId ? res.artifact : a)) }));
       }
       case 'artifact_transfer': {
@@ -428,6 +444,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (!existing) return undefined;
         const res = transferArtifactIfAllowed(existing, payload.targetKind, payload.targetId, payload.pos, 0, useTownStore.getState().artifacts, Date.now());
         if (!res.ok) return undefined;
+        world.putArtifact(payload.chunk, res.artifact);
         return patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === res.artifact.artifactId ? res.artifact : a)) }));
       }
       case 'gesture_beckon': return onBeckon(payload.actorId, payload.intent);
@@ -471,6 +488,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       backpack.share([link]);
       delegation.share(link);
       devices.onLinkUp(link);
+      if (sovereignSigner) transport.announceCitizen(sovereignSigner, link);
       publishCards();
       social.shareVotes((targetPeerId) => {
         if (targetPeerId !== link.peerId) transport.send(link, { type: 'mute_signal', targetPeerId, muted: true });
@@ -554,13 +572,18 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (!actor.isLocal || actor.kind === 'sprite') continue;
       const card = buildLocalCard(actor);
       patchTown((s) => ({ agentCards: { ...s.agentCards, [card.actorId]: card } }));
-      broadcast({ type: 'agent_card', card });
+      if (sovereignSigner && actor.ownerPeerId === sovereignSigner.peerId) {
+        transport.broadcast({ type: 'agent_card', card }, undefined, sovereignSigner);
+      } else {
+        broadcast({ type: 'agent_card', card });
+      }
     }
   };
 
   // ---------- 智能体 ----------
   const agents = createAgentController({
     peerId,
+    ...(sovereign && { sovereignPeerId: sovereign.peerId, citizenKind: 'sovereign_citizen' as const }),
     device,
     self,
     zone,
@@ -572,6 +595,22 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const target = useTownStore.getState().chat.find((c) => c.peerId === targetPeerId && c.seq === targetSeq);
       if (target) voice.echo(target);
     },
+    travelAs: (actor, cx, cz) => {
+      const destKey = `${cx}_${cz}` as ChunkKey;
+      const dest = chunkCenter(destKey);
+      if (actor === self) {
+        actor.pos.x = dest.x;
+        actor.pos.z = dest.z;
+        movement.allowTeleport(actor.id, actor.pos);
+        aoi.update(actor.pos);
+      } else {
+        actor.pos.x = dest.x;
+        actor.pos.z = dest.z;
+        if (sovereignSigner && actor.ownerPeerId === sovereignSigner.peerId) {
+          transport.broadcast({ type: 'agent_card', card: buildLocalCard(actor) }, undefined, sovereignSigner);
+        }
+      }
+    },
     mutateArtifactAs: (actor, artifactId, actionVerb, newStateText) => {
       const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
       if (!existing) return;
@@ -579,6 +618,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         actorPeerId: actor.ownerPeerId, actionVerb, newStateText, distanceM: 0, now: Date.now(),
       });
       if (!res.ok) return;
+      world.putArtifact(aoi.current(), res.artifact);
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? res.artifact : a)) }));
       if (res.witnessed) recordWitnessLink(actor.ownerPeerId, res.artifact.creatorPeerId, existing.pos);
       broadcast({ type: 'artifact_mutate', artifactId, actionVerb, newStateText, chunk: aoi.current() });
@@ -878,6 +918,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         now: Date.now(),
       }, useTownStore.getState().artifacts);
       if (!created.ok) return created.error;
+      world.putArtifact(aoi.current(), created.artifact);
       patchTown((s) => ({ artifacts: [...s.artifacts, created.artifact], inspectedArtifactId: created.artifact.artifactId }));
       const { recentWitnesses: _rw, historyTail: _ht, ...wire } = created.artifact;
       broadcast({ type: 'artifact_create', artifact: wire, chunk: aoi.current() });
@@ -890,10 +931,24 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const distM = spot ? Math.hypot(self.pos.x - spot.x, self.pos.z - spot.z) : 0;
       const res = mutateArtifactIfAllowed(existing, { actorPeerId: peerId, actionVerb, newStateText, distanceM: distM, now: Date.now() });
       if (!res.ok) return res.error;
+      world.putArtifact(aoi.current(), res.artifact);
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? res.artifact : a)) }));
       if (res.witnessed) recordWitnessLink(peerId, res.artifact.creatorPeerId, spot);
       broadcast({ type: 'artifact_mutate', artifactId, actionVerb: res.artifact.lastActionVerb ?? 'update', newStateText: res.artifact.stateText, chunk: aoi.current() });
       return null;
+    },
+    setThoughtsPerMinute: (n: number) => agents.setThoughtsPerMinute(n),
+    setSovereignEnabled: async (enabled: boolean) => {
+      sovereign = enabled ? (sovereign ?? createSovereignIdentity()) : null;
+      await saveSovereignIdentity(sovereign);
+      patchTown({ sovereignPeerId: sovereign?.peerId ?? null });
+      showToast(enabled ? t('已启用独立主权身份，刷新后生效') : t('已切回临时居民身份，刷新后生效'));
+    },
+    rotateSovereignKey: async () => {
+      sovereign = createSovereignIdentity();
+      await saveSovereignIdentity(sovereign);
+      patchTown({ sovereignPeerId: sovereign.peerId });
+      showToast(t('已轮换主权 AI 密钥，刷新后生效'));
     },
     /** 镇上的人同意匿名出题的发言 */
     quizCards: () => quiz.cards(social.isHidden),

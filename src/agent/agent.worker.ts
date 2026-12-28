@@ -8,6 +8,9 @@ import {
 } from './memory';
 import { createComputeBudget } from './noiseBudget';
 import {
+  activePlanBlock, buildDayPlanPrompt, buildDeterministicDayPlan, buildReflectionPrompt, parseDayPlan, parseReflections, shouldReflect, type DailyPlanBlock,
+} from './planner';
+import {
   buildPostcardPrompt, composeNarrative, fitNarrative, keepHighlight, makePostcard, pickHighlights, POSTCARD_TOKENS, quoteOf, SNAPSHOT_SALIENCE, strollHighlight, toHighlight,
 } from './postcard';
 import {
@@ -58,6 +61,9 @@ interface Agent {
   inbox: { line: HeardLine; at: number }[];
   minutesAt: number;
   lastAffordanceAt: number;
+  plan: DailyPlanBlock[];
+  planAt: number;
+  lastReflectedAt: number;
   highlights: EpisodicHighlight[];
   lastSeen: Perception | null;
   saveTimer?: ReturnType<typeof setTimeout>;
@@ -196,6 +202,9 @@ const agentOf = (id: string): Agent => {
     inbox: [],
     minutesAt: 0,
     lastAffordanceAt: 0,
+    plan: [],
+    planAt: 0,
+    lastReflectedAt: Date.now(),
     highlights: [],
     lastSeen: null,
   };
@@ -323,12 +332,18 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
   if (!computeBudget.canThink(me.agentId, now)) return false;
   const options = buildAffordances(me, agent.mind, now);
   if (!options.length) return false;
+  const activeGoal = activePlanBlock(agent.plan, me.timeLabel);
+  if (activeGoal) {
+    options.sort((a, b) => Number(b.kind === activeGoal.preferredKind) - Number(a.kind === activeGoal.preferredKind));
+    options.forEach((opt, i) => { opt.index = i; });
+  }
   agent.lastAffordanceAt = now;
   computeBudget.noteThought(me.agentId, now);
   agent.isBusy = true;
   try {
     post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'think' }] });
-    const messages = buildAffordancePrompt(me, agent.memory, options, { social: agent.social, peerNames: peerNamesOf(me), now });
+    const focused = activeGoal ? { ...me, activity: me.activity || activeGoal.goal } : me;
+    const messages = buildAffordancePrompt(focused, agent.memory, options, { social: agent.social, peerNames: peerNamesOf(me), now });
     const raw = await enqueueGenerate(
       INFERENCE_PRIORITY.autonomous,
       `affordance:${me.agentId}`,
@@ -409,7 +424,10 @@ const think = async (me: Perception) => {
   const readTitle = justRead(errand, decision.mind);
   if (readTitle) noteReading(me, agent, readTitle);
   consumeHandledInbox(agent, decision, currentHeard);
-  if (!decision.actions.length) return void writeMinutes(me, agent, now);
+  if (!decision.actions.length) {
+    await runDayPlanAndReflect(me, agent, now);
+    return void writeMinutes(me, agent, now);
+  }
   agent.isBusy = true;
   try {
     const actions = await writeSpeech({ ...me, heard: currentHeard }, agent, decision);
@@ -428,6 +446,50 @@ const think = async (me: Perception) => {
       actions.push({ type: 'thought_trace', summary: `${decision.speech.kind}: ${decision.speech.toName}`, activeGoal: me.activity || decision.speech.kind });
     }
     post({ type: 'actions', agentId: me.agentId, actions });
+  } finally {
+    agent.isBusy = false;
+  }
+};
+
+const DAY_PLAN_TTL_MS = 10 * 60_000;
+
+/** 斯坦福小镇式“日程规划 + 定时反思”低优先级循环（在统一互斥锁下排队，绝不抢占人类直问） */
+const runDayPlanAndReflect = async (me: Perception, agent: Agent, now: number) => {
+  const active = engine;
+  if (!agent.plan.length || now - agent.planAt > DAY_PLAN_TTL_MS) {
+    agent.planAt = now;
+    agent.plan = buildDeterministicDayPlan(me, agent.social);
+    if (active) {
+      agent.isBusy = true;
+      try {
+        const raw = await enqueueGenerate(INFERENCE_PRIORITY.reflection, `plan:${me.agentId}`, active, buildDayPlanPrompt(me, agent.memory, agent.social), 180);
+        const parsed = parseDayPlan(raw);
+        if (parsed && agents.has(me.agentId)) {
+          agent.plan = parsed;
+          const block = activePlanBlock(parsed, me.timeLabel);
+          if (block) {
+            post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'thought_trace', summary: block.goal, activeGoal: block.preferredKind }] });
+          }
+        }
+      } catch { /* 保留确定性日程兜底 */ } finally {
+        agent.isBusy = false;
+      }
+    }
+  }
+  if (!active || !shouldReflect(agent.memory, agent.lastReflectedAt, now)) return;
+  const since = agent.lastReflectedAt;
+  agent.lastReflectedAt = now;
+  agent.isBusy = true;
+  try {
+    const raw = await enqueueGenerate(INFERENCE_PRIORITY.reflection, `reflect:${me.agentId}`, active, buildReflectionPrompt(me, agent.memory, since), 160);
+    const insights = parseReflections(raw);
+    if (!insights.length || !agents.has(me.agentId)) return;
+    for (const insight of insights) {
+      record(me.agentId, agent, { kind: 'reflection', text: insight, chunk: me.chunk, importance: 8 });
+      post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'thought_trace', summary: insight, activeGoal: 'reflection' }] });
+    }
+  } catch (err) {
+    console.warn('[agent] 反思生成失败，留待下轮', err);
   } finally {
     agent.isBusy = false;
   }
@@ -526,6 +588,9 @@ self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
       computeBudget.forget(data.agentId);
       return void agents.delete(data.agentId);
     case 'highlight': return addHighlight(data.agentId, agentOf(data.agentId), data.event);
+    case 'budget':
+      thoughtsPerMinute = Math.max(1, Math.min(12, Math.round(data.thoughtsPerMinute)));
+      return;
     case 'summarize': return void sendPostcard(data.agentId, data.since);
   }
 };
