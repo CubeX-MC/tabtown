@@ -1,8 +1,8 @@
 import type { ReactNode } from 'react';
 import { useTown } from '../app/context';
 import { playEffect } from '../app/sounds';
-import { chooseFog, chooseRenderMode, patchTown, useTownStore, type Panel } from '../state/useTownStore';
-import { toggleIso25d, toggleObserver } from '../world/controls/keyboard';
+import { chooseFog, patchTown, useTownStore, type Panel } from '../state/useTownStore';
+import { cycleRenderView, toggleObserver } from '../world/controls/keyboard';
 import { Icon, type IconName } from './Icon';
 import { t } from '../i18n';
 
@@ -43,14 +43,15 @@ export const Toolbar = () => {
       <Tool icon="spar" name={t('切磋')} hint={t('亮出架势，只和同样亮出架势的人过招')} hotkey="F" isOn={isSparring} onUse={town.spar.toggle} />
       <Tool icon="avatar" name={isAfk ? t('收回控制') : t('托管给分身')} hint={t('离开时让分身替你逛小镇')} isOn={isAfk} onUse={() => town.setAfk(!isAfk)} />
       <i className="divider" />
-      <button type="button" className="tool pill-toggle" aria-pressed={renderMode === 'pixel2d'} title={t('切换斯坦福小镇像素 2D 与 3D 场景')} onClick={() => chooseRenderMode(renderMode === 'pixel2d' ? '3d' : 'pixel2d')}>
-        <span>{renderMode === 'pixel2d' ? t('像素2D') : '3D'}</span>
+      <button
+        type="button"
+        className="tool pill-toggle"
+        aria-pressed={renderMode === 'pixel2d' || isIso25d}
+        title={t('循环切换 2D 像素 / 2.5D 箱庭 / 3D 视角')}
+        onClick={cycleRenderView}
+      >
+        <span>{renderMode === 'pixel2d' ? '2D' : isIso25d ? '2.5D' : '3D'}</span>
       </button>
-      {renderMode === '3d' && (
-        <button type="button" className="tool pill-toggle" aria-pressed={isIso25d} title={t('切换 2.5D 等距箱庭与 3D 视角（V）')} onClick={toggleIso25d}>
-          <span>2.5D</span>
-        </button>
-      )}
       <Tool icon="mesh" name={isObserver ? t('回到化身') : t('上帝观测')} hint={t('自由飞翔俯瞰小镇并透视 AI 公民（V / O）')} isOn={isObserver} onUse={toggleObserver} />
       <button type="button" className="tool pill-toggle" aria-pressed={!isTuring} title={t('切换开放观测与图灵迷雾模式')} onClick={() => chooseFog(!isTuring)}>
         <span>{isTuring ? t('图灵迷雾') : t('开放观测')}</span>
