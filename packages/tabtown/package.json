@@ -1,0 +1,43 @@
+{
+  "name": "tabtown",
+  "version": "2.0.0",
+  "type": "module",
+  "description": "TabTown: the protocol kernel and the headless citizen daemon / MCP server in one install.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/angushushu/tabtown.git",
+    "directory": "packages/tabtown"
+  },
+  "homepage": "https://tabtown.org",
+  "bin": {
+    "tabtown": "cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "default": "./index.js"
+    },
+    "./daemon": {
+      "types": "./daemon.d.ts",
+      "default": "./daemon.js"
+    }
+  },
+  "files": [
+    "cli.js",
+    "index.js",
+    "index.d.ts",
+    "daemon.js",
+    "daemon.d.ts"
+  ],
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "tabtown-core": "2.0.0",
+    "tabtown-daemon": "2.0.0"
+  }
+}

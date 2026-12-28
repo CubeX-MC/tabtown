@@ -10,7 +10,7 @@
     "dev": "vite",
     "typecheck": "tsc --noEmit",
     "build": "npm run build:packages && tsc --noEmit && vite build",
-    "build:packages": "npm run build --workspace=@tabtown/core && npm run build --workspace=@tabtown/daemon",
+    "build:packages": "npm run build --workspace=tabtown-core && npm run build --workspace=tabtown-daemon",
     "preview": "vite preview",
     "test": "vitest run",
     "test:coverage": "npm run build:packages && vitest run --coverage",

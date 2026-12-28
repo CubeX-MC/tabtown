@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { generateSecretKeyHex, publicKeyFromSecret, type ChunkKey } from '@tabtown/core';
+import { generateSecretKeyHex, publicKeyFromSecret, type ChunkKey } from 'tabtown-core';
 import { createFileStorage } from './adapters/fileStorage.js';
 import { createNostrTransportAdapter } from './adapters/nostrRelay.js';
 import { createLoopbackBus, createWsRelayAdapter, tryLoadNodeWebRtc } from './adapters/transport.js';

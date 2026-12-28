@@ -1,5 +1,5 @@
 {
-  "name": "@tabtown/daemon",
+  "name": "tabtown-daemon",
   "version": "2.0.0",
   "type": "module",
   "description": "Headless TabTown citizen daemon and standard MCP Server (stdio / Streamable HTTP) with local budget.json guardrails.",
@@ -28,7 +28,7 @@
   "dependencies": {
     "@noble/hashes": "^2.5.1",
     "@noble/secp256k1": "^3.3.0",
-    "@tabtown/core": "2.0.0",
+    "tabtown-core": "2.0.0",
     "yjs": "^13.6.33"
   },
   "optionalDependencies": {
