@@ -9,6 +9,7 @@ import { regionOf } from '../biomes';
 import { skyAt } from '../dayCycle';
 import { layoutOf, PLOT_SIZE, ROAD_HALF_WIDTH, type LayoutItem } from '../layout';
 import { hashSeed, mulberry32 } from '../random';
+import { buildingsOfChunk, districtsOfChunk, type BuildingMeta } from '../townBuildings';
 import { drawPixelBot, drawPixelCat, drawPixelCharacter, drawPixelPigeon } from './characters';
 import { OUTLINE, pixelPaletteForBiome } from './palette';
 import {
@@ -23,6 +24,7 @@ import {
   drawLibrary,
   drawNoteBox,
   drawPlacedProp,
+  drawPlaceLabel,
   drawPortal,
   drawRock,
   drawStall,
@@ -47,116 +49,116 @@ export const buildChunkTerrainCanvas = (chunk: ChunkKey): HTMLCanvasElement => {
 
   const layout = layoutOf(chunk);
   const { id: biomeId } = regionOf(chunk);
-  const pal = pixelPaletteForBiome(biomeId);
+  const pal = pixelPaletteForBiome(chunk === '0_0' ? 'meadow' : biomeId === 'meadow' || biomeId === 'blossom' || biomeId === 'tropic' || biomeId === 'maple' ? 'meadow' : biomeId);
   const [cx, cz] = parseChunkKey(chunk);
   const rng = mulberry32(hashSeed(TOWN_SEED, cx, cz, 404));
   const half = CHUNK_PX / 2;
   const plazaPx = layout.plazaRadius * PX_PER_M;
   const roadHalfPx = ROAD_HALF_WIDTH * PX_PER_M;
 
-  // 1. 温润柔和的星露谷风格有机草地（大块柔斑 + 小草芽/野花，告别棋盘格感）
+  // 1. 温润柔和的橄榄鼠尾草草地（统一主色调，消除相邻区块之间的突兀绿缝）
   ctx.fillStyle = pal.grassA;
   ctx.fillRect(0, 0, CHUNK_PX, CHUNK_PX);
-  for (let i = 0; i < 160; i += 1) {
+  for (let i = 0; i < 180; i += 1) {
     const px0 = Math.floor(rng() * CHUNK_PX);
     const py0 = Math.floor(rng() * CHUNK_PX);
-    const pw = 24 + Math.floor(rng() * 44);
-    const ph = 18 + Math.floor(rng() * 34);
+    const pw = 32 + Math.floor(rng() * 58);
+    const ph = 24 + Math.floor(rng() * 42);
     ctx.fillStyle = rng() > 0.45 ? pal.grassB : pal.grassLight;
-    ctx.globalAlpha = 0.26;
-    ctx.fillRect(px0 - Math.floor(pw / 2), py0 - Math.floor(ph / 2), pw, ph);
+    ctx.globalAlpha = 0.22;
+    ctx.beginPath(); ctx.ellipse(px0, py0, pw / 2, ph / 2, 0, 0, Math.PI * 2); ctx.fill();
   }
   ctx.globalAlpha = 1;
-  for (let ty = 0; ty < CHUNK_PX; ty += TILE_PX * 2) {
-    for (let tx = 0; tx < CHUNK_PX; tx += TILE_PX * 2) {
+  for (let ty = 0; ty < CHUNK_PX; ty += TILE_PX * 3) {
+    for (let tx = 0; tx < CHUNK_PX; tx += TILE_PX * 3) {
       const noise = rng();
-      if (noise > 0.72) {
-        const ox = tx + Math.floor(rng() * 10);
-        const oy = ty + Math.floor(rng() * 10);
+      if (noise > 0.78) {
+        const ox = tx + Math.floor(rng() * 14);
+        const oy = ty + Math.floor(rng() * 14);
         ctx.fillStyle = pal.grassDark;
         ctx.fillRect(ox, oy + 2, 2, 3);
         ctx.fillRect(ox + 3, oy + 3, 2, 2);
         ctx.fillStyle = pal.grassLight;
         ctx.fillRect(ox + 1, oy, 2, 2);
-      } else if (noise < 0.08) {
-        const ox = tx + Math.floor(rng() * 10);
-        const oy = ty + Math.floor(rng() * 10);
+      } else if (noise < 0.04) {
+        const ox = tx + Math.floor(rng() * 14);
+        const oy = ty + Math.floor(rng() * 14);
         ctx.fillStyle = pal.grassDark;
         ctx.fillRect(ox, oy + 2, 2, 2);
         ctx.fillStyle = pal.flowers[Math.floor(rng() * pal.flowers.length)]!;
         ctx.fillRect(ox - 1, oy, 3, 2);
-        ctx.fillStyle = '#fff5b5';
-        ctx.fillRect(ox, oy, 1, 1);
       }
     }
   }
 
-  // 2. 十字石板主干道（自然错缝石砖 + 边缘草色压边）
-  const paintRoad = (rx: number, ry: number, rw: number, rh: number, horizontal: boolean) => {
-    ctx.fillStyle = pal.roadEdge;
-    ctx.fillRect(rx - 2, ry - 2, rw + 4, rh + 4);
-    ctx.fillStyle = pal.roadA;
-    ctx.fillRect(rx, ry, rw, rh);
-    const stepX = horizontal ? 14 : 12;
-    const stepY = horizontal ? 12 : 14;
-    for (let y = ry; y < ry + rh; y += stepY) {
-      const shift = (Math.floor((y - ry) / stepY) % 2) * Math.floor(stepX / 2);
-      for (let x = rx + shift - stepX; x < rx + rw; x += stepX) {
-        const bx = Math.max(rx, x + 1);
-        const by = Math.max(ry, y + 1);
-        const bw = Math.min(rx + rw, x + stepX - 1) - bx;
-        const bh = Math.min(ry + rh, y + stepY - 1) - by;
-        if (bw > 2 && bh > 2) {
-          ctx.fillStyle = rng() > 0.45 ? pal.roadA : pal.roadB;
-          ctx.fillRect(bx, by, bw, bh);
-          ctx.fillStyle = 'rgba(255,250,240,0.22)';
-          ctx.fillRect(bx, by, bw, 1);
-          ctx.fillStyle = 'rgba(110,88,60,0.2)';
-          ctx.fillRect(bx, by + bh - 1, bw, 1);
-        }
-      }
-    }
+  // 2. 自然弯曲的泥土小径（先从建筑门口平滑连向广场最近边，且避免在区块外留下断头棍）
+  const sqW = Math.round(plazaPx * 1.98);
+  const sqH = Math.round(plazaPx * 1.72);
+  const sqX = Math.round(half - sqW / 2);
+  const sqY = Math.round(half - sqH / 2);
+  const clampToPlaza = (tx: number, ty: number): [number, number] => [
+    Math.max(sqX + 10, Math.min(sqX + sqW - 10, tx)),
+    Math.max(sqY + 10, Math.min(sqY + sqH - 10, ty)),
+  ];
+  const paintDirtPath = (ax: number, ay: number, bx: number, by: number, widthPx: number, bend = 0) => {
+    ctx.save();
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    const mx = (ax + bx) / 2 + bend;
+    const my = (ay + by) / 2 - bend * 0.5;
+    // 软泥边缘
+    ctx.strokeStyle = pal.roadEdge;
+    ctx.globalAlpha = 0.5;
+    ctx.lineWidth = widthPx + 8;
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(mx, my, bx, by); ctx.stroke();
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = pal.roadB;
+    ctx.lineWidth = widthPx;
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(mx, my, bx, by); ctx.stroke();
+    ctx.strokeStyle = pal.roadA;
+    ctx.lineWidth = Math.max(4, widthPx - 8);
+    ctx.beginPath(); ctx.moveTo(ax, ay); ctx.quadraticCurveTo(mx, my, bx, by); ctx.stroke();
+    ctx.restore();
   };
-  paintRoad(0, Math.round(half - roadHalfPx), CHUNK_PX, Math.round(roadHalfPx * 2), true);
-  paintRoad(Math.round(half - roadHalfPx), 0, Math.round(roadHalfPx * 2), CHUNK_PX, false);
+  paintDirtPath(0, half, CHUNK_PX, half, roadHalfPx * 1.25);
+  paintDirtPath(half, 0, half, CHUNK_PX, roadHalfPx * 1.25);
+  for (const b of buildingsOfChunk(chunk)) {
+    const doorX = half + b.x * PX_PER_M;
+    const doorY = half + b.z * PX_PER_M;
+    const [edgeX, edgeY] = clampToPlaza(doorX, doorY);
+    const bend = ((b.itemIndex % 2 === 0 ? 1 : -1) * 18);
+    paintDirtPath(edgeX, edgeY, doorX, doorY, 20, bend);
+  }
 
-  // 3. 圆形中心广场（同心砂岩石砖 + 青绿金菱镶嵌环）
+  // 3. 温润石板矩形中心广场（圆角石砌镶边 + 错缝暖砂石砖，完整包容四角钟楼/摊位/公告板/八音盒）
   ctx.fillStyle = pal.plazaRim;
-  ctx.beginPath(); ctx.arc(half, half, plazaPx + 4, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.roundRect(sqX - 4, sqY - 4, sqW + 8, sqH + 8, 18); ctx.fill();
+  ctx.save();
+  ctx.beginPath(); ctx.roundRect(sqX, sqY, sqW, sqH, 14); ctx.clip();
   ctx.fillStyle = pal.plazaA;
-  ctx.beginPath(); ctx.arc(half, half, plazaPx, 0, Math.PI * 2); ctx.fill();
-
-  const rings = Math.floor(plazaPx / 16);
-  for (let i = rings; i >= 1; i -= 1) {
-    const rad = i * 16;
-    ctx.strokeStyle = 'rgba(140, 118, 92, 0.25)';
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(half, half, rad, 0, Math.PI * 2); ctx.stroke();
-    const count = Math.max(8, Math.floor((rad * Math.PI * 2) / 18));
-    for (let k = 0; k < count; k += 1) {
-      const a = (k / count) * Math.PI * 2 + i * 0.25;
-      ctx.beginPath();
-      ctx.moveTo(half + Math.cos(a) * (rad - 16), half + Math.sin(a) * (rad - 16));
-      ctx.lineTo(half + Math.cos(a) * rad, half + Math.sin(a) * rad);
-      ctx.stroke();
+  ctx.fillRect(sqX, sqY, sqW, sqH);
+  for (let y = sqY; y < sqY + sqH; y += 14) {
+    const shift = (Math.floor((y - sqY) / 14) % 2) * 10;
+    for (let x = sqX + shift - 20; x < sqX + sqW; x += 20) {
+      const tone = rng();
+      ctx.fillStyle = tone > 0.6 ? pal.plazaB : tone < 0.14 ? pal.roadEdge : pal.plazaA;
+      ctx.globalAlpha = tone < 0.14 ? 0.25 : 0.9;
+      ctx.fillRect(x + 1, y + 1, 18, 12);
+      ctx.globalAlpha = 0.2;
+      ctx.fillStyle = '#fff9ec';
+      ctx.fillRect(x + 1, y + 1, 18, 1);
+      ctx.fillStyle = '#5c4e3d';
+      ctx.fillRect(x + 1, y + 12, 18, 1);
     }
   }
-  // 青绿镶边中环 + 暖金菱形
-  const midRing = plazaPx * 0.62;
+  ctx.globalAlpha = 1;
+  ctx.restore();
+  // 中央低调青石镶框
   ctx.strokeStyle = pal.mosaicTeal;
-  ctx.lineWidth = 9;
-  ctx.beginPath(); ctx.arc(half, half, midRing, 0, Math.PI * 2); ctx.stroke();
-  ctx.strokeStyle = 'rgba(255,250,240,0.3)';
-  ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.arc(half, half, midRing - 4, 0, Math.PI * 2); ctx.stroke();
-  const diamonds = 24;
-  ctx.fillStyle = pal.mosaicGold;
-  for (let k = 0; k < diamonds; k += 1) {
-    const a = (k / diamonds) * Math.PI * 2;
-    const dx = Math.round(half + Math.cos(a) * midRing);
-    const dy = Math.round(half + Math.sin(a) * midRing);
-    ctx.fillRect(dx - 2, dy - 2, 4, 4);
-  }
+  ctx.globalAlpha = 0.42;
+  ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.roundRect(sqX + 12, sqY + 12, sqW - 24, sqH - 24, 10); ctx.stroke();
+  ctx.globalAlpha = 1;
 
   // 4. 方块建造地块细框
   const px0 = Math.round(half + layout.plot.x * PX_PER_M);
@@ -192,7 +194,7 @@ export interface PixelCamera {
 }
 
 export interface PixelHitTarget {
-  kind: 'actor' | 'artifact';
+  kind: 'actor' | 'artifact' | 'building';
   id: string;
   sx: number;
   sy: number;
@@ -391,6 +393,8 @@ export interface PixelSceneState {
   time: number;
   walkMarker: { x: number; z: number; until: number } | null;
   hiddenFn: (peerId: string) => boolean;
+  hoveredBuildingId?: string | null;
+  pinnedBuildingIds?: ReadonlySet<string>;
 }
 
 /** 渲染一帧完整的 2D 像素小镇（含地形缓存、Y 排序深度、日夜暖灯、雨滴、气泡与四层态势图） */
@@ -420,6 +424,7 @@ export const renderPixelTownFrame = (
   const visibleChunks = store.window.length > 0 ? store.window : (['0_0'] as ChunkKey[]);
   const lamps: [number, number][] = [];
   const drawables: { z: number; draw: () => void }[] = [];
+  const labels: { text: string; sx: number; sy: number; subtle?: boolean }[] = [];
   const hits: PixelHitTarget[] = [];
 
   for (const chunk of visibleChunks) {
@@ -431,21 +436,33 @@ export const renderPixelTownFrame = (
     ctx.drawImage(tileCanvas, cx0, cy0, size, size);
 
     const layout = layoutOf(chunk);
-    for (const item of layout.items) {
+    const bMetaByIndex = new Map<number, BuildingMeta>(buildingsOfChunk(chunk).map((b) => [b.itemIndex, b]));
+    for (const d of districtsOfChunk(chunk)) {
+      const [lx, ly] = toScreen(center.x + d.x, center.z + d.z);
+      labels.push({ text: d.name, sx: lx, sy: ly, subtle: true });
+    }
+
+    layout.items.forEach((item, itemIdx) => {
       const wx = center.x + item.x;
       const wz = center.z + item.z;
       const [sx, sy] = toScreen(wx, wz);
-      if (sx < -220 || sx > width + 220 || sy < -220 || sy > height + 220) continue;
+      if (sx < -220 || sx > width + 220 || sy < -220 || sy > height + 220) return;
       if (item.kind === 'lamp') lamps.push([sx, sy - 34 * zoom]);
       if (item.kind === 'portal') lamps.push([sx, sy - 18 * zoom]);
-      if (item.kind === 'house' && glow > 0.35) lamps.push([sx, sy - 14 * zoom]);
+      if ((item.kind === 'house' || item.kind === 'library') && glow > 0.32) lamps.push([sx, sy - 14 * zoom]);
+      const meta = bMetaByIndex.get(itemIdx);
+      const isPeekOpen = !!meta && (state.hoveredBuildingId === meta.id || !!state.pinnedBuildingIds?.has(meta.id));
+      if (meta) {
+        hits.push({ kind: 'building', id: meta.id, sx, sy: sy - 24 * zoom, r: Math.max(40, meta.w * PX_PER_M * 0.45) * zoom });
+        labels.push({ text: meta.name, sx, sy: sy - (meta.role === 'library' ? 84 : 66) * zoom });
+      }
 
-      const drawItem = (it: LayoutItem) => () => {
+      const drawItem = (it: LayoutItem, bm: BuildingMeta | undefined, peek: boolean) => () => {
         ctx.save();
         ctx.translate(sx, sy);
         ctx.scale(zoom, zoom);
-        if (it.kind === 'house') drawHouse(ctx, 0, 0, it, glow, state.time);
-        else if (it.kind === 'library') drawLibrary(ctx, 0, 0, it, glow);
+        if (it.kind === 'house') drawHouse(ctx, 0, 0, it, glow, state.time, bm, peek);
+        else if (it.kind === 'library') drawLibrary(ctx, 0, 0, it, glow, peek);
         else if (it.kind === 'fountain') drawFountain(ctx, 0, 0, state.time);
         else if (it.kind === 'bell') drawBellTower(ctx, 0, 0, state.time);
         else if (it.kind === 'board') drawBoard(ctx, 0, 0);
@@ -471,11 +488,23 @@ export const renderPixelTownFrame = (
         } else {
           drawTree(ctx, 0, 0, it, state.time);
         }
+        // 掀顶透视模式下，直接在室内渲染绑定的 SemanticArtifact 交互图腾
+        if (peek && bm) {
+          bm.artifacts.forEach((spec) => {
+            const art = store.artifacts.find((a) => a.artifactId === `bld:${bm.id}:${spec.slot}`);
+            if (art) drawArtifactTotem(ctx, spec.ox, spec.oy, art, state.time);
+          });
+        }
         ctx.restore();
       };
+      if (isPeekOpen && meta) {
+        meta.artifacts.forEach((spec) => {
+          hits.push({ kind: 'artifact', id: `bld:${meta.id}:${spec.slot}`, sx: sx + spec.ox * zoom, sy: sy + (spec.oy - 12) * zoom, r: 16 * zoom });
+        });
+      }
       const sortBias = item.kind === 'flowers' ? -2 : item.kind === 'fountain' ? -0.4 : 0;
-      drawables.push({ z: wz + sortBias, draw: drawItem(item) });
-    }
+      drawables.push({ z: wz + sortBias, draw: drawItem(item, meta, isPeekOpen) });
+    });
   }
 
   // 2. 地面点击目标涟漪
@@ -583,26 +612,26 @@ export const renderPixelTownFrame = (
   drawables.sort((a, b) => a.z - b.z);
   for (const item of drawables) item.draw();
 
-  // 7. 昼夜色温滤镜 + 暖金路灯/窗户/传送门光晕（夜晚超有吉卜力氛围！）
+  // 7. 昼夜色温滤镜 + 暖金路灯/窗户/传送门光晕（深邃蓝夜色 + 琥珀暖光池，更具 HD-2D 质感）
   const isRaining = state.weather === 'rain';
-  if (glow > 0.38 || isRaining) {
-    const nightAmt = Math.min(1, Math.max(0, (glow - 0.35) / 0.65));
-    ctx.fillStyle = state.weather === 'night' || nightAmt > 0.68
-      ? `rgba(14, 24, 62, ${(0.24 + nightAmt * 0.30).toFixed(2)})`
+  if (glow > 0.34 || isRaining) {
+    const nightAmt = Math.min(1, Math.max(0, (glow - 0.32) / 0.68));
+    ctx.fillStyle = state.weather === 'night' || nightAmt > 0.64
+      ? `rgba(11, 18, 48, ${(0.36 + nightAmt * 0.32).toFixed(2)})`
       : state.weather === 'dusk'
-        ? `rgba(224, 118, 62, ${(0.18 + nightAmt * 0.08).toFixed(2)})`
-        : 'rgba(56, 78, 108, 0.14)';
+        ? `rgba(196, 98, 52, ${(0.20 + nightAmt * 0.10).toFixed(2)})`
+        : 'rgba(46, 66, 92, 0.16)';
     ctx.fillRect(0, 0, width, height);
 
-    if (glow > 0.38) {
+    if (glow > 0.34) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
       for (const [lx, ly] of lamps) {
-        const radius = 72 * zoom * (0.78 + nightAmt * 0.45);
+        const radius = 84 * zoom * (0.82 + nightAmt * 0.5);
         const grad = ctx.createRadialGradient(lx, ly, 2, lx, ly, radius);
-        grad.addColorStop(0, `rgba(255, 222, 138, ${(0.42 * nightAmt + 0.10).toFixed(2)})`);
-        grad.addColorStop(0.5, `rgba(255, 182, 82, ${(0.18 * nightAmt).toFixed(2)})`);
-        grad.addColorStop(1, 'rgba(255, 182, 82, 0)');
+        grad.addColorStop(0, `rgba(255, 224, 134, ${(0.52 * nightAmt + 0.12).toFixed(2)})`);
+        grad.addColorStop(0.45, `rgba(255, 178, 76, ${(0.22 * nightAmt).toFixed(2)})`);
+        grad.addColorStop(1, 'rgba(255, 178, 76, 0)');
         ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.arc(lx, ly, radius, 0, Math.PI * 2);
@@ -634,6 +663,11 @@ export const renderPixelTownFrame = (
   // 10. 四层宏观社会态势图（2D 原生渲染）
   if (store.isMeshVisible) {
     drawMeshOverlay2D(ctx, toScreen, state.self.pos, state.time, state.hiddenFn);
+  }
+
+  // 10.5 建筑与区域白边浮点标签
+  for (const lb of labels) {
+    drawPlaceLabel(ctx, lb.sx, lb.sy, lb.text, zoom, lb.subtle);
   }
 
   // 11. 斯坦福小镇式对话气泡与精致名牌（顶层绘制，不被遮挡）

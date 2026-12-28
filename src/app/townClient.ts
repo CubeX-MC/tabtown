@@ -36,6 +36,7 @@ import {
   TRANSFORM_HZ,
 } from '../types/world';
 import { LANDMARKS, portalArrival } from '../world/layout';
+import { seedBuildingArtifacts } from '../world/townBuildings';
 import { createArchaeology } from './archaeology';
 import { createBackpack } from './backpack';
 import { createBuilder, TOWN_CHUNK } from './builder';
@@ -179,6 +180,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     for (const a of [...crdtArtifacts, ...currentArtifacts]) {
       const prev = mergedMap.get(a.artifactId);
       if (!prev || a.lastMutatedAt >= prev.lastMutatedAt) mergedMap.set(a.artifactId, a);
+    }
+    const existingIds = new Set(mergedMap.keys());
+    for (const chunkKey of aoi.window()) {
+      for (const seeded of seedBuildingArtifacts(chunkKey, existingIds)) {
+        mergedMap.set(seeded.artifactId, seeded);
+      }
     }
     patchTown({
       props: world.allProps().filter((p) => !social.isHidden(p.creatorPeerId)),
@@ -426,7 +433,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'artifact_mutate': {
         const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === payload.artifactId);
         if (!existing) return undefined;
-        const propPos = existing.parentKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === existing.parentId)?.pos : existing.pos;
+        const propPos = existing.pos ?? (existing.parentKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === existing.parentId)?.pos : undefined);
         const actor = actors.get(actorIdFor(senderPeerId, 'self', link.device));
         const distM = propPos && actor ? Math.hypot(actor.pos.x - propPos.x, actor.pos.z - propPos.z) : 0;
         const res = mutateArtifactIfAllowed(existing, {
@@ -960,7 +967,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     mutateArtifact: (artifactId: string, actionVerb: string, newStateText: string): string | null => {
       const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
       if (!existing) return t('找不到这个物件');
-      const spot = existing.parentKind === 'chunk_ground' ? existing.pos : existing.parentKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === existing.parentId)?.pos : undefined;
+      const spot = existing.pos ?? (existing.parentKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === existing.parentId)?.pos : undefined);
       const distM = spot ? Math.hypot(self.pos.x - spot.x, self.pos.z - spot.z) : 0;
       const res = mutateArtifactIfAllowed(existing, { actorPeerId: peerId, actionVerb, newStateText, distanceM: distM, now: Date.now() });
       if (!res.ok) return res.error;
