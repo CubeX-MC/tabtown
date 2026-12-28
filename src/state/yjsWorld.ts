@@ -3,8 +3,8 @@ import * as Y from 'yjs';
 import type { EnvelopeSigner } from '../crypto/signing';
 import type { AuthedLink } from '../net/transport';
 import { isDisputeRecord } from '../net/claimShape';
-import { isActivationRecord, isBulletinNote, isPlacedProp, isPortalAnchor, isPoseRecord, isVoxelEditRecord, isVoxelTagRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
-import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, LinkPayload, PeerId, PlacedProp, PortalAnchor, PoseRecord, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
+import { isActivationRecord, isBulletinNote, isPlacedProp, isPortalAnchor, isPoseRecord, isSemanticArtifact, isVoxelEditRecord, isVoxelTagRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
+import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, LinkPayload, PeerId, PlacedProp, PortalAnchor, PoseRecord, SemanticArtifact, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
 import { chunkAt, chunkDistance, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
 import { DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, writeCold } from './coldStore';
@@ -20,7 +20,7 @@ const RESTORE_SETTLE_MS = 800;
 const CARRIER_LEAD_MS = 4_000;
 const IMPORT_ORIGIN = 'memory-slice';
 
-type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels' | 'voxelTags' | 'disputes';
+type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels' | 'voxelTags' | 'disputes' | 'artifacts';
 /** 依附于某个摆件的记录，拆除时一并清理 */
 const ATTACHED: readonly Collection[] = ['witness', 'activations', 'poses'];
 export type NoteCollection = 'notes' | 'knowledge';
@@ -36,6 +36,8 @@ export interface ChunkView {
   voxelTags: VoxelTagRecord[];
   /** 承诺函纠纷的举证，只存在镇中心 */
   disputes: DisputeRecord[];
+  /** 可变语义物件（v2.1 持久 CRDT 同步） */
+  artifacts: SemanticArtifact[];
 }
 
 interface ChunkDoc {
@@ -66,7 +68,7 @@ export interface WorldDeps {
   onCold?: (payload: Extract<LinkPayload, { type: 'crdt_state_vector' | 'crdt_update' }>, link: AuthedLink) => void;
 }
 
-const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [] };
+const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [] };
 /** 每条举证附带整条签名链，约数 KB，因此上限较低 */
 const MAX_DISPUTES = 40;
 const SOFT_CAPS: Partial<Record<Collection, number>> = {
@@ -79,6 +81,7 @@ const SOFT_CAPS: Partial<Record<Collection, number>> = {
   voxels: 4000,
   voxelTags: 200,
   disputes: MAX_DISPUTES,
+  artifacts: 80,
 };
 /** 编辑记录超过此数时，顺手清掉已被完全覆盖的旧记录 */
 const VOXEL_PRUNE_ABOVE = 600;
@@ -116,6 +119,12 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       voxels: readRecords(entries('voxels'), isVoxelEditRecord, (r) => r.authorPeerId, verifier),
       voxelTags: readRecords(entries('voxelTags'), isVoxelTagRecord, (r) => r.authorPeerId, verifier),
       disputes: readRecords(entries('disputes'), isDisputeRecord, (d) => d.complainantPeerId, verifier).sort(byNewest).slice(0, MAX_DISPUTES),
+      artifacts: readRecords(
+        entries('artifacts'),
+        (v): v is SemanticArtifact & { id: string } => isSemanticArtifact(v) && typeof (v as { id?: unknown }).id === 'string',
+        (a) => a.creatorPeerId,
+        verifier,
+      ),
     };
   };
 
@@ -257,6 +266,26 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     },
     view: (chunk: ChunkKey): ChunkView => chunks.get(chunk)?.view ?? EMPTY_VIEW,
     allProps: (): PlacedProp[] => [...chunks.values()].flatMap((c) => c.view.props),
+    allArtifacts: (): SemanticArtifact[] => {
+      const merged = new Map<string, SemanticArtifact>();
+      for (const c of chunks.values()) {
+        for (const a of c.view.artifacts) {
+          const prev = merged.get(a.artifactId);
+          if (!prev || a.lastMutatedAt >= prev.lastMutatedAt) merged.set(a.artifactId, a);
+        }
+      }
+      return [...merged.values()];
+    },
+    putArtifact: (chunk: ChunkKey, artifact: SemanticArtifact): boolean => {
+      const bounded: SemanticArtifact = {
+        ...artifact,
+        recentWitnesses: artifact.recentWitnesses.slice(-16),
+        historyTail: artifact.historyTail.slice(-5),
+      };
+      return write(chunk, 'artifacts', { ...bounded, id: bounded.artifactId } as SemanticArtifact & { id: string });
+    },
+    removeArtifact: (chunk: ChunkKey, artifactId: string) =>
+      chunks.get(chunk)?.doc.getMap('artifacts').delete(artifactId),
     placeProp: (prop: PlacedProp) => write(chunkAt(prop.pos), 'props', prop),
     removeProp: (prop: PlacedProp) => {
       const doc = chunks.get(chunkAt(prop.pos))?.doc;

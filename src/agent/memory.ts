@@ -32,6 +32,7 @@ const quote = (text: string): string => (text.length > MAX_QUOTE ? `${text.slice
 const unique = (list: (string | undefined)[]): string[] => [...new Set(list.filter((v): v is string => !!v))];
 
 const DEFAULT_IMPORTANCE: Record<Episode['kind'], number> = {
+  reflection: 8,
   summary: 6,
   answered: 7,
   posted: 6,

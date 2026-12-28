@@ -5,6 +5,18 @@
   "description": "Pure TypeScript decentralized protocol kernel for TabTown (TAP, AgentCard, Blueprints, adapters, zero DOM/Three.js dependencies).",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/angushushu/tabtown.git",
+    "directory": "packages/core"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",

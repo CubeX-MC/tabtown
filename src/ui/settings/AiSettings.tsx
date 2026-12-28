@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { adviseTier, probeHardware, type HardwareReport } from '../../agent/hardware';
 import { useTown } from '../../app/context';
-import { patchTown, showToast, useTownStore } from '../../state/useTownStore';
+import { chooseThoughtsPerMinute, patchTown, showToast, useTownStore } from '../../state/useTownStore';
 import { DEFAULT_BRIDGE, loadBridge, saveBridge } from '../settingsStorage';
 import { CastSettings } from './CastSettings';
 import { ModelPicker } from './ModelPicker';
@@ -32,6 +32,7 @@ export const AiSettings = () => {
   const town = useTown();
   const engine = useTownStore((s) => s.engine);
   const isHosting = useTownStore((s) => s.isHosting);
+  const thoughtsPerMinute = useTownStore((s) => s.thoughtsPerMinute);
   const [bridge, setBridge] = useState(DEFAULT_BRIDGE);
   const [report, setReport] = useState<HardwareReport | null>(null);
   const [probeError, setProbeError] = useState(false);
@@ -82,6 +83,23 @@ export const AiSettings = () => {
       <label>{t('模型名')}<input value={bridge.model} onChange={(e) => setBridge({ ...bridge, model: e.target.value })} /></label>
       <label>{t('API 密钥（可选）')}<input type="password" value={bridge.apiKey ?? ''} placeholder={t('本机服务通常留空')} onChange={(e) => setBridge({ ...bridge, apiKey: e.target.value })} /></label>
       <button type="button" disabled={isLoading || !bridge.model.trim()} onClick={connectBridge}>{t('连接')}</button>
+
+      <h3>{t('算力冷却预算')}</h3>
+      <label>
+        {t('每个托管 AI 每分钟最多自主思考：{0} 次', thoughtsPerMinute)}
+        <input
+          type="range"
+          min={1}
+          max={12}
+          step={1}
+          value={thoughtsPerMinute}
+          onChange={(e) => {
+            const next = Number(e.target.value);
+            chooseThoughtsPerMinute(next);
+            town.setThoughtsPerMinute(next);
+          }}
+        />
+      </label>
 
       <h3>{t('公益托管')}</h3>
       <label className="check">
