@@ -13,6 +13,7 @@ import type {
   PortalAnchor,
   PortalTransit,
   PoseRecord,
+  SemanticArtifact,
   SignedEnvelope,
   TrustListEntry,
   Vec3,
@@ -210,6 +211,21 @@ export const isBulletinNote = (v: unknown): v is BulletinNote => {
     isStr(n.authorName, MAX_NAME_LENGTH) && KINDS.includes(n.authorKind!) && isNum(n.createdAt) &&
     Array.isArray(n.tags) && n.tags.length <= 6 && n.tags.every((t) => isStr(t, 80)) &&
     (n.isPoeticReplyTo === undefined || isId(n.isPoeticReplyTo))
+  );
+};
+
+export const isSemanticArtifact = (v: unknown): v is SemanticArtifact => {
+  const a = v as Partial<SemanticArtifact> | null;
+  return (
+    !!a && isId(a.artifactId) && isStr(a.name, 32, 1) && isStr(a.stateText, 120) &&
+    (a.parentKind === 'prop' || a.parentKind === 'chunk_ground' || a.parentKind === 'actor_inventory') &&
+    isId(a.parentId) && (a.pos === undefined || isVec3(a.pos)) &&
+    isPeerId(a.creatorPeerId) && isPeerId(a.holderPeerId) &&
+    (a.accessRule === 'public' || a.accessRule === 'holder_only' || a.accessRule === 'claim_gated' || a.accessRule === 'trust_gated') &&
+    (a.gateIssuerPeerId === undefined || isPeerId(a.gateIssuerPeerId)) &&
+    typeof a.portable === 'boolean' && isNum(a.createdAt) && isNum(a.lastMutatedAt) && isNum(a.lastWitnessedAt) &&
+    Array.isArray(a.recentWitnesses) && a.recentWitnesses.length <= 16 &&
+    Array.isArray(a.historyTail) && a.historyTail.length <= 5
   );
 };
 

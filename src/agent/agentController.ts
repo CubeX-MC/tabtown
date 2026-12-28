@@ -570,6 +570,7 @@ export const createAgentController = (deps: AgentDeps) => {
       patchTown({ isAfk });
     },
     setEngine: (config: EngineConfig) => send({ type: 'engine', config }),
+    setThoughtsPerMinute: (thoughtsPerMinute: number) => send({ type: 'budget', thoughtsPerMinute }),
     close: () => {
       timers.forEach(clearInterval);
       clearTimeout(firstSpawn);
