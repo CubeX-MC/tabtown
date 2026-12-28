@@ -82,6 +82,9 @@ export interface AgentDeps {
   createArtifactAs?: (actor: ActorRuntime, draft: Extract<AgentAction, { type: 'create_artifact' }>) => void;
   buildBlueprintAs?: (actor: ActorRuntime, draft: Extract<AgentAction, { type: 'build_blueprint' }>) => void;
   placeVoxelAs?: (actor: ActorRuntime, x: number, y: number, z: number, material: number) => void;
+  buildVoxelShelterAs?: (actor: ActorRuntime, x: number, z: number) => void;
+  patchVoxelWallAs?: (actor: ActorRuntime, clusterId: string) => void;
+  namePlaceAs?: (actor: ActorRuntime, clusterId: string, label: string) => void;
   onThoughtTrace?: (actor: ActorRuntime, trace: Extract<AgentAction, { type: 'thought_trace' }>) => void;
   /** 一次代理推理完成 */
   onProxyReply: (request: ProxyRequest) => void;
@@ -314,6 +317,15 @@ export const createAgentController = (deps: AgentDeps) => {
       case 'place_voxel':
         busyWith(puppet, t('搭建方块'));
         return void deps.placeVoxelAs?.(actor, action.x, action.y, action.z, action.material);
+      case 'build_voxel_shelter':
+        busyWith(puppet, t('搭建木屋'));
+        return void deps.buildVoxelShelterAs?.(actor, action.x, action.z);
+      case 'patch_voxel_wall':
+        busyWith(puppet, t('修补墙面'));
+        return void deps.patchVoxelWallAs?.(actor, action.clusterId);
+      case 'name_place':
+        busyWith(puppet, t('为地点起名'));
+        return void deps.namePlaceAs?.(actor, action.clusterId, action.label);
       case 'thought_trace':
         return void deps.onThoughtTrace?.(actor, action);
     }

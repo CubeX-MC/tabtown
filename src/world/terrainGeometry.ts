@@ -3,7 +3,7 @@ import { NOTE_SCALE } from '../app/noteBox';
 import type { ChunkKey } from '../types/protocol';
 import { CHUNK_SIZE, chunkCenter } from '../types/world';
 import { blend, blendRgb, sharesAt } from './biomes';
-import { house, library, type Parts } from './buildings';
+import { library, type Parts } from './buildings';
 import { FLORA } from './flora';
 import { blob, box, cone, cylinder, gable, ground, halo, mergeParts, paint } from './geometry';
 import { layoutOf, PLOT_SIZE, type LayoutItem, type PlotCorner } from './layout';
@@ -166,7 +166,7 @@ const fence = ({ size: [length], color }: LayoutItem): Parts => ({
 
 const lamp = (): Parts => ({ solid: [buildPrefab('lamp', '#6d7683')], glow: [blob(BULBS.lamp!.radius, GLASS, { at: [0, BULBS.lamp!.y, 0] })] });
 const BUILDERS: Partial<Record<LayoutItem['kind'], (item: LayoutItem) => Parts>> = {
-  ...FLORA, house, library, fountain, board, bell: bellTower, stall, notebox: noteBox, portal, fence, lamp, wonder,
+  ...FLORA, library, fountain, board, bell: bellTower, stall, notebox: noteBox, portal, fence, lamp, wonder,
 };
 const buildItem = (item: LayoutItem): Parts => BUILDERS[item.kind]!(item);
 

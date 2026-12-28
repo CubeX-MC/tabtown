@@ -10,6 +10,11 @@ import { skyAt } from '../dayCycle';
 import { layoutOf, PLOT_SIZE, ROAD_HALF_WIDTH, type LayoutItem } from '../layout';
 import { hashSeed, mulberry32 } from '../random';
 import { buildingsOfChunk, districtsOfChunk, type BuildingMeta } from '../townBuildings';
+import { resourceNodesForChunk } from '../../../packages/core/src/protocol/items';
+import { chunkLocalVoxelToWorld, unpackVoxelIndexKey, VOXEL_CHUNK_W, worldToChunkLocalVoxel } from '../../../packages/core/src/protocol/voxels';
+import { clustersOf, mergedVoxelGridOf } from '../../state/voxelWorld';
+import { getContainerPixelSprite, getItemPixelSprite, getVoxelTileSprite } from '../pixelAtlas';
+import { ITEM_VISUALS } from '../itemCatalog';
 import { drawPixelBot, drawPixelCat, drawPixelCharacter, drawPixelPigeon } from './characters';
 import { OUTLINE, pixelPaletteForBiome } from './palette';
 import {
@@ -609,6 +614,126 @@ export const renderPixelTownFrame = (
     drawables.push({
       z: pzW + 0.2,
       draw: () => { ctx.save(); ctx.translate(psx, psy - 18 * zoom); ctx.scale(zoom, zoom); drawPixelPigeon(ctx, 0, 0, state.time + i); ctx.restore(); },
+    });
+  }
+
+  // 5.5 v2.5: 全区块体素（64×64×16 3/4 斜顶像素砖 + 动态掀顶透视 cutaway + 命名气泡）
+  const focusChunk = store.chunk;
+  const focusLocal = worldToChunkLocalVoxel(state.self.pos.x, state.self.pos.y, state.self.pos.z, focusChunk);
+  const activeClusters = clustersOf(focusChunk);
+  const insideCluster = activeClusters.find((c) =>
+    c.enclosureRatio >= 0.5 &&
+    focusLocal.x >= c.bounds.minX && focusLocal.x <= c.bounds.maxX &&
+    focusLocal.z >= c.bounds.minZ && focusLocal.z <= c.bounds.maxZ,
+  );
+  const cutawayY = insideCluster ? focusLocal.y + 2 : 99;
+  for (const ch of store.window) {
+    const grid = mergedVoxelGridOf(ch);
+    const chCenter = chunkCenter(ch);
+    for (const [k, mat] of grid) {
+      if (mat === 0) continue;
+      const { x, y, z } = unpackVoxelIndexKey(k);
+      if (ch === focusChunk && insideCluster && y >= cutawayY &&
+        x >= insideCluster.bounds.minX && x <= insideCluster.bounds.maxX &&
+        z >= insideCluster.bounds.minZ && z <= insideCluster.bounds.maxZ) {
+        continue; // Dynamic roof cutaway so interior chests/loot/combat remain crisp & readable
+      }
+      const wx = chCenter.x - VOXEL_CHUNK_W / 2 + x + 0.5;
+      const wz = chCenter.z - VOXEL_CHUNK_W / 2 + z + 0.5;
+      const [vsx, vsy] = toScreen(wx, wz);
+      if (vsx < -28 || vsx > width + 28 || vsy < -60 || vsy > height + 40) continue;
+      const sprite = getVoxelTileSprite(mat);
+      const liftPx = y * 9 * zoom;
+      drawables.push({
+        z: wz + y * 0.001,
+        draw: () => {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.translate(vsx, vsy - liftPx);
+          ctx.scale(zoom, zoom);
+          ctx.drawImage(sprite, -8, -12, 16, 16);
+          ctx.restore();
+        },
+      });
+    }
+    // Observer / Deictic cluster naming pills (top subjectiveNames[0] + competing name badge)
+    for (const cl of clustersOf(ch)) {
+      const topName = cl.subjectiveNames[0];
+      if (!topName) continue;
+      const mx = (cl.bounds.minX + cl.bounds.maxX) / 2;
+      const mz = (cl.bounds.minZ + cl.bounds.maxZ) / 2;
+      const worldMid = chunkLocalVoxelToWorld(mx, cl.bounds.maxY + 1, mz, ch);
+      const [lsx, lsy] = toScreen(worldMid.x, worldMid.z);
+      if (lsx < -80 || lsx > width + 80 || lsy < -80 || lsy > height + 80) continue;
+      const competing = Math.max(0, cl.subjectiveNames.length - 1);
+      const text = competing > 0 ? `${topName.label} (+${competing})` : topName.label;
+      labels.push({ sx: lsx, sy: lsy - (cl.bounds.maxY + 1.5) * 9 * zoom, text, subtle: false });
+    }
+  }
+
+  // 5.6 v2.4: 资源采集点、地面掉落物与实体容器（严格 Y 排序与 16-bit 像素精灵图集）
+  for (const ch of store.window) {
+    for (const node of resourceNodesForChunk(ch)) {
+      const [nsx, nsy] = toScreen(node.pos.x, node.pos.z);
+      if (nsx < -40 || nsx > width + 40 || nsy < -40 || nsy > height + 40) continue;
+      const sprite = getItemPixelSprite(node.itemId);
+      drawables.push({
+        z: node.pos.z,
+        draw: () => {
+          ctx.save();
+          ctx.imageSmoothingEnabled = false;
+          ctx.translate(nsx, nsy);
+          ctx.scale(zoom, zoom);
+          ctx.fillStyle = 'rgba(42, 32, 24, 0.25)';
+          ctx.beginPath(); ctx.ellipse(0, 1, 7, 3.5, 0, 0, Math.PI * 2); ctx.fill();
+          ctx.drawImage(sprite, -7, -11, 14, 14);
+          ctx.restore();
+        },
+      });
+    }
+  }
+  for (const drop of store.groundItems) {
+    const [gsx, gsy] = toScreen(drop.pos.x, drop.pos.z);
+    if (gsx < -40 || gsx > width + 40 || gsy < -40 || gsy > height + 40) continue;
+    const itemId = drop.slot.kind === 'item' ? drop.slot.itemId : 'bearer_token';
+    const spec = ITEM_VISUALS[itemId];
+    const sprite = getItemPixelSprite(itemId);
+    const bob = Math.sin(state.time * 3 + drop.pos.x) * 2;
+    drawables.push({
+      z: drop.pos.z + 0.05,
+      draw: () => {
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.translate(gsx, gsy);
+        ctx.scale(zoom, zoom);
+        ctx.fillStyle = 'rgba(42, 32, 24, 0.24)';
+        ctx.beginPath(); ctx.ellipse(0, 1, 6, 3, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = spec.ringColor;
+        ctx.lineWidth = 1;
+        ctx.beginPath(); ctx.ellipse(0, 1, 7.5, 3.8, 0, 0, Math.PI * 2); ctx.stroke();
+        if (spec.emissive) lamps.push([gsx, gsy - 4 * zoom]);
+        ctx.drawImage(sprite, -6, -12 + bob, 12, 12);
+        ctx.restore();
+      },
+    });
+  }
+  for (const box of store.containers) {
+    const [bsx0, bsy0] = toScreen(box.pos.x, box.pos.z);
+    if (bsx0 < -40 || bsx0 > width + 40 || bsy0 < -40 || bsy0 > height + 40) continue;
+    const dmgRatio = 1 - Math.max(0, box.durability) / Math.max(1, box.maxDurability);
+    const sprite = getContainerPixelSprite(box.kind, { isLocked: box.durability > 0 && box.lockKind !== 'unlocked', damageRatio: dmgRatio });
+    drawables.push({
+      z: box.pos.z,
+      draw: () => {
+        ctx.save();
+        ctx.imageSmoothingEnabled = false;
+        ctx.translate(bsx0, bsy0);
+        ctx.scale(zoom, zoom);
+        ctx.fillStyle = 'rgba(42, 32, 24, 0.28)';
+        ctx.beginPath(); ctx.ellipse(0, 2, 10, 4.5, 0, 0, Math.PI * 2); ctx.fill();
+        ctx.drawImage(sprite, -8, -14, 16, 16);
+        ctx.restore();
+      },
     });
   }
 

@@ -1,12 +1,13 @@
 import type { BiomeId } from '../biomes';
 import type { Mbti } from '../../state/looks';
+import { COZY_PALETTE } from '../palette';
 
 /**
- * 2D 像素风色彩体系（参考 Stanford Generative Agents / Stardew Valley / Eastward）。
+ * 2D 像素风色彩体系（由 shared `src/world/palette.ts` 派生，与 2.5D/3D 共享同一套 Color Script）。
  * 统一使用温润深褐勾边（而非纯黑）与柔和冷暖明暗，保证长时间观看依然舒适。
  */
-export const OUTLINE = '#3a2b22';
-export const SHADOW_RGBA = 'rgba(42, 32, 24, 0.24)';
+export const OUTLINE = COZY_PALETTE.outline.warmUmber;
+export const SHADOW_RGBA = COZY_PALETTE.outline.shadowRgba;
 
 export interface BiomePixelPalette {
   grassA: string;
@@ -29,23 +30,23 @@ export interface BiomePixelPalette {
 }
 
 export const DEFAULT_BIOME_PALETTE: BiomePixelPalette = {
-  grassA: '#708c54',
-  grassB: '#627d48',
-  grassLight: '#85a167',
-  grassDark: '#4d663a',
-  roadA: '#c4b18e',
-  roadB: '#b4a07d',
-  roadEdge: '#8a7a5c',
-  plazaA: '#cec1a5',
-  plazaB: '#c0b296',
-  plazaRim: '#998c74',
+  grassA: COZY_PALETTE.terrain.sageBase,
+  grassB: COZY_PALETTE.terrain.sageMid,
+  grassLight: COZY_PALETTE.terrain.sageLight,
+  grassDark: COZY_PALETTE.terrain.sageDark,
+  roadA: COZY_PALETTE.terrain.roadSand,
+  roadB: '#b9a684',
+  roadEdge: COZY_PALETTE.terrain.roadEdge,
+  plazaA: COZY_PALETTE.terrain.plazaCream,
+  plazaB: COZY_PALETTE.terrain.plazaWarm,
+  plazaRim: COZY_PALETTE.terrain.plazaRim,
   mosaicTeal: '#50827d',
   mosaicGold: '#d8b468',
-  waterDeep: '#28647a',
-  waterMid: '#3d869c',
-  waterLight: '#6db2c2',
-  waterFoam: '#d9f0f0',
-  flowers: ['#d97b68', '#e6c56e', '#d6899f', '#f5eedc'],
+  waterDeep: COZY_PALETTE.terrain.waterDeep,
+  waterMid: COZY_PALETTE.terrain.waterMid,
+  waterLight: COZY_PALETTE.terrain.waterLight,
+  waterFoam: COZY_PALETTE.terrain.waterFoam,
+  flowers: COZY_PALETTE.terrain.flowers,
 };
 
 const BIOME_PALETTES: Partial<Record<BiomeId, Partial<BiomePixelPalette>>> = {

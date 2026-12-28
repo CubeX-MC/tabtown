@@ -1,6 +1,7 @@
+import { extractThinking } from '../../../packages/core/src/thinking';
 import { getGpu } from '../gpu';
 import { DEFAULT_SOURCE, mirrored, mirroredLib } from '../modelSource';
-import type { ChatMessage, TextEngine } from '../types';
+import type { ChatMessage, GenerationResult, TextEngine } from '../types';
 import { t } from '../../i18n';
 
 /** Tier 1：纯浏览器 WebGPU 推理。仅在用户主动启用后才加载库与权重。 */
@@ -46,11 +47,15 @@ export const createWebllmEngine = async (
       model_list: prebuiltAppConfig.model_list.map((m) => ({ ...m, model: mirrored(m.model, source), model_lib: mirroredLib(m.model_lib, source) })),
     },
   });
+  const generateResult = async (messages: ChatMessage[], maxTokens: number): Promise<GenerationResult> => {
+    const res = await engine.chat.completions.create({ messages, max_tokens: maxTokens, temperature: 0.8, ...THINKING_OFF });
+    const msg = res.choices[0]?.message as { content?: string | null; reasoning_content?: string; reasoning?: string } | undefined;
+    const reasoning = typeof msg?.reasoning_content === 'string' ? msg.reasoning_content : typeof msg?.reasoning === 'string' ? msg.reasoning : '';
+    return extractThinking(msg?.content ?? '', reasoning);
+  };
   return {
-    generate: async (messages: ChatMessage[], maxTokens: number) => {
-      const res = await engine.chat.completions.create({ messages, max_tokens: maxTokens, temperature: 0.8, ...THINKING_OFF });
-      return res.choices[0]?.message.content ?? '';
-    },
+    generate: async (messages: ChatMessage[], maxTokens: number) => (await generateResult(messages, maxTokens)).answer,
+    generateResult,
     usesGpu: true,
     dispose: () => engine.unload(),
   };
