@@ -3,6 +3,7 @@ import { adviseTier, probeHardware, type HardwareReport } from '../../agent/hard
 import { useTown } from '../../app/context';
 import { patchTown, showToast, useTownStore } from '../../state/useTownStore';
 import { DEFAULT_BRIDGE, loadBridge, saveBridge } from '../settingsStorage';
+import { CastSettings } from './CastSettings';
 import { ModelPicker } from './ModelPicker';
 import { t } from '../../i18n';
 
@@ -64,6 +65,8 @@ export const AiSettings = () => {
       {engine.state === 'error' && <p className="warn" role="alert">{engine.message}{t('。现在没有接模型。')}</p>}
       {engine.state === 'ready' && engine.tier > 0 && <button type="button" onClick={() => town.setEngine({ tier: 0 })}>{t('停用模型')}</button>}
 
+      <CastSettings />
+
       <h3>{t('这台设备')}</h3>
       {!report && <p className="hint">{probeError ? t('没能完成硬件体检，不影响游玩。') : t('正在体检…')}</p>}
       {report && <HardwareCard report={report} />}
@@ -82,7 +85,7 @@ export const AiSettings = () => {
       <h3>{t('公益托管')}</h3>
       <label className="check">
         <input type="checkbox" checked={isHosting} onChange={(e) => patchTown({ isHosting: e.target.checked })} />
-        {t('人少时，由我的设备带一位智能体居民到广场，并替低配邻居推理')}
+        {t('让我的模型替没接模型的邻居回答问题')}
       </label>
     </div>
   );

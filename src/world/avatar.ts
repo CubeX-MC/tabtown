@@ -1,110 +1,139 @@
-import type * as THREE from 'three';
+import * as THREE from 'three';
 import { lookOf, type Mbti } from '../state/looks';
-import { blob, box, cone, cylinder, mergeParts } from './geometry';
+import * as P from './avatarParts';
+import { cut, loft, meshOf, strip, type Part, type Ring } from './facets';
+import { mergeParts } from './geometry';
 import { choose, mulberry32, type Rng } from './random';
 
-const SKINS = ['#f2c9a1', '#e0a878', '#b97a50', '#8a5638', '#f7d9bd'] as const;
-const SHIRTS = ['#c8553d', '#4f8a8b', '#d9a441', '#6d7fae', '#8a5a83', '#7fa855', '#e08e79', '#39556b'] as const;
-const PANTS = ['#4a4e69', '#6b4f3a', '#3f4a4a', '#7a6f5d'] as const;
-const HAIRS = ['#3a2a21', '#6b4226', '#a9713f', '#d8b26e', '#8f8f8f', '#25252b'] as const;
-const STRAW = '#e3c98f';
-const CREAM = '#fffaf0';
-const GOLD = '#f0c24a';
-const STEEL = '#aab6bd';
-const DARK = '#2f2a26';
+const SKINS = ['#f6cba6', '#e8ad80', '#c48a5e', '#96694c', '#fbdcc2'] as const;
+const HAIRS = ['#3b2f33', '#6e4734', '#a8733f', '#dcb46a', '#d9d6da', '#2a2a38', '#8c3f32'] as const;
 
-type Part = THREE.BufferGeometry;
-interface Tones { skin: string; shirt: string; pants: string; hair: string }
+/** 大腿与小腿、上臂与前臂的分界，坐下、下蹲、抬手时在这里弯 */
+export const HIP_Y = 0.88;
+export const KNEE_DROP = 0.42;
+export const SHOULDER_Y = 1.36;
+export const SHOULDER_X = 0.2;
+export const ELBOW_DROP = 0.28;
+export const CAPE_AT = [0, 1.4, -0.06] as const;
+/** 头比真人大一圈，整个人再缩回正常身高 */
+const HEAD_SCALE = 1.26;
+const CHIN_Y = 1.455;
+export const FRAME_SCALE = 0.92;
 
-/** 大腿与小腿的分界，坐下和下蹲时在这里弯 */
-export const HIP_Y = 0.56;
-export const KNEE_DROP = 0.25;
-export const SHOULDER_Y = 1.27;
-
-// ---------- 头发与帽子 ----------
-const shortHair = ({ hair }: Tones): Part[] => [blob(0.3, hair, { at: [0, 1.72, -0.03], scale: [1.05, 0.75, 1.05] })];
-const bun = (t: Tones): Part[] => [blob(0.3, t.hair, { at: [0, 1.72, -0.03], scale: [1.05, 0.7, 1.05] }), blob(0.15, t.hair, { at: [0, 1.98, -0.1] })];
-const longHair = (t: Tones): Part[] => [...shortHair(t), box(0.54, 0.62, 0.14, t.hair, { at: [0, 1.42, -0.26] })];
-const spiky = ({ hair }: Tones): Part[] => [[-0.15, 0.04, 0.35], [0.02, -0.08, 0], [0.16, 0.06, -0.35], [0, 0.13, 0.05]]
-  .map(([x, z, lean]) => cone(0.13, 0.34, 5, hair, { at: [x!, 1.86, z!], rot: [0, 0, lean!] })).concat(shortHair({ hair } as Tones));
-const strawHat = (): Part[] => [cylinder(0.46, 0.46, 0.05, 10, STRAW, { at: [0, 1.76, 0] }), cylinder(0.23, 0.28, 0.24, 10, STRAW, { at: [0, 1.89, 0] })];
-const partyHat = ({ shirt }: Tones): Part[] => [cone(0.3, 0.42, 7, shirt, { at: [0, 1.96, 0] }), blob(0.08, CREAM, { at: [0, 2.17, 0] })];
-const cap = (color: string): Part[] => [cylinder(0.27, 0.3, 0.17, 8, color, { at: [0, 1.8, 0] }), box(0.36, 0.04, 0.24, color, { at: [0, 1.74, 0.29] })];
-const wizardHat = (color: string): Part[] => [cylinder(0.44, 0.44, 0.05, 9, color, { at: [0, 1.77, 0] }), cone(0.28, 0.62, 7, color, { at: [0, 2.08, -0.04], rot: [-0.14, 0, 0] })];
-const crown = (): Part[] => [cylinder(0.27, 0.26, 0.13, 8, GOLD, { at: [0, 1.82, 0] }),
-  ...[0, 1, 2, 3, 4].map((i) => cone(0.06, 0.15, 4, GOLD, { at: [Math.sin(i * 1.257) * 0.24, 1.95, Math.cos(i * 1.257) * 0.24] }))];
-const beret = (color: string): Part[] => [cylinder(0.33, 0.27, 0.11, 9, color, { at: [0.06, 1.82, -0.02], rot: [0, 0, -0.16] }), cylinder(0.02, 0.02, 0.08, 4, color, { at: [0.08, 1.91, -0.02] })];
-const flowerCrown = (): Part[] => Array.from({ length: 8 }, (_, i) => blob(0.07, ['#f08fa8', '#f6d365', '#ffffff', '#b79af0'][i % 4]!, { at: [Math.sin(i * 0.785) * 0.3, 1.77, Math.cos(i * 0.785) * 0.3] }));
-const topHat = (color: string): Part[] => [cylinder(0.4, 0.4, 0.04, 10, color, { at: [0, 1.77, 0] }), cylinder(0.27, 0.25, 0.4, 10, color, { at: [0, 1.98, 0] }), cylinder(0.262, 0.262, 0.07, 10, GOLD, { at: [0, 1.83, 0] })];
-const helmet = (color: string): Part[] => [blob(0.33, color, { at: [0, 1.74, 0], scale: [1, 0.72, 1.08] }), box(0.09, 0.07, 0.62, CREAM, { at: [0, 1.93, 0] })];
-const hood = (color: string): Part[] => [blob(0.36, color, { at: [0, 1.66, -0.1], scale: [1, 1.02, 0.95] }), cone(0.14, 0.26, 5, color, { at: [0, 1.97, -0.2], rot: [-0.7, 0, 0] })];
-const antlers = (): Part[] => [-1, 1].flatMap((s) => [cylinder(0.02, 0.035, 0.34, 4, '#a98a62', { at: [s * 0.2, 1.98, 0], rot: [0, 0, -s * 0.4] }), cylinder(0.015, 0.02, 0.17, 4, '#a98a62', { at: [s * 0.29, 2.04, 0], rot: [0, 0, -s * 1.2] })]);
-const headphones = (color: string): Part[] => [...[-1, 1].map((s) => cylinder(0.11, 0.11, 0.09, 8, color, { at: [s * 0.28, 1.55, 0], rot: [0, 0, Math.PI / 2] })), box(0.6, 0.05, 0.08, DARK, { at: [0, 1.93, 0] }),
-  ...[-1, 1].map((s) => box(0.05, 0.36, 0.08, DARK, { at: [s * 0.29, 1.76, 0] }))];
-const goggles = (): Part[] => [cylinder(0.31, 0.31, 0.06, 8, '#6b4226', { at: [0, 1.74, 0] }), ...[-1, 1].map((s) => cylinder(0.08, 0.08, 0.07, 8, '#7fd0d8', { at: [s * 0.1, 1.74, 0.29], rot: [Math.PI / 2, 0, 0] }))];
-
-// ---------- 随身物件 ----------
-const cape = (color: string): Part[] => [box(0.56, 0.86, 0.05, color, { at: [0, 0.88, -0.3], rot: [0.14, 0, 0] }), box(0.5, 0.09, 0.3, color, { at: [0, 1.29, -0.12] })];
-const glasses = (): Part[] => [...[-1, 1].flatMap((s) => [box(0.15, 0.02, 0.02, DARK, { at: [s * 0.11, 1.63, 0.265] }), box(0.15, 0.02, 0.02, DARK, { at: [s * 0.11, 1.51, 0.265] }), box(0.02, 0.13, 0.02, DARK, { at: [s * 0.18, 1.57, 0.265] })]), box(0.06, 0.02, 0.02, DARK, { at: [0, 1.58, 0.265] })];
-const scarf = (color: string): Part[] => [cylinder(0.27, 0.3, 0.12, 8, color, { at: [0, 1.31, 0] }), box(0.12, 0.42, 0.05, color, { at: [0.12, 1.08, 0.27], rot: [0.15, 0, 0.08] })];
-const satchel = (color: string): Part[] => [box(0.14, 0.26, 0.32, color, { at: [0.36, 0.68, 0.02] }), box(0.05, 0.78, 0.04, color, { at: [0.02, 1, 0.27], rot: [0.1, 0, 0.72] })];
-const tie = (color: string): Part[] => [box(0.09, 0.34, 0.03, color, { at: [0, 1.1, 0.27], rot: [0.12, 0, 0] }), box(0.12, 0.07, 0.04, color, { at: [0, 1.28, 0.24] })];
-const apron = (color: string): Part[] => [box(0.3, 0.6, 0.03, color, { at: [0, 0.86, 0.255], rot: [-0.17, 0, 0] })];
-const backpack = (color: string): Part[] => [box(0.42, 0.48, 0.22, color, { at: [0, 1.02, -0.36] }), box(0.3, 0.18, 0.08, CREAM, { at: [0, 0.94, -0.5] })];
-const lute = (): Part[] => [blob(0.22, '#a9713f', { at: [0.05, 0.9, -0.36], scale: [1, 1.2, 0.45] }), box(0.06, 0.56, 0.05, '#6b4226', { at: [-0.12, 1.32, -0.36], rot: [0, 0, 0.42] })];
-const toolBelt = (): Part[] => [cylinder(0.33, 0.33, 0.09, 8, '#6b4226', { at: [0, 0.7, 0] }), box(0.09, 0.22, 0.09, STEEL, { at: [0.32, 0.62, 0.06] }), box(0.12, 0.13, 0.08, '#a9713f', { at: [-0.31, 0.66, 0.08] })];
-const medal = (): Part[] => [box(0.05, 0.13, 0.02, '#c8553d', { at: [-0.12, 1.12, 0.265] }), cylinder(0.055, 0.055, 0.03, 8, GOLD, { at: [-0.12, 1.02, 0.285], rot: [Math.PI / 2, 0, 0] })];
-
-interface Outfit { shirt: string; pants: string; extras: (tones: Tones) => Part[] }
-/** 四组色调：分析家紫、外交家绿、守护者蓝、探险家黄；每一型各有一件一眼认得出的行头 */
+/** 上衣的下摆：长外套、短袍、长裙、马甲 */
+type Garment = 'coat' | 'tunic' | 'gown' | 'vest';
+type Cape = 'long' | 'mid' | 'none';
+interface Outfit {
+  garment: Garment; coat: string; inner: string; sleeve: string; pants: string;
+  cape: string; shape: Cape;
+  hair: P.HairStyle;
+  /** 肩宽与腰围的倍数 */
+  build: readonly [number, number];
+  /** 神情：[眉, 笑] */
+  mood: readonly [number, number];
+  held?: readonly [P.HeldKind, string];
+  /** 戴在头上的，随头一起放大 */
+  hat?: (tones: P.Tones) => Part[];
+  /** 帽子把头顶整个盖住 */
+  isCovered?: boolean;
+  gear?: (tones: P.Tones) => Part[];
+}
+const LEATHER = '#8a5f45';
+/** 四组色调：分析家紫、外交家绿、守护者蓝、探险家黄；每一型只留一两处标志，其余都是干净的大色块 */
 const OUTFITS: Record<Mbti, Outfit> = {
-  INTJ: { shirt: '#5b4a86', pants: '#2f2b45', extras: (t) => [...shortHair(t), ...wizardHat('#3b2f63'), ...cape('#3b2f63'), ...glasses()] },
-  INTP: { shirt: '#8a78b8', pants: '#4a4e69', extras: (t) => [...spiky(t), ...goggles(), ...satchel('#6b4f3a')] },
-  ENTJ: { shirt: '#6a3f7d', pants: '#2b2738', extras: (t) => [...shortHair(t), ...crown(), ...cape('#8c2f4a')] },
-  ENTP: { shirt: '#9a5fb0', pants: '#4a3a5e', extras: (t) => [...shortHair(t), ...topHat('#4a2f66'), ...tie('#f0c24a')] },
-  INFJ: { shirt: '#4f8a72', pants: '#2f4a44', extras: () => [...hood('#3a6b58'), ...scarf('#b9dcc4')] },
-  INFP: { shirt: '#8fbf8a', pants: '#6b5a48', extras: (t) => [...longHair(t), ...flowerCrown(), ...satchel('#a8683f')] },
-  ENFJ: { shirt: '#3f9a74', pants: '#e8dcc4', extras: (t) => [...bun(t), ...scarf('#f0c24a'), ...medal()] },
-  ENFP: { shirt: '#6fc27a', pants: '#3f6a8a', extras: (t) => [...spiky(t), ...headphones('#f08fa8'), ...backpack('#f0a04a')] },
-  ISTJ: { shirt: '#4a6f94', pants: '#2f3b4a', extras: (t) => [...shortHair(t), ...glasses(), ...tie('#8c2f3a')] },
-  ISFJ: { shirt: '#7fa8c8', pants: '#5a6b7a', extras: (t) => [...bun(t), ...apron('#fffaf0')] },
-  ESTJ: { shirt: '#35597f', pants: '#26313d', extras: () => [...cap('#26415f'), ...medal(), ...toolBelt()] },
-  ESFJ: { shirt: '#5fb0c4', pants: '#e3d3bd', extras: (t) => [...longHair(t), ...beret('#e08e79'), ...apron('#ffe3c9')] },
-  ISTP: { shirt: '#c99a3a', pants: '#4b4338', extras: (t) => [...shortHair(t), ...goggles(), ...toolBelt()] },
-  ISFP: { shirt: '#e6bf5a', pants: '#7a5c48', extras: (t) => [...longHair(t), ...beret('#c8553d'), ...lute()] },
-  ESTP: { shirt: '#e08a2e', pants: '#39424a', extras: () => [...helmet('#d6452f'), ...backpack('#39556b')] },
-  ESFP: { shirt: '#f0b429', pants: '#b04a7a', extras: (t) => [...spiky(t), ...partyHat({ ...t, shirt: '#e0557a' }), ...scarf('#7fd0d8')] },
+  INTJ: { garment: 'coat', coat: '#5b4a8c', inner: '#2f2a45', sleeve: '#5b4a8c', pants: '#332e4a', cape: '#433570', shape: 'long', hair: 'sleek', build: [1.02, 0.96], mood: [1, -0.4], hat: P.glasses },
+  INTP: { garment: 'coat', coat: '#ece6f6', inner: '#8d78c4', sleeve: '#ece6f6', pants: '#57497e', cape: '#8d78c4', shape: 'none', hair: 'messy', build: [0.94, 0.94], mood: [-0.6, 0.3], held: ['flask', '#7fe0c0'] },
+  ENTJ: { garment: 'tunic', coat: '#74407f', inner: '#f0e2cf', sleeve: '#74407f', pants: '#2e2742', cape: '#a8385c', shape: 'long', hair: 'swept', build: [1.12, 1], mood: [1.1, 0.3], hat: P.circlet },
+  ENTP: { garment: 'vest', coat: '#8a55b0', inner: '#f4eefb', sleeve: '#f4eefb', pants: '#3f3560', cape: '#b57ad6', shape: 'none', hair: 'swept', build: [1, 0.95], mood: [0.5, 1], held: ['spark', '#ffd75e'], gear: (t) => P.tie('#e3b34f', t) },
+  INFJ: { garment: 'gown', coat: '#5f9f88', inner: '#e4f1e2', sleeve: '#5f9f88', pants: '#33564c', cape: '#2f6b5a', shape: 'long', hair: 'sleek', build: [0.92, 0.94], mood: [-0.3, 0.5], held: ['staff', '#fff0a8'], hat: P.hood, isCovered: true },
+  INFP: { garment: 'tunic', coat: '#8fc08a', inner: '#f6f1dc', sleeve: '#f6f1dc', pants: '#6d7f5c', cape: '#5f9f6c', shape: 'mid', hair: 'long', build: [0.9, 0.92], mood: [-0.8, 0.7], hat: P.flowers },
+  ENFJ: { garment: 'coat', coat: '#2f8f72', inner: '#fbf0d6', sleeve: '#2f8f72', pants: '#e6dcc2', cape: '#e0b04e', shape: 'long', hair: 'bun', build: [0.98, 0.94], mood: [0, 1], held: ['pennant', '#f2bf56'] },
+  ENFP: { garment: 'vest', coat: '#4fae74', inner: '#fff3d2', sleeve: '#fff3d2', pants: '#3f7f8c', cape: '#7ccf86', shape: 'none', hair: 'curls', build: [0.95, 0.95], mood: [-0.7, 1.3], gear: () => P.backpack('#e8955a') },
+  ISTJ: { garment: 'coat', coat: '#3d638c', inner: '#eef3f7', sleeve: '#3d638c', pants: '#27384d', cape: '#2c4a6b', shape: 'none', hair: 'short', build: [1.04, 1], mood: [0.4, 0], held: ['book', '#8c3f4e'], gear: (t) => P.tie('#a33d4c', t) },
+  ISFJ: { garment: 'gown', coat: '#6fa6cc', inner: '#f3f7fa', sleeve: '#f3f7fa', pants: '#54718c', cape: '#4a83ad', shape: 'none', hair: 'bob', build: [0.92, 0.95], mood: [-0.6, 0.8], held: ['lantern', '#ffd978'], gear: (t) => P.apron('#fffaf0', t) },
+  ESTJ: { garment: 'coat', coat: '#2f5478', inner: '#dfe8f0', sleeve: '#2f5478', pants: '#1f2f42', cape: '#234058', shape: 'none', hair: 'sleek', build: [1.12, 1.04], mood: [1, 0.1], hat: (t) => P.cap(t.coat), isCovered: true, gear: () => P.belt('#1f2f42') },
+  ESFJ: { garment: 'gown', coat: '#4fa9bd', inner: '#fff6ea', sleeve: '#4fa9bd', pants: '#3d7a88', cape: '#f29b8c', shape: 'none', hair: 'bob', build: [0.94, 0.95], mood: [-0.4, 1.2], held: ['basket', '#dc7f6e'], hat: () => P.bow('#e8705f') },
+  ISTP: { garment: 'vest', coat: '#8a6a3c', inner: '#e9c877', sleeve: '#e9c877', pants: '#4a4238', cape: '#b98632', shape: 'none', hair: 'short', build: [1.08, 1], mood: [0.6, -0.1], held: ['hammer', '#ffffff'], hat: () => P.goggles('#bfe0c0') },
+  ISFP: { garment: 'tunic', coat: '#efc45a', inner: '#fff4dc', sleeve: '#fff4dc', pants: '#7c5f49', cape: '#d99b3a', shape: 'none', hair: 'long', build: [0.93, 0.93], mood: [-0.5, 0.5], held: ['brush', '#5f88cc'], hat: () => P.beret('#cf5f4c'), isCovered: true },
+  ESTP: { garment: 'vest', coat: '#d9822f', inner: '#3f4452', sleeve: '#3f4452', pants: '#4f4a44', cape: '#c4502f', shape: 'none', hair: 'messy', build: [1.12, 1], mood: [0.9, 1], hat: () => P.headband('#c4412f'), gear: () => P.belt(LEATHER) },
+  ESFP: { garment: 'tunic', coat: '#f0b02f', inner: '#fff2cf', sleeve: '#d9517a', pants: '#8c3f68', cape: '#ef8a3c', shape: 'mid', hair: 'tail', build: [0.96, 0.93], mood: [-0.5, 1.3], hat: () => P.plumeHat('#c43f6b'), isCovered: true },
 };
-/** INFJ 的兜帽下偶尔长着鹿角，算是稀有的那一型的小彩蛋 */
-const EASTER_EGG_CHANCE = 0.2;
 
-const randomOutfit = (rng: Rng, tones: Tones): Part[] =>
-  choose(rng, [shortHair, bun, strawHat, partyHat, (t: Tones) => cap(t.pants)])(tones);
+// ---------- 躯干 ----------
+/** 下摆一圈：[高度, 半宽, 半厚] */
+const HEMS: Record<Garment, Ring> = { coat: [0.54, 0.205, 0.18], tunic: [0.72, 0.185, 0.155], gown: [0.4, 0.245, 0.225], vest: [0.9, 0.15, 0.115] };
+/** 下摆、腰、胸、领口四圈，正面只折两次 */
+const torsoOf = ([shoulder, waist]: Outfit['build'], garment: Garment): Ring[] => [
+  HEMS[garment], [1.05, 0.132 * waist, 0.102 * waist], [1.34, 0.188 * shoulder, 0.118], [1.42, 0.092, 0.07, -0.01],
+];
+const bodyOf = (tones: P.Tones, garment: Garment): Part[] => [
+  loft(tones.torso, tones.coat), ...(garment === 'vest' ? [loft([[0.8, 0.136, 0.102], [0.93, 0.142, 0.108]], tones.pants)] : []), loft([[1.38, 0.06, 0.058, -0.006], [1.5, 0.058, 0.058, 0.004]], tones.skin),
+  // 领口一块三角露出里衣
+  strip([[1.41, -0.056, 0.056], [1.34, -0.056, 0.056], [1.12, -0.002, 0.002]], tones.torso, tones.inner),
+];
+const shadeOf = (hex: string, k: number): string => `#${new THREE.Color(hex).multiplyScalar(k).getHexString()}`;
 
-const lookParts = (seed: number): { tones: Tones; extras: Part[] } => {
+// ---------- 披风 ----------
+/** [离肩的高度, 半径] */
+const CAPES: Record<Exclude<Cape, 'none'>, readonly (readonly [number, number])[]> = {
+  long: [[0.03, 0.09], [-0.04, 0.205], [-1.08, 0.39]],
+  mid: [[0.03, 0.09], [-0.04, 0.205], [-0.62, 0.32]],
+};
+const CAPE_ARC = 3.1;
+const CAPE_SIDES = 4;
+/** 四块平整的大面，下摆齐平 */
+const capeOf = (color: string, shape: Cape): THREE.BufferGeometry => {
+  if (shape === 'none') return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute([], 3));
+  const rows = CAPES[shape];
+  const point = ([y, r]: readonly [number, number], i: number) => {
+    const turn = Math.PI + (i / CAPE_SIDES - 0.5) * CAPE_ARC;
+    return new THREE.Vector3(Math.sin(turn) * r, y, Math.cos(turn) * r * 0.84);
+  };
+  return cut(meshOf(rows.slice(1).flatMap((low, row) => Array.from({ length: CAPE_SIDES }, (_, i) => {
+    const [a, b, c, d] = [point(rows[row]!, i), point(rows[row]!, i + 1), point(low, i + 1), point(low, i)];
+    return [a, d, c, a, c, b];
+  }).flat()), color));
+};
+
+// ---------- 四肢：全是四棱柱 ----------
+const armOf = (sleeve: string) => loft([[-ELBOW_DROP, 0.054, 0.058], [0.045, 0.066, 0.07]], sleeve, 0);
+const foreOf = ({ sleeve, skin }: P.Tones): Part[] => [loft([[-0.225, 0.06, 0.063], [0.015, 0.053, 0.057]], sleeve, 0), loft([[-0.34, 0.032, 0.046, 0.008], [-0.215, 0.036, 0.044]], skin, 0)];
+const shinOf = (pants: string, boot: string): Part[] => [loft([[-0.32, 0.056, 0.06], [0.02, 0.062, 0.068]], pants, 0), loft([[-0.46, 0.064, 0.13, 0.05], [-0.4, 0.062, 0.12, 0.042], [-0.3, 0.062, 0.068]], boot, 0)];
+const HAND_Y = -0.28;
+
+/** 没选类型的人：衣着、发型与配件随种子搭配 */
+const randomOutfit = (rng: Rng): Outfit => {
+  const types = Object.keys(OUTFITS) as Mbti[];
+  const [form, colors] = [OUTFITS[choose(rng, types)], OUTFITS[choose(rng, types)]];
+  const wear = choose(rng, [{}, { hat: P.strawHat, isCovered: true }, { gear: () => P.scarf(colors.cape) }, { gear: () => P.satchel('#a9774f') }]);
+  return { ...colors, hat: undefined, isCovered: false, gear: undefined, garment: form.garment, shape: form.shape, build: form.build, mood: form.mood, held: undefined, hair: choose(rng, ['short', 'bob', 'messy', 'bun', 'tail', 'sleek'] as const), ...wear };
+};
+const HAIR_TINT = 0.22;
+const dress = (seed: number): { tones: P.Tones; outfit: Outfit } => {
   const look = lookOf(seed);
   const rng = mulberry32(look ? look.variation : seed);
-  const base = { skin: choose(rng, SKINS), shirt: choose(rng, SHIRTS), pants: choose(rng, PANTS), hair: choose(rng, HAIRS) };
-  if (!look) return { tones: base, extras: randomOutfit(rng, base) };
-  const { shirt, pants, extras } = OUTFITS[look.type];
-  const tones = { ...base, shirt, pants };
-  return { tones, extras: [...extras(tones), ...(look.type === 'INFJ' && rng() < EASTER_EGG_CHANCE ? antlers() : [])] };
+  const [skin, hair] = [choose(rng, SKINS), choose(rng, HAIRS)];
+  const outfit = look ? OUTFITS[look.type] : randomOutfit(rng);
+  const { coat, inner, sleeve, pants, cape } = outfit;
+  // 发色里掺一点这一型的主色，整个人成一个色系
+  const tinted = `#${new THREE.Color(hair).lerp(new THREE.Color(coat), HAIR_TINT).getHexString()}`;
+  return { tones: { skin, hair: tinted, coat, inner, sleeve, pants, cape, torso: torsoOf(outfit.build, outfit.garment) }, outfit };
 };
 
 /** 角色外观完全由 avatarSeed 决定，且不透露人/AI 身份，以便“图灵视角”成立 */
 export const buildAvatar = (seed: number) => {
-  const { tones: { skin, shirt, pants }, extras } = lookParts(seed);
+  const { tones, outfit } = dress(seed);
+  const join = (parts: Part[]) => cut(mergeParts(parts));
+  const headParts = [...P.head(tones, { brow: outfit.mood[0], smile: outfit.mood[1] }), ...(outfit.isCovered ? [] : [P.crown(tones.hair)]), ...P.HAIR[outfit.hair](tones.hair), ...(outfit.hat?.(tones) ?? [])]
+    .map((g) => g.translate(0, -CHIN_Y, 0).scale(HEAD_SCALE, HEAD_SCALE, HEAD_SCALE).translate(0, CHIN_Y, 0));
   return {
-    body: mergeParts([
-      cylinder(0.2, 0.32, 0.68, 7, shirt, { at: [0, 0.98, 0] }),
-      cylinder(0.31, 0.29, 0.16, 7, pants, { at: [0, 0.62, 0] }),
-      box(0.48, 0.44, 0.46, skin, { at: [0, 1.54, 0.01] }),
-      ...[-1, 1].map((s) => box(0.05, 0.07, 0.03, DARK, { at: [s * 0.1, 1.57, 0.255] })),
-      ...extras,
-    ]),
-    arm: mergeParts([cylinder(0.07, 0.065, 0.42, 5, shirt, { at: [0, -0.2, 0] }), blob(0.08, skin, { at: [0, -0.45, 0] })]),
-    thigh: mergeParts([cylinder(0.105, 0.095, 0.27, 5, pants, { at: [0, -0.12, 0] })]),
-    shin: mergeParts([cylinder(0.095, 0.085, 0.25, 5, pants, { at: [0, -0.1, 0] }), box(0.17, 0.1, 0.27, '#4b372b', { at: [0, -0.25, 0.05] })]),
+    body: join([...bodyOf(tones, outfit.garment), ...headParts, ...(outfit.gear?.(tones) ?? [])]),
+    cape: capeOf(tones.cape, outfit.shape),
+    arm: join([armOf(tones.sleeve)]),
+    foreL: join(foreOf(tones)),
+    foreR: join([...foreOf(tones), ...(outfit.held ? P.HELD[outfit.held[0]](outfit.held[1]) : []).map((g) => g.translate(0, HAND_Y, 0.012))]),
+    thigh: join([loft([[-KNEE_DROP, 0.063, 0.069], [0.02, 0.056, 0.078]], tones.pants, 0)]),
+    shin: join(shinOf(tones.pants, shadeOf(tones.pants, 0.55))),
   };
 };
 export type Avatar = ReturnType<typeof buildAvatar>;

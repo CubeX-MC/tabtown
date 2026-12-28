@@ -22,7 +22,7 @@ export const Onboarding = () => {
       <ul className="keys">
         <li>{isMouseLook ? <><b>{t('点一下画面')}</b>{t('鼠标直接转视角，')}<kbd>Esc</kbd>{' '}{t('松开')}</> : <><b>{t('拖动')}</b>{t('旋转视角，点地面走过去')}</>}</li>
         <li><kbd>W A S D</kbd>{t('走动，连按两下')}{' '}<kbd>W</kbd>{' '}{t('奔跑')}</li>
-        <li><kbd>{t('空格')}</kbd>{t('跳，')}<kbd>Shift</kbd>{t('蹲，')}<kbd>V</kbd>{t('切换第一人称')}</li>
+        <li><kbd>{t('空格')}</kbd>{t('跳（空中按住滑翔），')}<kbd>Shift</kbd>{t('蹲，')}<kbd>V</kbd>{t('切换第一人称')}</li>
         <li><kbd>E</kbd>{t('使用、坐下，')}<kbd>X</kbd>{t('动作，')}<kbd>B</kbd>{t('建造，回车聊天')}</li>
       </ul>
       <p className="touch-only">{t('右下角摇杆走动，拖动画面转视角，双指缩放。')}</p>

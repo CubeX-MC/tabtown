@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { HOUR_MS, timeWarp } from '../state/decay';
-import { patchTown, useTownStore } from '../state/useTownStore';
+import { chooseFog, patchTown, useTownStore } from '../state/useTownStore';
 import { t } from '../i18n';
 
 /** 滑块每一格对应的倍率：1 倍到每秒 10 小时 */
@@ -32,7 +32,7 @@ export const DebugPanel = () => {
         <button type="button" className="link" onClick={() => patchTown({ panel: 'none' })}>{t('收起')}</button>
       </header>
       <label className="check">
-        <input type="checkbox" checked={!isTuring} onChange={() => patchTown({ isTuring: !isTuring })} />
+        <input type="checkbox" checked={!isTuring} onChange={() => chooseFog(!isTuring)} />
         {t('显示人类与智能体的标识')}
       </label>
       <label>

@@ -21,12 +21,14 @@ const walker = { value: new THREE.Vector3() };
 
 /** 一簇草：几片朝向各异的细长三角 */
 const tuftGeometry = (blades: number): THREE.BufferGeometry => {
+  // 叶片多时每片收窄，近看才不像三角旗
+  const half = 0.028 * Math.min(1, 6 / blades + 0.12);
   const points = Array.from({ length: blades }, (_, i) => {
     const turn = i * 2.4 + 0.4;
     const [c, s] = [Math.cos(turn), Math.sin(turn)];
     const [x, z] = [c * 0.07 * Math.sqrt(i + 1), s * 0.07 * Math.sqrt(i + 1)];
     const high = 0.75 + 0.25 * ((i * 3) % 4) / 3;
-    return [x - s * 0.028, 0, z + c * 0.028, x + s * 0.028, 0, z - c * 0.028, x + c * 0.1, high, z + s * 0.1];
+    return [x - s * half, 0, z + c * half, x + s * half, 0, z - c * half, x + c * 0.1, high, z + s * 0.1];
   }).flat();
   const geometry = new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
   // 法线一律朝上，草与地面受光一致，不会显得脏
@@ -54,10 +56,10 @@ const createMaterial = (): THREE.MeshLambertMaterial => {
         vTip = position.y;`);
     shader.fragmentShader = shader.fragmentShader
       .replace('void main() {', 'varying float vTip; varying vec3 vLow; varying vec3 vHigh;\nvoid main() {')
-      .replace('#include <color_fragment>', 'diffuseColor.rgb = grassColor(vAir.xz, vLow, vHigh) * (0.8 + 0.75 * vTip);')
+      .replace('#include <color_fragment>', 'diffuseColor.rgb = grassColor(vAir.xz, vLow, vHigh) * (0.94 + 0.34 * vTip * vTip);')
       .replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
   };
-  return breathe(material);
+  return breathe(material, { look: 'blade' });
 };
 const grassMaterial = createMaterial();
 

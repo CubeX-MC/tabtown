@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { ActorRuntime } from '../../state/actors';
 import { air } from '../atmosphere';
 import { heightAt } from '../relief';
+import { createJolt } from './jolt';
 
 /** 镜头：第三人称跟随、越肩与第一人称三种机位，全部平滑过渡。 */
 export interface Rig {
@@ -26,6 +27,7 @@ const FOV_FIRST = 72;
 const FOV_RUN = 7;
 const GROUND_CLEARANCE = 0.35;
 const LOOK_AHEAD = 10;
+const SWAY_M = 0.16;
 
 export const clampPitch = (pitch: number, { isFirstPerson, isLocked }: ViewMode): number =>
   THREE.MathUtils.clamp(pitch, isFirstPerson ? -1.5 : isLocked ? -0.35 : 0.12, isFirstPerson ? 1.5 : 1.35);
@@ -42,6 +44,7 @@ export const createCameraRig = (self: ActorRuntime) => {
   let eye = EYE_Y;
   let stride = 0;
   const isCalm = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const jolt = createJolt(isCalm);
 
   const updateFov = (camera: THREE.PerspectiveCamera, wanted: number, ease: number) => {
     if (Math.abs(camera.fov - wanted) < 0.02) return;
@@ -55,7 +58,7 @@ export const createCameraRig = (self: ActorRuntime) => {
     return Math.sin(stride) * 0.028;
   };
 
-  return (camera: THREE.PerspectiveCamera, { yaw, pitch, dist }: Rig, { isFirstPerson, isLocked }: ViewMode, dt: number, isGrounded: boolean) => {
+  const update = (camera: THREE.PerspectiveCamera, { yaw, pitch, dist }: Rig, { isFirstPerson, isLocked }: ViewMode, dt: number, isGrounded: boolean) => {
     const { pos } = self;
     const ease = (rate: number) => 1 - Math.exp(-dt * rate);
     const isFar = Math.hypot(pos.x - focus.x, pos.z - focus.z) > SNAP_M; // 传送后镜头直接跟上
@@ -66,9 +69,11 @@ export const createCameraRig = (self: ActorRuntime) => {
     focus.y += (eye + pos.y + heightAt(pos.x, pos.z) - focus.y) * (isFar ? 1 : ease(isFirstPerson ? 30 : 12));
     const [sin, cos] = [Math.sin(yaw), Math.cos(yaw)];
     const [flat, rise] = [Math.cos(pitch), Math.sin(pitch)];
-    const isShaking = isFirstPerson ? bobOf(dt, isGrounded) : 0;
+    const bob = isFirstPerson ? bobOf(dt, isGrounded) : 0;
     shoulder += ((isLocked && !isFirstPerson ? SHOULDER_M : 0) - shoulder) * ease(10);
-    look.set(focus.x + cos * shoulder, focus.y + isShaking, focus.z - sin * shoulder);
+    const { dip, sway } = jolt.step(dt);
+    const side = shoulder + sway * SWAY_M;
+    look.set(focus.x + cos * side, focus.y + bob + dip + sway * SWAY_M * 0.5, focus.z - sin * side);
     if (isFirstPerson) {
       camera.position.copy(look);
       look.set(look.x - sin * flat * LOOK_AHEAD, look.y - rise * LOOK_AHEAD, look.z - cos * flat * LOOK_AHEAD);
@@ -81,4 +86,5 @@ export const createCameraRig = (self: ActorRuntime) => {
     // 第一人称时没有东西挡在镜头与角色之间，关掉遮挡让位
     air.focus.value.set(focus.x, focus.y, focus.z, isFirstPerson ? 0 : 1);
   };
+  return { update, jolt };
 };

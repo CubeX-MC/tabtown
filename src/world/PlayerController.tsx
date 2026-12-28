@@ -30,12 +30,13 @@ export const PlayerController = () => {
   const town = useTown();
   const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
   const canvas = useThree((s) => s.gl.domElement);
-  const moveCamera = useMemo(() => createCameraRig(town.self), [town]);
+  const { update: moveCamera, jolt } = useMemo(() => createCameraRig(town.self), [town]);
   const keyboard = useRef<ReturnType<typeof attachKeyboard> | null>(null);
   const picker = useRef<Picker | null>(null);
   const marker = useRef<THREE.Mesh>(null);
   const markerUntil = useRef(0);
   const wasAirborne = useRef(false);
+  const hearts = useRef(town.self.hearts);
 
   useEffect(() => {
     const keys = attachKeyboard(town);
@@ -76,7 +77,10 @@ export const PlayerController = () => {
     if (wasAirborne.current !== body.isAirborne()) {
       wasAirborne.current = !wasAirborne.current;
       playEffect(wasAirborne.current ? 'jump' : 'land');
+      if (!wasAirborne.current) jolt.land(body.landingSpeed());
     }
+    if ((self.hearts ?? 0) < (hearts.current ?? 0) && self.hearts !== null) jolt.hit(self.hearts === 0 ? 1 : 0.6);
+    hearts.current = self.hearts;
     moveCamera(camera, rig, { isFirstPerson, isLocked }, dt, !wasAirborne.current);
     if (isLocked) picker.current?.aimCenter();
     if (marker.current) marker.current.visible = performance.now() < markerUntil.current;

@@ -13,7 +13,7 @@ import type { ReputationState } from '../net/reputation';
 import { actorIdFor, isActorOn, createMovementValidator, createRateLimiter, isValidTransit, RATE_RULES } from '../net/validator';
 import { actors, applyTransform, createActor, interpolateRemotes, toPacket, type ActorRuntime } from '../state/actors';
 import { pushArc } from '../state/arcs';
-import { patchIfChanged, patchTown, pushChat, showToast, useTownStore, type ChatEntry } from '../state/useTownStore';
+import { hasLiveModel, patchIfChanged, patchTown, pushChat, showToast, useTownStore, type ChatEntry } from '../state/useTownStore';
 import type { PreferenceChange } from '../state/preferences';
 import { packMemorySlice, parseMemorySlice } from '../state/memorySlice';
 import { clarityAt, clarityStep, garble } from '../state/hearing';
@@ -43,7 +43,9 @@ import { createMemoryKeeper } from './memoryKeeper';
 import { createBody } from './body';
 import type { MoveTarget } from './movement';
 import { seatNear } from './seats';
+import { createAutopilot, RESUME_MS } from './autopilot';
 import { playEffect } from './sounds';
+import { castsSelf, cleanCasting, saveCasting, type Casting } from '../state/cast';
 import { createSpar } from './spar';
 import { createMutualAid } from './mutualAid';
 import { createOwnDevices, type StoredDevices } from './ownDevices';
@@ -494,6 +496,36 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
   });
 
+  // ---------- 模型代玩 ----------
+  const setAfk = (isAfk: boolean, isPilot = false) => {
+    body.reset();
+    spar.stop();
+    agents.setAfk(isAfk, isPilot);
+  };
+  const autopilot = createAutopilot({
+    isWanted: () => castsSelf(useTownStore.getState().casting) && hasLiveModel(),
+    isBusy: () => isTyping || useTownStore.getState().isBuilding,
+    isAfk: () => agents.isAfk(),
+    start: () => {
+      setAfk(true, true);
+      showToast(t('模型接手了你的角色。移动或说话就能收回'));
+    },
+    stop: (isResuming) => {
+      setAfk(false, true);
+      showToast(isResuming ? t('角色还给你了。停手 {0} 秒后模型会接着来', RESUME_MS / 1000) : t('角色还给你了'));
+    },
+  });
+  /** 模型来扮演谁；只存本机，不广播 */
+  const setCasting = (patch: Partial<Casting>) => {
+    const { casting } = useTownStore.getState();
+    const next = cleanCasting({ ...casting, ...patch }, casting.role);
+    saveCasting(next);
+    patchTown({ casting: next });
+    agents.recast();
+    if (patch.role && castsSelf(next)) autopilot.engage();
+    autopilot.tick();
+  };
+
   // ---------- 模拟主循环 ----------
   const stepSelf = (dt: number, now: number) => {
     if (body.step(dt)) self.anim = 'walk';
@@ -504,6 +536,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   const tick = (dtRaw: number) => {
     const now = Date.now();
     const dt = Math.min(dtRaw, MAX_STEP_S);
+    if (Math.hypot(body.input.x, body.input.z) > 0.05) autopilot.touch();
     if (!agents.isAfk()) stepSelf(dt, now);
     agents.step(dt, now);
     interpolateRemotes(now);
@@ -534,6 +567,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     patchIfChanged('ownDevices', devices.count());
     patchIfChanged('isArbiter', zone.isLeading());
     if (!agents.isAfk()) keeper.tick(now);
+    autopilot.tick();
     turing.watch();
     spar.tick();
     patchIfChanged('challenger', spar.challenger());
@@ -672,17 +706,22 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     tick,
     transport,
     moveTo: (next: MoveTarget) => {
+      autopilot.touch();
       body.moveTo(next);
     },
     setAfk: (isAfk: boolean) => {
-      body.reset();
-      spar.stop();
-      agents.setAfk(isAfk);
+      if (!isAfk && autopilot.isPiloting()) return autopilot.touch();
+      autopilot.touch();
+      setAfk(isAfk);
     },
+    /** 主人动手了：若正由模型代玩就收回来 */
+    touch: autopilot.touch,
+    setCasting,
     setEngine,
     beckon,
     /** 在身边的长椅、凳子或床沿坐下 */
     sit: () => {
+      autopilot.touch();
       const seat = seatNear(self);
       if (!seat) return showToast(t('旁边没有空座位'));
       body.sitOn(seat);
@@ -715,6 +754,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       patchTown({ lead: { ...pos } });
     },
     setTyping: (value: boolean) => {
+      if (value) autopilot.touch();
       isTyping = value;
     },
     say: (text: string, channel: ChatPayload['channel']) => speakAs(self, text, channel),

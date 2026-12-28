@@ -256,7 +256,6 @@ export const EN_2: Readonly<Record<string, string>> = {
   '走动，连按两下': 'to walk, double-tap',
   '奔跑': 'to run',
   '空格': 'Space',
-  '跳，': 'to jump, ',
   '蹲，': 'to crouch, ',
   '切换第一人称': 'for first person',
   '使用、坐下，': 'to use or sit, ',

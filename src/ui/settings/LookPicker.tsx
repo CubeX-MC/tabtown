@@ -3,7 +3,7 @@ import { LOOK_VARIATIONS, lookOf, lookSeed, MBTI, type Mbti } from '../../state/
 import { showToast, useTownStore } from '../../state/useTownStore';
 import { t } from '../../i18n';
 
-const TITLE: Record<Mbti, string> = {
+export const LOOK_TITLE: Record<Mbti, string> = {
   INTJ: t('谋略家'), INTP: t('思考者'), ENTJ: t('统领'), ENTP: t('辩手'), INFJ: t('引路人'), INFP: t('造梦人'), ENFJ: t('鼓舞者'), ENFP: t('冒险家'),
   ISTJ: t('记录员'), ISFJ: t('守护者'), ESTJ: t('总管'), ESFJ: t('主人家'), ISTP: t('工匠'), ISFP: t('艺术家'), ESTP: t('闯将'), ESFP: t('表演者'),
 };
@@ -22,7 +22,7 @@ export const LookPicker = () => {
       <div className="looks" role="radiogroup" aria-label={t('按 MBTI 选择形象')}>
         {MBTI.map((type, i) => (
           <button key={type} type="button" role="radio" aria-checked={look?.type === type} style={{ borderLeftColor: GROUP_COLORS[Math.floor(i / 4)] }}
-            onClick={() => wear(lookSeed(type, look?.variation ?? shuffle()))}><b>{type}</b><small>{TITLE[type]}</small></button>
+            onClick={() => wear(lookSeed(type, look?.variation ?? shuffle()))}><b>{type}</b><small>{LOOK_TITLE[type]}</small></button>
         ))}
       </div>
       <div className="row">
