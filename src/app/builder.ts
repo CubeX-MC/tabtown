@@ -4,7 +4,7 @@ import { showToast, useTownStore } from '../state/useTownStore';
 import type { YjsWorld } from '../state/yjsWorld';
 import type { BulletinNote, ChunkKey, PeerId, PlacedProp, PortalAnchor, PrefabId, Vec3 } from '../types/protocol';
 import {
-  BUILD_QUOTA, BUILDS_PER_MINUTE, chunkAt, LIGHTHOUSE_BUILD_QUOTA, MAX_NOTE_BODY, MAX_NOTE_TITLE, MAX_PROP_LABEL, MAX_PROPS_PER_CHUNK, PREFABS, RESONATORS, RITUAL_PREFABS,
+  BUILD_QUOTA, BUILDS_PER_MINUTE, chunkAt, LIGHTHOUSE_BUILD_QUOTA, MAX_NOTE_BODY, MAX_NOTE_TITLE, MAX_PROP_LABEL, MAX_PROPS_PER_CHUNK, MAX_SIGN_TEXT, PREFABS, RESONATORS, RITUAL_PREFABS,
 } from '../types/world';
 import { canNudge, isValidPose } from '../state/overlays';
 import { isBuildable } from '../world/layout';
@@ -28,6 +28,7 @@ const VERDICT_TEXT: Record<Exclude<PlaceVerdict, 'ok'>, string> = {
   center: '传送门要建在广场以外的区块，它会自动连回广场',
 };
 
+const SIGN_RULE = { limit: 10, windowMs: 60_000 };
 const NUDGE_RULE = { limit: 20, windowMs: 60_000 };
 const PUSH_M = 0.8;
 const PUSH_TURN = 0.45;
@@ -121,6 +122,17 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     return isMoved ? null : '推不动了，换个方向试试';
   };
 
+  /** 改写自己立的告示牌；沿用同一条记录，不新增数据 */
+  const writeSign = (id: string, rawText: string): string | null => {
+    const prop = world.allProps().find((p) => p.id === id);
+    if (!prop || prop.creatorPeerId !== peerId || prop.prefabId !== 'signpost') return '只能改写自己立的告示牌';
+    if (!limiter.allow('sign', SIGN_RULE)) return '改得太快了，歇一会儿再写';
+    // 只写回作者自己的字段，铭记次数等合并得出的信息不能混进签名记录
+    const { prefabId, pos, rotY, colorHex, label, creatorPeerId, createdAt, isLocked } = prop;
+    const text = rawText.trim().slice(0, MAX_SIGN_TEXT);
+    return world.placeProp({ id, prefabId, pos, rotY, colorHex, creatorPeerId, createdAt, ...(label && { label }), ...(isLocked && { isLocked }), ...(text && { text }) }) ? null : '区块尚未载入，请稍后再试';
+  };
+
   const removeNear = (x: number, z: number): string | null => {
     const nearest = world.view(chunkAt({ x, z })).props
       .map((prop) => ({ prop, dist: Math.hypot(prop.pos.x - x, prop.pos.z - z) }))
@@ -141,6 +153,7 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     isUnlocked,
     place,
     nudge,
+    writeSign,
     /** 处理一次建造模式下的点击 */
     click: (actor: ActorRuntime, x: number, z: number, rotY: number) => {
       const { buildPrefab, buildColor, buildLabel, buildLocked } = useTownStore.getState();

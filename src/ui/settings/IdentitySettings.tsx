@@ -2,6 +2,7 @@ import { useRef, useState, type FormEvent } from 'react';
 import { useTown } from '../../app/context';
 import { deserializeIdentity, saveIdentity, serializeIdentity } from '../../crypto/identity';
 import { DeviceSettings } from './DeviceSettings';
+import { LookPicker } from './LookPicker';
 import { downloadText } from '../download';
 import { showToast, useTownStore } from '../../state/useTownStore';
 import { MAX_NAME_LENGTH } from '../../types/world';
@@ -38,9 +39,9 @@ export const IdentitySettings = () => {
         <label>分身的人设与兴趣<textarea value={persona} rows={2} maxLength={200} onChange={(e) => setPersona(e.target.value)} /></label>
         <div className="row">
           <button type="submit" className="primary">保存</button>
-          <button type="button" onClick={() => void town.updateProfile({ avatarSeed: Math.floor(Math.random() * 1_000_000) }).catch(reportError)}>换个形象</button>
         </div>
       </form>
+      <LookPicker />
       <h3>身份备份</h3>
       <p className="hint">你的身份只保存在这个浏览器里。备份文件包含私钥，拿到它的人可以冒充你，请妥善保管。</p>
       <code className="peer-id">{identity.peerId}</code>

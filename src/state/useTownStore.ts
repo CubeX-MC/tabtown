@@ -8,14 +8,15 @@ import { EMPTY_EXCHANGE, type ExchangeView } from '../app/exchangeView';
 import type { PostcardDelivery } from '../app/postcards';
 import type { ActorKind, BulletinNote, ChunkKey, CreditTag, PeerId, PlacedProp, PortalAnchor, PrefabId, Vec3, Weather, WorldLogEntry } from '../types/protocol';
 import { levelFor, loadQuality, saveQuality, type QualityChoice, type QualityLevel } from '../world/quality';
+import { loadControls, saveControls, type ControlScheme } from './controls';
 import { BUILD_QUOTA } from '../types/world';
 
 export type AgentTier = 0 | 1 | 2 | 3;
-export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'landmark' | 'bell' | 'debug' | 'pixel' | 'turing' | 'notebox' | 'claims';
+export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'landmark' | 'bell' | 'debug' | 'pixel' | 'turing' | 'notebox' | 'claims' | 'sign';
 
 /** 逐格、整面铺满、写标签 */
 export type BuildBrush = 'single' | 'fill' | 'tag';
-export type SettingsTab = 'identity' | 'peers' | 'policy' | 'ai' | 'network';
+export type SettingsTab = 'view' | 'identity' | 'peers' | 'policy' | 'ai' | 'network';
 
 export interface ChatEntry {
   id: string;
@@ -120,7 +121,7 @@ export interface TownState {
   postcard: PostcardDelivery | null;
   /** 星光指引线的终点 */
   lead: Vec3 | null;
-  nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | 'turing' | 'notebox' | null;
+  nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | 'turing' | 'notebox' | 'seat' | 'sign' | null;
   /** nearby 为 landmark / gate / ruin 时对应的摆件或锚点 */
   nearbyId: string | null;
   /** 自己的公开发言可以匿名用作图灵摊位的题目；默认不同意，只在本次打开有效 */
@@ -168,6 +169,16 @@ export interface TownState {
   turnServers: number;
   /** 用户选的画质；level 是当前实际使用的一档 */
   quality: { choice: QualityChoice; level: QualityLevel };
+  /** 切磋中的体力；没在切磋为 null */
+  hearts: number | null;
+  /** 附近正等人应战的那一位 */
+  challenger: string | null;
+  /** 点画面后锁定鼠标直接转视角（mc），或按住拖动转视角（drag） */
+  controls: ControlScheme;
+  /** 鼠标已锁定在画面里 */
+  isLocked: boolean;
+  isFirstPerson: boolean;
+  isPoseMenuOpen: boolean;
   toast: string | null;
 }
 
@@ -242,6 +253,12 @@ export const useTownStore = create<TownState>(() => ({
   credits: {},
   exchange: EMPTY_EXCHANGE,
   turnServers: 0,
+  hearts: null,
+  challenger: null,
+  controls: loadControls(),
+  isLocked: false,
+  isFirstPerson: false,
+  isPoseMenuOpen: false,
   toast: null,
 }));
 
@@ -273,4 +290,9 @@ export const hasLiveModel = (): boolean => {
 export const chooseQuality = (choice: QualityChoice): void => {
   saveQuality(choice);
   patchTown({ quality: { choice, level: levelFor(choice, isCoarse()) } });
+};
+
+export const chooseControls = (controls: ControlScheme): void => {
+  saveControls(controls);
+  patchTown({ controls });
 };

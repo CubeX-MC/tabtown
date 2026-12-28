@@ -5,8 +5,10 @@ import { IdentitySettings } from './settings/IdentitySettings';
 import { NetworkSettings } from './settings/NetworkSettings';
 import { PeerSettings } from './settings/PeerSettings';
 import { PolicySettings } from './settings/PolicySettings';
+import { ViewSettings } from './settings/ViewSettings';
 
 const TABS = [
+  { id: 'view', label: '画面与操作', Panel: ViewSettings },
   { id: 'identity', label: '身份', Panel: IdentitySettings },
   { id: 'peers', label: '居民', Panel: PeerSettings },
   { id: 'policy', label: '信任与调度', Panel: PolicySettings },
