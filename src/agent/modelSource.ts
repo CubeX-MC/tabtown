@@ -1,12 +1,13 @@
 import { kvGet, kvSet } from '../crypto/idb';
 import type { ModelOption } from './modelCatalog';
+import { t } from '../i18n';
 
 /** 模型文件的下载来源。镜像站由第三方运营，是否信任由用户决定。 */
 const STORE_KEY = 'model-source';
 export const DEFAULT_SOURCE = 'https://huggingface.co';
 export const SOURCES = [
-  { url: DEFAULT_SOURCE, label: 'Hugging Face（官方）' },
-  { url: 'https://hf-mirror.com', label: 'hf-mirror（面向中国大陆的镜像）' },
+  { url: DEFAULT_SOURCE, label: t('Hugging Face（官方）') },
+  { url: 'https://hf-mirror.com', label: t('hf-mirror（面向中国大陆的镜像）') },
 ] as const;
 const CHECK_TIMEOUT_MS = 8_000;
 const RAW_LIBS = 'https://raw.githubusercontent.com/mlc-ai/binary-mlc-llm-libs/main/';
@@ -18,9 +19,9 @@ export const normalizeSource = (raw: string): string => {
   try {
     url = new URL(raw.trim());
   } catch {
-    throw new Error('下载源需要是完整地址，例如 https://hf-mirror.com');
+    throw new Error(t('下载源需要是完整地址，例如 https://hf-mirror.com'));
   }
-  if (url.protocol !== 'https:' || url.username || url.password) throw new Error('下载源需要以 https:// 开头，且不能带用户名或密码');
+  if (url.protocol !== 'https:' || url.username || url.password) throw new Error(t('下载源需要以 https:// 开头，且不能带用户名或密码'));
   return `${url.origin}${url.pathname}`.replace(/\/+$/, '');
 };
 
@@ -54,6 +55,6 @@ export const checkSource = async (source: string, model: ModelOption): Promise<v
     await res.json();
   } catch (err) {
     console.warn(`[model] 下载源不可用 ${source}`, err);
-    throw new Error(`从 ${new URL(source).host} 取不到模型文件，请换一个下载源再试`);
+    throw new Error(t('从 {0} 取不到模型文件，请换一个下载源再试', new URL(source).host));
   }
 };

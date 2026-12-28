@@ -43,8 +43,11 @@ const life = async () => {
   const d = await debug(a); r.check('没有模型的小镇没有人形居民，只有两只小精灵', d.actors.filter((x) => x.kind === 'agent').length === 0 && d.actors.filter((x) => x.kind === 'sprite').length === 2, d.actors.map((x) => `${x.kind}:${x.name}`).join(' '));
   const sprite = d.actors.find((x) => x.id.endsWith(':tidier')); await stand(a, sprite.pos.x + 1.6, sprite.pos.z + 1.6); await sleep(700); await shot(a, 'tidier');
   const lamp = (await debug(a)).actors.find((x) => x.id.endsWith(':lantern')); await stand(a, lamp.pos.x + 1.6, lamp.pos.z + 1.6); await sleep(700); await shot(a, 'lantern');
-  const b = await enter(edge, '乙'); await meet(a, 1); await stand(a, 2, 9); await stand(b, 4, 9); await until(a, () => window.__town.debug().actors.filter((x) => x.kind === 'sprite').length === 2, null, 15_000); await sleep(300);
-  const [da, dba] = await Promise.all([debug(a), debug(b)]); const ids = (x) => x.actors.filter((y) => y.kind === 'sprite').map((y) => y.id).sort().join(); r.check('多人在场仍是同一对小精灵', ids(da) === ids(dba) && da.actors.filter((y) => y.kind === 'sprite').length === 2, ids(da));
+  const b = await enter(edge, '乙'); await meet(a, 1); await stand(a, 2, 9); await stand(b, 4, 9); await until(a, () => window.__town.debug().actors.filter((x) => x.kind === 'sprite').length === 2, null, 15_000);
+  // 报时人换手要几拍心跳，等两边看法一致再比；始终不一致才算失败
+  const ids = (x) => x.actors.filter((y) => y.kind === 'sprite').map((y) => y.id).sort().join(); let [da, dba] = await Promise.all([debug(a), debug(b)]);
+  for (let i = 0; i < 20 && !(ids(da) === ids(dba) && ids(da).split(',').length === 2); i += 1) { await sleep(500); [da, dba] = await Promise.all([debug(a), debug(b)]); }
+  r.check('多人在场仍是同一对小精灵', ids(da) === ids(dba) && da.actors.filter((y) => y.kind === 'sprite').length === 2, ids(da));
   await b.page.getByRole('button', { name: '托管给分身' }).click(); await until(a, () => window.__town.debug().actors.some((x) => x.name === '乙' && x.anim === 'sit' && x.restingSince), null, 25_000); await sleep(1200);
   const seat = (await debug(a)).actors.find((x) => x.name === '乙').pos; await stand(a, seat.x * 0.75, seat.z * 0.75); await a.page.evaluate(() => window.__town.say('乙，在吗？', 'proximity')); await sleep(6000); await shot(a, 'rest');
   const end = (await debug(a)).actors.find((x) => x.name === '乙'); r.check('离开的人坐着不动、不说话', Math.hypot(end.pos.x - seat.x, end.pos.z - seat.z) < 0.1 && !(await state(a)).chat.some((m) => m.peerId === dba.peerId));

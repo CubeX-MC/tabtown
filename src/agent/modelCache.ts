@@ -26,5 +26,5 @@ export const cacheStateOf = async (model: ModelOption, hasF16: boolean, source: 
   if (model.backend === 'webllm') return webllmState(model, hasF16, source);
   if (!(await caches.has(TRANSFORMERS_CACHE))) return 'none';
   const keys = await (await caches.open(TRANSFORMERS_CACHE)).keys();
-  return keys.some((r) => r.url.startsWith(`${source}/`) && r.url.includes(model.repo) && r.url.endsWith('.onnx')) ? 'cached' : 'none';
+  return keys.some((r) => r.url.startsWith(`${source}/`) && r.url.includes(model.repo) && r.url.includes('.onnx_data')) ? 'cached' : 'none';
 };

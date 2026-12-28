@@ -2,6 +2,7 @@ import { useFrame } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { RESTORE_FX_MS, restorations } from '../state/fx';
+import { heightAt } from './relief';
 
 const POOL = 8;
 const SPARKS = 28;
@@ -33,7 +34,7 @@ export const RestoreFx = () => {
       points.visible = !!fx && life < 1;
       if (!fx || !points.visible) return;
       const radius = START_RADIUS * (1 - life) ** 1.4 + 0.05;
-      points.position.set(fx.x, life * TOP_Y * 0.6, fx.z);
+      points.position.set(fx.x, life * TOP_Y * 0.6 + heightAt(fx.x, fx.z), fx.z);
       points.scale.set(radius, TOP_Y * (1 - life * 0.8), radius);
       points.rotation.y = life * 5;
       materials[i]!.opacity = Math.min(1, (1 - life) * 2);

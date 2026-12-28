@@ -2,6 +2,7 @@ import type { ChunkKey, PlacedProp } from '../types/protocol';
 import { chunkCenter } from '../types/world';
 import { layoutOf } from '../world/layout';
 import { findRoute, isClear } from '../world/route';
+import { t } from '../i18n';
 
 /** 主人离开而又没有模型：找个地方坐下，老老实实地等他回来 */
 interface Spot {
@@ -38,6 +39,6 @@ const MINUTE_MS = 60_000;
 /** 头顶的休息标记：明白地告诉别人这位朋友暂时不在 */
 export const restLabel = (since: number, now: number): string => {
   const minutes = Math.floor(Math.max(0, now - since) / MINUTE_MS);
-  if (minutes < 1) return '💤 刚离开';
-  return minutes < 60 ? `💤 离开 ${minutes} 分` : `💤 离开 ${Math.floor(minutes / 60)} 小时`;
+  if (minutes < 1) return t('💤 刚离开');
+  return minutes < 60 ? t('💤 离开 {0} 分', minutes) : t('💤 离开 {0} 小时', Math.floor(minutes / 60));
 };

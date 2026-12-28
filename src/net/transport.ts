@@ -75,6 +75,7 @@ const rateRuleFor = (type: LinkPayload['type']) => {
   if (type === 'portal_jump' || type === 'portal_transit') return RATE_RULES.portal;
   if (type === 'proxy_chat_request') return RATE_RULES.proxy;
   if (type === 'gesture_beckon' || type === 'bell_broadcast' || type === 'chat_echo' || type === 'melody_play') return RATE_RULES.gesture;
+  if (type === 'strike') return RATE_RULES.strike;
   if (type.startsWith('claim_')) return RATE_RULES.claim;
   return type.startsWith('crdt_') || type === 'self_sync' ? RATE_RULES.crdt : RATE_RULES.control;
 };

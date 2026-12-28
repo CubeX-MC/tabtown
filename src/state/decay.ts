@@ -4,6 +4,7 @@
  * 开发调试时可以快进虚拟时间。快进只影响本机的观感：
  * 虚拟时钟是真实时间的分段线性函数，因此快进之后发生的铭记仍会被正确视为“刚刚”。
  */
+import { t } from '../i18n';
 export const HOUR_MS = 3_600_000;
 const FRESH_MS = 24 * HOUR_MS;
 const PHANTOM_MS = 72 * HOUR_MS;
@@ -12,7 +13,7 @@ const FORGOTTEN_MS = 168 * HOUR_MS;
 export const WITNESS_INTERVAL_MS = 10 * 60_000;
 
 export type DecayStage = 'fresh' | 'weathered' | 'phantom' | 'forgotten';
-export const STAGE_LABEL: Record<DecayStage, string> = { fresh: '鲜活', weathered: '风化', phantom: '虚影', forgotten: '已被遗忘' };
+export const STAGE_LABEL: Record<DecayStage, string> = { fresh: t('鲜活'), weathered: t('风化'), phantom: t('虚影'), forgotten: t('已被遗忘') };
 
 interface Segment {
   at: number;

@@ -1,8 +1,12 @@
 import { Canvas } from '@react-three/fiber';
-import { useCallback, useState } from 'react';
-import { useTownStore } from '../state/useTownStore';
+import { useCallback, useEffect, useState } from 'react';
+import * as THREE from 'three';
+import { patchTown, useTownStore } from '../state/useTownStore';
+import { AmbientMotes } from './AmbientMotes';
 import { ActorsLayer } from './ActorMesh';
 import { CreaturesLayer } from './CreaturesLayer';
+import { GrassLayer } from './GrassLayer';
+import { LampLight } from './LampLight';
 import { LeadTrail } from './LeadTrail';
 import { MemoryRipple } from './MemoryRipple';
 import { MeshOverlay } from './MeshOverlay';
@@ -10,7 +14,9 @@ import { Photographer } from './Photographer';
 import { PlacedPropsLayer } from './PlacedPropsLayer';
 import { PlayerController } from './PlayerController';
 import { PlotsLayer } from './PlotsLayer';
+import { PostPipeline } from './PostPipeline';
 import { ProceduralTerrain } from './ProceduralTerrain';
+import { PROFILES } from './quality';
 import { AdaptiveResolution, FrameGovernor, GpuGuard, MIN_DPR } from './RenderGuards';
 import { RestoreFx } from './RestoreFx';
 import { RitualLayer } from './RitualLayer';
@@ -20,27 +26,39 @@ const isCoarsePointer = () => window.matchMedia('(pointer: coarse)').matches;
 
 export const TownCanvas = () => {
   const isMobile = isCoarsePointer();
-  const [dpr, setDpr] = useState(() => Math.max(1, Math.min(window.devicePixelRatio, isMobile ? 1.5 : 2)));
-  const onSlow = useCallback((step: number) => setDpr((d) => Math.max(MIN_DPR, d * step)), []);
+  const { choice, level } = useTownStore((s) => s.quality);
+  const profile = PROFILES[level];
+  const [scale, setScale] = useState(1);
+  useEffect(() => setScale(1), [level]);
+  const dpr = Math.max(MIN_DPR, Math.min(window.devicePixelRatio, profile.maxDpr) * scale);
+  const onSlow = useCallback((step: number) => {
+    // 自动画质：分辨率降过一次仍跟不上，就整档降到低
+    if (choice === 'auto' && level !== 'low' && scale < 1) return patchTown({ quality: { choice, level: 'low' } });
+    setScale((s) => s * step);
+  }, [choice, level, scale]);
   const isMeshVisible = useTownStore((s) => s.isMeshVisible);
   const isInferring = useTownStore((s) => s.isInferring);
   const [generation, setGeneration] = useState(0);
   const remount = useCallback(() => setGeneration((g) => g + 1), []);
   return (
     <Canvas
-      key={generation}
+      key={`${generation}:${level}`}
       frameloop={isInferring ? 'demand' : 'always'}
-      shadows={isMobile ? false : 'soft'}
+      shadows={profile.shadow ? 'soft' : false}
       dpr={dpr}
-      camera={{ fov: 50, near: 0.3, far: 220 }}
+      camera={{ fov: 50, near: 0.15, far: 220 }}
       gl={{ antialias: !isMobile, powerPreference: 'high-performance' }}
-      onCreated={({ gl }) => { gl.toneMappingExposure = 1.08; }}
+      onCreated={({ gl }) => Object.assign(gl, { toneMapping: THREE.NeutralToneMapping, toneMappingExposure: 0.95 })}
     >
       <GpuGuard onUnrecoverable={remount} />
       {isInferring ? <FrameGovernor /> : <AdaptiveResolution onSlow={onSlow} />}
       <PlayerController />
-      <SkyAndLight hasShadows={!isMobile} />
-      <ProceduralTerrain />
+      <SkyAndLight shadow={profile.shadow} />
+      <ProceduralTerrain hasLeafCards={profile.hasLeafCards} />
+      {profile.tufts > 0 && <GrassLayer count={profile.tufts} blades={profile.blades} />}
+      {profile.motes > 0 && <AmbientMotes count={profile.motes} />}
+      {profile.hasPost && <PostPipeline />}
+      <LampLight />
       <PlacedPropsLayer />
       <PlotsLayer />
       <ActorsLayer />

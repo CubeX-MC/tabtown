@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { useTown } from '../app/context';
 import { useTownStore } from '../state/useTownStore';
 import { portalPosition } from './layout';
+import { heightAt } from './relief';
 import { findRoute, type Waypoint } from './route';
 
 const STARS = 26;
@@ -70,7 +71,7 @@ export const LeadTrail = () => {
       const isVisible = pointAlong(pos, path.current, along, spot);
       const twinkle = isVisible ? 0.7 + 0.5 * Math.sin(clock.elapsedTime * 5 + i * 1.7) : 0;
       matrix.makeScale(twinkle, twinkle, twinkle);
-      matrix.setPosition(spot.x, 0.35 + Math.sin(i * 0.9 + clock.elapsedTime * 2) * 0.08, spot.z);
+      matrix.setPosition(spot.x, heightAt(spot.x, spot.z) + 0.35 + Math.sin(i * 0.9 + clock.elapsedTime * 2) * 0.08, spot.z);
       mesh.current.setMatrixAt(i, matrix);
     }
     mesh.current.instanceMatrix.needsUpdate = true;

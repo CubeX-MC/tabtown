@@ -3,6 +3,7 @@ import { useTown } from '../app/context';
 import { useTownStore, type ChatEntry } from '../state/useTownStore';
 import { MAX_CHAT_LENGTH } from '../types/world';
 import { KIND_LABEL } from '../world/ActorMesh';
+import { t } from '../i18n';
 
 type Mode = 'proximity' | 'chunk' | 'agent' | 'swarm';
 
@@ -33,7 +34,7 @@ export const ChatPanel = () => {
   const mode = modes.includes(chosen) ? chosen : 'proximity';
   const now = useRecentClock(chat.at(-1)?.at ?? 0);
   const canEcho = (m: ChatEntry) => !m.isSelf && m.peerId !== town.peerId && m.channel === 'proximity' && !m.isAmplified && now - m.at < ECHO_WINDOW_MS;
-  const label = { proximity: '附近', chunk: '全区', agent: `问${nearest?.name ?? ''}`, swarm: '群议' }[mode];
+  const label = { proximity: t('附近'), chunk: t('全区'), agent: t('问{0}', nearest?.name ?? ''), swarm: t('群议') }[mode];
   const input = useRef<HTMLInputElement>(null);
   const log = useRef<HTMLOListElement>(null);
 
@@ -68,16 +69,16 @@ export const ChatPanel = () => {
   };
 
   return (
-    <section className="card chat" aria-label="聊天">
+    <section className="card chat" aria-label={t('聊天')}>
       <ol ref={log} aria-live="polite">
-        {chat.length === 0 && <li className="empty">走近别人，说句话吧。</li>}
+        {chat.length === 0 && <li className="empty">{t('走近别人，说句话吧。')}</li>}
         {chat.map((m) => (
           <li key={m.id} className={[m.isSelf && 'self', m.isAmplified && 'amplified'].filter(Boolean).join(' ') || undefined}>
             <b>{m.name}</b>
             {!isTuring && m.kind !== 'human' && <i className={`kind ${m.kind}`}>{KIND_LABEL[m.kind]}</i>}
-            {m.channel === 'chunk' && <i className="kind">全区</i>}
+            {m.channel === 'chunk' && <i className="kind">{t('全区')}</i>}
             <span>{m.text}</span>
-            {canEcho(m) && <button type="button" className="echo" disabled={m.isEchoed} title="10 秒内两人附议，这句话会传遍全区" onClick={() => town.echo(m)}>{m.isEchoed ? '已附议' : '附议'}</button>}
+            {canEcho(m) && <button type="button" className="echo" disabled={m.isEchoed} title={t('10 秒内两人附议，这句话会传遍全区')} onClick={() => town.echo(m)}>{m.isEchoed ? t('已附议') : t('附议')}</button>}
           </li>
         ))}
       </ol>
@@ -85,7 +86,7 @@ export const ChatPanel = () => {
         <button
           type="button"
           className="channel"
-          title="切换发言对象：附近、全区，或向身边的人提问"
+          title={t('切换发言对象：附近、全区，或向身边的人提问')}
           onClick={() => setMode(modes[(modes.indexOf(mode) + 1) % modes.length]!)}
         >
           {label}
@@ -94,13 +95,13 @@ export const ChatPanel = () => {
           ref={input}
           value={text}
           maxLength={MAX_CHAT_LENGTH}
-          aria-label="聊天内容"
-          placeholder="说点什么"
+          aria-label={t('聊天内容')}
+          placeholder={t('说点什么')}
           onChange={(e) => change(e.target.value)}
           onBlur={() => town.setTyping(false)}
           onKeyDown={(e) => e.key === 'Escape' && input.current?.blur()}
         />
-        <button type="submit">发送</button>
+        <button type="submit">{t('发送')}</button>
       </form>
     </section>
   );

@@ -53,8 +53,16 @@ const findChromium = () => {
   return exe || undefined;
 };
 const ARGS = ['--enable-gpu', '--use-angle=d3d11', '--ignore-gpu-blocklist', '--disable-backgrounding-occluded-windows'];
-export const launch = (kind = 'chromium') =>
-  chromium.launch({ headless: true, args: ARGS, ...(kind === 'edge' ? { channel: 'msedge' } : { executablePath: findChromium(), channel: undefined }) });
+export const launch = (kind = 'chromium', extra = []) =>
+  chromium.launch({ headless: true, args: [...ARGS, ...extra], ...(kind === 'edge' ? { channel: 'msedge' } : { executablePath: findChromium(), channel: undefined }) });
+
+/** 普通（非无痕）档案，缓存真正落盘；关闭时一并清掉临时目录 */
+export const launchProfile = async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'town-profile-'));
+  const ctx = await chromium.launchPersistentContext(dir, { headless: true, args: ARGS, executablePath: findChromium() });
+  ctx.on('close', () => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }));
+  return ctx;
+};
 
 /** 每个窗口使用独立的 BrowserContext（等价无痕窗口：独立 IndexedDB 与身份） */
 export const openTown = async (browser, url, { context, name, relays, viewport = { width: 1280, height: 760 }, init, device = {} } = {}) => {
@@ -69,6 +77,10 @@ export const openTown = async (browser, url, { context, name, relays, viewport =
     window.RTCPeerConnection = class extends Native { constructor(...args) { super(...args); all.push(new WeakRef(this)); } };
     window.__openPcs = () => all.map((x) => x.deref()).filter((pc) => pc && pc.connectionState === 'connected').length;
   });
+  // 既有验收按“拖动视角 + 中文”编写；要测锁定鼠标或别的语言时由 init 覆盖
+  await page.addInitScript(() => { localStorage.setItem('tabtown-controls', 'drag'); localStorage.setItem('tabtown-lang', 'zh'); });
+  // QUALITY=ultra 可让任意脚本在指定画质下重跑
+  if (process.env.QUALITY) await page.addInitScript((level) => localStorage.setItem('tabtown-quality', level), process.env.QUALITY);
   if (init) await page.addInitScript(init);
   if (relays) {
     await page.addInitScript((value) => {

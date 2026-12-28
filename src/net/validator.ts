@@ -1,5 +1,6 @@
 import { isEnvelopeShape, isPeerId, verifyEnvelope } from '../crypto/signing';
 import { isSignedClaim, REJECT_REASONS } from './claimShape';
+import { MAX_HEARTS, MAX_POSE_CODE } from '../state/pose';
 import type {
   ActivationRecord,
   ActorAnim,
@@ -32,6 +33,7 @@ import {
   MAX_NOTE_TITLE,
   MAX_PROP_LABEL,
   MAX_PROPS_PER_CHUNK,
+  MAX_SIGN_TEXT,
   PREFABS,
   RESONATORS,
   SPEED_TOLERANCE,
@@ -55,6 +57,7 @@ type Loose = Record<string, unknown>;
 
 const isStr = (v: unknown, max: number, min = 0): v is string =>
   typeof v === 'string' && v.length >= min && v.length <= max;
+const isIntUpTo = (v: unknown, max: number): boolean => Number.isInteger(v) && (v as number) >= 0 && (v as number) <= max;
 const isId = (v: unknown): v is string => isStr(v, MAX_ID_LENGTH, 1);
 const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
@@ -86,7 +89,8 @@ export const parseTransform = (raw: unknown, peerId: PeerId): EphemeralTransform
     !p || p.type !== 'transform' || p.ownerPeerId !== peerId || !isActorOf(p.actorId, peerId) ||
     !KINDS.includes(p.kind!) || !ANIMS.includes(p.anim!) || !isStr(p.displayName, MAX_NAME_LENGTH, 1) ||
     !Number.isSafeInteger(p.avatarSeed) || !isVec3(p.pos) || !isNum(p.rotY) || !isNum(p.ts) ||
-    !EMOTES.includes(p.emote) || (p.restingSince !== undefined && !isNum(p.restingSince))
+    !EMOTES.includes(p.emote) || (p.restingSince !== undefined && !isNum(p.restingSince)) ||
+    (p.pose !== undefined && !isIntUpTo(p.pose, MAX_POSE_CODE)) || (p.hearts !== undefined && !isIntUpTo(p.hearts, MAX_HEARTS))
   ) {
     return null;
   }
@@ -142,6 +146,7 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
     (p.promptText === undefined || isStr(p.promptText, MAX_PROMPT, 1)),
   claim_redeem_ack: (p) => isId(p.claimId) && isId(p.requestId) && typeof p.accepted === 'boolean' &&
     (p.rejectReason === undefined || (REJECT_REASONS as readonly unknown[]).includes(p.rejectReason)) && (p.counter === undefined || isSignedClaim(p.counter)),
+  strike: (p, s) => isActorOf(p.actorId, s) && isId(p.targetActorId),
 };
 
 export const isLinkPayload = (payload: unknown, sender: PeerId): payload is LinkPayload => {
@@ -159,7 +164,7 @@ export const isPlacedProp = (v: unknown): v is PlacedProp => {
   return (
     !!p && isId(p.id) && typeof p.prefabId === 'string' && Object.hasOwn(PREFABS, p.prefabId) && isVec3(p.pos) &&
     isNum(p.rotY) && typeof p.colorHex === 'string' && /^#[0-9a-f]{6}$/i.test(p.colorHex) &&
-    (p.label === undefined || isStr(p.label, MAX_PROP_LABEL)) && isPeerId(p.creatorPeerId) && isNum(p.createdAt) &&
+    (p.label === undefined || isStr(p.label, MAX_PROP_LABEL)) && (p.text === undefined || isStr(p.text, MAX_SIGN_TEXT)) && isPeerId(p.creatorPeerId) && isNum(p.createdAt) &&
     isActivationState(p.activationState) && (p.requiredResonators === undefined || Number.isInteger(p.requiredResonators))
   );
 };
@@ -248,6 +253,8 @@ export const RATE_RULES = {
   portal: { limit: 3, windowMs: 15_000 },
   proxy: { limit: 8, windowMs: 30_000 },
   gesture: { limit: 12, windowMs: 10_000 },
+  /** 切磋：每秒至多约三下 */
+  strike: { limit: 32, windowMs: 10_000 },
   /** 每张函要验多次签名，限得比一般事件紧 */
   claim: { limit: 12, windowMs: 30_000 },
 } as const satisfies Record<string, RateRule>;

@@ -8,6 +8,7 @@ import type { ChunkKey, EpisodicPostcard, LinkPayload, PeerId } from '../types/p
 import { isChunkKey } from '../types/world';
 import type { Backpack } from './backpack';
 import { isPostcard, loadAlbum, mergeIntoAlbum, missingCards } from './postcards';
+import { t } from '../i18n';
 
 /** 同一身份的几台设备互相补齐：明信片、拉黑与信任名单、还没带回城的荒野快照。 */
 const PREFS_KEY = 'own-preferences';
@@ -95,7 +96,7 @@ export const createOwnDevices = (stored: StoredDevices, deps: OwnDevicesDeps) =>
     const message = raw as Message | null;
     if (message?.kind === 'offer') return onOffer(message, link);
     if (message?.kind === 'card' && isPostcard(message.card)) {
-      if (await mergeIntoAlbum(message.card)) showToast('收到了另一台设备上的明信片');
+      if (await mergeIntoAlbum(message.card)) showToast(t('收到了另一台设备上的明信片'));
     } else if (message?.kind === 'chunk' && isChunkKey(message.chunk) && typeof message.update === 'string') {
       await backpack.adopt(message.chunk, fromBase64(message.update));
     }
@@ -115,7 +116,7 @@ export const createOwnDevices = (stored: StoredDevices, deps: OwnDevicesDeps) =>
       offer([link]);
       if (greeted.has(link.device)) return;
       greeted.add(link.device);
-      showToast('你的另一台设备也在小镇里');
+      showToast(t('你的另一台设备也在小镇里'));
     },
     /** 只有自己的设备发来、且能用自己的密钥解开的才处理 */
     receive: (payload: Extract<LinkPayload, { type: 'self_sync' }>, link: AuthedLink) => {

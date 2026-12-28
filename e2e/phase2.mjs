@@ -12,7 +12,7 @@ try {
   // 真实操作：走到草坪 → 打开建造 → 点击地面
   await a.page.evaluate(() => { const t = window.__town; t.self.pos.x = 14; t.self.pos.z = 14; });
   await a.page.keyboard.press('KeyB');
-  await a.page.getByRole('button', { name: '标识牌' }).click();
+  await a.page.getByRole('button', { name: '告示牌' }).click();
   await a.page.getByLabel('名牌').fill(TITLE.slice(0, 24));
   await sleep(700);
   await a.page.mouse.move(640, 330); await a.page.mouse.click(640, 330);

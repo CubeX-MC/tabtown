@@ -3,7 +3,7 @@ import * as THREE from 'three';
 /** 用 Canvas 贴图绘制名牌与气泡：不产生 DOM，30 人同屏也不触发布局。 */
 
 const SCALE = 2;
-const FONT = '"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif';
+export const FONT = '"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif';
 const WORLD_PER_PX = 0.0125;
 
 export interface TextStyle {
@@ -24,16 +24,18 @@ export const BUBBLE_STYLE: TextStyle = {
   size: 24, weight: 500, color: '#2f2a26', background: '#fffaf0', maxWidth: 320, maxLines: 4, padding: 14, hasTail: true,
 };
 
-const wrap = (ctx: CanvasRenderingContext2D, text: string, { maxWidth, maxLines }: TextStyle): string[] => {
+export const wrap = (ctx: CanvasRenderingContext2D, text: string, { maxWidth, maxLines }: Pick<TextStyle, 'maxWidth' | 'maxLines'>): string[] => {
   const lines: string[] = [];
   let line = '';
-  for (const char of text) {
+  // 中文逐字断行，西文整词断行；一个词就比一行还长时才拆开
+  const pieces = (text.match(/\n|[ \t]+|[^\s\u2e80-\uffff]+|[\s\S]/gu) ?? []).flatMap((p) => (ctx.measureText(p).width > maxWidth ? [...p] : [p]));
+  for (const char of pieces) {
     if (char !== '\n' && ctx.measureText(line + char).width <= maxWidth) {
       line += char;
       continue;
     }
     lines.push(line);
-    line = char === '\n' ? '' : char;
+    line = char.trim();
     if (lines.length === maxLines) break;
   }
   if (lines.length < maxLines) return [...lines, line];

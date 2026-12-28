@@ -10,6 +10,7 @@ import type { PlacedProp } from '../types/protocol';
 import { RITUAL_RADIUS } from '../types/world';
 import { createRisingMaterial } from './fxMaterials';
 import { mulberry32 } from './random';
+import { heightAt } from './relief';
 
 const MAX_BEAMS = 6;
 const CHEST_Y = 1.05;
@@ -78,7 +79,7 @@ const RitualCircle = ({ prop }: { prop: PlacedProp }) => {
   });
 
   return (
-    <group position={[prop.pos.x, 0, prop.pos.z]}>
+    <group position={[prop.pos.x, heightAt(prop.pos.x, prop.pos.z), prop.pos.z]}>
       <mesh geometry={parts.ring} material={materials.ring} position={[0, 0.12, 0]} />
       <mesh geometry={parts.disc} material={materials.disc} position={[0, 0.1, 0]} />
       <mesh ref={arc} geometry={parts.ring} material={materials.progress} position={[0, 0.14, 0]} />

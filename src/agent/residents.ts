@@ -1,5 +1,6 @@
 import type { PeerId } from '../types/protocol';
 import { RESIDENT_RETIRE_ABOVE, RESIDENT_SPAWN_BELOW } from '../types/world';
+import { t } from '../i18n';
 
 export type ResidentPlan = 'spawn' | 'keep' | 'retire';
 
@@ -11,12 +12,12 @@ export const planResident = (online: number, isWilling: boolean, hasResident: bo
 };
 
 const RESIDENTS = [
-  { name: '阿灯', persona: '小镇的点灯人，话不多，喜欢傍晚' },
-  { name: '小满', persona: '面包店的学徒，热心，爱聊吃的' },
-  { name: '老榆', persona: '退休的木匠，喜欢看别人搭东西' },
-  { name: '苔苔', persona: '照看花圃的人，慢性子，记得每棵树' },
-  { name: '白鹭', persona: '图书馆的管理员，好奇，爱提问' },
-  { name: '石生', persona: '修石桥的匠人，说话直接，心很细' },
+  { name: t('阿灯'), persona: t('小镇的点灯人，话不多，喜欢傍晚') },
+  { name: t('小满'), persona: t('面包店的学徒，热心，爱聊吃的') },
+  { name: t('老榆'), persona: t('退休的木匠，喜欢看别人搭东西') },
+  { name: t('苔苔'), persona: t('照看花圃的人，慢性子，记得每棵树') },
+  { name: t('白鹭'), persona: t('图书馆的管理员，好奇，爱提问') },
+  { name: t('石生'), persona: t('修石桥的匠人，说话直接，心很细') },
 ] as const;
 
 /** 由托管者的公钥决定，同一位访客通常带来同一位邻居；名字已被附近居民占用时顺延 */

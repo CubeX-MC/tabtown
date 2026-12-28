@@ -2,6 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
 import { fromBase64, toBase64 } from '../state/base64';
 import { parseIdentity, type Identity } from './identity';
+import { t } from '../i18n';
 
 /** 紧凑的身份密钥串：版本 1 字节、私钥 32、外观种子 4、名字、校验 4，再转 base64url。 */
 const PREFIX = 'tabtown1.';
@@ -24,16 +25,16 @@ export const encodeDeviceCode = ({ secretKeyHex, avatarSeed, displayName }: Iden
 
 export const decodeDeviceCode = (raw: string): Identity => {
   const code = raw.trim();
-  if (!code.startsWith(PREFIX) || code.length > MAX_CODE_CHARS) throw new Error('这不是 TabTown 的身份密钥串');
+  if (!code.startsWith(PREFIX) || code.length > MAX_CODE_CHARS) throw new Error(t('这不是 TabTown 的身份密钥串'));
   let bytes: Uint8Array;
   try {
     bytes = fromBase64(fromUrlSafe(code.slice(PREFIX.length)));
   } catch {
-    throw new Error('身份密钥串不完整，请重新复制');
+    throw new Error(t('身份密钥串不完整，请重新复制'));
   }
   const body = bytes.slice(0, -CHECK_BYTES);
   const isIntact = body.length >= HEADER_BYTES && body[0] === VERSION && bytesToHex(checksum(body)) === bytesToHex(bytes.slice(-CHECK_BYTES));
-  if (!isIntact) throw new Error('身份密钥串不完整，请重新复制');
+  if (!isIntact) throw new Error(t('身份密钥串不完整，请重新复制'));
   return parseIdentity({
     secretKeyHex: bytesToHex(body.slice(1, 33)),
     avatarSeed: new DataView(body.buffer, body.byteOffset + 33, 4).getUint32(0),

@@ -4,11 +4,12 @@ import { showToast, useTownStore } from '../state/useTownStore';
 import type { YjsWorld } from '../state/yjsWorld';
 import type { BulletinNote, ChunkKey, PeerId, PlacedProp, PortalAnchor, PrefabId, Vec3 } from '../types/protocol';
 import {
-  BUILD_QUOTA, BUILDS_PER_MINUTE, chunkAt, LIGHTHOUSE_BUILD_QUOTA, MAX_NOTE_BODY, MAX_NOTE_TITLE, MAX_PROP_LABEL, MAX_PROPS_PER_CHUNK, PREFABS, RESONATORS, RITUAL_PREFABS,
+  BUILD_QUOTA, BUILDS_PER_MINUTE, chunkAt, LIGHTHOUSE_BUILD_QUOTA, MAX_NOTE_BODY, MAX_NOTE_TITLE, MAX_PROP_LABEL, MAX_PROPS_PER_CHUNK, MAX_SIGN_TEXT, PREFABS, RESONATORS, RITUAL_PREFABS,
 } from '../types/world';
 import { canNudge, isValidPose } from '../state/overlays';
 import { isBuildable } from '../world/layout';
 import { effectivePortals, freeSlot, newAnchor } from './portals';
+import { t } from '../i18n';
 
 const BUILD_REACH_M = 24;
 const REMOVE_RADIUS_M = 1.6;
@@ -19,15 +20,16 @@ export const TOWN_CHUNK: ChunkKey = '0_0';
 
 export type PlaceVerdict = 'ok' | 'far' | 'blocked' | 'overlap' | 'full' | 'quota' | 'locked' | 'center';
 const VERDICT_TEXT: Record<Exclude<PlaceVerdict, 'ok'>, string> = {
-  far: '太远了，走近一点再放',
-  blocked: '这里是道路、广场或建筑，换块草地吧',
-  overlap: '这里已经有东西了',
-  full: '这个区块已经摆满了',
-  quota: `你在这个区块的配额用完了。灯塔节点可摆放 ${LIGHTHOUSE_BUILD_QUOTA} 个`,
-  locked: '这是灯塔节点的专属建筑，多为邻居提供算力或备份即可解锁',
-  center: '传送门要建在广场以外的区块，它会自动连回广场',
+  far: t('太远了，走近一点再放'),
+  blocked: t('这里是道路、广场或建筑，换块草地吧'),
+  overlap: t('这里已经有东西了'),
+  full: t('这个区块已经摆满了'),
+  quota: t('你在这个区块的配额用完了。灯塔节点可摆放 {0} 个', LIGHTHOUSE_BUILD_QUOTA),
+  locked: t('这是灯塔节点的专属建筑，多为邻居提供算力或备份即可解锁'),
+  center: t('传送门要建在广场以外的区块，它会自动连回广场'),
 };
 
+const SIGN_RULE = { limit: 10, windowMs: 60_000 };
 const NUDGE_RULE = { limit: 20, windowMs: 60_000 };
 const PUSH_M = 0.8;
 const PUSH_TURN = 0.45;
@@ -68,15 +70,15 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
   const place = (actor: ActorRuntime, spec: Pick<PlacedProp, 'prefabId' | 'colorHex' | 'label' | 'rotY' | 'isLocked'>, x: number, z: number, id = newId()) => {
     const verdict = check(actor, spec.prefabId, x, z);
     if (verdict !== 'ok') return VERDICT_TEXT[verdict];
-    if (!limiter.allow('build', BUILD_RULE)) return `每分钟最多摆放 ${BUILDS_PER_MINUTE} 个，稍等一下`;
+    if (!limiter.allow('build', BUILD_RULE)) return t('每分钟最多摆放 {0} 个，稍等一下', BUILDS_PER_MINUTE);
     const label = spec.label?.trim().slice(0, MAX_PROP_LABEL);
     const isBlueprint = RITUAL_PREFABS.includes(spec.prefabId);
     const isPlaced = world.placeProp({
       ...spec, label: label || undefined, id, pos: { x, y: 0, z }, creatorPeerId: peerId, createdAt: Date.now(),
       ...(isBlueprint && { activationState: 'blueprint', requiredResonators: RESONATORS }),
     });
-    if (!isPlaced) return '区块尚未载入，请稍后再试';
-    log(chunkAt({ x, z }), `${actor.name} ${isBlueprint ? '画下了蓝图：' : '摆放了'}${PREFABS[spec.prefabId].name}`);
+    if (!isPlaced) return t('区块尚未载入，请稍后再试');
+    log(chunkAt({ x, z }), `${actor.name} ${isBlueprint ? t('画下了蓝图：') : t('摆放了')}${PREFABS[spec.prefabId].name}`);
     return null;
   };
 
@@ -88,10 +90,10 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     const { radius } = PREFABS.portal_gate;
     const isFree = (p: Vec3) => world.view(TOWN_CHUNK).props.every((q) => Math.hypot(q.pos.x - p.x, q.pos.z - p.z) > radius + PREFABS[q.prefabId].radius);
     const slot = freeSlot(anchors, isFree);
-    if (!slot) return '广场上的传送门位已满';
+    if (!slot) return t('广场上的传送门位已满');
     const propId = newId();
     const draft = newAnchor(peerId, newId(), spec.label?.trim().slice(0, MAX_PROP_LABEL) ?? '', { x, y: 0, z }, slot, propId);
-    if (!effectivePortals([...anchors, draft]).some((a) => a.id === draft.id)) return '每人最多建两座传送门';
+    if (!effectivePortals([...anchors, draft]).some((a) => a.id === draft.id)) return t('每人最多建两座传送门');
     const problem = place(actor, { ...spec, prefabId: 'portal_gate' }, x, z, propId);
     if (problem) return problem;
     await world.addPortal(draft);
@@ -112,13 +114,24 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
       .map((prop) => ({ prop, dist: Math.hypot(prop.pos.x - x, prop.pos.z - z) }))
       .filter(({ prop, dist }) => dist < REMOVE_RADIUS_M && canNudge(prop))
       .sort((a, b) => a.dist - b.dist)[0]?.prop;
-    if (!nearest) return '这里没有推得动的长椅或路灯';
+    if (!nearest) return t('这里没有推得动的长椅或路灯');
     const [dx, dz] = [nearest.pos.x - actor.pos.x, nearest.pos.z - actor.pos.z];
     const reach = Math.hypot(dx, dz);
     if (reach > BUILD_REACH_M) return VERDICT_TEXT.far;
     const scale = PUSH_M / Math.max(0.01, reach);
     const isMoved = nudge(actor, nearest.id, { x: nearest.pos.x + dx * scale, z: nearest.pos.z + dz * scale }, nearest.rotY + PUSH_TURN);
-    return isMoved ? null : '推不动了，换个方向试试';
+    return isMoved ? null : t('推不动了，换个方向试试');
+  };
+
+  /** 改写自己立的告示牌；沿用同一条记录，不新增数据 */
+  const writeSign = (id: string, rawText: string): string | null => {
+    const prop = world.allProps().find((p) => p.id === id);
+    if (!prop || prop.creatorPeerId !== peerId || prop.prefabId !== 'signpost') return t('只能改写自己立的告示牌');
+    if (!limiter.allow('sign', SIGN_RULE)) return t('改得太快了，歇一会儿再写');
+    // 只写回作者自己的字段，铭记次数等合并得出的信息不能混进签名记录
+    const { prefabId, pos, rotY, colorHex, label, creatorPeerId, createdAt, isLocked } = prop;
+    const text = rawText.trim().slice(0, MAX_SIGN_TEXT);
+    return world.placeProp({ id, prefabId, pos, rotY, colorHex, creatorPeerId, createdAt, ...(label && { label }), ...(isLocked && { isLocked }), ...(text && { text }) }) ? null : t('区块尚未载入，请稍后再试');
   };
 
   const removeNear = (x: number, z: number): string | null => {
@@ -126,8 +139,8 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
       .map((prop) => ({ prop, dist: Math.hypot(prop.pos.x - x, prop.pos.z - z) }))
       .filter(({ dist }) => dist < REMOVE_RADIUS_M)
       .sort((a, b) => a.dist - b.dist)[0];
-    if (!nearest) return '这里没有可以拆除的摆件';
-    if (nearest.prop.creatorPeerId !== peerId) return '只能拆除自己摆放的东西';
+    if (!nearest) return t('这里没有可以拆除的摆件');
+    if (nearest.prop.creatorPeerId !== peerId) return t('只能拆除自己摆放的东西');
     const anchor = nearest.prop.prefabId === 'portal_gate' ? portalAt(nearest.prop) : undefined;
     world.removeProp(nearest.prop);
     if (anchor) world.removePortal(anchor).catch((err: unknown) => console.warn('[portal] 移除锚点失败', err));
@@ -141,6 +154,7 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     isUnlocked,
     place,
     nudge,
+    writeSign,
     /** 处理一次建造模式下的点击 */
     click: (actor: ActorRuntime, x: number, z: number, rotY: number) => {
       const { buildPrefab, buildColor, buildLabel, buildLocked } = useTownStore.getState();
@@ -152,7 +166,7 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
       if (buildPrefab !== 'portal_gate') return notify(place(actor, spec, x, z));
       anchorPortal(actor, spec, x, z).then(notify, (err: unknown) => {
         console.warn('[portal] 建造失败', err);
-        showToast('传送门没有建成，请再试一次');
+        showToast(t('传送门没有建成，请再试一次'));
       });
     },
     post: (
@@ -161,14 +175,14 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
       draft: Pick<BulletinNote, 'title' | 'body' | 'tags' | 'isPoeticReplyTo'>,
     ): string | null => {
       const title = draft.title.trim().slice(0, MAX_NOTE_TITLE);
-      if (!title) return '请写一个标题';
-      if (!limiter.allow(`note:${actor.id}`, NOTES_RULE)) return '贴得太快了，过一会儿再来';
+      if (!title) return t('请写一个标题');
+      if (!limiter.allow(`note:${actor.id}`, NOTES_RULE)) return t('贴得太快了，过一会儿再来');
       const isWritten = world.addNote(TOWN_CHUNK, collection, {
         id: newId(), title, body: draft.body.trim().slice(0, MAX_NOTE_BODY), authorPeerId: peerId, authorName: actor.name,
         authorKind: actor.kind, createdAt: Date.now(), tags: draft.tags, ...(draft.isPoeticReplyTo && { isPoeticReplyTo: draft.isPoeticReplyTo }),
       });
-      if (!isWritten) return '你离中心广场太远，公告板尚未载入';
-      if (collection === 'notes') log(TOWN_CHUNK, `${actor.name} 贴出《${title}》`);
+      if (!isWritten) return t('你离中心广场太远，公告板尚未载入');
+      if (collection === 'notes') log(TOWN_CHUNK, t('{0} 贴出《{1}》', actor.name, title));
       return null;
     },
     removeNote: (collection: 'notes' | 'knowledge', note: BulletinNote) => {

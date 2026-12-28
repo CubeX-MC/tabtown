@@ -1,4 +1,5 @@
 import type { HardwareReport, HardwareTier } from './hardware';
+import { t } from '../i18n';
 
 /** 体积取自 Hugging Face 仓库文件清单（2026-12 查询）；显存占用取自 WebLLM 预置配置。 */
 export interface ModelOption {
@@ -17,20 +18,19 @@ export interface ModelOption {
 const mlc = (
   name: string, label: string, tier: ModelOption['tier'], downloadMB: number, vramMB: number, vramF32MB: number,
 ): ModelOption => ({
-  id: `${name}-q4f16_1-MLC`, label, tier, backend: 'webllm', repo: `mlc-ai/${name}-q4f16_1-MLC`, downloadMB, vramMB, vramF32MB, quant: '4-bit（q4f16）',
+  id: `${name}-q4f16_1-MLC`, label, tier, backend: 'webllm', repo: `mlc-ai/${name}-q4f16_1-MLC`, downloadMB, vramMB, vramF32MB, quant: '4-bit (q4f16)',
 });
 
+/** 只收录当前同体积里最强的一款，每档首项即推荐项；不再保留 2024 年的旧模型 */
 export const MODELS: readonly ModelOption[] = [
-  mlc('Qwen2.5-1.5B-Instruct', 'Qwen2.5 1.5B', 1, 880, 1_630, 1_889),
-  mlc('Qwen2.5-0.5B-Instruct', 'Qwen2.5 0.5B', 1, 290, 945, 1_060),
+  mlc('MiniCPM5-2B', 'MiniCPM5 2B', 1, 1_426, 1_586, 1_941),
+  mlc('Qwen3.5-0.8B', t('Qwen3.5 0.8B（下载最小）'), 1, 447, 1_629, 1_894),
   {
-    id: 'onnx-community/Qwen2.5-0.5B-Instruct', label: 'Qwen2.5 0.5B（兼容版，用 CPU 运行，较慢）', tier: 1, backend: 'transformers',
-    repo: 'onnx-community/Qwen2.5-0.5B-Instruct', downloadMB: 512, vramMB: 0, quant: '8-bit（ONNX int8）',
+    id: 'onnx-community/Qwen3.5-0.8B-Text-ONNX', label: t('Qwen3.5 0.8B（兼容版，用 CPU 运行，较慢）'), tier: 1, backend: 'transformers',
+    repo: 'onnx-community/Qwen3.5-0.8B-Text-ONNX', downloadMB: 571, vramMB: 0, quant: '4-bit (ONNX q4)',
   },
-  mlc('Qwen3-4B', 'Qwen3 4B', 2, 2_279, 3_432, 4_328),
-  mlc('Qwen2.5-3B-Instruct', 'Qwen2.5 3B', 2, 1_748, 2_505, 2_894),
-  mlc('Qwen3-8B', 'Qwen3 8B', 3, 4_624, 5_696, 6_853),
-  mlc('Qwen2.5-7B-Instruct', 'Qwen2.5 7B', 3, 4_296, 5_107, 5_900),
+  mlc('Qwen3.5-4B', 'Qwen3.5 4B', 2, 2_390, 3_868, 4_680),
+  mlc('Qwen3.5-9B', 'Qwen3.5 9B', 3, 5_061, 6_433, 7_545),
 ];
 
 export const formatSize = (mb: number): string => (mb >= 1_000 ? `${(mb / 1_000).toFixed(1)} GB` : `${mb} MB`);

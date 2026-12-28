@@ -1,4 +1,5 @@
 import type { AgentAction, HeardLine, NoteBrief, Perception } from '../types';
+import { t } from '../../i18n';
 
 /**
  * 居民的行为：效用函数 + 有限状态机。纯函数——输入感知与心智，输出动作与新心智，便于测试与回放。
@@ -121,7 +122,7 @@ const decideGreeting = (me: Perception, mind: Mind, now: number): Decision | nul
     : [];
   return {
     mind: { ...mind, spokeAt: now, restUntil: now + 5_000, greeted: { ...mind.greeted, [target.id]: now } },
-    actions: [...approach, { type: 'wave' }, { type: 'say', text: '', toId: target.id, topic: '问候' }],
+    actions: [...approach, { type: 'wave' }, { type: 'say', text: '', toId: target.id, topic: t('问候') }],
     speech: { kind: 'greet', toName: target.name, prompt: '', actionIndex: approach.length + 1 },
   };
 };

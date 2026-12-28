@@ -6,6 +6,7 @@ import { actors, type ActorRuntime } from '../state/actors';
 import { clarityAt } from '../state/hearing';
 import { chunkAt } from '../types/world';
 import { blob, box, cone, cylinder, flatMaterial, glowMaterial, mergeParts } from './geometry';
+import { heightAt } from './relief';
 import { BUBBLE_STYLE, createTextSprite } from './textSprite';
 
 /** 小精灵的模样：一眼就看得出不是人。没有名牌，也没有台词，只会冒一个符号 */
@@ -59,7 +60,7 @@ export const SpriteMesh = memo(({ id }: { id: string }) => {
     const t = clock.elapsedTime;
     const isBusy = actor.anim === 'inspect';
     const isHappy = actor.anim === 'clap';
-    root.current.position.set(actor.pos.x, 0, actor.pos.z);
+    root.current.position.set(actor.pos.x, heightAt(actor.pos.x, actor.pos.z), actor.pos.z);
     root.current.rotation.y = actor.rotY + (isHappy ? t * 6 : 0);
     hull.current.position.y = isLantern ? 0.12 + Math.sin(t * 2.2) * 0.07 : Math.abs(Math.sin(t * 9)) * (actor.anim === 'walk' ? 0.025 : 0);
     hull.current.rotation.set(isBusy ? 0.32 + Math.sin(t * 7) * 0.08 : 0, 0, isLantern ? Math.sin(t * 1.4) * 0.07 : 0);
