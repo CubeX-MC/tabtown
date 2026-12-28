@@ -1,4 +1,5 @@
 import type { ActorAnim, ActorKind, ChunkKey, CitizenKind, Emote, EpisodicHighlight, EpisodicPostcard, PrefabId, Vec3 } from '../types/protocol';
+import type { SpatialAffordanceHint } from './spatialTranslator';
 
 /** 主线程每秒送给 Worker 的感知快照（纯数据，可结构化克隆） */
 export interface NearbyActor {
@@ -101,6 +102,10 @@ export interface Perception {
   isHushed: boolean;
   /** 附近方块作品的用料与标签，内容由访客书写 */
   blocks?: string;
+  /** v2.5: 经小模型空间翻译器净化后的 [Place A/B/C] 自然语言摘要（绝不含内部 clusterId） */
+  spatialSummary?: string;
+  /** v2.5b: 结合真实背包存量生成的体素宏与命名建议 */
+  spatialHints?: SpatialAffordanceHint[];
   /** 此刻手上的动作，发言时优先提到 */
   activity: string;
   timeLabel: string;
@@ -127,6 +132,9 @@ export type AgentAction =
   | { type: 'create_artifact'; name: string; stateText: string; accessRule: 'public' | 'holder_only' | 'claim_gated' | 'trust_gated'; portable?: boolean; gateIssuerPeerId?: string }
   | { type: 'build_blueprint'; blueprintId: 'hut' | 'tower' | 'pavilion' | 'plaza_arch' | 'lighthouse' | 'portal_gate' | 'signpost'; x: number; z: number; palette?: string; label?: string }
   | { type: 'place_voxel'; x: number; y: number; z: number; material: number }
+  | { type: 'build_voxel_shelter'; x: number; z: number }
+  | { type: 'patch_voxel_wall'; clusterId: string }
+  | { type: 'name_place'; clusterId: string; label: string }
   | { type: 'thought_trace'; summary: string; activeGoal: string; recalledMemoryIds?: string[]; choices?: string[] };
 
 export type Gesture = Extract<ActorAnim, 'beckon' | 'clap' | 'sit' | 'inspect'>;
@@ -149,7 +157,7 @@ export interface Episode {
 export type EngineConfig =
   | { tier: 0 }
   | { tier: 1 | 2 | 3; backend: 'webllm' | 'transformers'; modelId: string; source?: string }
-  | { tier: 3; backend: 'bridge'; baseUrl: string; model: string; apiKey?: string };
+  | { tier: 3; backend: 'bridge'; baseUrl: string; model: string; apiKey?: string; enableThinking?: boolean };
 
 /** 代理推理请求：来自低配邻居、群体提问，或本机玩家 */
 export interface ProxyRequest {
@@ -167,8 +175,15 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface GenerationResult {
+  answer: string;
+  thought: string | null;
+}
+
 export interface TextEngine {
   generate: (messages: ChatMessage[], maxTokens: number, options?: { jsonSchema?: Record<string, unknown>; tools?: unknown[] }) => Promise<string>;
+  /** 可选：返回分离后的思考过程与正式答复，供 Mind Stream 单独展示 */
+  generateResult?: (messages: ChatMessage[], maxTokens: number, options?: { jsonSchema?: Record<string, unknown>; tools?: unknown[] }) => Promise<GenerationResult>;
   /** 是否占用与 3D 渲染相同的 GPU */
   usesGpu: boolean;
   /** 是否支持原生 tools / JSON Schema 结构化输出（外部 Bridge 强脑） */

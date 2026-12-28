@@ -3,8 +3,11 @@ import * as Y from 'yjs';
 import type { EnvelopeSigner } from '../crypto/signing';
 import type { AuthedLink } from '../net/transport';
 import { isDisputeRecord } from '../net/claimShape';
-import { isActivationRecord, isBulletinNote, isPlacedProp, isPortalAnchor, isPoseRecord, isSemanticArtifact, isVoxelEditRecord, isVoxelTagRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
-import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, LinkPayload, PeerId, PlacedProp, PortalAnchor, PoseRecord, SemanticArtifact, SignedClaim, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
+import { isActivationRecord, isBulletinNote, isGroundItemRecord, isIncidentEvidence, isPhysicalContainer, isPlacedProp, isPortalAnchor, isPoseRecord, isSemanticArtifact, isVoxelEditRecord, isVoxelTagRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
+import { evictOverflowGroundItems } from '../../packages/core/src/protocol/items';
+import { decodeSubchunkOverrides, MAX_CHUNK_VOXEL_OVERRIDES, parseSubchunkKey, SUBCHUNK_SIZE, voxelIndexKey, type VoxelMatId } from '../../packages/core/src/protocol/voxels';
+import { upsertPlaceNameEntry, type PlaceNameEntry } from '../../packages/core/src/world/clusters';
+import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, GroundItemRecord, IncidentEvidence, LinkPayload, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PoseRecord, SemanticArtifact, SignedClaim, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
 import { chunkAt, chunkDistance, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
 import { DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, writeCold } from './coldStore';
@@ -22,7 +25,7 @@ const RESTORE_SETTLE_MS = 800;
 const CARRIER_LEAD_MS = 4_000;
 const IMPORT_ORIGIN = 'memory-slice';
 
-type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels' | 'voxelTags' | 'disputes' | 'artifacts' | 'artifactStates';
+type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels' | 'voxelTags' | 'disputes' | 'artifacts' | 'artifactStates' | 'groundItems' | 'containers' | 'incidents';
 /** 依附于某个摆件的记录，拆除时一并清理 */
 const ATTACHED: readonly Collection[] = ['witness', 'activations', 'poses'];
 export type NoteCollection = 'notes' | 'knowledge';
@@ -40,6 +43,13 @@ export interface ChunkView {
   disputes: DisputeRecord[];
   /** 可变语义物件（v2.1 持久 CRDT 同步） */
   artifacts: SemanticArtifact[];
+  /** v2.4: 地面掉落物、实体容器与事件举证 */
+  groundItems: GroundItemRecord[];
+  containers: PhysicalContainer[];
+  incidents: IncidentEvidence[];
+  /** v2.5: 全区块体素稀疏覆盖与主观地名 */
+  voxelOverrides: Map<number, VoxelMatId>;
+  placeNames: Map<string, PlaceNameEntry[]>;
 }
 
 interface ChunkDoc {
@@ -70,7 +80,7 @@ export interface WorldDeps {
   onCold?: (payload: Extract<LinkPayload, { type: 'crdt_state_vector' | 'crdt_update' }>, link: AuthedLink) => void;
 }
 
-const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [] };
+const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [], groundItems: [], containers: [], incidents: [], voxelOverrides: new Map(), placeNames: new Map() };
 /** 每条举证附带整条签名链，约数 KB，因此上限较低 */
 const MAX_DISPUTES = 40;
 const SOFT_CAPS: Partial<Record<Collection, number>> = {
@@ -85,6 +95,9 @@ const SOFT_CAPS: Partial<Record<Collection, number>> = {
   disputes: MAX_DISPUTES,
   artifacts: 80,
   artifactStates: 200,
+  groundItems: 96,
+  containers: 64,
+  incidents: 80,
 };
 /** 编辑记录超过此数时，顺手清掉已被完全覆盖的旧记录 */
 const VOXEL_PRUNE_ABOVE = 600;
@@ -132,6 +145,40 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier),
         seedBuildingArtifacts(chunk, new Set()),
       ),
+      groundItems: readRecords(entries('groundItems'), isGroundItemRecord, (g) => g.droppedByPeerId, verifier),
+      containers: readRecords(entries('containers'), isPhysicalContainer, (c) => c.creatorPeerId, verifier),
+      incidents: readRecords(
+        entries('incidents'),
+        (v): v is IncidentEvidence & { createdAt: number } => isIncidentEvidence(v),
+        (i) => i.perpetratorPeerId,
+        verifier,
+      ),
+      voxelOverrides: (() => {
+        const out = new Map<number, VoxelMatId>();
+        for (const [sk, raw] of doc.getMap<unknown>('yVoxelSubchunks').entries()) {
+          const parsed = parseSubchunkKey(sk);
+          if (!parsed) continue;
+          const bytes = raw instanceof Uint8Array ? raw : typeof raw === 'string' ? fromBase64(raw) : null;
+          if (!bytes) continue;
+          const bx = parsed.sx * SUBCHUNK_SIZE;
+          const bz = parsed.sz * SUBCHUNK_SIZE;
+          for (const e of decodeSubchunkOverrides(bytes)) {
+            if (out.size >= MAX_CHUNK_VOXEL_OVERRIDES) break;
+            out.set(voxelIndexKey(bx + e.lx, e.y, bz + e.lz), e.mat);
+          }
+        }
+        return out;
+      })(),
+      placeNames: (() => {
+        const out = new Map<string, PlaceNameEntry[]>();
+        for (const [key, raw] of doc.getMap<unknown>('yPlaceNames').entries()) {
+          const env = raw as { payload?: { id?: string; clusterId?: string; peerId?: PeerId; label?: string; ts?: number }; senderPeerId?: PeerId };
+          const pn = env?.payload;
+          if (!pn || pn.id !== key || typeof pn.peerId !== 'string' || pn.peerId !== env.senderPeerId || typeof pn.clusterId !== 'string' || typeof pn.label !== 'string') continue;
+          out.set(pn.clusterId, upsertPlaceNameEntry(out.get(pn.clusterId) ?? [], { peerId: pn.peerId, label: pn.label, ts: Number(pn.ts) || 0 }));
+        }
+        return out;
+      })(),
     };
   };
 
@@ -284,6 +331,54 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         }
       }
       return [...merged.values()];
+    },
+    allGroundItems: (): GroundItemRecord[] => [...chunks.values()].flatMap((c) => c.view.groundItems),
+    allContainers: (): PhysicalContainer[] => {
+      const merged = new Map<string, PhysicalContainer>();
+      for (const c of chunks.values()) {
+        for (const box of c.view.containers) {
+          const prev = merged.get(box.id);
+          if (!prev || box.lastMutatedAt >= prev.lastMutatedAt) merged.set(box.id, box);
+        }
+      }
+      return [...merged.values()];
+    },
+    allIncidents: (): IncidentEvidence[] => [...chunks.values()].flatMap((c) => c.view.incidents),
+    putGroundItem: (chunk: ChunkKey, record: GroundItemRecord, as: EnvelopeSigner = signer): boolean => {
+      const entry = chunks.get(chunk);
+      if (!entry) return false;
+      const ok = write(chunk, 'groundItems', record, as);
+      if (ok) {
+        const overflow = evictOverflowGroundItems([...entry.view.groundItems, record]);
+        if (overflow.length) {
+          const map = entry.doc.getMap('groundItems');
+          entry.doc.transact(() => overflow.forEach((id) => map.delete(id)));
+        }
+      }
+      return ok;
+    },
+    removeGroundItem: (chunk: ChunkKey, id: string) => chunks.get(chunk)?.doc.getMap('groundItems').delete(id),
+    putContainer: (chunk: ChunkKey, record: PhysicalContainer, as: EnvelopeSigner = signer): boolean =>
+      write(chunk, 'containers', record, as),
+    removeContainer: (chunk: ChunkKey, id: string) => chunks.get(chunk)?.doc.getMap('containers').delete(id),
+    addIncident: (chunk: ChunkKey, record: IncidentEvidence, as: EnvelopeSigner = signer): boolean =>
+      write(chunk, 'incidents', { ...record, createdAt: record.ts }, as),
+    putVoxelSubchunk: (chunk: ChunkKey, subchunkKey: string, bytes: Uint8Array | null): boolean => {
+      const entry = chunks.get(chunk);
+      if (!entry) return false;
+      const map = entry.doc.getMap<Uint8Array>('yVoxelSubchunks');
+      if (bytes && bytes.length > 0) map.set(subchunkKey, bytes);
+      else map.delete(subchunkKey);
+      return true;
+    },
+    putPlaceName: (chunk: ChunkKey, clusterId: string, label: string, as: EnvelopeSigner = signer): boolean => {
+      const entry = chunks.get(chunk);
+      if (!entry) return false;
+      const payload = { id: `${clusterId}:${as.peerId.slice(0, 12)}`, clusterId, peerId: as.peerId, label: label.slice(0, 28), ts: Date.now() };
+      const env = as.sign(payload);
+      verifier.trust(env);
+      entry.doc.getMap('yPlaceNames').set(payload.id, env);
+      return true;
     },
     /** 创建者首次落盘写原件；其后以及他人的改动写自己签名的状态记录，绝不重签别人的原件 */
     putArtifact: (chunk: ChunkKey, artifact: SemanticArtifact, as: EnvelopeSigner = signer, attachedClaim?: SignedClaim): boolean => {

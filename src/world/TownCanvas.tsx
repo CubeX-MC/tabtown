@@ -25,7 +25,9 @@ import { PROFILES } from './quality';
 import { AdaptiveResolution, FrameGovernor, GpuGuard, MIN_DPR } from './RenderGuards';
 import { RestoreFx } from './RestoreFx';
 import { RitualLayer } from './RitualLayer';
+import { FullVoxelWorldLayer } from './FullVoxelWorldLayer';
 import { SkyAndLight } from './SkyAndLight';
+import { WorldItemsLayer } from './WorldItemsLayer';
 
 const isCoarsePointer = () => window.matchMedia('(pointer: coarse)').matches;
 
@@ -68,8 +70,10 @@ export const TownCanvas = () => {
       {profile.hasPost && <PostPipeline />}
       <LampLight />
       <PlacedPropsLayer />
+      <WorldItemsLayer />
       <ArtifactsLayer />
       <PlotsLayer />
+      <FullVoxelWorldLayer />
       <ActorsLayer />
       <NativeBeams />
       <FootDust />

@@ -1,4 +1,6 @@
 import type { ActorRuntime } from '../../state/actors';
+import { getItemPixelSprite } from '../pixelAtlas';
+import { ITEM_VISUALS } from '../itemCatalog';
 import { mbtiForSeed } from '../mbtiAvatars';
 import { darkenHex, lightenHex, MBTI_PIXEL_STYLES, OUTLINE } from './palette';
 import { castDiscShadow, px } from './sprites';
@@ -158,6 +160,45 @@ export const drawPixelCharacter = (
     px(ctx, sx - 5, baseY - 28, 9, 3, '#c94c4c');
     px(ctx, sx - 2, baseY - 28, 3, 1, '#e87872');
     px(ctx, sx, baseY - 30, 2, 1, '#c94c4c');
+  }
+
+  // v2.4: visibly held item in hand (12x12 pixel sprite from pixelAtlas.ts)
+  if (actor.heldItemId && !actor.isStaggered) {
+    const sprite = getItemPixelSprite(actor.heldItemId);
+    const hx = facing === 'left' ? sx - 13 : sx + 3;
+    const hy = baseY - 16 + (stride > 0 ? 1 : 0);
+    const spec = ITEM_VISUALS[actor.heldItemId];
+    if (spec.emissive) {
+      ctx.save();
+      ctx.globalAlpha = 0.28;
+      ctx.fillStyle = spec.glow ?? spec.primary;
+      ctx.beginPath();
+      ctx.arc(hx + 6, hy + 6, 12, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    ctx.drawImage(sprite, Math.round(hx), Math.round(hy), 10, 10);
+  }
+
+  // v2.4: strike swing arc
+  const swingAge = actor.lastSwingAt ? Date.now() - actor.lastSwingAt : 9999;
+  if (swingAge < 220) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(255, 240, 200, 0.85)';
+    ctx.lineWidth = 2.5;
+    const dir = facing === 'left' ? Math.PI : 0;
+    ctx.beginPath();
+    ctx.arc(sx, baseY - 11, 14, dir - 0.8, dir + 0.8);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // v2.4: staggered KO dizzy stars
+  if (actor.isStaggered) {
+    for (let i = 0; i < 3; i += 1) {
+      const a = t * 5 + (i * Math.PI * 2) / 3;
+      px(ctx, sx + Math.cos(a) * 8 - 1, baseY - 28 + Math.sin(a) * 3, 2, 2, '#ffd966');
+    }
   }
 
   ctx.restore();

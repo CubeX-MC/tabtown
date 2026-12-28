@@ -10,6 +10,7 @@ import { BulletinModal } from './BulletinModal';
 import { ChatPanel } from './ChatPanel';
 import { ClaimsModal } from './ClaimsModal';
 import { DebugPanel } from './DebugPanel';
+import { InventoryHotbar } from './InventoryHotbar';
 import { Joystick } from './Joystick';
 import { LandmarkModal } from './LandmarkModal';
 import { LibraryModal } from './LibraryModal';
@@ -38,6 +39,8 @@ const useHotkeys = () => {
       else if (e.code === 'KeyB') toggleBuild();
       else if (e.code === 'KeyG') town.beckon();
       else if (e.code === 'Tab') toggleMesh();
+      else if (e.code === 'BracketLeft') patchTown((s) => ({ voxelElevation: Math.max(0, s.voxelElevation - 1) }));
+      else if (e.code === 'BracketRight') patchTown((s) => ({ voxelElevation: Math.min(15, s.voxelElevation + 1) }));
       else if (e.code === 'Escape' && isPoseMenuOpen) togglePoseMenu();
       else if (e.code === 'Escape' && isBuilding) toggleBuild();
       else return;
@@ -90,6 +93,7 @@ export const HudOverlay = () => {
       <TouchActions />
       <PoseMenu />
       <Hotbar />
+      <InventoryHotbar />
       <Crosshair />
       <RegionTitle />
       {isBuilding && !isLocked && <BuildToolbar />}
