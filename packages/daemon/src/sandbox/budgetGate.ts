@@ -10,6 +10,7 @@ export interface BudgetConfig {
   maxTokensPerProxy: number;
   maxDailyArtifactsCreated: number;
   maxHourlyArtifactMutations: number;
+  maxHourlyNativeTicks: number;
   requireHumanApprovalFor: string[];
 }
 
@@ -20,6 +21,7 @@ export const DEFAULT_BUDGET: BudgetConfig = {
   maxTokensPerProxy: 512,
   maxDailyArtifactsCreated: 10,
   maxHourlyArtifactMutations: 60,
+  maxHourlyNativeTicks: 60,
   requireHumanApprovalFor: [],
 };
 
@@ -36,14 +38,30 @@ export interface BudgetUsage {
   hour: string;
   proxyRequests: number;
   artifactMutations: number;
+  nativeTicks: number;
 }
+
+const LIMIT_KEYS = ['maxDailyClaimsIssued', 'maxDailyPriorityWeight', 'maxHourlyProxyRequests', 'maxTokensPerProxy', 'maxDailyArtifactsCreated', 'maxHourlyArtifactMutations', 'maxHourlyNativeTicks'] as const;
+
+/** 上限写错类型时比较恒为假，等于没有上限：直接拒绝启动 */
+export const assertBudgetConfig = (config: BudgetConfig): void => {
+  for (const key of LIMIT_KEYS) {
+    const value = config[key];
+    if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error(`invalid_budget:${key}`);
+  }
+  if (!Array.isArray(config.requireHumanApprovalFor)) throw new Error('invalid_budget:requireHumanApprovalFor');
+};
 
 export const createBudgetGate = (
   initial: Partial<BudgetConfig> = {},
   now: () => number = Date.now,
   onApprovalNeeded?: (tool: string, summary: string) => boolean,
+  /** 重启前的用量；不带上它，重启一次就能把当日额度清零 */
+  saved?: Partial<BudgetUsage>,
+  onUsage?: (usage: BudgetUsage) => void,
 ) => {
   const config: BudgetConfig = { ...DEFAULT_BUDGET, ...initial };
+  assertBudgetConfig(config);
   const dayKey = () => new Date(now()).toISOString().slice(0, 10);
   const hourKey = () => new Date(now()).toISOString().slice(0, 13);
 
@@ -55,7 +73,10 @@ export const createBudgetGate = (
     hour: hourKey(),
     proxyRequests: 0,
     artifactMutations: 0,
+    nativeTicks: 0,
+    ...saved,
   };
+  const changed = () => onUsage?.({ ...usage });
 
   const rollWindows = () => {
     const d = dayKey();
@@ -70,6 +91,7 @@ export const createBudgetGate = (
       usage.hour = h;
       usage.proxyRequests = 0;
       usage.artifactMutations = 0;
+      usage.nativeTicks = 0;
     }
   };
 
@@ -84,6 +106,7 @@ export const createBudgetGate = (
         dailyArtifactsLeft: Math.max(0, config.maxDailyArtifactsCreated - usage.artifactsCreated),
         hourlyMutationsLeft: Math.max(0, config.maxHourlyArtifactMutations - usage.artifactMutations),
         maxTokensPerProxy: config.maxTokensPerProxy,
+        hourlyNativeTicksLeft: Math.max(0, config.maxHourlyNativeTicks - usage.nativeTicks),
       };
     },
     checkApproval: (tool: string, summary: string): BudgetVerdict => {
@@ -101,6 +124,7 @@ export const createBudgetGate = (
       }
       usage.claimsIssued += 1;
       usage.priorityWeightIssued += priorityWeight;
+      changed();
       return { ok: true };
     },
     consumeProxyRequest: (): BudgetVerdict => {
@@ -109,6 +133,7 @@ export const createBudgetGate = (
         return { ok: false, reason: 'budget_exceeded:maxHourlyProxyRequests' };
       }
       usage.proxyRequests += 1;
+      changed();
       return { ok: true };
     },
     consumeArtifactCreate: (): BudgetVerdict => {
@@ -117,6 +142,16 @@ export const createBudgetGate = (
         return { ok: false, reason: 'budget_exceeded:maxDailyArtifactsCreated' };
       }
       usage.artifactsCreated += 1;
+      changed();
+      return { ok: true };
+    },
+    consumeNativeTick: (): BudgetVerdict => {
+      rollWindows();
+      if (usage.nativeTicks + 1 > config.maxHourlyNativeTicks) {
+        return { ok: false, reason: 'budget_exceeded:maxHourlyNativeTicks' };
+      }
+      usage.nativeTicks += 1;
+      changed();
       return { ok: true };
     },
     consumeArtifactMutate: (): BudgetVerdict => {
@@ -125,6 +160,7 @@ export const createBudgetGate = (
         return { ok: false, reason: 'budget_exceeded:maxHourlyArtifactMutations' };
       }
       usage.artifactMutations += 1;
+      changed();
       return { ok: true };
     },
   };

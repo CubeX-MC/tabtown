@@ -127,6 +127,17 @@ const BUILDERS: Record<PrefabId, (color: string) => THREE.BufferGeometry[]> = {
     }),
     blob(0.3, '#f2cc8f', { at: [0, 3.3, 0] }),
   ],
+  native_cradle: (c) => [
+    cylinder(1.1, 1.3, 0.25, 10, STONE, { at: [0, 0.12, 0] }),
+    cylinder(0.85, 0.45, 0.55, 8, c, { at: [0, 0.55, 0] }),
+    cylinder(0.9, 0.9, 0.08, 10, BRASS, { at: [0, 0.86, 0] }),
+    // 三根向内合拢的支柱托着一枚新芽
+    ...[0, 1, 2].map((i) => {
+      const a = i * 2.094;
+      return cone(0.12, 1.5, 5, BRASS, { at: [Math.cos(a) * 0.75, 1.4, Math.sin(a) * 0.75], rot: [Math.sin(a) * 0.35, 0, -Math.cos(a) * 0.35] });
+    }),
+    blob(0.28, c, { at: [0, 1.3, 0] }),
+  ],
   cube_block: (c) => [box(1, 1, 1, c, { at: [0, 0.5, 0] })],
 };
 

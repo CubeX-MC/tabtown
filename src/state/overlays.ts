@@ -1,4 +1,5 @@
-import type { ActivationRecord, BulletinNote, PlacedProp, PortalAnchor, PoseRecord, WitnessRecord } from '../types/protocol';
+import { SELF_RESTORE_FLOOR_AGE_MS } from '../../packages/core/src/protocol/v2_1';
+import type { ActivationRecord, BulletinNote, PeerId, PlacedProp, PortalAnchor, PoseRecord, WitnessRecord } from '../types/protocol';
 import { chunkAt, MAX_NUDGE_M, MOVABLE_PREFABS, PREFABS, RESONATORS, RITUAL_PREFABS } from '../types/world';
 import { isBuildable } from '../world/layout';
 
@@ -12,12 +13,19 @@ interface Tally {
   count: number;
 }
 
-export const tallyWitnesses = (records: readonly WitnessRecord[], kind: WitnessRecord['targetKind']): Map<string, Tally> => {
+/** authors 给出目标的作者：改过代码的客户端给自己的东西写“刚刚铭记”，读取时同样压到风化下限 */
+export const tallyWitnesses = (
+  records: readonly WitnessRecord[],
+  kind: WitnessRecord['targetKind'],
+  authors: ReadonlyMap<string, PeerId> = new Map(),
+  now = Date.now(),
+): Map<string, Tally> => {
   const tallies = new Map<string, Tally>();
-  for (const { targetId, targetKind, createdAt } of records) {
+  for (const { targetId, targetKind, createdAt, witnessPeerId } of records) {
     if (targetKind !== kind) continue;
     const prev = tallies.get(targetId);
-    tallies.set(targetId, { lastAt: Math.max(prev?.lastAt ?? 0, createdAt), count: (prev?.count ?? 0) + 1 });
+    const at = authors.get(targetId) === witnessPeerId ? Math.min(createdAt, now - SELF_RESTORE_FLOOR_AGE_MS) : createdAt;
+    tallies.set(targetId, { lastAt: Math.max(prev?.lastAt ?? 0, at), count: (prev?.count ?? 0) + 1 });
   }
   return tallies;
 };
@@ -42,7 +50,7 @@ export interface Overlays {
 }
 
 export const composeProps = (props: readonly PlacedProp[], { witness, activations, poses }: Overlays): PlacedProp[] => {
-  const tallies = tallyWitnesses(witness, 'prop');
+  const tallies = tallyWitnesses(witness, 'prop', new Map(props.map((p) => [p.id, p.creatorPeerId])));
   const activated = new Map(activations.map((a) => [a.id, a]));
   const moved = new Map(poses.map((p) => [p.id, p]));
   return props.map((raw) => {
@@ -70,6 +78,6 @@ export const composePortals = (portals: readonly PortalAnchor[], activations: re
 };
 
 export const composeNotes = (notes: readonly BulletinNote[], witness: readonly WitnessRecord[]): BulletinNote[] => {
-  const tallies = tallyWitnesses(witness, 'note');
+  const tallies = tallyWitnesses(witness, 'note', new Map(notes.map((n) => [n.id, n.authorPeerId])));
   return notes.map((n) => ({ ...n, lastWitnessedAt: Math.max(n.createdAt, tallies.get(n.id)?.lastAt ?? 0) }));
 };

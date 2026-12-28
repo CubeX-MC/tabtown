@@ -40,6 +40,8 @@ export interface Link {
   sovereignGates?: Map<PeerId, ReturnType<typeof createEnvelopeGate>>;
   chunk: ChunkKey;
   interest: ChunkKey[];
+  /** 对方出租算力时正在服务的远区块 */
+  watching?: ChunkKey[];
   lastSeen: number;
   connectedAt: number;
   outOfRangeSince: number | null;
@@ -121,6 +123,7 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
     ROOM_ID,
   );
   const reliable: MessageAction<JsonValue> = room.makeAction<JsonValue>('ev');
+  let watching: ChunkKey[] = [];
 
   const reject = (link: Link | null, reason: keyof NetworkStats['rejected']) => {
     rejected[reason] = (rejected[reason] ?? 0) + 1;
@@ -199,6 +202,7 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
     link.chunk = payload.chunk;
     link.interest = payload.interest;
     link.lastSeen = Date.now();
+    if (isAuthed(link) && watching.length) sendTo(link, { type: 'native_watch', chunks: watching });
     if (isAuthed(link)) handlers.onLinkUp(link);
   };
 
@@ -229,7 +233,8 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
     const type = envelope?.payload?.type;
     if (typeof type !== 'string') return reject(link, 'shape');
     if (!limiter.allow(`${tid}|flood`, RATE_RULES.linkFlood)) return reject(link, 'rate');
-    const senderKey = typeof envelope?.senderPeerId === 'string' && /^[0-9a-f]{64}$/.test(envelope.senderPeerId) ? envelope.senderPeerId : tid;
+    const claimed = typeof envelope?.senderPeerId === 'string' ? envelope.senderPeerId : '';
+    const senderKey = isAuthed(link) && (claimed === link.peerId || link.sovereignGates?.has(claimed)) ? claimed : tid;
     const rule = rateRuleFor(type);
     if (!limiter.allow(`${tid}|${senderKey}|${rule.limit}/${rule.windowMs}`, rule)) return reject(link, 'rate');
     if (isAuthed(link) && type === 'citizen_hello') return handleCitizenHello(link, raw);
@@ -245,6 +250,10 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
       link.chunk = env.payload.chunk;
       link.interest = env.payload.interest;
       handlers.onInterest(link);
+      return;
+    }
+    if (!isSovereign && env.payload.type === 'native_watch') {
+      link.watching = env.payload.chunks;
       return;
     }
     // 对方仍在重发 hello，说明它漏收了我方的，补发一次
@@ -292,7 +301,8 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
     for (const link of [...links.values()]) {
       const isHelloOverdue = !link.peerId && now - link.connectedAt > HELLO_TIMEOUT_MS;
       const isOwnDevice = keepsOwnDevices && link.peerId === signer.peerId;
-      const isInRange = !link.peerId || isOwnDevice || chunkDistance(link.chunk, current) <= 1;
+      const isRental = watching.includes(link.chunk) || !!link.watching?.includes(current);
+      const isInRange = !link.peerId || isOwnDevice || isRental || chunkDistance(link.chunk, current) <= 1;
       link.outOfRangeSince = isInRange ? null : (link.outOfRangeSince ?? now);
       const isExpired = link.outOfRangeSince !== null && now - link.outOfRangeSince > OUT_OF_RANGE_LINK_MS;
       if (isHelloOverdue || isExpired) {
@@ -323,6 +333,11 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
       authed().forEach((link) => sendTo(link, { type: 'interest', chunk: current, interest }));
     },
     send: sendTo,
+    /** 出租算力时声明正在服务的远区块，两端据此保留连接 */
+    setWatch: (chunks: ChunkKey[]) => {
+      watching = chunks.slice(0, 9);
+      authed().forEach((link) => sendTo(link, { type: 'native_watch', chunks: watching }));
+    },
     sendAs: (link: Link, asSigner: EnvelopeSigner, payload: LinkPayload) => sendTo(link, payload, asSigner),
     announceCitizen: (asSigner: EnvelopeSigner, link: AuthedLink) =>
       sendTo(link, { type: 'citizen_hello', from: selfTid, to: link.tid, hostPeerId: signer.peerId, chunk: current }, asSigner),

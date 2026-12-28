@@ -28,7 +28,8 @@
   "dependencies": {
     "@noble/hashes": "^2.5.1",
     "@noble/secp256k1": "^3.3.0",
-    "@tabtown/core": "2.0.0"
+    "@tabtown/core": "2.0.0",
+    "yjs": "^13.6.33"
   },
   "optionalDependencies": {
     "node-datachannel": "^0.33.7"

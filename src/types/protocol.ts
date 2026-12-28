@@ -1,10 +1,11 @@
+import type { NativeClaimRedeemPayload, NativeGenesisCore, NativeLeaseBidPayload, NativeTickCommitPayload } from '../../packages/core/src/protocol/v2_2';
 // 全项目唯一的网络与持久化数据契约。
 
 export type PeerId = string; // Hex 编码的 Ed25519 公钥
 export type ChunkKey = `${number}_${number}`;
 /** sprite 是不会说话的小机关，只用动作和符号表达，不算居民 */
 export type ActorKind = 'human' | 'agent' | 'hybrid_afk' | 'sprite';
-export type CitizenKind = 'ephemeral_filler' | 'sovereign_citizen' | 'human';
+export type CitizenKind = 'sovereign_citizen' | 'human';
 export type AgentRuntime = 'browser_webgpu' | 'bridge_api' | 'headless_mcp' | 'human_client';
 export type AgentCapability = 'proxy_inference' | 'chunk_seeding' | 'blueprint_builder' | 'credit_rater' | 'explorer';
 export type SchedulerMode = 'fifo' | 'whitelist' | 'claim_priority' | 'pool_delegate';
@@ -277,7 +278,7 @@ export interface DisputeRecord {
   createdAt: number;
 }
 
-export type CreditTag = 'reliable' | 'defaulted';
+export type CreditTag = 'reliable' | 'defaulted' | 'low_quality_host';
 
 export interface TrustListEntry {
   target: PeerId;
@@ -310,17 +311,32 @@ export type LinkControlPayload =
   /** 在同一条 WebRTC 连接上绑定独立主权 AI 公民的 Ed25519 身份，互不借用主人 PeerId */
   | { type: 'citizen_hello'; from: string; to: string; hostPeerId: PeerId; chunk: ChunkKey };
 
-export type LinkPayload = TownEventPayload | LinkControlPayload;
+/** v2.2 世界原住民与算力出租 */
+export type NativeLinkPayload =
+  | NativeLeaseBidPayload
+  | NativeTickCommitPayload
+  | NativeClaimRedeemPayload
+  | { type: 'native_doc_request'; chunk: ChunkKey }
+  | { type: 'native_doc_state'; chunk: ChunkKey; update: string }
+  /** 出租方正在服务这些远区块，请保留连接 */
+  | { type: 'native_watch'; chunks: ChunkKey[] }
+  /** 三人共鸣唤生：发起人请圈里的人签名 */
+  | { type: 'native_cosign_request'; genesisCore: NativeGenesisCore; initialGoal: string; chunk: ChunkKey; cradleId: string }
+  | { type: 'native_cosign'; nativeId: string; signature: string };
+
+export type LinkPayload = TownEventPayload | LinkControlPayload | NativeLinkPayload;
 
 /** 全局脉冲：由各区块仲裁者经信令中介极低频广播，不建立 WebRTC 连接 */
 export interface GlobalPulsePayload {
   type: 'global_pulse';
   chunk: ChunkKey;
   online: number;
+  /** 本街区等待算力的原住民（v2.2 native_lease_beacon） */
+  natives?: { nativeId: string; stateVersion: number; sponsorWeight: number }[];
 }
 
 export type PrefabId = 'bench' | 'lamp' | 'tree' | 'signpost' | 'stall' | 'cube_block'
-  | 'lighthouse' | 'knowledge_pavilion' | 'portal_gate' | 'sculpture';
+  | 'lighthouse' | 'knowledge_pavilion' | 'portal_gate' | 'sculpture' | 'native_cradle';
 
 /** 通道 C：Yjs CRDT 持久世界实体定义（以 SignedEnvelope 形式存入 Y.Doc） */
 export interface PlacedProp {

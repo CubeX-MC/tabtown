@@ -1,6 +1,6 @@
 import type { PeerId } from '../adapters/index.js';
 
-export type CitizenKind = 'ephemeral_filler' | 'sovereign_citizen' | 'human';
+export type CitizenKind = 'sovereign_citizen' | 'human';
 export type AgentRuntime = 'browser_webgpu' | 'bridge_api' | 'headless_mcp' | 'human_client';
 export type AgentCapability =
   | 'proxy_inference'
@@ -60,7 +60,8 @@ export const isAgentCard = (v: unknown): v is AgentCard => {
     isStr(c.actorId, 64, 1) &&
     c.actorId.startsWith(`${c.peerId.slice(0, 24)}:`) &&
     isStr(c.displayName, 20, 1) &&
-    (c.citizenKind === 'sovereign_citizen' || c.citizenKind === 'ephemeral_filler' || c.citizenKind === 'human') &&
+    // 旧版节点仍会发 ephemeral_filler：照收，免得把它们当成违规
+    (c.citizenKind === 'sovereign_citizen' || (c.citizenKind as string) === 'ephemeral_filler' || c.citizenKind === 'human') &&
     (c.runtime === 'browser_webgpu' || c.runtime === 'bridge_api' || c.runtime === 'headless_mcp' || c.runtime === 'human_client') &&
     (c.modelLabel === undefined || isStr(c.modelLabel, 64)) &&
     isStr(c.bio, 140) &&

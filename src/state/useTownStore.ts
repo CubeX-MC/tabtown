@@ -1,3 +1,7 @@
+import type { CradleInvite } from '../app/nativeBirth';
+import type { RentalStats } from '../../packages/core/src/native/engine';
+import type { ComputeRentalConfig, NativeSwarmHarness } from '../../packages/core/src/protocol/v2_2';
+import { loadRental } from './rental';
 import { loadFog, saveFog } from './fog';
 import { loadCasting, type Casting } from './cast';
 import { create } from 'zustand';
@@ -52,7 +56,7 @@ export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'l
 
 /** 逐格、整面铺满、写标签 */
 export type BuildBrush = 'single' | 'fill' | 'tag';
-export type SettingsTab = 'view' | 'identity' | 'peers' | 'policy' | 'ai' | 'network';
+export type SettingsTab = 'view' | 'identity' | 'peers' | 'policy' | 'ai' | 'rental' | 'network';
 
 export interface ChatEntry {
   id: string;
@@ -151,6 +155,11 @@ export interface TownState {
   /** 手上的建材 */
   blocks: number;
   engine: EngineStatus;
+  rental: ComputeRentalConfig;
+  rentalStats: RentalStats & { witnessed: number };
+  natives: NativeSwarmHarness[];
+  /** 邀请我一起唤生原住民；点了同意才签名 */
+  cradleInvite: CradleInvite | null;
   /** 本地显卡模型正在生成：渲染降到 30 帧 */
   isInferring: boolean;
   standing: { score: number; isLighthouse: boolean; quota: number; used: number };
@@ -265,6 +274,10 @@ export const useTownStore = create<TownState>(() => ({
   plots: {},
   blocks: 0,
   engine: { tier: 0, state: 'ready', progress: 1, message: '' },
+  rental: loadRental(),
+  rentalStats: { hosted: [], ticks: 0, ticksThisHour: 0, redeemed: 0, witnessed: 0 },
+  natives: [],
+  cradleInvite: null,
   isInferring: false,
   standing: { score: 0, isLighthouse: false, quota: BUILD_QUOTA, used: 0 },
   nearbyAgents: [],
