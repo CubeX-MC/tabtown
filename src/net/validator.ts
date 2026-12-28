@@ -1,4 +1,5 @@
 import { isEnvelopeShape, isPeerId, verifyEnvelope } from '../crypto/signing';
+import { isSignedClaim, REJECT_REASONS } from './claimShape';
 import type {
   ActivationRecord,
   ActorAnim,
@@ -16,6 +17,7 @@ import type {
   Vec3,
   Weather,
   VoxelEditRecord,
+  VoxelTagRecord,
   WitnessRecord,
   WorldLogEntry,
 } from '../types/protocol';
@@ -39,7 +41,8 @@ import {
 // ---------- 基础形状校验 ----------
 
 const ANIMS: readonly ActorAnim[] = ['idle', 'walk', 'wave', 'think', 'talk', 'beckon', 'clap', 'sit', 'inspect'];
-const KINDS: readonly ActorKind[] = ['human', 'agent', 'hybrid_afk'];
+const KINDS: readonly ActorKind[] = ['human', 'agent', 'hybrid_afk', 'sprite'];
+const EMOTES: readonly unknown[] = [undefined, '？', '！', '♪'];
 const WEATHERS: readonly Weather[] = ['sunny', 'dusk', 'night', 'rain'];
 const MAX_INTEREST = 9;
 const MAX_ID_LENGTH = 64;
@@ -82,7 +85,8 @@ export const parseTransform = (raw: unknown, peerId: PeerId): EphemeralTransform
   if (
     !p || p.type !== 'transform' || p.ownerPeerId !== peerId || !isActorOf(p.actorId, peerId) ||
     !KINDS.includes(p.kind!) || !ANIMS.includes(p.anim!) || !isStr(p.displayName, MAX_NAME_LENGTH, 1) ||
-    !Number.isSafeInteger(p.avatarSeed) || !isVec3(p.pos) || !isNum(p.rotY) || !isNum(p.ts)
+    !Number.isSafeInteger(p.avatarSeed) || !isVec3(p.pos) || !isNum(p.rotY) || !isNum(p.ts) ||
+    !EMOTES.includes(p.emote) || (p.restingSince !== undefined && !isNum(p.restingSince))
   ) {
     return null;
   }
@@ -94,14 +98,17 @@ const isInterest = (v: unknown): boolean => Array.isArray(v) && v.length <= MAX_
 export const MAX_TRUST_ENTRIES = 100;
 const isTrustEntry = (v: unknown, sender: PeerId): boolean => {
   const e = v as Partial<TrustListEntry> | null;
-  return !!e && isPeerId(e.target) && e.target !== sender && (e.stance === 1 || e.stance === -1);
+  return !!e && isPeerId(e.target) && e.target !== sender && (e.stance === 1 || e.stance === -1) &&
+    (e.tag === undefined || e.tag === (e.stance === 1 ? 'reliable' : 'defaulted')) && (e.refDisputeId === undefined || isId(e.refDisputeId));
 };
 
+/** 与 app/noteBox.ts 的分享码格式一致 */
+const MELODY_CODE = /^TT1-[0-8]{1,32}$/;
 const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) => boolean } = {
   chat: (p, s) =>
     isActorOf(p.actorId, s) && (p.channel === 'proximity' || p.channel === 'chunk') &&
     isStr(p.text, MAX_CHAT_LENGTH, 1) && isVec3(p.pos) &&
-    (p.replyToEventId === undefined || isId(p.replyToEventId)),
+    (p.replyToEventId === undefined || isId(p.replyToEventId)) && (p.isQuizzable === undefined || p.isQuizzable === true),
   agent_thought_arc: (p, s) => isActorOf(p.fromActorId, s) && isId(p.toActorId) && isStr(p.topic, 80),
   mute_signal: (p, s) => isPeerId(p.targetPeerId) && p.targetPeerId !== s && typeof p.muted === 'boolean',
   arbiter_heartbeat: (p) =>
@@ -128,7 +135,13 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   crdt_update: (p) => isChunkKey(p.chunk) && isStr(p.update, MAX_CRDT_B64),
   self_sync: (p) => isStr(p.iv, 32, 16) && isStr(p.data, MAX_CRDT_B64, 1),
   trust_list: (p, s) => isStr(p.name, MAX_NAME_LENGTH, 1) && Array.isArray(p.entries) && p.entries.length <= MAX_TRUST_ENTRIES && p.entries.every((e) => isTrustEntry(e, s)),
-  proxy_decline: (p) => isId(p.requestId),
+  proxy_decline: (p) => isId(p.requestId) && (p.reason === undefined || p.reason === 'failed'),
+  melody_play: (p, s) => isActorOf(p.actorId, s) && typeof p.code === 'string' && MELODY_CODE.test(p.code),
+  claim_transfer: (p) => isSignedClaim(p.claim),
+  claim_redeem_request: (p) => isSignedClaim(p.claim) && isId(p.requestId) &&
+    (p.promptText === undefined || isStr(p.promptText, MAX_PROMPT, 1)),
+  claim_redeem_ack: (p) => isId(p.claimId) && isId(p.requestId) && typeof p.accepted === 'boolean' &&
+    (p.rejectReason === undefined || (REJECT_REASONS as readonly unknown[]).includes(p.rejectReason)) && (p.counter === undefined || isSignedClaim(p.counter)),
 };
 
 export const isLinkPayload = (payload: unknown, sender: PeerId): payload is LinkPayload => {
@@ -205,6 +218,15 @@ export const isVoxelEditRecord = (v: unknown): v is VoxelEditRecord => {
   );
 };
 
+const VOXEL_CELL_COUNT = 4096;
+export const isVoxelTagRecord = (v: unknown): v is VoxelTagRecord => {
+  const r = v as Partial<VoxelTagRecord> | null;
+  return (
+    !!r && isId(r.id) && Number.isInteger(r.cell) && r.cell! >= 0 && r.cell! < VOXEL_CELL_COUNT &&
+    isStr(r.text, MAX_PROP_LABEL) && isPeerId(r.authorPeerId) && isNum(r.createdAt)
+  );
+};
+
 export const isWorldLogEntry = (v: unknown): v is WorldLogEntry => {
   const e = v as Partial<WorldLogEntry> | null;
   return !!e && isId(e.id) && isStr(e.text, 120, 1) && isPeerId(e.authorPeerId) && isNum(e.createdAt);
@@ -221,10 +243,13 @@ export const RATE_RULES = {
   chat: { limit: 5, windowMs: 10_000 },
   crdt: { limit: 150, windowMs: 10_000 },
   control: { limit: 120, windowMs: 10_000 },
-  transform: { limit: 400, windowMs: 5_000 },
+  /** 至多六个角色，每秒各十五次，再留三成余量 */
+  transform: { limit: 600, windowMs: 5_000 },
   portal: { limit: 3, windowMs: 15_000 },
   proxy: { limit: 8, windowMs: 30_000 },
   gesture: { limit: 12, windowMs: 10_000 },
+  /** 每张函要验多次签名，限得比一般事件紧 */
+  claim: { limit: 12, windowMs: 30_000 },
 } as const satisfies Record<string, RateRule>;
 
 export const createRateLimiter = (now: () => number = Date.now) => {

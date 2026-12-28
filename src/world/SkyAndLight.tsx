@@ -51,8 +51,9 @@ export const SkyAndLight = ({ hasShadows }: { hasShadows: boolean }) => {
     return () => {
       scene.fog = null;
       drops.dispose();
+      starGeo.dispose();
     };
-  }, [scene, fog, drops]);
+  }, [scene, fog, drops, starGeo]);
 
   useFrame((_, dt) => {
     const seconds = town.clock.seconds();
@@ -93,7 +94,6 @@ export const SkyAndLight = ({ hasShadows }: { hasShadows: boolean }) => {
         shadow-mapSize={[2048, 2048]}
         shadow-bias={-0.0006}
         shadow-normalBias={0.04}
-        shadow-radius={4}
         shadow-camera-left={-SHADOW_RANGE}
         shadow-camera-right={SHADOW_RANGE}
         shadow-camera-top={SHADOW_RANGE}

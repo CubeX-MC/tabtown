@@ -2,10 +2,9 @@
  * 广场图灵摊位（纯逻辑，无渲染/UI/网络）。
  *
  * 诚实原则：镇上已砍掉 Tier 0 假 NPC——没有真模型就不生成居民、
- * 不拿模板闲聊冒充真人。这个小游戏同样不造假：题目全部来自下面
- * 这份预置示例题库，揭晓时逐题标注来源（真人手写示例 / 脚本模板
- * 示例 / AI 常见句式示例），不冒充任何镇上访客的原话或行为。
- * 想猜镇上真人的身份，用点开名片的「图灵直觉」，不在这里。
+ * 不拿模板闲聊冒充真人。题目有两个来源，揭晓时逐题标注：
+ * 下面这份预置示例题库，以及镇上的人自己同意匿名出题的发言
+ * （见 quizPool.ts）。想猜眼前某个人的身份，用点开名片的「图灵直觉」。
  */
 
 export type TuringTruth = 'human' | 'ai';
@@ -134,6 +133,14 @@ export const startTuringRound = (
     answered: 0, correct: 0, streak: 0, bestStreak: 0,
     lastGuess: null, lastCorrect: null,
   };
+};
+
+export const MAX_LIVE_PER_ROUND = 3;
+/** 本局题库：预置题全带上，真题随机抽几道混进去，保证每局都凑得满 */
+export const mixBank = (rng: () => number, live: readonly TuringCard[], bank: readonly TuringCard[] = TURING_CARDS): TuringCard[] => {
+  const picked = [...live].map((card) => ({ card, order: rng() })).sort((a, b) => a.order - b.order).slice(0, MAX_LIVE_PER_ROUND).map((p) => p.card);
+  const filler = startTuringRound(rng, bank, Math.min(bank.length, TURING_ROUND_SIZE - picked.length)).deck.map((id) => cardById(id, bank));
+  return [...picked, ...filler];
 };
 
 /** 答一题并揭晓；非 asking 阶段（已揭晓/已结束）原样返回，防重复计分 */

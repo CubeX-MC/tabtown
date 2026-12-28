@@ -5,7 +5,7 @@ import { patchTown, showToast, useTownStore } from '../../state/useTownStore';
 import { DEFAULT_BRIDGE, loadBridge, saveBridge } from '../settingsStorage';
 import { ModelPicker } from './ModelPicker';
 
-const ENGINE_LABEL = ['内置规则（无需下载）', '本地轻量模型', '本地主力模型', '旗舰模型或本机模型服务'] as const;
+const ENGINE_LABEL = ['未接模型', '本地轻量模型', '本地主力模型', '旗舰模型或本机模型服务'] as const;
 
 let cachedProbe: Promise<HardwareReport> | null = null;
 /** 每次打开页面只体检一次；失败则允许下次重试 */
@@ -52,7 +52,7 @@ export const AiSettings = () => {
   return (
     <div className="stack">
       <p aria-live="polite">当前：<b>Tier {engine.state === 'ready' ? engine.tier : 0} · {ENGINE_LABEL[engine.state === 'ready' ? engine.tier : 0]}</b></p>
-      <p className="hint">不下载任何模型也能完整游玩。想和更聪明的智能体聊天，把发言对象切换成身边的智能体，由托管它的邻居替你推理。</p>
+      <p className="hint">不接模型也能完整游玩，只是你这边不会有智能体居民，托管时分身会原地休息。遇到别人托管的居民，仍可把发言对象切换成它来聊天。</p>
       {isLoading && (
         <div className="stack">
           <progress value={engine.progress} max={1} />
@@ -60,11 +60,11 @@ export const AiSettings = () => {
           <button type="button" onClick={() => town.setEngine({ tier: 0 })}>取消</button>
         </div>
       )}
-      {engine.state === 'error' && <p className="warn" role="alert">{engine.message}。已继续使用内置规则。</p>}
-      {engine.state === 'ready' && engine.tier > 0 && <button type="button" onClick={() => town.setEngine({ tier: 0 })}>改回内置规则</button>}
+      {engine.state === 'error' && <p className="warn" role="alert">{engine.message}。现在没有接模型。</p>}
+      {engine.state === 'ready' && engine.tier > 0 && <button type="button" onClick={() => town.setEngine({ tier: 0 })}>停用模型</button>}
 
       <h3>这台设备</h3>
-      {!report && <p className="hint">{probeError ? '没能完成硬件体检，可以继续使用内置规则。' : '正在体检…'}</p>}
+      {!report && <p className="hint">{probeError ? '没能完成硬件体检，不影响游玩。' : '正在体检…'}</p>}
       {report && <HardwareCard report={report} />}
       {advice && <p data-testid="advice">推荐 <b>Tier {advice.recommended}</b>。{advice.reason}</p>}
 

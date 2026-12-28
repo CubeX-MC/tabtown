@@ -32,7 +32,7 @@ export interface MutualAidDeps {
   isMuted: (id: PeerId) => boolean;
   isHosting: () => boolean;
   /** 按主人选定的策略排队；null 表示谢绝 */
-  priorityOf: (id: PeerId) => number | null;
+  priorityOf: (id: PeerId, hasClaim?: boolean) => number | null;
 }
 
 type ProxyChat = Extract<LinkPayload, { type: 'proxy_chat_request' }>;
@@ -68,6 +68,12 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
     save();
   };
 
+  const expect = (requestId: string, provider: PeerId) => {
+    const now = Date.now();
+    for (const [id, p] of pending) if (now - p.at > REQUEST_TTL_MS) pending.delete(id);
+    pending.set(requestId, { provider, at: now });
+  };
+
   const ask = (targetActorId: string, promptText: string, requestId: string): boolean => {
     const target = actors.get(targetActorId);
     if (!target) return false;
@@ -80,9 +86,7 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
     }
     const link = transport().linkOfActor(targetActorId);
     if (!link) return false;
-    const now = Date.now();
-    for (const [id, p] of pending) if (now - p.at > REQUEST_TTL_MS) pending.delete(id);
-    pending.set(requestId, { provider: link.peerId, at: now });
+    expect(requestId, link.peerId);
     transport().send(link, { type: 'proxy_chat_request', targetAgentActorId: targetActorId, promptText, requestId });
     return true;
   };
@@ -123,6 +127,15 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
         isSwarm: payload.requestId.startsWith(SWARM_PREFIX), priority,
       });
     },
+    expect,
+    /** 凭函而来的推理：由本机此刻在场的居民作答，没有就临时请一位 */
+    serveClaim: (link: AuthedLink, requestId: string, prompt: string): boolean => {
+      const speaker = agents().speaker();
+      const priority = deps.priorityOf(link.peerId, true);
+      if (!speaker || priority === null) return false;
+      const fromId = actorIdFor(link.peerId, 'self', link.device);
+      return agents().serve(speaker, { requestId, fromId, fromName: actors.get(fromId)?.name ?? '远处的人', prompt, isSwarm: false, priority });
+    },
     /** 我补给了对方缺失的世界数据 */
     onSeeded: (receiver: PeerId) => {
       reputation.noteServed(receiver);
@@ -134,6 +147,11 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
       if (!asker) return;
       reputation.noteServed(asker.peerId);
       save();
+    },
+    /** 模型没答出来：告诉提问的人，不拿套话充数 */
+    onFailed: ({ fromId, requestId }: ProxyRequest) => {
+      const asker = transport().linkOfActor(fromId);
+      if (asker) transport().send(asker, { type: 'proxy_decline', requestId, reason: 'failed' });
     },
     /** 收到的聊天若正是我请求的答复，自动签发回执 */
     onReply: (sender: PeerId, replyTo: string | undefined): boolean => {

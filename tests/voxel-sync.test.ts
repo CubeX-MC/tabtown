@@ -1,8 +1,8 @@
 import { describe, expect, test } from 'vitest';
-import { isVoxelEditRecord } from '../src/net/validator';
+import { isVoxelEditRecord, isVoxelTagRecord } from '../src/net/validator';
 import {
   columnTop, composeVoxelCells, encodeVoxelDelta, voxelAtWorld,
-  MAX_VOXEL_CELLS_PER_AUTHOR, MAX_VOXEL_CELLS_PER_EDIT, VOXEL_EDITS_PER_MINUTE, VOXEL_PLOT_ORIGIN,
+  MAX_VOXEL_CELLS_PER_AUTHOR, MAX_VOXEL_CELLS_PER_EDIT, VOXEL_EDITS_PER_MINUTE, plotOriginOf, supersededEdits, composeTags, describePlot,
 } from '../src/state/voxelSync';
 import type { PeerId, VoxelEditRecord } from '../src/types/protocol';
 import { VoxelDelta, voxelIndex } from '../src/world/voxel';
@@ -70,9 +70,35 @@ describe('体素同步合并', () => {
   });
 
   test('地块几何：草坪内坐标映射，界外为 null', () => {
-    expect(voxelAtWorld(VOXEL_PLOT_ORIGIN.x + 0.2, VOXEL_PLOT_ORIGIN.z + 15.9)).toEqual({ x: 0, z: 15 });
-    expect(voxelAtWorld(VOXEL_PLOT_ORIGIN.x - 0.1, VOXEL_PLOT_ORIGIN.z)).toBeNull();
+    for (const chunk of ['0_0', '1_0', '-3_2'] as const) {
+      const origin = plotOriginOf(chunk);
+      expect(voxelAtWorld(origin.x + 0.2, origin.z + 15.9)).toEqual({ chunk, x: 0, z: 15 });
+      expect(voxelAtWorld(origin.x - 0.1, origin.z)).toBeNull();
+    }
+    expect(plotOriginOf('0_0')).toEqual({ x: 11, z: 10 }); // 已有作品的位置不能变
     expect(voxelAtWorld(0, 0)).toBeNull();
+  });
+
+  test('清理被完全覆盖的旧记录，不改变地块的样子', () => {
+    const records = [edit(A, 1, [[0, 0, 0, 1]]), edit(B, 2, [[0, 0, 0, 2], [1, 0, 0, 2]]), edit(A, 3, [[1, 0, 0, 0]])];
+    const dead = supersededEdits(records);
+    expect(dead).toEqual([records[0]!.id]);
+    expect(composeVoxelCells(records.filter((r) => !dead.includes(r.id)))).toEqual(composeVoxelCells(records));
+  });
+
+  test('标签归先写的人；方块没了标签也没了；居民能读到概要', () => {
+    const cells = composeVoxelCells([edit(A, 1, [[2, 0, 3, 4]])]);
+    const cell = voxelIndex(2, 0, 3);
+    const tag = (authorPeerId: PeerId, createdAt: number, text: string, at = cell) => ({ id: `t${createdAt}`, cell: at, text, authorPeerId, createdAt });
+    expect(isVoxelTagRecord(tag(A, 1, '茶馆'))).toBe(true);
+    expect(isVoxelTagRecord(tag(A, 1, '茶馆', 4096))).toBe(false);
+    const tags = composeTags([tag(B, 2, '抢注'), tag(A, 1, '茶馆'), tag(A, 3, '', 9)], cells);
+    expect(tags).toEqual([{ x: 2, y: 0, z: 3, text: '茶馆', authorPeerId: A }]);
+    expect(composeTags([tag(A, 1, '茶馆'), tag(A, 2, '')], cells)).toEqual([]);
+    expect(composeTags([tag(A, 1, '茶馆')], new Uint8Array(4096))).toEqual([]);
+    expect(describePlot({ cells, tags })).toBe('用料：红砖 1 格；标签：茶馆');
+    expect(describePlot(undefined)).toBe('');
+    expect(describePlot({ cells: new Uint8Array(4096), tags: [] })).toBe('');
   });
 
   test('记录形状校验', () => {

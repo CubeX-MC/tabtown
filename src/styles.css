@@ -161,7 +161,15 @@ textarea { resize: vertical; }
 button { transition: transform .12s ease, border-color .12s ease, background .12s ease; }
 button:hover { transform: translateY(-1px); }
 button:active { transform: translateY(0) scale(.98); }
-@media (max-width: 640px) { .onboarding { top: 150px; } }
+@media (max-width: 640px) {
+  .onboarding { top: 150px; }
+  /* 手机上按钮排成可横向滑动的单行，给地块留出画面 */
+  .build { width: calc(100vw - 24px); }
+  .build .wrap { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; }
+  .build .wrap > * { flex: none; }
+  .build .detail { display: none; }
+}
+.steps { margin: 0; padding-left: 18px; display: grid; gap: 3px; }
 
 .pixel-grid { display: grid; grid-template-columns: repeat(16, 1fr); gap: 2px; width: min(448px, 100%); margin: 0 auto; touch-action: none; }
 .pixel-cell { aspect-ratio: 1; padding: 0; border-radius: 3px; border-color: color-mix(in srgb, var(--line) 70%, transparent); }
@@ -182,3 +190,8 @@ button:active { transform: translateY(0) scale(.98); }
 .note-chip.playing { transform: scale(1.25); box-shadow: 0 0 0 2px var(--ink); }
 .note-code { background: #fff; border: 1px dashed var(--line); border-radius: 7px; padding: 5px 9px; overflow-wrap: anywhere; }
 .row > input { flex: 1 1 180px; width: auto; }
+.claims { display: grid; gap: 9px; }
+.claim { background: #fff; border: 1px solid var(--line); border-radius: 9px; padding: 9px 12px; display: grid; gap: 6px; justify-items: start; overflow-wrap: anywhere; }
+.claim header { width: 100%; }
+.claim > form, .claim > .stack { width: 100%; }
+.stack .row > label { flex: 1; min-width: 0; }

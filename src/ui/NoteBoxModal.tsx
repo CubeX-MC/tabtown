@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
+import { useTown } from '../app/context';
+import { isMelodyMuted, setMelodyMuted } from '../app/recital';
 import { playFrequency, playMelody, type MelodyPlayback } from '../app/noteAudio';
 import {
   appendStep, decodeMelody, encodeMelody, hasSound, MAX_MELODY_STEPS,
@@ -23,9 +25,11 @@ const PAD_LETTERS = ['a', 's', 'd', 'f', 'g', 'h', 'j', 'k'] as const;
 /**
  * 广场音符盒：八根五声音条随便敲都不刺耳。敲击即发声，录入开着时同时记进旋律；
  * 旋律可回放、可存本机，也可生成分享码贴到聊天/公告板给别人粘回来听。
- * 声音只在本机合成，不产生任何网络消息——想让别人听见，把分享码发过去。
+ * 敲击与回放只在本机响；按“在广场奏响”才把分享码发给附近的人，由各人本机合成。
  */
 export const NoteBoxModal = () => {
+  const town = useTown();
+  const [isMuted, setMuted] = useState(isMelodyMuted);
   const [melody, setMelody] = useState<Melody>(loadSaved);
   const [isRecording, setRecording] = useState(true);
   const [playingStep, setPlayingStep] = useState(-1);
@@ -59,17 +63,19 @@ export const NoteBoxModal = () => {
     if (!hasSound(target)) { setNotice('旋律里还没有音，先敲几根音条。'); return; }
     stop();
     setPlaying(true);
-    playback.current = playMelody(target, setPlayingStep, () => {
-      playback.current = null;
-      setPlaying(false);
-      setPlayingStep(-1);
-    });
+    playback.current = playMelody(target, { onStep: setPlayingStep, onDone: stop });
+  };
+  const perform = () => {
+    stop();
+    setNotice(town.playMelody(melody) ?? '奏响了，广场上的人都能听见。');
   };
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey || e.metaKey || e.altKey) return;
-      if (document.activeElement instanceof HTMLInputElement) return;
+      const { activeElement } = document;
+      if (activeElement instanceof HTMLInputElement) return;
+      if (e.key === ' ' && activeElement instanceof HTMLButtonElement) return; // 空格留给正聚焦的按钮
       const digit = PAD_KEYS.indexOf(e.key as typeof PAD_KEYS[number]);
       const letter = PAD_LETTERS.indexOf(e.key.toLowerCase() as typeof PAD_LETTERS[number]);
       const index = digit >= 0 ? digit : letter;
@@ -105,8 +111,8 @@ export const NoteBoxModal = () => {
     <Modal title="音符盒">
       <p className="hint">
         广场东南角的八音盒，五声音阶随便敲都合调。敲音条（或按 1–8 / A S D F G H J K）
-        就会响，录入开着时同时记进旋律；0 或空格是休止。声音只在本机响，
-        想让别人听见，把分享码发过去。
+        就会响，录入开着时同时记进旋律；0 或空格是休止。敲击和回放只有你听得到，
+        按“在广场奏响”才会让附近的人也听见。
       </p>
       <div className="note-pads" role="group" aria-label="音条">
         {NOTE_SCALE.map((note, i) => (
@@ -140,6 +146,7 @@ export const NoteBoxModal = () => {
         {isPlaying
           ? <button type="button" className="primary" onClick={stop}>停</button>
           : <button type="button" className="primary" onClick={() => play()}>回放旋律</button>}
+        <button type="button" disabled={melody.length === 0} onClick={perform}>在广场奏响</button>
         <button type="button" aria-pressed={isRecording} onClick={() => setRecording(!isRecording)}>
           {isRecording ? '录入开' : '录入关（只敲不记）'}
         </button>
@@ -174,6 +181,10 @@ export const NoteBoxModal = () => {
         />
         <button type="button" disabled={importText.trim() === ''} onClick={importCode}>装进来听</button>
       </div>
+      <label className="check">
+        <input type="checkbox" checked={isMuted} onChange={(e) => { setMuted(e.target.checked); setMelodyMuted(e.target.checked); }} />
+        不听别人奏响的旋律
+      </label>
       {notice && <p role="status">{notice}</p>}
     </Modal>
   );

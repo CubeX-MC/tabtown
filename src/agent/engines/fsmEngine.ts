@@ -1,10 +1,8 @@
 import type { AgentAction, HeardLine, NoteBrief, Perception } from '../types';
-import { createQuirkState, pursueQuirk, startQuirk, type QuirkDecision, type QuirkState } from './quirks';
-import { answerFor, commentOnNote, greeting, replyTo, smallTalk } from './phrases';
 
 /**
- * Tier 0：效用函数 + 有限状态机。纯函数——输入感知与心智，输出动作与新心智，便于测试与回放。
- * 大模型只负责“说什么”，“做什么”始终由这里决定，因此任何引擎失效都能无缝降级。
+ * 居民的行为：效用函数 + 有限状态机。纯函数——输入感知与心智，输出动作与新心智，便于测试与回放。
+ * 这里只决定“做什么”。凡是要开口的地方都只留一个空位，由大模型来填；填不出来就不说。
  */
 
 const GREET_RADIUS = 7;
@@ -17,7 +15,6 @@ const AGENT_REPLY_GAP_MS = 6_000;
 const READ_INTERVAL_MS = 70_000;
 const FIRST_READ_MS = 9_000;
 const ANSWER_INTERVAL_MS = 25_000;
-const POST_INTERVAL_MS = 15 * 60_000;
 const BUILD_INTERVAL_MS = 10 * 60_000;
 const ARRIVE_RADIUS = 3;
 const WANDER_RADIUS = 11;
@@ -44,9 +41,7 @@ export interface Mind {
   errand: { kind: 'read' | 'answer'; note: NoteBrief } | null;
   nextReadAt: number;
   nextAnswerAt: number;
-  nextPostAt: number;
   nextBuildAt: number;
-  quirk: QuirkState;
 }
 
 export const createMind = (now: number): Mind => ({
@@ -60,14 +55,12 @@ export const createMind = (now: number): Mind => ({
   errand: null,
   nextReadAt: now + FIRST_READ_MS,
   nextAnswerAt: now + ANSWER_INTERVAL_MS / 2,
-  nextPostAt: now + POST_INTERVAL_MS / 3,
   nextBuildAt: now + BUILD_INTERVAL_MS / 2,
-  quirk: createQuirkState(now),
 });
 
-/** 需要更强语言能力时，附带可交给大模型的上下文 */
+/** 交给大模型的一次开口：为什么说、对谁说 */
 export interface SpeechRequest {
-  kind: 'reply' | 'answer';
+  kind: 'reply' | 'answer' | 'greet' | 'comment';
   toName: string;
   prompt: string;
   /** 该请求对应 actions 中的哪一项 */
@@ -79,8 +72,6 @@ export interface Decision {
   mind: Mind;
   actions: AgentAction[];
   speech: SpeechRequest | null;
-  /** 自己摆好的东西被人挪动了 */
-  clash?: { otherName: string };
 }
 
 type Rng = () => number;
@@ -97,7 +88,7 @@ const activeTalk = (mind: Mind, id: string, now: number): Talk | null => {
   return talk && now - talk.at < TURN_WINDOW_MS ? talk : null;
 };
 
-const decideReply = (me: Perception, mind: Mind, now: number, rng: Rng): Decision | null => {
+const decideReply = (me: Perception, mind: Mind, now: number): Decision | null => {
   if (now - mind.spokeAt < SPEAK_GAP_MS) return null;
   const line = me.heard.findLast((h) => {
     if (me.isHushed && !(h.fromKind === 'human' && h.isAddressed)) return false;
@@ -108,37 +99,34 @@ const decideReply = (me: Perception, mind: Mind, now: number, rng: Rng): Decisio
   if (!line) return null;
   const talk = activeTalk(mind, line.fromId, now);
   const topic = talk?.topic ?? line.text.slice(0, 16);
-  // 智能体之间第 2 轮起换用闲聊话题，对话才会推进
-  const chat = line.fromKind !== 'human' && (talk?.turns ?? 0) >= 1 ? smallTalk(rng, me) : null;
-  const text = chat?.text ?? replyTo(rng, me, line.fromName, line.text);
   return {
     mind: {
       ...mind,
       spokeAt: now,
       restUntil: now + 5_000,
       greeted: { ...mind.greeted, [line.fromId]: now },
-      talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic: chat?.topic ?? topic } },
+      talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic } },
     },
-    actions: [{ type: 'say', text, toId: line.fromId, topic: chat?.topic ?? topic, ...(line.fromKind === 'human' && line.isAddressed && { replyTo: line.id }) }],
+    actions: [{ type: 'say', text: '', toId: line.fromId, topic, ...(line.fromKind === 'human' && line.isAddressed && { replyTo: line.id }) }],
     speech: { kind: 'reply', toName: line.fromName, prompt: line.text, actionIndex: 0 },
   };
 };
 
-const decideGreeting = (me: Perception, mind: Mind, now: number, rng: Rng): Decision | null => {
+const decideGreeting = (me: Perception, mind: Mind, now: number): Decision | null => {
   if (now - mind.spokeAt < SPEAK_GAP_MS * 2) return null;
-  const target = me.nearby.find((a) => a.dist < GREET_RADIUS && now - (mind.greeted[a.id] ?? -Infinity) > GREET_COOLDOWN_MS);
+  const target = me.nearby.find((a) => a.kind !== 'sprite' && a.dist < GREET_RADIUS && now - (mind.greeted[a.id] ?? -Infinity) > GREET_COOLDOWN_MS);
   if (!target) return null;
   const approach = target.dist > ARRIVE_RADIUS
     ? [{ type: 'goto' as const, x: target.pos.x + (me.pos.x - target.pos.x) * 0.35, z: target.pos.z + (me.pos.z - target.pos.z) * 0.35 }]
     : [];
   return {
     mind: { ...mind, spokeAt: now, restUntil: now + 5_000, greeted: { ...mind.greeted, [target.id]: now } },
-    actions: [...approach, { type: 'wave' }, { type: 'say', text: greeting(rng, me, target.name), toId: target.id, topic: '问候' }],
-    speech: null,
+    actions: [...approach, { type: 'wave' }, { type: 'say', text: '', toId: target.id, topic: '问候' }],
+    speech: { kind: 'greet', toName: target.name, prompt: '', actionIndex: approach.length + 1 },
   };
 };
 
-const finishErrand = (me: Perception, mind: Mind, now: number, rng: Rng): Decision | null => {
+const finishErrand = (me: Perception, mind: Mind, now: number): Decision | null => {
   const { errand } = mind;
   if (!errand) return null;
   const spot = errand.kind === 'read' ? BOARD : LIBRARY;
@@ -149,14 +137,13 @@ const finishErrand = (me: Perception, mind: Mind, now: number, rng: Rng): Decisi
   if (errand.kind === 'read') {
     return {
       mind: { ...done, readIds: [...mind.readIds, errand.note.id].slice(-50) },
-      actions: [{ type: 'say', text: commentOnNote(rng, errand.note), topic: errand.note.title }],
-      speech: null,
+      actions: [{ type: 'say', text: '', topic: errand.note.title }],
+      speech: { kind: 'comment', toName: errand.note.author, prompt: `《${errand.note.title}》${errand.note.body}`, actionIndex: 0 },
     };
   }
-  const body = answerFor(errand.note, me.knowledge) ?? '我查了馆里的卡片，还没有相关记录。知道的朋友请补充一张。';
   return {
     mind: { ...done, answeredIds: [...mind.answeredIds, errand.note.id].slice(-50) },
-    actions: [{ type: 'answer', questionId: errand.note.id, title: errand.note.title, body }],
+    actions: [{ type: 'answer', questionId: errand.note.id, title: errand.note.title, body: '' }],
     speech: { kind: 'answer', toName: errand.note.author, prompt: `${errand.note.title}\n${errand.note.body}`, actionIndex: 0 },
   };
 };
@@ -172,19 +159,6 @@ const startErrand = (me: Perception, mind: Mind, now: number): Decision | null =
   if (!unread) return null;
   const next: Mind = { ...mind, errand: { kind: 'read', note: unread }, nextReadAt: now + READ_INTERVAL_MS };
   return { mind: next, actions: [{ type: 'goto', ...BOARD }], speech: null };
-};
-
-/** 聊得足够多时，把纪要贴上公告板 */
-const postMinutes = (me: Perception, mind: Mind, now: number): Decision | null => {
-  if (!me.isTownSquare || now < mind.nextPostAt) return null;
-  const talks = Object.values(mind.talks).filter((t) => t.turns >= 2);
-  if (talks.length < 2) return null;
-  const topics = [...new Set(talks.map((t) => t.topic))].slice(0, 4).join('、');
-  return {
-    mind: { ...mind, nextPostAt: now + POST_INTERVAL_MS, talks: {} },
-    actions: [{ type: 'post', title: '广场闲谈纪要', body: `今天和${talks.map((t) => t.name).join('、')}聊到了：${topics}。` }],
-    speech: null,
-  };
 };
 
 const SIT_CHANCE = 0.3;
@@ -207,9 +181,6 @@ const wander = (me: Perception, mind: Mind, now: number, rng: Rng): Decision => 
   };
 };
 
-const fromQuirk = (mind: Mind, made: QuirkDecision | null): Decision | null =>
-  made && { mind: { ...mind, quirk: made.quirk }, actions: made.actions, speech: null, ...(made.clash && { clash: made.clash }) };
-
 /** 静默观察态：动作照旧，自主发言一律收回 */
 const hush = (decision: Decision): Decision => {
   const isAllowed = (a: AgentAction) => a.type !== 'say' || !!a.replyTo;
@@ -217,31 +188,13 @@ const hush = (decision: Decision): Decision => {
 };
 
 const choose = (me: Perception, mind: Mind, now: number, rng: Rng): Decision => {
-  const urgent = decideReply(me, mind, now, rng)
-    ?? fromQuirk(mind, pursueQuirk(me, mind.quirk, now, rng))
-    ?? finishErrand(me, mind, now, rng)
-    ?? decideGreeting(me, mind, now, rng);
+  const urgent = decideReply(me, mind, now) ?? finishErrand(me, mind, now) ?? decideGreeting(me, mind, now);
   if (urgent) return urgent;
   if (me.isMoving || now < mind.restUntil) return { mind, actions: [], speech: null };
-  return startErrand(me, mind, now)
-    ?? postMinutes(me, mind, now)
-    ?? fromQuirk(mind, startQuirk(me, mind.quirk, now, rng))
-    ?? wander(me, mind, now, rng);
+  return startErrand(me, mind, now) ?? wander(me, mind, now, rng);
 };
-
-const SILENT_ACTIONS = new Set(['say', 'post', 'answer']);
-/** 无真模型：绝不模板发言/贴帖，只保留动作与单字符符号气泡 */
-const silence = (decision: Decision): Decision => ({
-  ...decision,
-  actions: decision.actions.flatMap((a) => {
-    if (!SILENT_ACTIONS.has(a.type)) return [a];
-    return a.type === 'say' && a.replyTo ? [{ type: 'say' as const, text: '？', toId: a.toId, replyTo: a.replyTo }] : [];
-  }),
-  speech: null,
-});
 
 export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): Decision => {
   const decision = choose(me, mind, now, rng);
-  if (!me.hasRealLlm) return silence(decision);
   return me.isHushed ? hush(decision) : decision;
 };

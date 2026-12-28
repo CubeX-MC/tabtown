@@ -2,14 +2,15 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import * as Y from 'yjs';
 import type { EnvelopeSigner } from '../crypto/signing';
 import type { AuthedLink } from '../net/transport';
-import { isActivationRecord, isBulletinNote, isPlacedProp, isPortalAnchor, isPoseRecord, isVoxelEditRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
-import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, LinkPayload, PeerId, PlacedProp, PortalAnchor, PoseRecord, VoxelEditRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
+import { isDisputeRecord } from '../net/claimShape';
+import { isActivationRecord, isBulletinNote, isPlacedProp, isPortalAnchor, isPoseRecord, isVoxelEditRecord, isVoxelTagRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
+import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, LinkPayload, PeerId, PlacedProp, PortalAnchor, PoseRecord, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
 import { chunkAt, chunkDistance, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
 import { DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, writeCold } from './coldStore';
 import { composeNotes, composePortals, composeProps } from './overlays';
 import { createRecordVerifier, enforceBuildLimits, isFromFuture, readRecords } from './records';
-import { composeVoxelCells } from './voxelSync';
+import { supersededEdits } from './voxelSync';
 
 const REFRESH_DEBOUNCE_MS = 40;
 const EMPTY_UPDATE_BYTES = 2;
@@ -18,7 +19,7 @@ const RESTORE_SETTLE_MS = 800;
 const CARRIER_LEAD_MS = 4_000;
 const IMPORT_ORIGIN = 'memory-slice';
 
-type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels';
+type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels' | 'voxelTags' | 'disputes';
 /** 依附于某个摆件的记录，拆除时一并清理 */
 const ATTACHED: readonly Collection[] = ['witness', 'activations', 'poses'];
 export type NoteCollection = 'notes' | 'knowledge';
@@ -29,8 +30,11 @@ export interface ChunkView {
   knowledge: BulletinNote[];
   log: WorldLogEntry[];
   portals: PortalAnchor[];
-  /** 体素地块快照（4096 字节），由签名差分记录确定性合成 */
-  voxels: Uint8Array;
+  /** 已验签的方块编辑与标签，由 mason 合成为地块 */
+  voxels: VoxelEditRecord[];
+  voxelTags: VoxelTagRecord[];
+  /** 承诺函纠纷的举证，只存在镇中心 */
+  disputes: DisputeRecord[];
 }
 
 interface ChunkDoc {
@@ -61,7 +65,9 @@ export interface WorldDeps {
   onCold?: (payload: Extract<LinkPayload, { type: 'crdt_state_vector' | 'crdt_update' }>, link: AuthedLink) => void;
 }
 
-const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: new Uint8Array(4096) };
+const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [] };
+/** 每条举证附带整条签名链，约数 KB，因此上限较低 */
+const MAX_DISPUTES = 40;
 const SOFT_CAPS: Partial<Record<Collection, number>> = {
   notes: MAX_NOTES_PER_CHUNK,
   knowledge: MAX_NOTES_PER_CHUNK,
@@ -70,7 +76,11 @@ const SOFT_CAPS: Partial<Record<Collection, number>> = {
   activations: 100,
   poses: 200,
   voxels: 4000,
+  voxelTags: 200,
+  disputes: MAX_DISPUTES,
 };
+/** 编辑记录超过此数时，顺手清掉已被完全覆盖的旧记录 */
+const VOXEL_PRUNE_ABOVE = 600;
 
 const byNewest = <T extends { createdAt: number }>(a: T, b: T) => b.createdAt - a.createdAt;
 /** 裁剪顺序用；无效或未来时间按 0 计，最先被清掉 */
@@ -102,7 +112,9 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       knowledge: notesOf('knowledge'),
       log: readRecords(entries('log'), isWorldLogEntry, (e) => e.authorPeerId, verifier).sort(byNewest).slice(0, MAX_LOG_PER_CHUNK),
       portals: composePortals(readRecords(entries('portals'), isPortalAnchor, (a) => a.creatorPeerId, verifier), activations),
-      voxels: composeVoxelCells(readRecords(entries('voxels'), isVoxelEditRecord, (r) => r.authorPeerId, verifier)),
+      voxels: readRecords(entries('voxels'), isVoxelEditRecord, (r) => r.authorPeerId, verifier),
+      voxelTags: readRecords(entries('voxelTags'), isVoxelTagRecord, (r) => r.authorPeerId, verifier),
+      disputes: readRecords(entries('disputes'), isDisputeRecord, (d) => d.complainantPeerId, verifier).sort(byNewest).slice(0, MAX_DISPUTES),
     };
   };
 
@@ -303,8 +315,26 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       if (entry) Y.applyUpdate(entry.doc, update, IMPORT_ORIGIN);
       else await writeCold(chunk, (doc) => Y.applyUpdate(doc, update));
     },
+    /** 人在远处时直接落盘，下次到镇中心时随常规对账传播 */
+    addDispute: async (chunk: ChunkKey, record: DisputeRecord) => {
+      if (write(chunk, 'disputes', record)) return;
+      const env = signer.sign(record);
+      verifier.trust(env);
+      await putInto([chunk], (doc) => void doc.getMap('disputes').set(record.id, env));
+    },
     addLog: (chunk: ChunkKey, entry: WorldLogEntry) => write(chunk, 'log', entry),
-    writeVoxelEdit: (chunk: ChunkKey, record: VoxelEditRecord) => write(chunk, 'voxels', record),
+    writeVoxelEdit: (chunk: ChunkKey, record: VoxelEditRecord): boolean => {
+      const entry = chunks.get(chunk);
+      if (entry && entry.view.voxels.length > VOXEL_PRUNE_ABOVE) {
+        const map = entry.doc.getMap('voxels');
+        entry.doc.transact(() => supersededEdits(entry.view.voxels).forEach((id) => map.delete(id)));
+      }
+      const isWritten = write(chunk, 'voxels', record);
+      // 整体刷新有防抖，自己的改动先补进快照，搭下去就能看见
+      if (isWritten) entry!.view = { ...entry!.view, voxels: [...entry!.view.voxels, record] };
+      return isWritten;
+    },
+    writeVoxelTag: (chunk: ChunkKey, record: VoxelTagRecord) => write(chunk, 'voxelTags', record),
     openChunks: (): ChunkKey[] => [...chunks.keys()],
     close: () => {
       clearTimeout(refreshTimer);

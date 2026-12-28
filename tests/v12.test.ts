@@ -1,10 +1,8 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createNoiseBudget } from '../src/agent/noiseBudget';
-import { createMind, decide, type Mind } from '../src/agent/engines/fsmEngine';
-import { hawkLine, poemFor, symmetricPlan } from '../src/agent/engines/quirks';
+import { createSpriteState, decideSprite, RESTORE_GAP_MS, symmetricPlan, type SpriteSight, type SpriteState } from '../src/agent/engines/quirks';
 import { buildPostcardPrompt, composeNarrative, fitNarrative, keepHighlight, makePostcard, pickHighlights, SALIENCE, toHighlight } from '../src/agent/postcard';
-import { QUIRKS, quirkOf } from '../src/agent/quirkProfile';
-import type { FurnitureBrief, HeardLine, Perception, RuinBrief } from '../src/agent/types';
+import type { FurnitureBrief, RuinBrief } from '../src/agent/types';
 import { createRitual, createRitualTracker } from '../src/app/ritual';
 import { createEchoLedger, createVoice } from '../src/app/voice';
 import { actorIdFor, isActivationRecord, isLinkPayload, isPoseRecord, isWitnessRecord, witnessIdOf } from '../src/net/validator';
@@ -25,7 +23,7 @@ import { buildPrefab } from '../src/world/prefabs';
 import { createStager, MORPH_MS } from '../src/world/propStages';
 import { layoutOf } from '../src/world/layout';
 import { findRoute, isOpenPath } from '../src/world/route';
-import { makeNote, makeProp, newSigner, perception, wait } from './helpers';
+import { makeNote, makeProp, newSigner, wait } from './helpers';
 
 afterEach(() => { timeWarp.reset(); actors.clear(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 const A = 'a'.repeat(64); const B = 'b'.repeat(64); const C = 'c'.repeat(64);
@@ -143,44 +141,46 @@ describe('三人共鸣', () => {
   test('远处角色谎报在场无效', () => { const { activate, run } = stage(); addActor(B, 19, 19); addActor(C, 0, 0); run(8000, [self(B), self(C), 'ghost']); expect(activate).not.toHaveBeenCalled(); });
 });
 
-describe('怪癖', () => {
-  const at = 100_000; const rng = () => 0; const mindOf = (): Mind => ({ ...createMind(0), nextReadAt: Infinity, nextBuildAt: Infinity, nextAnswerAt: Infinity });
+describe('小精灵', () => {
+  const at = 100_000; const rng = () => 0;
   const bench = (id: string, x: number, z: number, patch: Partial<FurnitureBrief> = {}): FurnitureBrief => ({ id, prefabId: 'bench', x, z, rotY: 0.6, origin: { x, z }, movedBy: null, ...patch });
-  /** 逐秒推演：执行 goto 与 arrange，返回途中产生的全部动作 */
-  const run = (start: Perception, mind: Mind, seconds: number, from = at) => {
-    let me = start; let m = mind; const log: string[] = []; const clashes: string[] = [];
+  const ruin = (id: string, h: number, patch: Partial<RuinBrief> = {}): RuinBrief => ({ id, name: '古亭', x: 22, z: 22, chunk: '0_0', ageMs: h * HOUR_MS, ...patch });
+  const as = (quirk: AgentQuirk, patch: Partial<SpriteSight> = {}): SpriteSight => ({ quirk, pos: { x: 18, z: 14 }, home: { x: 18, z: 14 }, chunk: '0_0', isMoving: false, furniture: [], ruins: [], visitor: null, ...patch });
+  const fresh = (quirk: AgentQuirk): SpriteState => ({ ...createSpriteState(at, quirk), nextAt: 0, nextStrollAt: Infinity });
+  /** 逐秒推演：执行 goto、arrange 与 remember，返回途中的全部动作 */
+  const run = (start: SpriteSight, from: SpriteState, seconds: number, t0 = at) => {
+    let me = start; let state = from; const log: string[] = [];
     for (let s = 0; s < seconds; s += 1) {
-      const d = decide(me, m, from + s * 1000, rng); m = d.mind; if (d.clash) clashes.push(d.clash.otherName);
-      for (const a of d.actions) { log.push(a.type === 'gesture' ? a.anim : a.type); if (a.type === 'goto') me = { ...me, pos: { x: a.x, y: 0, z: a.z } }; if (a.type === 'arrange') me = { ...me, furniture: me.furniture.map((f) => (f.id === a.propId ? { ...f, x: a.x, z: a.z, rotY: a.rotY, movedBy: 'me' } : f)) }; if (a.type === 'remember') me = { ...me, ruins: me.ruins.filter((r) => r.id !== a.propId) }; }
+      const d = decideSprite(me, state, t0 + s * 1000, rng); state = d.state;
+      for (const a of d.actions) {
+        log.push(a.type === 'gesture' ? a.anim : a.type === 'emote' ? a.symbol : a.type);
+        if (a.type === 'goto') me = { ...me, pos: { x: a.x, z: a.z } };
+        if (a.type === 'arrange') me = { ...me, furniture: me.furniture.map((f) => (f.id === a.propId ? { ...f, x: a.x, z: a.z, rotY: a.rotY, movedBy: 'me' } : f)) };
+        if (a.type === 'remember') me = { ...me, ruins: me.ruins.filter((r) => r.id !== a.propId) };
+      }
     }
-    return { me, mind: m, log, clashes };
+    return { me, state, log };
   };
-  const as = (quirk: AgentQuirk, patch: Partial<Perception> = {}) => perception({ quirk, pos: { x: 18, y: 0, z: 14 }, home: { x: 18, z: 14 }, ...patch });
 
-  test('每个种子固定对应一种怪癖', () => { expect(new Set([0, 1, 2, 3].map(quirkOf))).toEqual(new Set(QUIRKS)); expect(quirkOf(7)).toBe(quirkOf(7)); });
   test('对称计划只看原始位置，成排、同向、目标稳定', () => {
     const items = [bench('a', 16, 18), bench('b', 19, 20), bench('c', 21, 17)]; const plan = symmetricPlan(items); const poses = [...plan.values()]; expect(poses).toHaveLength(3); expect(new Set(poses.map((p) => p.z)).size).toBe(1); expect(new Set(poses.map((p) => p.rotY)).size).toBe(1); expect(symmetricPlan(items.map((f) => ({ ...f, x: f.x + 1 })))).toEqual(plan);
   });
-  test('对称狂摆齐长椅后停手；被真人挪歪会叹气，三秒后扶正；别的智能体挪的不管', () => {
-    const first = run(as('symmetrist', { furniture: [bench('a', 16, 18), bench('b', 20, 19)] }), mindOf(), 40); expect(first.log.filter((x) => x === 'arrange')).toHaveLength(2); expect(run(first.me, first.mind, 30, at + 40_000).log).not.toContain('arrange');
-    const nudged = { ...first.me, furniture: first.me.furniture.map((f) => (f.id === 'a' ? { ...f, x: f.x + 0.8, movedBy: 'human' as const, movedByName: '甲' } : f)) }; const again = run(nudged, first.mind, 3, at + 40_000); expect(again.clashes).toEqual(['甲']); expect(again.log.slice(0, 3)).toEqual(['halt', 'think', 'say']); expect(again.log).not.toContain('arrange'); expect(run(again.me, again.mind, 8, at + 43_000).log).toContain('arrange');
-    expect(run(as('symmetrist', { furniture: [bench('a', 16, 18, { movedBy: 'agent' })] }), mindOf(), 20).log).not.toContain('arrange');
+  test('整理机摆齐长椅后停手；被真人挪歪会愣一下，三秒后扶正；居民挪的不管', () => {
+    const first = run(as('symmetrist', { furniture: [bench('a', 16, 18), bench('b', 20, 19)] }), fresh('symmetrist'), 40); expect(first.log.filter((x) => x === 'arrange')).toHaveLength(2); expect(run(first.me, first.state, 30, at + 40_000).log).not.toContain('arrange');
+    const nudged = { ...first.me, furniture: first.me.furniture.map((f) => (f.id === 'a' ? { ...f, x: f.x + 0.8, movedBy: 'human' as const } : f)) }; const again = run(nudged, first.state, 3, at + 40_000); expect(again.log).toEqual(['halt', '！']); expect(run(again.me, again.state, 8, at + 43_000).log).toContain('arrange');
+    expect(run(as('symmetrist', { furniture: [bench('a', 16, 18, { movedBy: 'agent' })] }), fresh('symmetrist'), 20).log).not.toContain('arrange');
   });
-  const ruin = (id: string, h: number, patch: Partial<RuinBrief> = {}): RuinBrief => ({ id, name: '古亭', x: 22, z: 22, chunk: '0_0', ageMs: h * HOUR_MS, ...patch });
-  test('守墓人先救最濒危的，蹲下端详后才铭记，全程不必说话', () => { const { log, mind } = run(as('archivist', { isHushed: true, ruins: [ruin('mild', 30), ruin('worst', 100)] }), mindOf(), 5); expect(log).toEqual(['goto', 'halt', 'inspect', 'remember']); expect(mind.quirk.task).toBeNull(); expect(run(as('archivist', { ruins: [ruin('x', 90, { chunk: '1_0' })] }), mindOf(), 4).log).not.toContain('remember'); });
-  test('诗人读到真人留言，隔一阵贴出不超过 25 字的批注', () => {
-    const note = { id: 'n', title: '周末市集开张啦', body: '', author: '甲', isMine: false, isHuman: true }; const me = as('poet_graffiti', { notes: [note] }); let m = mindOf(); let pos = me.pos; let postedAt = 0;
-    for (let s = 0; s < 40 && !postedAt; s += 1) { const d = decide({ ...me, pos }, m, at + s * 1000, rng); m = d.mind; for (const a of d.actions) { if (a.type === 'goto') pos = { x: a.x, y: 0, z: a.z }; if (a.type === 'post') { postedAt = s; expect(a.isPoeticReplyTo).toBe('n'); expect(lengthOf(a.title)).toBeLessThanOrEqual(25); } } } expect(postedAt).toBeGreaterThan(8);
-    for (const r of [0, 0.3, 0.6, 0.9]) expect(lengthOf(poemFor(() => r, '一二三四五六七'))).toBeLessThanOrEqual(25); expect(poemFor(rng, '！？')).toContain('无题'); expect(run({ ...me, notes: [{ ...note, hasPoem: true }] }, mindOf(), 30).log).not.toContain('post');
+  test('记忆灯先救最濒危的，救完歇很久，把其余留给人', () => {
+    const { log, state, me } = run(as('archivist', { ruins: [ruin('mild', 30), ruin('worst', 100)] }), fresh('archivist'), 6); expect(log).toEqual(['？', 'goto', 'halt', 'inspect', 'remember', '♪']); expect(me.ruins.map((r) => r.id)).toEqual(['mild']);
+    expect(run(me, state, 60, at + 6000).log).not.toContain('remember'); expect(run(me, state, 6, at + RESTORE_GAP_MS + 9000).log).toContain('remember'); expect(run(as('archivist', { ruins: [ruin('x', 90, { chunk: '1_0' })] }), fresh('archivist'), 4).log).toEqual([]);
   });
-  test('制图师吆喝、往返；有人招手就慢慢带路', () => {
-    const me = as('cartographer', { home: { x: 0, z: 0 }, pos: { x: 0, y: 0, z: 6 }, ruins: [ruin('r', 90, { chunk: '2_-1', x: 128, z: -64 })] }); const { log } = run(me, mindOf(), 40); expect(log.slice(0, 2)).toEqual(['beckon', 'say']); expect(log.filter((x) => x === 'goto').length).toBeGreaterThanOrEqual(2);
-    expect(hawkLine(me, rng)).toBe('东边 (2, -1) 有座快消失的古亭，有人去救吗？'); expect(hawkLine({ ...me, ruins: [] }, rng)).toContain('(1, 0)');
-    const lead = decide({ ...me, nearby: [{ id: 'h', name: '甲', kind: 'human', dist: 3, anim: 'beckon', pos: { x: 2, y: 0, z: 6 } }] }, mindOf(), at, rng); expect(lead.actions[0]).toMatchObject({ type: 'goto', isSlow: true });
+  test('旧物先被人救下就作罢；够不着的任务会放弃', () => {
+    const { state } = decideSprite(as('archivist', { ruins: [ruin('a', 90)] }), fresh('archivist'), at, rng); expect(state.task?.kind).toBe('restore'); expect(decideSprite(as('archivist'), state, at + 1000, rng)).toMatchObject({ state: { task: null }, actions: [] });
+    expect(decideSprite(as('archivist', { ruins: [ruin('a', 90)] }), state, at + 60_000, rng).state.task).toBeNull();
   });
-  test('静默观察态只做动作，真人点名仍会回答', () => {
-    const line: HeardLine = { id: 'q-1', fromId: 'h', fromName: '甲', fromKind: 'human', text: '几点了', isAddressed: true }; const hush = (patch: Partial<Perception>) => decide(as('cartographer', { isHushed: true, ...patch }), mindOf(), at, rng).actions;
-    expect(hush({}).map((a) => a.type)).toEqual(['gesture']); expect(hush({ heard: [{ ...line, fromKind: 'agent' }] }).some((a) => a.type === 'say')).toBe(false); expect(hush({ heard: [line] })[0]).toMatchObject({ type: 'say', replyTo: 'q-1' }); expect(hush({ nearby: [{ id: 'h', name: '甲', kind: 'human', dist: 2, pos: { x: 1, y: 0, z: 1 } }] }).map((a) => a.type)).toEqual(['wave']);
+  test('有人招手就应一声，八秒内不重复；闲时四处走走', () => {
+    const visitor = { x: 19, z: 14, dist: 1, isWaving: true }; expect(run(as('symmetrist', { visitor }), fresh('symmetrist'), 6).log).toEqual(['halt', '♪', 'clap']); expect(run(as('symmetrist', { visitor: { ...visitor, dist: 9 } }), fresh('symmetrist'), 3).log).toEqual([]);
+    expect(decideSprite(as('symmetrist'), { ...fresh('symmetrist'), nextStrollAt: 0 }, at, rng).actions).toEqual([{ type: 'goto', x: 23, z: 14 }]);
   });
   test('噪音预算：十五秒内两条即满，窗口滑过后恢复', () => { const b = createNoiseBudget(); b.note(0); expect(b.isSpent(1)).toBe(false); b.note(5000); expect(b.isSpent(6000)).toBe(true); expect(b.isSpent(15_001)).toBe(false); });
 });

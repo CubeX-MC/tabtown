@@ -25,7 +25,15 @@ export interface ChunkLayout {
   items: LayoutItem[];
   colliders: Collider[];
   plazaRadius: number;
+  /** 方块地块的最小角（局部坐标） */
+  plot: PlotCorner;
 }
+
+export interface PlotCorner {
+  x: number;
+  z: number;
+}
+export const PLOT_SIZE = 16;
 
 export const ROAD_HALF_WIDTH = 2.6;
 const TOWN_PLAZA_RADIUS = 13;
@@ -134,6 +142,21 @@ const countrysideItems = (rng: Rng): LayoutItem[] => {
   ];
 };
 
+/** 四个象限里各有一处能放下地块的位置；中心区块固定用东南草坪 */
+const PLOT_CORNERS: readonly PlotCorner[] = [{ x: 11, z: 10 }, { x: -27, z: 10 }, { x: 11, z: -26 }, { x: -27, z: -26 }];
+const PLOT_MARGIN = 0.8;
+const isOnPlot = (it: LayoutItem, plot: PlotCorner, margin: number): boolean => {
+  const c = colliderOf(it);
+  const [hx, hz] = c?.type === 'box' ? [c.hx, c.hz] : [c?.r ?? 0, c?.r ?? 0];
+  return it.x + hx > plot.x - margin && it.x - hx < plot.x + PLOT_SIZE + margin && it.z + hz > plot.z - margin && it.z - hz < plot.z + PLOT_SIZE + margin;
+};
+/** 选房子最少的一角留作地块，尽量不动原有街景 */
+const choosePlot = (base: readonly LayoutItem[], isTown: boolean): PlotCorner => {
+  if (isTown) return PLOT_CORNERS[0]!;
+  const crowding = (plot: PlotCorner) => base.filter((it) => isOnPlot(it, plot, PLOT_MARGIN)).length;
+  return PLOT_CORNERS.reduce((best, plot) => (crowding(plot) < crowding(best) ? plot : best));
+};
+
 const isBlocked = (x: number, z: number, margin: number, plaza: number, isTown: boolean, colliders: Collider[]) => {
   if (Math.abs(x) < ROAD_HALF_WIDTH + margin || Math.abs(z) < ROAD_HALF_WIDTH + margin) return true;
   if (Math.hypot(x, z) < plaza + margin) return true;
@@ -167,7 +190,9 @@ export const generateLayout = (key: ChunkKey): ChunkLayout => {
   const rng = mulberry32(hashSeed(TOWN_SEED, cx, cz));
   const isTown = key === '0_0';
   const plazaRadius = isTown ? TOWN_PLAZA_RADIUS : SMALL_PLAZA_RADIUS;
-  const base = isTown ? townItems(rng) : countrysideItems(rng);
+  const planned = isTown ? townItems(rng) : countrysideItems(rng);
+  const plot = choosePlot(planned, isTown);
+  const base = isTown ? planned : planned.filter((it) => !isOnPlot(it, plot, PLOT_MARGIN));
   const blockers = base.map(colliderOf).filter((c) => c !== null);
   const half = CHUNK_SIZE / 2 - 1;
   const scattered = SCATTER.flatMap(({ kind, count, margin, min, max }) =>
@@ -176,9 +201,9 @@ export const generateLayout = (key: ChunkKey): ChunkLayout => {
       const z = between(rng, -half, half);
       const s = between(rng, min, max);
       return item(kind, x, z, [s, s, s], scatterColor(rng, kind), '#ffffff', rng() * Math.PI * 2);
-    }).filter((it) => !isBlocked(it.x, it.z, margin, plazaRadius, isTown, blockers)));
+    }).filter((it) => !isBlocked(it.x, it.z, margin, plazaRadius, isTown, blockers) && !isOnPlot(it, plot, margin)));
   const items = [...base, ...scattered];
-  return { key, items, colliders: items.map(colliderOf).filter((c) => c !== null), plazaRadius };
+  return { key, items, colliders: items.map(colliderOf).filter((c) => c !== null), plazaRadius, plot };
 };
 
 const cache = new Map<ChunkKey, ChunkLayout>();
@@ -188,6 +213,35 @@ export const layoutOf = (key: ChunkKey): ChunkLayout => {
   const layout = generateLayout(key);
   cache.set(key, layout);
   return layout;
+};
+
+export const plotOf = (key: ChunkKey): PlotCorner => layoutOf(key).plot;
+
+// ---------- 方块碰撞 ----------
+/** 每块地 16×16 个柱位里，哪些在人的高度上有方块；由方块系统随世界变化更新 */
+const walls = new Map<ChunkKey, Uint8Array>();
+export const setPlotWalls = (key: ChunkKey, columns: Uint8Array | null): void => {
+  if (columns) walls.set(key, columns);
+  else walls.delete(key);
+};
+const isWall = (columns: Uint8Array, gx: number, gz: number): boolean =>
+  gx >= 0 && gx < PLOT_SIZE && gz >= 0 && gz < PLOT_SIZE && columns[gz * PLOT_SIZE + gx] === 1;
+/** 陷得比这更深说明方块是后来盖到身上的，而不是走进去的 */
+const MAX_SINK_M = 0.3;
+/** 身边的方块柱（局部坐标）。人被方块盖住时不阻拦，让他能走出来 */
+const wallsNear = (key: ChunkKey, x: number, z: number): Collider[] => {
+  const columns = walls.get(key);
+  if (!columns) return [];
+  const plot = plotOf(key);
+  const [gx, gz] = [Math.floor(x - plot.x), Math.floor(z - plot.z)];
+  if (gx < -1 || gx > PLOT_SIZE || gz < -1 || gz > PLOT_SIZE) return [];
+  const depth = Math.min(x - plot.x - gx, plot.x + gx + 1 - x, z - plot.z - gz, plot.z + gz + 1 - z);
+  if (isWall(columns, gx, gz) && depth > MAX_SINK_M) return [];
+  // 先挡脚下与正对的四面，再挡四角，贴墙走时不会被墙缝勾住
+  return [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
+    .map(([dx, dz]) => [gx + dx!, gz + dz!] as const)
+    .filter(([cx, cz]) => isWall(columns, cx, cz))
+    .map(([cx, cz]) => ({ type: 'box', x: plot.x + cx + 0.5, z: plot.z + cz + 0.5, hx: 0.5, hz: 0.5 }));
 };
 
 const pushOut = (x: number, z: number, c: Collider, radius: number): [number, number] => {
@@ -211,10 +265,8 @@ const clampWorld = (v: number) => Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, v
 export const resolveCollisions = (x: number, z: number, radius = PLAYER_RADIUS): { x: number; z: number } => {
   const key = chunkAt({ x, z });
   const center = chunkCenter(key);
-  const [lx, lz] = layoutOf(key).colliders.reduce<[number, number]>(
-    ([px, pz], c) => pushOut(px, pz, c, radius),
-    [x - center.x, z - center.z],
-  );
+  const colliders = [...layoutOf(key).colliders, ...wallsNear(key, x - center.x, z - center.z)];
+  const [lx, lz] = colliders.reduce<[number, number]>(([px, pz], c) => pushOut(px, pz, c, radius), [x - center.x, z - center.z]);
   return { x: clampWorld(lx + center.x), z: clampWorld(lz + center.z) };
 };
 

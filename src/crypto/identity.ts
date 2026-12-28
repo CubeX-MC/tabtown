@@ -100,7 +100,13 @@ let identityPromise: Promise<Identity> | null = null;
 /** 仅供测试重置同标签页缓存 */
 export const resetIdentityCacheForTests = () => { identityPromise = null; };
 /** 同一标签页重复调用（StrictMode/HMR/重挂载）共用同一次加载，避免自己锁自己误报临时身份 */
-export const loadOrCreateIdentity = (): Promise<Identity> => (identityPromise ??= loadIdentityOnce());
+export const loadOrCreateIdentity = (): Promise<Identity> => {
+  identityPromise ??= loadIdentityOnce().catch((err: unknown) => {
+    identityPromise = null; // 失败不缓存，下次还能重试
+    throw err;
+  });
+  return identityPromise;
+};
 
 const loadIdentityOnce = async (): Promise<Identity> => {
   if (!(await acquireIdentityLock())) return { ...createIdentity(), ephemeral: true };

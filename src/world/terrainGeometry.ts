@@ -3,7 +3,7 @@ import { NOTE_SCALE } from '../app/noteBox';
 import type { ChunkKey } from '../types/protocol';
 import { CHUNK_SIZE, parseChunkKey, TOWN_SEED } from '../types/world';
 import { blob, box, cone, cylinder, disc, gable, mergeParts, paint } from './geometry';
-import { layoutOf, ROAD_HALF_WIDTH, type LayoutItem } from './layout';
+import { layoutOf, PLOT_SIZE, ROAD_HALF_WIDTH, type LayoutItem, type PlotCorner } from './layout';
 import { BULBS, buildPrefab } from './prefabs';
 import { hashSeed, mulberry32 } from './random';
 
@@ -13,12 +13,15 @@ const GLASS = '#ffd98a';
 const ROAD = '#dcc9a3';
 const STONE = '#cfc3ad';
 const STONE_DARK = '#b5a890';
+const PLOT_FRAME = '#a8683f';
 const GRASS = ['#8fb36a', '#96b86c', '#88ab66'] as const;
 const GROUND_TILES = 16;
 
 interface Parts {
   solid: THREE.BufferGeometry[];
   glow: THREE.BufferGeometry[];
+  /** 会随风摆动的部分 */
+  foliage?: THREE.BufferGeometry[];
 }
 
 const house = ({ size: [w, h, d], color, accent }: LayoutItem): Parts => {
@@ -160,6 +163,8 @@ const portal = ({ color, accent }: LayoutItem): Parts => {
 const tree = ({ size: [s], color }: LayoutItem): Parts => ({
   solid: [
     cylinder(0.16 * s, 0.28 * s, 1.7 * s, 5, TRUNK, { at: [0, 0.85 * s, 0] }),
+  ],
+  foliage: [
     blob(1.35 * s, color, { at: [0, 2.6 * s, 0], scale: [1, 1.1, 1] }),
     blob(0.9 * s, color, { at: [0.75 * s, 3.2 * s, 0.25 * s] }),
     blob(0.8 * s, color, { at: [-0.65 * s, 2.3 * s, -0.4 * s] }),
@@ -170,6 +175,8 @@ const tree = ({ size: [s], color }: LayoutItem): Parts => ({
 const pine = ({ size: [s], color }: LayoutItem): Parts => ({
   solid: [
     cylinder(0.14 * s, 0.22 * s, 1 * s, 5, TRUNK, { at: [0, 0.5 * s, 0] }),
+  ],
+  foliage: [
     ...[[1.4, 1.7, 1.6], [1.1, 1.5, 2.6], [0.75, 1.3, 3.5]].map(([r, h, y]) =>
       cone(r! * s, h! * s, 7, color, { at: [0, y! * s, 0] })),
   ],
@@ -177,7 +184,8 @@ const pine = ({ size: [s], color }: LayoutItem): Parts => ({
 });
 
 const flowers = ({ size: [s], color }: LayoutItem): Parts => ({
-  solid: Array.from({ length: 5 }, (_, i) => {
+  solid: [],
+  foliage: Array.from({ length: 5 }, (_, i) => {
     const a = i * 2.4;
     const r = 0.16 + i * 0.09;
     return [
@@ -212,7 +220,7 @@ const buildItem = (item: LayoutItem): Parts => {
     case 'pine': return pine(item);
     case 'flowers': return flowers(item);
     case 'fence': return fence(item);
-    case 'bush': return { solid: [blob(0.7 * s, item.color, { at: [0, 0.4 * s, 0], scale: [1.2, 0.85, 1] })], glow: [] };
+    case 'bush': return { solid: [], foliage: [blob(0.7 * s, item.color, { at: [0, 0.4 * s, 0], scale: [1.2, 0.85, 1] })], glow: [] };
     case 'rock': return { solid: [blob(0.8 * s, item.color, { at: [0, 0.3 * s, 0], scale: [1.1, 0.7, 0.9] })], glow: [] };
     case 'lamp': return {
       solid: [buildPrefab('lamp', '#3f4a4a')],
@@ -246,16 +254,27 @@ const paving = (plazaRadius: number): THREE.BufferGeometry[] => [
   disc(plazaRadius * 0.62, 24, '#d8cdb8', 0.06),
 ];
 
+/** 方块地块四周的矮木框 */
+const plotFrame = ({ x, z }: PlotCorner): THREE.BufferGeometry[] => {
+  const half = PLOT_SIZE / 2;
+  return [
+    ...[z, z + PLOT_SIZE].map((edge) => box(PLOT_SIZE + 0.18, 0.14, 0.18, PLOT_FRAME, { at: [x + half, 0.07, edge] })),
+    ...[x, x + PLOT_SIZE].map((edge) => box(0.18, 0.14, PLOT_SIZE + 0.18, PLOT_FRAME, { at: [edge, 0.07, z + half] })),
+  ];
+};
+
 /** 某区块的全部静态几何：solid 走光照材质，glow 走夜间发光材质 */
 export const buildChunkGeometry = (key: ChunkKey) => {
-  const { items, plazaRadius } = layoutOf(key);
+  const { items, plazaRadius, plot } = layoutOf(key);
   const built = items.map((item) => ({ item, parts: buildItem(item) }));
   return {
     solid: mergeParts([
       ground(key),
       ...paving(plazaRadius),
+      ...plotFrame(plot),
       ...built.flatMap(({ item, parts }) => parts.solid.map((g) => place(g, item))),
     ]),
+    foliage: mergeParts(built.flatMap(({ item, parts }) => (parts.foliage ?? []).map((g) => place(g, item)))),
     glow: mergeParts(built.flatMap(({ item, parts }) => parts.glow.map((g) => place(g, item)))),
   };
 };

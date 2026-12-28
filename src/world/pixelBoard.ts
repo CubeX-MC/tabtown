@@ -1,4 +1,4 @@
-import { VOXEL_CELLS, VOXEL_MATERIALS, VOXEL_SIZE, VoxelDelta, voxelIndex, type VoxelEntry } from './voxel';
+import { VOXEL_CELLS, VOXEL_MATERIALS, VOXEL_SIZE, voxelIndex, type VoxelEntry } from './voxel';
 
 /**
  * 16×16 像素画板（纯逻辑，无渲染/UI）。
@@ -95,17 +95,4 @@ export const pixelBoardChanges = (board: PixelBoard, cells: Uint8Array): VoxelEn
     }
   }
   return changes;
-};
-
-/** 改动拆成差分批：每批不超过单条编辑上限，整幅新画至多四批 */
-export const pixelBoardDeltas = (board: PixelBoard, cells: Uint8Array, maxPerEdit: number): VoxelDelta[] => {
-  if (!Number.isInteger(maxPerEdit) || maxPerEdit < 1) throw new RangeError(`maxPerEdit 须为正整数：${maxPerEdit}`);
-  const changes = pixelBoardChanges(board, cells);
-  const deltas: VoxelDelta[] = [];
-  for (let i = 0; i < changes.length; i += maxPerEdit) {
-    const delta = new VoxelDelta();
-    changes.slice(i, i + maxPerEdit).forEach((entry) => delta.set(entry));
-    deltas.push(delta);
-  }
-  return deltas;
 };

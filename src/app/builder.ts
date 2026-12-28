@@ -7,11 +7,6 @@ import {
   BUILD_QUOTA, BUILDS_PER_MINUTE, chunkAt, LIGHTHOUSE_BUILD_QUOTA, MAX_NOTE_BODY, MAX_NOTE_TITLE, MAX_PROP_LABEL, MAX_PROPS_PER_CHUNK, PREFABS, RESONATORS, RITUAL_PREFABS,
 } from '../types/world';
 import { canNudge, isValidPose } from '../state/overlays';
-import {
-  columnTop, encodeVoxelDelta, voxelAtWorld, MAX_VOXEL_CELLS_PER_EDIT, VOXEL_EDITS_PER_MINUTE, VOXEL_PLOT_ORIGIN,
-} from '../state/voxelSync';
-import { pixelBoardDeltas, type PixelBoard } from '../world/pixelBoard';
-import { VOXEL_SIZE, VoxelDelta } from '../world/voxel';
 import { isBuildable } from '../world/layout';
 import { effectivePortals, freeSlot, newAnchor } from './portals';
 
@@ -34,9 +29,6 @@ const VERDICT_TEXT: Record<Exclude<PlaceVerdict, 'ok'>, string> = {
 };
 
 const NUDGE_RULE = { limit: 20, windowMs: 60_000 };
-const VOXEL_RULE = { limit: VOXEL_EDITS_PER_MINUTE, windowMs: 60_000 };
-/** 整幅画一次发布至多四条差分，单独限频：一分钟立六幅足够，刷墙顶不住 */
-const PIXEL_RULE = { limit: 6, windowMs: 60_000 };
 const PUSH_M = 0.8;
 const PUSH_TURN = 0.45;
 
@@ -44,6 +36,8 @@ const newId = () => crypto.randomUUID();
 
 export interface BuilderPrivileges {
   isLighthouse: () => boolean;
+  /** 这里是否已经搭了方块 */
+  isBuiltOver?: (x: number, z: number, radius: number) => boolean;
 }
 
 /** 对共享世界的所有写操作：建造、拆除、公告与日志 */
@@ -64,7 +58,7 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     if (props.length >= MAX_PROPS_PER_CHUNK) return 'full';
     if (usedQuota(chunkAt({ x, z })) >= quota()) return 'quota';
     const isOnGate = effectivePortals(world.portals()).some((a) => Math.hypot(a.targetPos.x - x, a.targetPos.z - z) < PREFABS.portal_gate.radius + radius);
-    const isOverlapping = isOnGate || props.some((p) => Math.hypot(p.pos.x - x, p.pos.z - z) < (PREFABS[p.prefabId].radius + radius) * 0.8);
+    const isOverlapping = isOnGate || privileges.isBuiltOver?.(x, z, radius) || props.some((p) => Math.hypot(p.pos.x - x, p.pos.z - z) < (PREFABS[p.prefabId].radius + radius) * 0.8);
     return isOverlapping ? 'overlap' : 'ok';
   };
 
@@ -140,46 +134,6 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     return null;
   };
 
-  /** 体素地块点击：选了材质就在该列顶上堆一格，选“拆除”就拆掉顶上一格 */
-  const voxelClick = (actor: ActorRuntime, x: number, z: number): string | null => {
-    const cell = voxelAtWorld(x, z);
-    if (!cell) return '体素地块在广场东南的草坪里，走进围栏再搭';
-    if (Math.hypot(x - actor.pos.x, z - actor.pos.z) > BUILD_REACH_M) return VERDICT_TEXT.far;
-    const { buildMaterial } = useTownStore.getState();
-    const top = columnTop(world.view(TOWN_CHUNK).voxels, cell.x, cell.z);
-    let entry: { x: number; y: number; z: number; material: number };
-    if (buildMaterial === 0) {
-      if (top < 0) return '这一列已经空了';
-      entry = { x: cell.x, y: top, z: cell.z, material: 0 };
-    } else {
-      if (top + 1 >= VOXEL_SIZE) return `这一列搭到顶了（${VOXEL_SIZE} 格）`;
-      entry = { x: cell.x, y: top + 1, z: cell.z, material: buildMaterial };
-    }
-    if (!limiter.allow('voxel', VOXEL_RULE)) return '搭得太快了，稍等一下';
-    const delta = new VoxelDelta().set(entry);
-    const isWritten = world.writeVoxelEdit(TOWN_CHUNK, {
-      id: newId(), delta: encodeVoxelDelta(delta), authorPeerId: peerId, createdAt: Date.now(),
-    });
-    return isWritten ? null : '区块尚未载入，请稍后再试';
-  };
-
-  /** 把 16×16 像素画立到体素地块远边的墙上：只发改动的格子，走同一套签名差分 */
-  const publishPixelBoard = (actor: ActorRuntime, board: PixelBoard): string | null => {
-    const nearX = Math.min(Math.max(actor.pos.x, VOXEL_PLOT_ORIGIN.x), VOXEL_PLOT_ORIGIN.x + VOXEL_SIZE);
-    const nearZ = Math.min(Math.max(actor.pos.z, VOXEL_PLOT_ORIGIN.z), VOXEL_PLOT_ORIGIN.z + VOXEL_SIZE);
-    if (Math.hypot(actor.pos.x - nearX, actor.pos.z - nearZ) > BUILD_REACH_M) return '走近广场东南草坪再立画';
-    const deltas = pixelBoardDeltas(board, world.view(TOWN_CHUNK).voxels, MAX_VOXEL_CELLS_PER_EDIT);
-    if (!deltas.length) return '画板和墙上现在一样，没有要改的';
-    if (!limiter.allow('pixel', PIXEL_RULE)) return '立画太频繁了，稍等一下';
-    const at = Date.now();
-    const isWritten = deltas.every((delta, i) => world.writeVoxelEdit(TOWN_CHUNK, {
-      id: newId(), delta: encodeVoxelDelta(delta), authorPeerId: peerId, createdAt: at + i,
-    }));
-    if (!isWritten) return '区块尚未载入，请稍后再试';
-    log(TOWN_CHUNK, `${actor.name} 在草坪墙上立了一幅像素画`);
-    return null;
-  };
-
   return {
     check,
     usedQuota,
@@ -187,12 +141,11 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     isUnlocked,
     place,
     nudge,
-    publishPixelBoard,
     /** 处理一次建造模式下的点击 */
     click: (actor: ActorRuntime, x: number, z: number, rotY: number) => {
       const { buildPrefab, buildColor, buildLabel, buildLocked } = useTownStore.getState();
       const notify = (problem: string | null) => void (problem && showToast(problem));
-      if (buildPrefab === 'voxel') return notify(voxelClick(actor, x, z));
+      if (buildPrefab === 'voxel') return undefined; // 方块由 mason 处理
       if (buildPrefab === 'remove') return notify(removeNear(x, z));
       if (buildPrefab === 'nudge') return notify(pushNear(actor, x, z));
       const spec = { prefabId: buildPrefab, colorHex: buildColor, label: buildLabel, rotY, ...(buildLocked && { isLocked: true }) };

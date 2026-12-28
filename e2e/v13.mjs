@@ -1,5 +1,5 @@
 // v1.3 验收：仅 MQTT 建连、同一身份多设备、自有设备同步、名单订阅、调度策略与模型下载源。
-import { createReport, debug, launch, openTown, OUTPUT, serveDist, sleep, until, untilKv } from './harness.mjs';
+import { connectModel, mockLlm, createReport, debug, launch, openTown, OUTPUT, serveDist, sleep, until, untilKv } from './harness.mjs';
 const r = createReport('v1.3：跨境连通、多设备身份与信任委托');
 const [server, chrome, edge] = await Promise.all([serveDist(), launch(), launch('edge')]);
 const MQTT_ONLY = {
@@ -99,12 +99,15 @@ const devices = async () => {
 };
 
 const policy = async () => {
-  const [x, y, z] = await Promise.all([openTown(chrome, server.url, { name: '子' }), openTown(edge, server.url, { name: '丑' }), openTown(chrome, server.url, { name: '寅' })]);
+  // 居民只在人少时到来：先接好模型，再等邻居进镇
+  const llm = await mockLlm(); const x = await openTown(chrome, server.url, { name: '子' }); await connectModel(x, llm);
+  await until(x, () => window.__town.debug().actors.some((n) => n.kind === 'agent'), null, 10_000);
+  const [y, z] = await Promise.all([openTown(edge, server.url, { name: '丑' }), openTown(chrome, server.url, { name: '寅' })]);
   await Promise.all([x, y, z].map((w) => until(w, () => window.__town.debug().links.length === 2, null, 40_000)));
   const [idY, idZ] = await Promise.all([y, z].map((w) => run(w, () => window.__town.peerId)));
   await run(y, (id) => window.__town.setMuted(id, true), idZ); await sleep(1_000);
   r.check('默认不公开名单', (await debug(x)).state.trustLists.length === 0);
-  await openSettings(y, '信任与调度'); await y.page.getByLabel(/公开我的信任与拉黑名单/).check(); await closeModal(y);
+  await openSettings(y, '信任与调度'); await y.page.getByLabel(/公开我的信任、拉黑与履约评价/).check(); await closeModal(y);
   await until(x, () => window.__town.debug().state.trustLists.length === 1);
   await openSettings(x, '信任与调度');
   const rowOf = x.page.locator(`[data-publisher="${idY}"]`); await rowOf.getByRole('button', { name: '参考' }).click();
@@ -115,12 +118,13 @@ const policy = async () => {
   await rowOf.getByRole('button', { name: '取消参考' }).click(); r.check('取消参考立即复原', !(await hidden(x)));
   // 只帮信任的人
   await x.page.getByLabel(/只帮信任的人/).check(); await closeModal(x);
-  await run(x, () => window.__town.debug()); const host = await run(x, () => window.__town.peerId);
+  const host = await run(x, () => window.__town.peerId);
   await until(z, (p) => window.__town.debug().actors.some((n) => n.kind === 'agent' && n.id.startsWith(p.slice(0, 24))), host, 25_000);
   const ask = () => run(z, (p) => { const t = window.__town; const n = t.debug().actors.find((m) => m.kind === 'agent' && m.id.startsWith(p.slice(0, 24))); t.self.pos.x = n.pos.x + 1.5; t.self.pos.z = n.pos.z; t.ask({ id: n.id, name: n.name }, '有什么新鲜事？'); }, host);
   await ask(); await until(z, () => window.__town.debug().state.toast?.includes('信任的人'), null, 5_000); r.check('未获信任者收到谢绝提示', true);
   await run(x, (id) => window.__town.setTrusted(id, true), idZ); await sleep(500); await ask();
   await until(z, (p) => window.__town.debug().state.chat.some((m) => m.peerId === p && m.kind === 'agent'), host, 20_000); r.check('获得信任后正常得到答复', true);
+  llm.close();
   await Promise.all([x, y, z].map((w) => w.ctx.close()));
 };
 
