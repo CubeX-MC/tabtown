@@ -1,6 +1,6 @@
 import { isEnvelopeShape, isPeerId, verifyEnvelope } from '../crypto/signing';
 import { isSignedClaim, REJECT_REASONS } from './claimShape';
-import { MAX_HEARTS, MAX_POSE_CODE } from '../state/pose';
+import { MAX_POSE_CODE } from '../state/pose';
 import type {
   ActivationRecord,
   ActorAnim,
@@ -96,7 +96,7 @@ export const parseTransform = (raw: unknown, peerId: PeerId): EphemeralTransform
     !KINDS.includes(p.kind!) || !ANIMS.includes(p.anim!) || !isStr(p.displayName, MAX_NAME_LENGTH, 1) ||
     !Number.isSafeInteger(p.avatarSeed) || !isVec3(p.pos) || !isNum(p.rotY) || !isNum(p.ts) ||
     !EMOTES.includes(p.emote) || (p.restingSince !== undefined && !isNum(p.restingSince)) ||
-    (p.pose !== undefined && !isIntUpTo(p.pose, MAX_POSE_CODE)) || (p.hearts !== undefined && !isIntUpTo(p.hearts, MAX_HEARTS))
+    (p.pose !== undefined && !isIntUpTo(p.pose, MAX_POSE_CODE))
   ) {
     return null;
   }
@@ -161,7 +161,6 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
     (p.promptText === undefined || isStr(p.promptText, MAX_PROMPT, 1)),
   claim_redeem_ack: (p) => isId(p.claimId) && isId(p.requestId) && typeof p.accepted === 'boolean' &&
     (p.rejectReason === undefined || (REJECT_REASONS as readonly unknown[]).includes(p.rejectReason)) && (p.counter === undefined || isSignedClaim(p.counter)),
-  strike: (p, s) => isActorOf(p.actorId, s) && isId(p.targetActorId),
   agent_card: (p, s) => isAgentCard(p.card, s),
   thought_trace: (p, s) => isActorOf(p.actorId, s) && isStr(p.summary, 280, 1) && isStr(p.activeGoal, 140) &&
     (p.recalledMemoryIds === undefined || (Array.isArray(p.recalledMemoryIds) && p.recalledMemoryIds.length <= 12 && p.recalledMemoryIds.every((x) => isId(x)))) &&
@@ -173,7 +172,8 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
       (a.parentKind === 'prop' || a.parentKind === 'chunk_ground' || a.parentKind === 'actor_inventory') &&
       isId(a.parentId) && (a.pos === undefined || isVec3(a.pos)) && a.creatorPeerId === s && isPeerId(a.holderPeerId) &&
       (a.accessRule === 'public' || a.accessRule === 'holder_only' || a.accessRule === 'claim_gated' || a.accessRule === 'trust_gated') &&
-      (a.gateIssuerPeerId === undefined || isPeerId(a.gateIssuerPeerId)) && typeof a.portable === 'boolean';
+      (a.gateIssuerPeerId === undefined || isPeerId(a.gateIssuerPeerId)) &&
+      (a.constraint === undefined || isConstraintShape(a.constraint)) && typeof a.portable === 'boolean';
   },
   artifact_mutate: (p) =>
     isChunkKey(p.chunk) && isId(p.artifactId) && isStr(p.actionVerb, 24, 1) && isStr(p.newStateText, 120) &&
@@ -214,6 +214,16 @@ export const isBulletinNote = (v: unknown): v is BulletinNote => {
   );
 };
 
+const isConstraintShape = (v: unknown): boolean => {
+  const c = v as Record<string, unknown> | null;
+  return !!c && (c.kind === 'none' || c.kind === 'tether' || c.kind === 'zone_lock') &&
+    (c.targetPeerId === undefined || isPeerId(c.targetPeerId)) &&
+    (c.bailIssuerPeerId === undefined || isPeerId(c.bailIssuerPeerId)) &&
+    (c.radiusM === undefined || (isNum(c.radiusM) && c.radiusM >= 1 && c.radiusM <= 32)) &&
+    (c.anchorPos === undefined || isVec3(c.anchorPos)) &&
+    (c.expiresAt === undefined || isNum(c.expiresAt));
+};
+
 export const isSemanticArtifact = (v: unknown): v is SemanticArtifact => {
   const a = v as Partial<SemanticArtifact> | null;
   return (
@@ -223,6 +233,7 @@ export const isSemanticArtifact = (v: unknown): v is SemanticArtifact => {
     isPeerId(a.creatorPeerId) && isPeerId(a.holderPeerId) &&
     (a.accessRule === 'public' || a.accessRule === 'holder_only' || a.accessRule === 'claim_gated' || a.accessRule === 'trust_gated') &&
     (a.gateIssuerPeerId === undefined || isPeerId(a.gateIssuerPeerId)) &&
+    (a.constraint === undefined || isConstraintShape(a.constraint)) &&
     typeof a.portable === 'boolean' && isNum(a.createdAt) && isNum(a.lastMutatedAt) && isNum(a.lastWitnessedAt) &&
     Array.isArray(a.recentWitnesses) && a.recentWitnesses.length <= 16 &&
     Array.isArray(a.historyTail) && a.historyTail.length <= 5
@@ -303,8 +314,6 @@ export const RATE_RULES = {
   portal: { limit: 3, windowMs: 15_000 },
   proxy: { limit: 8, windowMs: 30_000 },
   gesture: { limit: 12, windowMs: 10_000 },
-  /** 切磋：每秒至多约三下 */
-  strike: { limit: 32, windowMs: 10_000 },
   /** 每张函要验多次签名，限得比一般事件紧 */
   claim: { limit: 12, windowMs: 30_000 },
   /** AgentCard 与思维轨迹均为低频可选观测消息 */

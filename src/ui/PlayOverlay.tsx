@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { useTown } from '../app/context';
 import { interact } from '../app/interact';
 import { stageOf, STAGE_LABEL } from '../state/decay';
-import { MAX_HEARTS } from '../state/pose';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import { PREFABS } from '../types/world';
 import { regionName } from '../world/biomes';
@@ -14,9 +13,8 @@ export const Crosshair = () => {
   const isLocked = useTownStore((s) => s.isLocked);
   const isMasonry = useTownStore((s) => s.isBuilding && s.buildPrefab === 'voxel');
   const isBuilding = useTownStore((s) => s.isBuilding);
-  const isSparring = useTownStore((s) => s.hearts !== null);
   if (!isLocked) return null;
-  const hint = isMasonry ? t('左键拆 · 右键搭 · 滚轮换材质') : isBuilding ? t('点击摆放') : isSparring ? t('左键出拳') : '';
+  const hint = isMasonry ? t('左键拆 · 右键搭 · 滚轮换材质') : isBuilding ? t('点击摆放') : '';
   return (
     <>
       <i className="crosshair" aria-hidden="true" />
@@ -37,20 +35,6 @@ export const Hotbar = () => {
         <span key={spec.name} className={material === i + 1 ? 'slot active' : 'slot'} style={{ background: spec.color }} title={spec.name}>{i < 9 && <small>{i + 1}</small>}</span>
       ))}
       <b>{blocks}</b>
-    </div>
-  );
-};
-
-export const Hearts = () => {
-  const hearts = useTownStore((s) => s.hearts);
-  const challenger = useTownStore((s) => s.challenger);
-  const town = useTown();
-  if (hearts === null) {
-    return challenger ? <button type="button" className="challenge" onClick={town.spar.toggle}><kbd>F</kbd> {challenger}{' '}{t('想切磋，应战')}</button> : null;
-  }
-  return (
-    <div className="hearts" role="meter" aria-label={t('体力')} aria-valuemin={0} aria-valuemax={MAX_HEARTS} aria-valuenow={hearts}>
-      {Array.from({ length: MAX_HEARTS }, (_, i) => <i key={i} className={i < hearts ? 'full' : ''} />)}
     </div>
   );
 };

@@ -211,10 +211,6 @@ export interface TownState {
   turnServers: number;
   /** 用户选的画质；level 是当前实际使用的一档 */
   quality: { choice: QualityChoice; level: QualityLevel };
-  /** 切磋中的体力；没在切磋为 null */
-  hearts: number | null;
-  /** 附近正等人应战的那一位 */
-  challenger: string | null;
   /** 点画面后锁定鼠标直接转视角（mc），或按住拖动转视角（drag） */
   controls: ControlScheme;
   /** 鼠标已锁定在画面里 */
@@ -308,8 +304,6 @@ export const useTownStore = create<TownState>(() => ({
   credits: {},
   exchange: EMPTY_EXCHANGE,
   turnServers: 0,
-  hearts: null,
-  challenger: null,
   controls: loadControls(),
   isLocked: false,
   isFirstPerson: false,

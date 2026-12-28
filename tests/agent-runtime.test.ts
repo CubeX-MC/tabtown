@@ -135,8 +135,8 @@ describe('智能体控制器', () => {
     x.c.summon(r.id, asker.id); x.c.step(0.1, Date.now()); expect(r.anim).toBe('walk');
     x.worker.onmessage!({ data: { type: 'inferring', isActive: true } }); expect(useTownStore.getState().isInferring).toBe(true); x.worker.onmessage!({ data: { type: 'inferring', isActive: false } }); x.c.close();
   });
-  test('智能体最多占用主人两个建造配额', async () => {
-    const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); x.deps.builder.usedQuota.mockReturnValue(2); x.act(x.resident()!.id, { type: 'build', prefabId: 'tree' }); expect(x.deps.builder.place).not.toHaveBeenCalled(); x.c.close();
+  test('智能体与人类共享同一建造配额（不再设 AGENT_BUILD_SHARE = 2 限制）', async () => {
+    const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); x.deps.builder.usedQuota.mockReturnValue(2); x.act(x.resident()!.id, { type: 'build', prefabId: 'tree' }); expect(x.deps.builder.place).toHaveBeenCalledOnce(); x.c.close();
   });
   test('没有模型：不出现人形居民，也没人能替人作答', async () => {
     const x = await setup(); useTownStore.setState({ engine: { tier: 0, state: 'ready', progress: 1, message: '' } }); vi.advanceTimersByTime(10_000); expect(x.resident()).toBeUndefined(); expect(x.c.speaker()).toBeNull(); x.c.close();

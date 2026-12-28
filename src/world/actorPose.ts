@@ -194,11 +194,6 @@ const pose = (actor: ActorRuntime, rig: Rig, t: number, isAirborne: boolean) => 
     legs(rig, [-0.7, 0.25, 0.9, 0.7]);
     armL.rotation.set(-0.35, 0, -1.15);
     armR.rotation.set(-0.35, 0, 1.15);
-  } else if (actor.hearts !== null && isStanding(actor)) {
-    // 架势：双拳护在胸前
-    armL.rotation.set(-1.0, 0, 0.3);
-    armR.rotation.set(-0.8, 0, -0.25);
-    elbows(rig, -1.7, -1.7);
   }
   strikePose(actor, rig, t);
 };

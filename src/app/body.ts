@@ -36,7 +36,7 @@ export interface SeatSpot {
 export interface BodyControls {
   isRunning: boolean;
   isCrouching: boolean;
-  /** 第一人称、搭建或切磋时身体始终朝向镜头方向；null 表示朝着走的方向 */
+  /** 第一人称或搭建时身体始终朝向镜头方向；null 表示朝着走的方向 */
   facing: number | null;
   /** 空中按住跳就滑翔 */
   isGliding: boolean;

@@ -47,7 +47,7 @@ export const cycleRenderView = (): void => {
   }
 };
 
-/** 键盘：移动、连按两下前进奔跑、Shift 蹲、空格跳（空中按住滑翔）、V 换视角（含上帝观测）、O 直达观测、X 动作、F 切磋 */
+/** 键盘：移动、连按两下前进奔跑、Shift 蹲、空格跳（空中按住滑翔）、V 换视角（含上帝观测）、O 直达观测、X 动作 */
 export const attachKeyboard = (town: TownClient) => {
   const pressed = new Set<string>();
   let releasedAt = -Infinity;
@@ -73,10 +73,6 @@ export const attachKeyboard = (town: TownClient) => {
       case 'KeyV': toggleView(); return true;
       case 'KeyO': toggleObserver(); return true;
       case 'KeyX': patchTown((s) => ({ isPoseMenuOpen: !s.isPoseMenuOpen })); return true;
-      case 'KeyF':
-        town.touch();
-        town.spar.toggle();
-        return true;
       default: return false;
     }
   };

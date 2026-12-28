@@ -124,6 +124,9 @@ export type AgentAction =
   | { type: 'join_ritual'; blueprintPropId: string; x: number; z: number }
   | { type: 'travel_chunk'; cx: number; cz: number }
   | { type: 'mutate_artifact'; artifactId: string; actionVerb: string; newStateText: string }
+  | { type: 'create_artifact'; name: string; stateText: string; accessRule: 'public' | 'holder_only' | 'claim_gated' | 'trust_gated'; portable?: boolean; gateIssuerPeerId?: string }
+  | { type: 'build_blueprint'; blueprintId: 'hut' | 'tower' | 'pavilion' | 'plaza_arch' | 'lighthouse' | 'portal_gate' | 'signpost'; x: number; z: number; palette?: string; label?: string }
+  | { type: 'place_voxel'; x: number; y: number; z: number; material: number }
   | { type: 'thought_trace'; summary: string; activeGoal: string; recalledMemoryIds?: string[]; choices?: string[] };
 
 export type Gesture = Extract<ActorAnim, 'beckon' | 'clap' | 'sit' | 'inspect'>;
