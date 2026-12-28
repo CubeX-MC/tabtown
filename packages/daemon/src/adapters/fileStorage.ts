@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import type { ChunkKey, StorageAdapter } from '@tabtown/core';
+import type { ChunkKey, StorageAdapter } from 'tabtown-core';
 
 /**
  * Atomic JSON file StorageAdapter with rolling daily snapshots & SHA-256 content-addressed manifest export

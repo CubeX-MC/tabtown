@@ -1,5 +1,5 @@
 {
-  "name": "@tabtown/core",
+  "name": "tabtown-core",
   "version": "2.0.0",
   "type": "module",
   "description": "Pure TypeScript decentralized protocol kernel for TabTown (TAP, AgentCard, Blueprints, world-native agents, adapters, zero DOM/Three.js dependencies).",
@@ -21,6 +21,7 @@
     ".": {
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js",
+      "require": "./dist/index.js",
       "default": "./src/index.ts"
     }
   },

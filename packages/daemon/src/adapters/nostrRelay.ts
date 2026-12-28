@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { schnorr } from '@noble/secp256k1';
-import type { ChunkKey, PeerId, SignedEnvelope, TransportAdapter } from '@tabtown/core';
+import type { ChunkKey, PeerId, SignedEnvelope, TransportAdapter } from 'tabtown-core';
 
 /**
  * NIP-01 Nostr ephemeral relay adapter matching `src/net/nostrRelay.ts` & `src/net/signaling.ts`

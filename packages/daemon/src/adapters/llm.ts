@@ -1,4 +1,4 @@
-import type { PromptMessage } from '@tabtown/core';
+import type { PromptMessage } from 'tabtown-core';
 
 /** OpenAI-compatible chat endpoint (Ollama, LM Studio, llama.cpp server...). */
 export const createLlmGenerate = (baseUrl: string, model: string, apiKey?: string, timeoutMs = 90_000) =>
