@@ -4,10 +4,12 @@ import type { EnvelopeSigner } from '../crypto/signing';
 import type { AuthedLink } from '../net/transport';
 import { isDisputeRecord } from '../net/claimShape';
 import { isActivationRecord, isBulletinNote, isPlacedProp, isPortalAnchor, isPoseRecord, isSemanticArtifact, isVoxelEditRecord, isVoxelTagRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
-import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, LinkPayload, PeerId, PlacedProp, PortalAnchor, PoseRecord, SemanticArtifact, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
+import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, LinkPayload, PeerId, PlacedProp, PortalAnchor, PoseRecord, SemanticArtifact, SignedClaim, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
 import { chunkAt, chunkDistance, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
 import { DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, writeCold } from './coldStore';
+import { seedBuildingArtifacts } from '../world/townBuildings';
+import { composeArtifacts, isArtifactStateRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
 import { composeNotes, composePortals, composeProps } from './overlays';
 import { createRecordVerifier, enforceBuildLimits, isFromFuture, readRecords } from './records';
 import { supersededEdits } from './voxelSync';
@@ -20,7 +22,7 @@ const RESTORE_SETTLE_MS = 800;
 const CARRIER_LEAD_MS = 4_000;
 const IMPORT_ORIGIN = 'memory-slice';
 
-type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels' | 'voxelTags' | 'disputes' | 'artifacts';
+type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels' | 'voxelTags' | 'disputes' | 'artifacts' | 'artifactStates';
 /** 依附于某个摆件的记录，拆除时一并清理 */
 const ATTACHED: readonly Collection[] = ['witness', 'activations', 'poses'];
 export type NoteCollection = 'notes' | 'knowledge';
@@ -82,6 +84,7 @@ const SOFT_CAPS: Partial<Record<Collection, number>> = {
   voxelTags: 200,
   disputes: MAX_DISPUTES,
   artifacts: 80,
+  artifactStates: 200,
 };
 /** 编辑记录超过此数时，顺手清掉已被完全覆盖的旧记录 */
 const VOXEL_PRUNE_ABOVE = 600;
@@ -103,7 +106,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
   const restoring = new Map<string, { link: AuthedLink; chunk: ChunkKey; ids: Set<string>; isCarrier: boolean }>();
   const asked = new Set<string>(); // 主动向“见闻”持有者索取过的 区块|节点
 
-  const readView = (doc: Y.Doc): ChunkView => {
+  const readView = (doc: Y.Doc, chunk: ChunkKey): ChunkView => {
     const entries = (name: Collection) => doc.getMap<unknown>(name).entries();
     const notesOf = (name: NoteCollection) =>
       readRecords(entries(name), isBulletinNote, (n) => n.authorPeerId, verifier).sort(byNewest).slice(0, MAX_NOTES_PER_CHUNK);
@@ -119,11 +122,15 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       voxels: readRecords(entries('voxels'), isVoxelEditRecord, (r) => r.authorPeerId, verifier),
       voxelTags: readRecords(entries('voxelTags'), isVoxelTagRecord, (r) => r.authorPeerId, verifier),
       disputes: readRecords(entries('disputes'), isDisputeRecord, (d) => d.complainantPeerId, verifier).sort(byNewest).slice(0, MAX_DISPUTES),
-      artifacts: readRecords(
-        entries('artifacts'),
-        (v): v is SemanticArtifact & { id: string } => isSemanticArtifact(v) && typeof (v as { id?: unknown }).id === 'string',
-        (a) => a.creatorPeerId,
-        verifier,
+      artifacts: composeArtifacts(
+        readRecords(
+          entries('artifacts'),
+          (v): v is ArtifactRecord => isSemanticArtifact(v) && typeof (v as { id?: unknown }).id === 'string',
+          (r) => r.creatorPeerId,
+          verifier,
+        ),
+        readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier),
+        seedBuildingArtifacts(chunk, new Set()),
       ),
     };
   };
@@ -131,7 +138,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
   const refresh = () => {
     refreshTimer = undefined;
     for (const [key, entry] of chunks) {
-      const view = readView(entry.doc);
+      const view = readView(entry.doc, key);
       // 摆件必须存放在其坐标所属的区块，防止借道别的区块绕过上限
       entry.view = { ...view, props: view.props.filter((p) => chunkAt(p.pos) === key), portals: view.portals.filter((a) => a.sourceChunk === key || a.targetChunk === key) };
     }
@@ -208,11 +215,11 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     setTimeout(() => settleRestoration(key), RESTORE_SETTLE_MS);
   };
 
-  const write = <T extends { id: string }>(chunk: ChunkKey, name: Collection, record: T): boolean => {
+  const write = <T extends { id: string }>(chunk: ChunkKey, name: Collection, record: T, as: EnvelopeSigner = signer): boolean => {
     const entry = chunks.get(chunk);
     if (!entry) return false;
     const map = entry.doc.getMap<unknown>(name);
-    const env = signer.sign(record);
+    const env = as.sign(record);
     verifier.trust(env);
     entry.doc.transact(() => {
       map.set(record.id, env);
@@ -265,6 +272,8 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       }
     },
     view: (chunk: ChunkKey): ChunkView => chunks.get(chunk)?.view ?? EMPTY_VIEW,
+    /** 已打开区块的共享文档，世界原住民的工作区存在其中 */
+    docOf: (chunk: ChunkKey): Y.Doc | undefined => chunks.get(chunk)?.doc,
     allProps: (): PlacedProp[] => [...chunks.values()].flatMap((c) => c.view.props),
     allArtifacts: (): SemanticArtifact[] => {
       const merged = new Map<string, SemanticArtifact>();
@@ -276,13 +285,16 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       }
       return [...merged.values()];
     },
-    putArtifact: (chunk: ChunkKey, artifact: SemanticArtifact): boolean => {
+    /** 创建者首次落盘写原件；其后以及他人的改动写自己签名的状态记录，绝不重签别人的原件 */
+    putArtifact: (chunk: ChunkKey, artifact: SemanticArtifact, as: EnvelopeSigner = signer, attachedClaim?: SignedClaim): boolean => {
+      const isOriginal = as.peerId === artifact.creatorPeerId && !chunks.get(chunk)?.doc.getMap('artifacts').has(artifact.artifactId);
+      if (!isOriginal) return write(chunk, 'artifactStates', toStateRecord(artifact, as.peerId, attachedClaim), as);
       const bounded: SemanticArtifact = {
         ...artifact,
         recentWitnesses: artifact.recentWitnesses.slice(-16),
         historyTail: artifact.historyTail.slice(-5),
       };
-      return write(chunk, 'artifacts', { ...bounded, id: bounded.artifactId } as SemanticArtifact & { id: string });
+      return write(chunk, 'artifacts', { ...bounded, id: bounded.artifactId, createdAt: bounded.createdAt }, as);
     },
     removeArtifact: (chunk: ChunkKey, artifactId: string) =>
       chunks.get(chunk)?.doc.getMap('artifacts').delete(artifactId),

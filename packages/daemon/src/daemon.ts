@@ -23,6 +23,8 @@ import {
   validateSchedulerMode,
   verifyEnvelope,
   wrapUntrustedArtifactText,
+  type ComputeRentalConfig,
+  type PromptMessage,
   type AgentCapability,
   type AgentCard,
   type ArtifactAccessRule,
@@ -44,7 +46,8 @@ import {
   type WitnessKind,
   type WitnessReceipt,
 } from '@tabtown/core';
-import { createBudgetGate, type BudgetConfig, type BudgetGate } from './sandbox/budgetGate.js';
+import { createNativeHost } from './native.js';
+import { createBudgetGate, type BudgetConfig, type BudgetGate, type BudgetUsage } from './sandbox/budgetGate.js';
 
 interface DaemonEventPayload {
   type: string;
@@ -62,8 +65,14 @@ export interface DaemonOptions {
   budget?: Partial<BudgetConfig>;
   storage: StorageAdapter;
   transport: TransportAdapter;
-  onProxyPrompt?: (prompt: string, fromPeerId: PeerId, claim?: CoreSignedClaim) => Promise<string>;
+  onProxyPrompt?: (prompt: string, fromPeerId: PeerId, claim?: CoreSignedClaim, maxTokens?: number) => Promise<string>;
   onApprovalNeeded?: (tool: string, summary: string) => boolean;
+  /** Compute rental for world natives; needs `generate` to take any work */
+  rental?: Partial<ComputeRentalConfig>;
+  generate?: (messages: PromptMessage[], maxTokens: number) => Promise<string>;
+  modelTier?: number;
+  /** how often the daemon schedules native hosting; 0 = only via stepNatives() */
+  nativeStepMs?: number;
   /** Optional clock override for deterministic decay / metabolism tests */
   now?: () => number;
 }
@@ -115,7 +124,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const signer = createSigner(secretKeyHex, now);
   const peerId = signer.peerId;
   const actorId = `${peerId.slice(0, 24)}:self`;
-  const budget: BudgetGate = createBudgetGate(opts.budget, now, opts.onApprovalNeeded);
+  const budget: BudgetGate = createBudgetGate(
+    opts.budget, now, opts.onApprovalNeeded,
+    await opts.storage.get<BudgetUsage>('state:budgetUsage'),
+    (usage) => void opts.storage.set('state:budgetUsage', usage),
+  );
 
   const chunks: ChunkKey[] = opts.chunks?.length ? [...opts.chunks] : ['0_0'];
   let currentChunk: ChunkKey = chunks[0]!;
@@ -140,11 +153,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const seenSeq = new Map<PeerId, Set<number>>();
   const artifacts = new Map<string, SemanticArtifact>();
   const voxels = new Map<string, { material: number; ownerPeerId: PeerId }>();
-  const firstSeen = new Map<PeerId, number>([[peerId, now()]]);
+  const firstSeen = new Map<PeerId, number>([
+    [peerId, now()],
+    ...((await opts.storage.get<[PeerId, number][]>('state:firstSeen')) ?? []),
+  ]);
+  const saveFirstSeen = () => void opts.storage.set('state:firstSeen', [...firstSeen].slice(-500));
+  saveFirstSeen();
   const peerWitnesses = new Map<PeerId, WitnessReceipt[]>();
 
   const noteFirstSeen = (id: PeerId) => {
-    if (!firstSeen.has(id)) firstSeen.set(id, now());
+    if (firstSeen.has(id)) return;
+    firstSeen.set(id, now());
+    saveFirstSeen();
   };
   const recordPeerWitness = (targetPeerId: PeerId, witnessPeerId: PeerId, kind: WitnessKind) => {
     if (targetPeerId === witnessPeerId) return;
@@ -261,6 +281,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
 
     const payload = env.payload as Record<string, unknown>;
     if (!payload || typeof payload.type !== 'string') return;
+    if (natives.handle(env, fromPeerId)) return;
 
     switch (payload.type) {
       case 'agent_card':
@@ -338,7 +359,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         recordPeerWitness(fromPeerId, peerId, 'claim_redeem');
         const promptText = typeof payload.promptText === 'string' ? payload.promptText : '';
         const answer = promptText
-          ? (await (opts.onProxyPrompt?.(promptText, fromPeerId, claim) ?? Promise.resolve(`[${displayName}] Accepted claim ${claim.terms.claimId} for: ${promptText.slice(0, 80)}`)))
+          ? (await (opts.onProxyPrompt?.(promptText, fromPeerId, claim, budget.config().maxTokensPerProxy) ?? Promise.resolve(`[${displayName}] Accepted claim ${claim.terms.claimId} for: ${promptText.slice(0, 80)}`)))
           : undefined;
         emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: true, ...(answer && { responseText: answer }) }, fromPeerId);
         return;
@@ -437,7 +458,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!existing) return;
         const targetKind = payload.targetKind as ArtifactParentKind;
         const targetId = String(payload.targetId ?? '');
-        const res = transferArtifactIfAllowed(existing, targetKind, targetId, payload.pos as Vec3 | undefined, artifactDistance(existing, fromPeerId), artifacts.values(), now());
+        const res = transferArtifactIfAllowed(existing, targetKind, targetId, payload.pos as Vec3 | undefined, artifactDistance(existing, fromPeerId), artifacts.values(), now(), fromPeerId);
         if (res.ok) artifacts.set(res.artifact.artifactId, res.artifact);
         return;
       }
@@ -460,6 +481,29 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
   };
 
+  const natives = await createNativeHost({
+    signer, budget, now, displayName,
+    transport: opts.transport,
+    storage: opts.storage,
+    chunk: () => currentChunk,
+    pos: () => pos,
+    rental: opts.rental,
+    generate: opts.generate,
+    modelLabel: opts.modelLabel,
+    modelTier: opts.modelTier,
+    trustOf: trustWeightOf,
+    cradleAt: (propId) => {
+      const prop = props.get(propId);
+      return prop?.kind === 'native_cradle' && prop.activationState === 'active' ? prop.pos : null;
+    },
+    others: () => actorPos,
+    onSay: (nativeId, name, text, seq, ts) => {
+      chat.push({ peerId: nativeId, actorId: nativeId, name, text, channel: 'proximity', seq, ts, echoCount: 0, echoedBy: new Set() });
+      if (chat.length > 100) chat.shift();
+    },
+  });
+  let stepTimer: ReturnType<typeof setInterval> | undefined;
+
   const unsubscribe = opts.transport.onMessage((env, fromPeerId) => {
     void handleIncoming(env, fromPeerId);
   });
@@ -477,6 +521,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           pos: actorPos.get(id) ?? null,
           metabolism: metabolismOf(id),
         }));
+      case 'town://natives':
+        return natives.view();
       case 'town://artifacts':
         return visibleArtifacts().map((a) => {
           const fenced = wrapUntrustedArtifactText(a);
@@ -781,6 +827,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const env = emit(trace as unknown as DaemonEventPayload);
         return { ok: true, eventSeq: env.seq };
       }
+      case 'gather_native':
+      case 'cosign_native': {
+        const res = name === 'gather_native' ? natives.gather(args) : natives.cosign(args);
+        return res.ok ? { ok: true, data: { nativeId: res.nativeId } } : { ok: false, error: res.error };
+      }
+      case 'create_native': {
+        const res = natives.create(args);
+        return res.ok ? { ok: true, eventSeq: res.eventSeq, data: { nativeId: res.nativeId } } : { ok: false, error: res.error };
+      }
+      case 'sponsor_native': {
+        const res = natives.sponsor(args);
+        return res.ok ? { ok: true, eventSeq: res.eventSeq, data: { claimId: res.claimId } } : { ok: false, error: res.error };
+      }
       case 'create_artifact': {
         const check = budget.consumeArtifactCreate();
         if (!check.ok) return { ok: false, error: check.reason };
@@ -836,6 +895,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, eventSeq: env.seq, data: { artifact: res.artifact, witnessed: res.witnessed } };
       }
       case 'transfer_artifact': {
+        const check = budget.consumeArtifactMutate();
+        if (!check.ok) return { ok: false, error: check.reason };
         const existing = artifacts.get(String(args.artifactId ?? ''));
         if (!existing) return { ok: false, error: 'artifact_not_found' };
         const targetKind = String(args.targetKind ?? 'actor_inventory') as ArtifactParentKind;
@@ -843,7 +904,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const targetPos = targetKind === 'chunk_ground' ? ((args.pos as Vec3 | undefined) ?? pos) : undefined;
         const targetPeerPos = targetKind === 'actor_inventory' ? (targetId === peerId ? pos : actorPos.get(targetId)) : targetPos;
         const distM = targetPeerPos ? Math.hypot(pos.x - targetPeerPos.x, pos.z - targetPeerPos.z) : 0;
-        const res = transferArtifactIfAllowed(existing, targetKind, targetId, targetPos, distM, artifacts.values(), now());
+        const res = transferArtifactIfAllowed(existing, targetKind, targetId, targetPos, distM, artifacts.values(), now(), peerId);
         if (!res.ok) return { ok: false, error: res.error };
         artifacts.set(res.artifact.artifactId, res.artifact);
         const env = emit({
@@ -871,8 +932,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       await opts.transport.start();
       opts.transport.setChunks(currentChunk, chunks);
       announceSelf();
+      const stepMs = opts.nativeStepMs ?? 2_000;
+      if (stepMs > 0) stepTimer = setInterval(() => void natives.step(), stepMs);
     },
     stop: async () => {
+      if (stepTimer) clearInterval(stepTimer);
       for (const w of pendingRedeems.values()) clearTimeout(w.timer);
       pendingRedeems.clear();
       unsubscribe();
@@ -880,6 +944,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     },
     readResource,
     callTool,
+    stepNatives: () => natives.step(),
     /** Snapshot export compatible with IPFS/Nostr archival pinning */
     exportSnapshot: async () => {
       const payload = Buffer.from(JSON.stringify({ chunk: currentChunk, props: [...props.values()], board, ts: Date.now() }), 'utf8');

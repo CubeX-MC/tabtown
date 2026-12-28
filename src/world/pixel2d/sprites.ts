@@ -647,6 +647,16 @@ export const drawPlacedProp = (ctx: CanvasRenderingContext2D, sx: number, sy: nu
     drawTree(ctx, sx, sy, { kind: 'tree', x: 0, z: 0, rotY: 0, size: [0.9, 0.9, 0.9], color: '#5c8549', accent: '#3d5e30' }, 0);
   } else if (prop.prefabId === 'stall') {
     drawStall(ctx, sx, sy, 0.4);
+  } else if (prop.prefabId === 'native_cradle') {
+    castRectShadow(ctx, sx - 13, sy - 9, 26, 11, 16, 0.20);
+    px(ctx, sx - 13, sy - 7, 26, 8, OUTLINE);
+    px(ctx, sx - 12, sy - 6, 24, 6, '#a9a49a');
+    px(ctx, sx - 10, sy - 15, 20, 9, OUTLINE);
+    px(ctx, sx - 9, sy - 14, 18, 7, c);
+    px(ctx, sx - 12, sy - 22, 3, 15, '#d9a441');
+    px(ctx, sx + 9, sy - 22, 3, 15, '#d9a441');
+    px(ctx, sx - 4, sy - 21, 8, 8, OUTLINE);
+    px(ctx, sx - 3, sy - 20, 6, 6, lightenHex(c, 0.45));
   } else {
     castRectShadow(ctx, sx - 11, sy - 10, 22, 12, 18, 0.20);
     px(ctx, sx - 11, sy - 16, 22, 18, OUTLINE);

@@ -98,7 +98,7 @@ describe('协议与合并', () => {
     const me = signers[1].peerId; const at = Date.now(); b.witness('0_0', { ...witness(me, 'bench', at + 50), id: witnessIdOf('bench', me) }); b.movePropTo('0_0', { id: 'bench', pos: { x: 19, y: 0, z: 18 }, rotY: 1, actorId: self(me), moverPeerId: me, createdAt: at });
     await b.activate({ id: 'tower', resonators: [self(me), 'x', 'y'], activatorPeerId: me, createdAt: at }, ['0_0', '2_0']);
     await vi.waitFor(() => expect(a.view('0_0').props).toMatchObject([{ id: 'bench', lastWitnessedAt: at + 50, witnessCount: 1, pos: { x: 19 } }, { id: 'tower', activationState: 'active' }])); a.removeProp(a.view('0_0').props[0]!); await vi.waitFor(() => expect(b.view('0_0').props).toHaveLength(1));
-    b.addNote('0_0', 'notes', makeNote(me, { id: 'n1', createdAt: at - 5000 })); b.witness('0_0', { ...witness(me, 'n1', at + 99), id: witnessIdOf('n1', me), targetKind: 'note' }); await vi.waitFor(() => expect(b.view('0_0').notes[0]!.lastWitnessedAt).toBe(at + 99)); a.close(); b.close(); await wait(30); await wipeLocalWorld();
+    a.addNote('0_0', 'notes', makeNote(signers[0].peerId, { id: 'n1', createdAt: at - 5000 })); await vi.waitFor(() => expect(b.view('0_0').notes).toHaveLength(1)); b.witness('0_0', { ...witness(me, 'n1', at + 99), id: witnessIdOf('n1', me), targetKind: 'note' }); await vi.waitFor(() => expect(b.view('0_0').notes[0]!.lastWitnessedAt).toBe(at + 99)); a.close(); b.close(); await wait(30); await wipeLocalWorld();
   });
 });
 

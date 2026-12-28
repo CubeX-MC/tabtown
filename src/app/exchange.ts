@@ -98,6 +98,9 @@ export const createExchange = (stored: unknown, deps: ExchangeDeps) => {
     if (claim.terms.burnOnRedeem) commit(burn(ledger, claim));
     answer(to, claim, requestId);
   };
+  /** 手里由某人签发、仍可出示的函 */
+  const claimFrom = (issuer: PeerId | undefined) =>
+    ledger.holdings.find((h) => !h.returned && h.claim.terms.issuerPeerId === issuer)?.claim;
   const findHolding = (id: string) => ledger.holdings.find((h) => idOf(h.claim) === id);
 
   // ---------- 签发人一侧 ----------
@@ -201,6 +204,7 @@ export const createExchange = (stored: unknown, deps: ExchangeDeps) => {
 
   show();
   return {
+    claimFrom,
     issue,
     transfer,
     redeem,

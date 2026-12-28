@@ -6,6 +6,7 @@ import { createFileStorage } from './adapters/fileStorage.js';
 import { createNostrTransportAdapter } from './adapters/nostrRelay.js';
 import { createLoopbackBus, createWsRelayAdapter, tryLoadNodeWebRtc } from './adapters/transport.js';
 import { createDaemonCitizen } from './daemon.js';
+import { createLlmGenerate } from './adapters/llm.js';
 import { startHttpMcp, startStdioMcp } from './mcp/server.js';
 import type { BudgetConfig } from './sandbox/budgetGate.js';
 
@@ -16,11 +17,15 @@ const argOf = (flag: string): string | undefined => {
 
 const readJson = async <T>(file: string | undefined): Promise<T | undefined> => {
   if (!file) return undefined;
+  let text: string;
   try {
-    return JSON.parse(await readFile(resolve(file), 'utf8')) as T;
-  } catch {
-    return undefined;
+    text = await readFile(resolve(file), 'utf8');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+    throw err;
   }
+  // 文件在但写坏了：宁可启动失败，也不悄悄退回默认额度
+  return JSON.parse(text) as T;
 };
 
 const main = async () => {
@@ -32,6 +37,14 @@ const main = async () => {
   const nostrUrls = argOf('--nostr')?.split(',').map((s) => s.trim()).filter(Boolean) ?? [];
   const isLighthouse = process.argv.includes('--lighthouse');
   const useStdio = process.argv.includes('--stdio') || !mcpPort;
+
+  const rentScope = argOf('--rent');
+  const pricing = argOf('--pricing') ?? 'charity';
+  const llmUrl = argOf('--llm');
+  const llmModel = argOf('--model');
+  if (rentScope && !['local', 'global'].includes(rentScope)) throw new Error('--rent expects local | global');
+  if (!['charity', 'barter', 'claim'].includes(pricing)) throw new Error('--pricing expects charity | barter | claim');
+  if (rentScope && !(llmUrl && llmModel)) throw new Error('--rent needs --llm <OpenAI-compatible base url> and --model <name>');
 
   const identity = await readJson<{ secretKeyHex?: string; displayName?: string; bio?: string }>(identityFile);
   const budget = await readJson<Partial<BudgetConfig>>(budgetFile);
@@ -56,6 +69,16 @@ const main = async () => {
     budget,
     storage,
     transport,
+    ...(rentScope && llmUrl && llmModel && {
+      modelLabel: llmModel,
+      generate: createLlmGenerate(llmUrl, llmModel, process.env.TABTOWN_LLM_KEY),
+      rental: {
+        enabled: true,
+        scope: rentScope === 'global' ? 'global_market' as const : 'local_chunk' as const,
+        pricingMode: ({ charity: 'public_charity', barter: 'witness_barter', claim: 'claim_backed' } as const)[pricing as 'charity' | 'barter' | 'claim'],
+        maxTicksPerHour: Number(argOf('--max-ticks') ?? 60),
+      },
+    }),
   });
 
   await citizen.start();

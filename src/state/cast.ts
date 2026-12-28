@@ -3,13 +3,13 @@ import { MBTI, type Mbti } from './looks';
 
 /**
  * 接上的模型来扮演谁，由主人决定，只存在本机：
- * resident 另外扮演一位临时居民；self 操作主人自己的角色；both 两者都要；none 都不扮演。
+ * resident 另外扮演一位主权公民；self 操作主人自己的角色；both 两者都要；none 都不扮演。
  */
 export const CAST_ROLES = ['resident', 'self', 'both', 'none'] as const;
 export type CastRole = (typeof CAST_ROLES)[number];
 export interface Casting {
   role: CastRole;
-  /** 临时居民的名字、人设与形象；留空就用镇上现成的 */
+  /** 主权公民的名字、人设与形象；留空就用镇上现成的 */
   name: string;
   persona: string;
   look: Mbti | null;

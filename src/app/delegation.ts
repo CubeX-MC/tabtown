@@ -82,6 +82,9 @@ export const createDelegation = (stored: StoredDelegation, deps: DelegationDeps)
   sync();
   return {
     creditOf,
+    /** 某位持有人公开名单里信任的人；对方没公开名单就是空的 */
+    trustedBy: (holder: PeerId): Set<PeerId> =>
+      new Set(((heard.get(holder) ?? follows.get(holder)?.list)?.entries ?? []).filter((e) => e.stance === 1).map((e) => e.target)),
     /** 记下某人守约或失信；null 为撤回 */
     setCredit: (target: PeerId, tag: CreditTag | null, refDisputeId?: string) => {
       if (target === deps.peerId) return;

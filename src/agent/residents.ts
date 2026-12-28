@@ -1,24 +1,17 @@
 import type { Casting } from '../state/cast';
 import { lookSeed } from '../state/looks';
 import type { PeerId } from '../types/protocol';
-import { RESIDENT_RETIRE_ABOVE, RESIDENT_SPAWN_BELOW } from '../types/world';
 import { t } from '../i18n';
 
 export type ResidentPlan = 'spawn' | 'keep' | 'retire';
 
-export const planResident = (
-  online: number,
-  isWilling: boolean,
-  hasResident: boolean,
-  hasRealLlm = false,
-  citizenKind: 'ephemeral_filler' | 'sovereign_citizen' = 'ephemeral_filler',
-): ResidentPlan => {
-  // 没有真模型就不生成会说话的人形居民：宁可广场安静，也不摆模板假人
-  if (!hasRealLlm || !isWilling) return hasResident ? 'retire' : 'keep';
-  // 独立主权 AI 公民（sovereign_citizen）不受在线人数 8 人退场限制
-  if (citizenKind === 'sovereign_citizen') return hasResident ? 'keep' : 'spawn';
-  if (online > RESIDENT_RETIRE_ABOVE) return hasResident ? 'retire' : 'keep';
-  return !hasResident && online < RESIDENT_SPAWN_BELOW ? 'spawn' : 'keep';
+/**
+ * 只有主人自己部署的主权公民（独立密钥）会登场。v2.2 起不再因街区冷清而自动捏出临时邻居：
+ * 没有独立身份、没有真模型或主人不愿意，广场就保持安静。
+ */
+export const planResident = (hasIdentity: boolean, isWilling: boolean, hasResident: boolean, hasRealLlm = false): ResidentPlan => {
+  if (!hasIdentity || !hasRealLlm || !isWilling) return hasResident ? 'retire' : 'keep';
+  return hasResident ? 'keep' : 'spawn';
 };
 
 const RESIDENTS = [

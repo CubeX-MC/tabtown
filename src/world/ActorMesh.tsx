@@ -18,7 +18,7 @@ import { BUBBLE_STYLE, createTextSprite, NAME_STYLE } from './textSprite';
 import { t } from '../i18n';
 
 const KIND_BADGE: Record<ActorKind, string> = { human: '#c8553d', agent: '#4f8a8b', hybrid_afk: '#d9a441', sprite: '#8f8577' };
-export const KIND_LABEL: Record<ActorKind, string> = { human: t('真人'), agent: t('临时居民'), hybrid_afk: t('模型代玩'), sprite: t('小精灵') };
+export const KIND_LABEL: Record<ActorKind, string> = { human: t('真人'), agent: t('主权公民'), hybrid_afk: t('模型代玩'), sprite: t('小精灵') };
 
 const LEG_X = 0.088;
 const NAME_Y = 2.04;
@@ -47,6 +47,7 @@ const contactShadowTexture = (): THREE.CanvasTexture | null => {
 const nameOf = (actor: ActorRuntime, isSelf: boolean, isTuring: boolean): string => {
   if (isSelf) return '';
   if (isTuring || actor.kind === 'human') return actor.name;
+  if (actor.id.startsWith('native:')) return `${actor.name} · WORLD-NATIVE`;
   return `${actor.name} · ${actor.restingSince ? t('休息中') : KIND_LABEL[actor.kind]}`;
 };
 /** 头顶显示什么：正在说的话，其次一个符号，再次休息标记 */
@@ -65,6 +66,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   const selfRing = useRef<THREE.Mesh>(null);
   const limbs = useRef<Limbs>({ armL: null, armR: null, legL: null, legR: null, shinL: null, shinR: null, foreL: null, foreR: null, cape: null });
   const gait = useRef(createGait());
+  const veil = useRef<THREE.Mesh>(null);
   const seed = useTownStore((s) => s.avatarSeeds[id]) ?? actors.get(id)?.avatarSeed ?? 0;
   const mbtiType = mbtiForSeed(seed);
   const avatar = useMemo(() => buildAvatar(seed), [seed]);
@@ -109,6 +111,8 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     const tier = metabolicByPeer[actor.ownerPeerId]?.tier;
     const obsScale = viewMode === 'observer' && tier === 'faint' ? 0.9 : 1;
     torso.current.scale.setScalar(FRAME_SCALE * obsScale);
+    // 休眠的原住民：低饱和的半透明光晕罩住静坐的身形
+    if (veil.current) veil.current.visible = actor.id.startsWith('native:') && actor.anim === 'sit';
     group.position.set(actor.pos.x, actor.pos.y + heightAt(actor.pos.x, actor.pos.z), actor.pos.z);
     const t = clock.elapsedTime + phase;
     group.rotation.y = actor.rotY + spinOf(actor, t);
@@ -164,6 +168,10 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
           </mesh>
         ))}
       </group>
+      <mesh ref={veil} position={[0, 0.7, 0]} visible={false} renderOrder={3}>
+        <sphereGeometry args={[0.85, 16, 12]} />
+        <meshBasicMaterial color="#aeb4c6" transparent opacity={0.34} depthWrite={false} toneMapped={false} />
+      </mesh>
       <mesh ref={crown} position={[0, 2.02, 0]} rotation-x={Math.PI / 2} visible={false}>
         <torusGeometry args={[0.42, 0.045, 6, 24]} />
         <meshBasicMaterial color="#ffcf4a" toneMapped={false} />

@@ -56,7 +56,7 @@ export const RITUAL_RADIUS = 4;
 export const RITUAL_HOLD_MS = 5_000;
 export const RESONATORS = 3;
 /** 需要三人共鸣才能落成的公共设施 */
-export const RITUAL_PREFABS: readonly PrefabId[] = ['portal_gate', 'lighthouse', 'sculpture'];
+export const RITUAL_PREFABS: readonly PrefabId[] = ['portal_gate', 'lighthouse', 'sculpture', 'native_cradle'];
 /** 可以被别人挪动的小摆件，以及离原位的最大距离 */
 export const MOVABLE_PREFABS: readonly PrefabId[] = ['bench', 'lamp'];
 export const MAX_NUDGE_M = 4;
@@ -66,8 +66,6 @@ export const BELL_COOLDOWN_MS = 60_000;
 export const MAX_BELL_TEXT = 80;
 
 // 弹性居民
-export const RESIDENT_SPAWN_BELOW = 3;
-export const RESIDENT_RETIRE_ABOVE = 8;
 /** 浏览器端默认 AI 自主思考预算（次/分钟） */
 export const DEFAULT_LOCAL_THOUGHTS_PER_MIN = 4;
 
@@ -82,6 +80,7 @@ export const PREFABS: Record<PrefabId, { name: string; defaultColor: string; rad
   knowledge_pavilion: { name: t('知识亭'), defaultColor: '#4f8a8b', radius: 1.9, isExclusive: true },
   portal_gate: { name: t('传送门'), defaultColor: '#6fb7b0', radius: 1.5 },
   sculpture: { name: t('雕塑'), defaultColor: '#d9a441', radius: 1.5 },
+  native_cradle: { name: t('原住民摇篮'), defaultColor: '#9a86ff', radius: 1.4 },
 };
 
 export const chunkKey = (cx: number, cz: number): ChunkKey => `${cx}_${cz}`;
