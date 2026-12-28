@@ -22,6 +22,7 @@ import { requiredOf } from '../state/overlays';
 import { pushRipple } from '../state/ripples';
 import { createYjsWorld, type Restoration } from '../state/yjsWorld';
 import { computeMetabolicSnapshot, mutateArtifactIfAllowed, transferArtifactIfAllowed, validateAndCreateArtifact } from '../../packages/core/src/protocol/v2_1';
+import { BLUEPRINT_SPECS, blueprintCells } from '../../packages/core/src/protocol/blueprints';
 import type { AgentCard, ArtifactAccessRule, ArtifactParentKind, BeckonIntent, BulletinNote, ChatPayload, ChunkKey, EphemeralTransformPacket, LinkPayload, MetabolicSnapshot, PeerId, PortalTransit, SignedEnvelope, Vec3 } from '../types/protocol';
 import {
   ACTOR_TIMEOUT_MS,
@@ -49,7 +50,6 @@ import { seatNear } from './seats';
 import { createAutopilot, RESUME_MS } from './autopilot';
 import { playEffect } from './sounds';
 import { castsSelf, cleanCasting, saveCasting, type Casting } from '../state/cast';
-import { createSpar } from './spar';
 import { createMutualAid } from './mutualAid';
 import { createOwnDevices, type StoredDevices } from './ownDevices';
 import { arrivalOf, effectivePortals, gateNear, isTownAnchor } from './portals';
@@ -209,7 +209,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   );
   actors.set(self.id, self);
   const body = createBody(self);
-  const spar = createSpar({ self, body, links: () => transport.links(), send: (link, payload) => transport.send(link, payload), isHidden: (id) => social.isHidden(id) });
   const materials = createMaterials(stored.materials);
   const exchange = createExchange(stored.claims, {
     signer, materials, transport: () => transport, displayName: () => identity.displayName, isHidden: social.isHidden,
@@ -463,7 +462,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'proxy_decline':
         if (aid.onDecline(senderPeerId, payload.requestId)) showToast(payload.reason === 'failed' ? t('对方的模型没能答出来，换个问法再试') : t('对方现在只替自己信任的人推理'));
         return undefined;
-      case 'strike': return void spar.onStrike(payload, senderPeerId);
       case 'claim_transfer':
       case 'claim_redeem_request':
       case 'claim_redeem_ack': return exchange.onEvent(payload, link);
@@ -623,6 +621,45 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (res.witnessed) recordWitnessLink(actor.ownerPeerId, res.artifact.creatorPeerId, existing.pos);
       broadcast({ type: 'artifact_mutate', artifactId, actionVerb, newStateText, chunk: aoi.current() });
     },
+    createArtifactAs: (actor, draft) => {
+      const created = validateAndCreateArtifact({
+        artifactId: crypto.randomUUID(),
+        name: draft.name,
+        parentKind: 'chunk_ground',
+        parentId: aoi.current(),
+        pos: { ...actor.pos },
+        creatorPeerId: actor.ownerPeerId,
+        stateText: draft.stateText,
+        accessRule: draft.accessRule,
+        ...(draft.gateIssuerPeerId ? { gateIssuerPeerId: draft.gateIssuerPeerId } : {}),
+        portable: Boolean(draft.portable),
+        now: Date.now(),
+      }, useTownStore.getState().artifacts);
+      if (!created.ok) return;
+      world.putArtifact(aoi.current(), created.artifact);
+      patchTown((s) => ({ artifacts: [...s.artifacts, created.artifact] }));
+      const { recentWitnesses: _rw, historyTail: _ht, ...wire } = created.artifact;
+      broadcast({ type: 'artifact_create', artifact: wire, chunk: aoi.current() });
+    },
+    buildBlueprintAs: (actor, draft) => {
+      const spec = BLUEPRINT_SPECS[draft.blueprintId];
+      if (!spec) return;
+      if (spec.kind === 'prefab') {
+        const prefabId = draft.blueprintId === 'lighthouse' || draft.blueprintId === 'portal_gate' || draft.blueprintId === 'signpost' ? draft.blueprintId : 'signpost';
+        builder.place(actor, { prefabId, colorHex: spec.defaultColor, rotY: 0, ...(draft.label ? { label: draft.label } : {}) }, draft.x, draft.z);
+        return;
+      }
+      const cells = blueprintCells(draft.blueprintId, draft.palette);
+      for (const c of cells.slice(0, 12)) {
+        const gx = Math.max(0, Math.min(15, 6 + c.dx));
+        const gy = Math.max(0, Math.min(15, c.dy));
+        const gz = Math.max(0, Math.min(15, 6 + c.dz));
+        mason.placeVoxelAt(aoi.current(), gx, gy, gz, c.material);
+      }
+    },
+    placeVoxelAs: (_actor, x, y, z, material) => {
+      mason.placeVoxelAt(aoi.current(), x, y, z, material);
+    },
     onThoughtTrace: (actor, trace) => {
       const payload = { type: 'thought_trace' as const, actorId: actor.id, summary: trace.summary, activeGoal: trace.activeGoal, ...(trace.recalledMemoryIds && { recalledMemoryIds: trace.recalledMemoryIds }), ...(trace.choices && { choices: trace.choices }), ts: Date.now() };
       patchTown((s) => ({ thoughtTraces: { ...s.thoughtTraces, [actor.id]: [...(s.thoughtTraces[actor.id] ?? []), payload].slice(-30) } }));
@@ -653,7 +690,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   // ---------- 模型代玩 ----------
   const setAfk = (isAfk: boolean, isPilot = false) => {
     body.reset();
-    spar.stop();
     agents.setAfk(isAfk, isPilot);
   };
   const autopilot = createAutopilot({
@@ -723,8 +759,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (!agents.isAfk()) keeper.tick(now);
     autopilot.tick();
     turing.watch();
-    spar.tick();
-    patchIfChanged('challenger', spar.challenger());
     const { lead, isTuring } = useTownStore.getState();
     if (lead && (now > leadUntil || Math.hypot(lead.x - self.pos.x, lead.z - self.pos.z) < LEAD_REACHED_M)) patchTown({ lead: null });
     const { nearby, nearbyId } = findNearby(self, aoi.current(), keeper);
@@ -800,7 +834,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     self,
     input: body.input,
     body,
-    spar,
     joystick,
     clock: zone.clock,
     builder,
@@ -992,7 +1025,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       openDocs: world.openChunks(),
       carried: backpack.carriedChunks(),
       links: transport.links().map((l) => ({ peerId: l.peerId, device: l.device, chunk: l.chunk, fast: l.fast?.readyState })),
-      actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pose: a.pose, hearts: a.hearts, pos: { ...a.pos }, bubble: a.bubble, emote: Date.now() < a.emoteUntil ? a.emote : null, restingSince: a.restingSince })),
+      actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pose: a.pose, pos: { ...a.pos }, bubble: a.bubble, emote: Date.now() < a.emoteUntil ? a.emote : null, restingSince: a.restingSince })),
       state: useTownStore.getState(),
     }),
   };

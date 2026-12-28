@@ -273,6 +273,9 @@ const episodeOf = (action: AgentAction, me: Perception, hasRead: boolean): Omit<
     case 'answer': return { kind: 'answered', chunk: me.chunk, text: action.title, importance: 7 };
     case 'post': return { kind: 'posted', chunk: me.chunk, text: action.title, importance: 6 };
     case 'build': return { kind: 'built', chunk: me.chunk, text: action.prefabId === 'tree' ? t('一棵树') : t('一张长椅'), importance: 5 };
+    case 'build_blueprint': return { kind: 'built', chunk: me.chunk, text: action.label || action.blueprintId, importance: 6 };
+    case 'place_voxel': return { kind: 'built', chunk: me.chunk, text: t('一块体素砖'), importance: 4 };
+    case 'create_artifact': return { kind: 'posted', chunk: me.chunk, text: action.name, importance: 6 };
     case 'restore_ruin': return { kind: 'restored', chunk: me.chunk, pos: { x: action.x, y: 0, z: action.z }, text: t('铭记了一处褪色遗迹'), importance: 7 };
     case 'echo_chat': return { kind: 'echoed', chunk: me.chunk, text: t('附议了一条广场发言'), importance: 4 };
     default: return null;
@@ -414,8 +417,9 @@ const think = async (me: Perception) => {
   ];
   if (agent.isBusy) return;
   const currentHeard = agent.inbox.map((m) => m.line);
-  // 没有急需回应的消息时，有真模型就优先使用 Affordance Menu 自主决策
-  if (engine && !currentHeard.length && !agent.mind.errand && me.ruins.length + (me.blueprints?.length ?? 0) > 0) {
+  // 没有急需回应的消息时，有真模型就优先使用 Affordance Menu 自主决策（附近有人、物件、遗迹、蓝图或广场均可触发）
+  const hasWorldCue = me.nearby.some((a) => a.kind !== 'sprite') || (me.artifacts?.length ?? 0) > 0 || me.ruins.length + (me.blueprints?.length ?? 0) > 0 || me.isTownSquare;
+  if (engine && !currentHeard.length && !agent.mind.errand && hasWorldCue) {
     const handled = await runAffordance(me, agent, now);
     if (handled) return;
   }

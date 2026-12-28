@@ -30,8 +30,6 @@ const RESIDENT_CHECK_MS = 3_000;
 const WAVE_MS = 1_800;
 const THINK_MS = 8_000;
 const BUILD_DISTANCE = 10;
-/** 智能体占用的是主人的配额，留足余量给主人自己 */
-const AGENT_BUILD_SHARE = 2;
 const SLOW_RATIO = 0.55;
 const BECKON_RANGE_M = 30;
 const ASSIST_CHANCE = 0.9;
@@ -84,6 +82,9 @@ export interface AgentDeps {
   echoAs?: (actor: ActorRuntime, targetPeerId: PeerId, targetSeq: number) => void;
   travelAs?: (actor: ActorRuntime, cx: number, cz: number) => void;
   mutateArtifactAs?: (actor: ActorRuntime, artifactId: string, actionVerb: string, newStateText: string) => void;
+  createArtifactAs?: (actor: ActorRuntime, draft: Extract<AgentAction, { type: 'create_artifact' }>) => void;
+  buildBlueprintAs?: (actor: ActorRuntime, draft: Extract<AgentAction, { type: 'build_blueprint' }>) => void;
+  placeVoxelAs?: (actor: ActorRuntime, x: number, y: number, z: number, material: number) => void;
   onThoughtTrace?: (actor: ActorRuntime, trace: Extract<AgentAction, { type: 'thought_trace' }>) => void;
   /** 一次代理推理完成 */
   onProxyReply: (request: ProxyRequest) => void;
@@ -162,21 +163,22 @@ export const createAgentController = (deps: AgentDeps) => {
   };
 
   /**
-   * 话轮判定（v2.0）：@昵称 / 显式点名 > 30 秒内对话伙伴 > 面对面朝向与距离加权；
-   * 允许多名邻近 AI 按轻量退避自然接话，不再只认距离最近的那一个。
+   * 话轮判定（v2.2）：@昵称 / 显式点名 / 群呼（大家/各位/hello）> 30 秒内对话伙伴 > 10m 内近场与朝向加权；
+   * 允许多名邻近 AI 按轻量退避自然接话，消除广场 AI 互相忽略的现象。
    */
   const PARTNER_WINDOW_MS = 30_000;
+  const GROUP_CALL_RE = /(大家|各位|有人吗|有人在吗|\bhello\b|\bhi\b|\bhey\b)/i;
   const isAddressed = (listener: Puppet, speaker: ActorRuntime | undefined, text: string, now: number): boolean => {
     const { actor } = listener;
-    if (text.includes(`@${actor.name}`) || text.includes(actor.name)) return true;
+    if (text.includes(`@${actor.name}`) || text.includes(actor.name) || GROUP_CALL_RE.test(text)) return true;
     if (!speaker) return false;
     if (now - (listener.lastPartnerAt[speaker.id] ?? -Infinity) < PARTNER_WINDOW_MS) return true;
     const dx = actor.pos.x - speaker.pos.x;
     const dz = actor.pos.z - speaker.pos.z;
     const dist = Math.hypot(dx, dz);
-    if (dist < 4.5) return true;
+    if (dist < 10) return true;
     const facingDot = dist > 0.01 ? (Math.sin(speaker.rotY) * dx + Math.cos(speaker.rotY) * dz) / dist : 1;
-    if (facingDot > 0.55 && dist < 10) return true;
+    if (facingDot > 0.35 && dist < 13) return true;
     const candidates = [...actors.values()].filter((a) => a.id !== speaker.id && a.kind !== 'human' && a.kind !== 'sprite');
     return candidates.every((a) => distance(a.pos, speaker.pos) >= dist);
   };
@@ -224,11 +226,10 @@ export const createAgentController = (deps: AgentDeps) => {
 
   const buildNearby = (actor: ActorRuntime, id: PrefabId) => {
     const angle = Math.random() * Math.PI * 2;
-    // 随机挑的位置不合适就作罢，下次再说
-    if (builder.usedQuota(deps.chunk()) >= AGENT_BUILD_SHARE) return;
+    // AI 与人类共享完全相同的区块配额与物理校验（不再人为封顶 AGENT_BUILD_SHARE）
     const x = actor.pos.x + Math.cos(angle) * BUILD_DISTANCE;
     const z = actor.pos.z + Math.sin(angle) * BUILD_DISTANCE;
-    if (voxelAtWorld(x, z)) return; // 方块地块留给人搭
+    if (voxelAtWorld(x, z)) return; // 方块地块留给体素建造
     builder.place(actor, { prefabId: id, colorHex: PREFABS[id].defaultColor, rotY: angle }, x, z);
   };
 
@@ -254,8 +255,11 @@ export const createAgentController = (deps: AgentDeps) => {
       case 'say': {
         puppet.thinkUntil = 0;
         if (action.toId) puppet.lastPartnerAt[action.toId] = now;
-        if (!speak(actor, action.text, action.replyTo)) return;
         const listener = action.toId ? actors.get(action.toId) : undefined;
+        const spoken = listener && action.topic === t('问候') && !action.text.includes(listener.name)
+          ? `@${listener.name} ${action.text}`
+          : action.text;
+        if (!speak(actor, spoken, action.replyTo)) return;
         if (listener) face(actor, listener.pos);
         return connectThought(actor, action.toId, action.topic);
       }
@@ -304,6 +308,15 @@ export const createAgentController = (deps: AgentDeps) => {
       case 'mutate_artifact':
         busyWith(puppet, t('操作语义物件'));
         return void deps.mutateArtifactAs?.(actor, action.artifactId, action.actionVerb, action.newStateText);
+      case 'create_artifact':
+        busyWith(puppet, t('创作语义物件'));
+        return void deps.createArtifactAs?.(actor, action);
+      case 'build_blueprint':
+        busyWith(puppet, t('修建蓝图'));
+        return void deps.buildBlueprintAs?.(actor, action);
+      case 'place_voxel':
+        busyWith(puppet, t('搭建方块'));
+        return void deps.placeVoxelAs?.(actor, action.x, action.y, action.z, action.material);
       case 'thought_trace':
         return void deps.onThoughtTrace?.(actor, action);
     }

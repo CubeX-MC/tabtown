@@ -9,13 +9,13 @@ import { t } from '../../i18n';
  * - v2.0 已移除全区硬禁言 isHushed；AI-to-AI 放宽至动态 8 轮，并加入话题收敛检测。
  */
 
-const GREET_RADIUS = 7;
-const GREET_COOLDOWN_MS = 5 * 60_000;
+const GREET_RADIUS = 13;
+const GREET_COOLDOWN_MS = 90_000;
 const SPEAK_GAP_MS = 2_500;
 const TURN_WINDOW_MS = 3 * 60_000;
 export const MAX_TURNS_WITH_AGENT = 8;
-/** 对人即时回应；智能体之间保持舒适节奏 */
-const AGENT_REPLY_GAP_MS = 4_000;
+/** 对人即时回应；智能体之间保持自然流畅节奏 */
+const AGENT_REPLY_GAP_MS = 2_200;
 const READ_INTERVAL_MS = 70_000;
 const FIRST_READ_MS = 9_000;
 const ANSWER_INTERVAL_MS = 25_000;
@@ -23,7 +23,7 @@ const BUILD_INTERVAL_MS = 10 * 60_000;
 const RESTORE_COOLDOWN_MS = 60_000;
 const ARRIVE_RADIUS = 3;
 const WANDER_RADIUS = 11;
-const INTERJECT_CHANCE = 0.35;
+const INTERJECT_CHANCE = 0.85;
 
 const BOARD = { x: 7.2, z: -6.4 };
 const LIBRARY = { x: -17, z: -10 };
@@ -89,16 +89,32 @@ export interface Decision {
   speech: SpeechRequest | null;
 }
 
-/** 有限选项菜单条目（浏览器小模型只需返回 choiceIndex 与可选短发言） */
+/** 有限选项菜单条目（浏览器小模型只需返回 choiceIndex 与可选短发言，享有与人类/MCP 一致的建造与物件创造权能） */
 export interface AffordanceOption {
   index: number;
-  kind: 'reply' | 'echo_chat' | 'restore_ruin' | 'join_ritual' | 'mutate_artifact' | 'read_note' | 'answer_question' | 'greet' | 'travel_chunk' | 'sit' | 'wander';
+  kind:
+    | 'reply'
+    | 'echo_chat'
+    | 'restore_ruin'
+    | 'join_ritual'
+    | 'mutate_artifact'
+    | 'create_artifact'
+    | 'build_blueprint'
+    | 'place_voxel'
+    | 'read_note'
+    | 'answer_question'
+    | 'greet'
+    | 'travel_chunk'
+    | 'sit'
+    | 'wander';
   label: string;
   requiresSpeech?: boolean;
   targetName?: string;
   targetId?: string;
   ruin?: RuinBrief;
   blueprint?: BlueprintBrief;
+  blueprintId?: 'hut' | 'tower' | 'pavilion' | 'plaza_arch' | 'lighthouse' | 'portal_gate' | 'signpost';
+  voxelPos?: { x: number; y: number; z: number; material: number };
   artifact?: ArtifactBrief;
   note?: NoteBrief;
   line?: HeardLine;
@@ -157,7 +173,7 @@ const decideReply = (me: Perception, mind: Mind, now: number): Decision | null =
       greeted: { ...mind.greeted, [line.fromId]: now },
       talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic, lastText: line.text, ended } },
     },
-    actions: [{ type: 'say', text: '', toId: line.fromId, topic, ...(line.fromKind === 'human' && line.isAddressed && { replyTo: line.id }) }],
+    actions: [{ type: 'say', text: '', toId: line.fromId, topic, ...(line.id && { replyTo: line.id }) }],
     speech: { kind: 'reply', toName: line.fromName, toId: line.fromId, prompt: line.text, actionIndex: 0 },
   };
 };
@@ -286,9 +302,9 @@ export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: R
   if (blueprint) {
     list.push({ kind: 'join_ritual', label: t('走入蓝图「{0}」法阵参与共鸣', blueprint.name), blueprint });
   }
-  // v2.1：浏览器小模型不开放自由 create_artifact，仅允许对 6 米内 public 语义物件做轻量状态更新
+  // 浏览器 AI 与人类、外部 MCP 平权：开放 mutate_artifact、create_artifact、build_blueprint 与 place_voxel
   const publicArtifact = me.artifacts?.find((a) => a.accessRule === 'public' && a.dist <= 6);
-  if (publicArtifact && list.length < 4) {
+  if (publicArtifact && list.length < 5) {
     list.push({
       kind: 'mutate_artifact',
       label: t('操作「{0}」（当前：{1}）', publicArtifact.name, publicArtifact.stateText.slice(0, 28)),
@@ -298,15 +314,28 @@ export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: R
   }
   if (me.isTownSquare) {
     const question = me.questions.find((q) => !mind.answeredIds.includes(q.id));
-    if (question) list.push({ kind: 'answer_question', label: t('去图书馆回答「{0}」', question.title), requiresSpeech: true, note: question });
+    if (question && list.length < 5) list.push({ kind: 'answer_question', label: t('去图书馆回答「{0}」', question.title), requiresSpeech: true, note: question });
     const unread = me.notes.find((n) => !n.isMine && !mind.readIds.includes(n.id));
-    if (unread && list.length < 4) list.push({ kind: 'read_note', label: t('去公告板阅读《{0}》', unread.title), requiresSpeech: true, note: unread });
+    if (unread && list.length < 5) list.push({ kind: 'read_note', label: t('去公告板阅读《{0}》', unread.title), requiresSpeech: true, note: unread });
   }
   const target = me.nearby.find((a) => a.kind !== 'sprite' && a.dist < GREET_RADIUS && now - (mind.greeted[a.id] ?? -Infinity) > GREET_COOLDOWN_MS);
-  if (target && list.length < 4) {
+  if (target && list.length < 5) {
     list.push({ kind: 'greet', label: t('向附近的 {0} 招手打招呼', target.name), requiresSpeech: true, targetName: target.name, targetId: target.id });
   }
-  if (me.citizenKind === 'sovereign_citizen' && list.length < 4) {
+  if (list.length < 5) {
+    const bpOptions = ['pavilion', 'hut', 'plaza_arch', 'signpost', 'tower'] as const;
+    const pickedBp = bpOptions[Math.floor(rng() * bpOptions.length)]!;
+    list.push({ kind: 'build_blueprint', label: t('在附近修建蓝图「{0}」', pickedBp), blueprintId: pickedBp });
+  }
+  if (list.length < 5) {
+    list.push({ kind: 'create_artifact', label: t('在脚边创作一个可交互的语义物件'), requiresSpeech: true });
+  }
+  if (list.length < 5) {
+    const vx = Math.floor(rng() * 16);
+    const vz = Math.floor(rng() * 16);
+    list.push({ kind: 'place_voxel', label: t('在方块地块 ({0}, 0, {1}) 垒一块砖', vx, vz), voxelPos: { x: vx, y: 0, z: vz, material: 1 + Math.floor(rng() * 6) } });
+  }
+  if (me.citizenKind === 'sovereign_citizen' && list.length < 5) {
     const [cx, cz] = parseChunk(me.chunk);
     const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
     const [dx, dz] = dirs[Math.floor(rng() * dirs.length)]!;
@@ -316,14 +345,14 @@ export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: R
       list.push({ kind: 'travel_chunk', label: t('出发探索相邻区块 ({0}, {1})', ncx, ncz), chunkTarget: { cx: ncx, cz: ncz } });
     }
   }
-  if (list.length < 3) {
+  if (list.length < 5) {
     const bench = me.furniture.find((f) => f.prefabId === 'bench' && near(me, f, SIT_RADIUS));
     if (bench) list.push({ kind: 'sit', label: t('坐在附近的长椅上观察四周') });
   }
-  if (list.length < 5) {
+  if (list.length < 6) {
     list.push({ kind: 'wander', label: t('在附近慢慢散步观察') });
   }
-  return list.slice(0, 5).map((opt, index) => ({ ...opt, index }));
+  return list.slice(0, 6).map((opt, index) => ({ ...opt, index }));
 };
 
 /** 把小模型选中的 Affordance 选项转化为经过校验的动作与新心智 */
@@ -349,7 +378,7 @@ export const applyAffordance = (
       };
       return {
         mind: nextMind,
-        actions: clean ? [{ type: 'say', text: clean, toId: line.fromId, topic: talk?.topic ?? line.text.slice(0, 16), ...(line.fromKind === 'human' && line.isAddressed && { replyTo: line.id }) }] : [{ type: 'emote', symbol: '？' }],
+        actions: clean ? [{ type: 'say', text: clean, toId: line.fromId, topic: talk?.topic ?? line.text.slice(0, 16), ...(line.id && { replyTo: line.id }) }] : [{ type: 'emote', symbol: '？' }],
       };
     }
     case 'echo_chat': {
@@ -384,6 +413,39 @@ export const applyAffordance = (
           actionVerb: t('互动'),
           newStateText: (clean || t('刚被驻足照看过')).slice(0, 120),
         }],
+      };
+    }
+    case 'create_artifact': {
+      const label = (clean || t('路边记事石')).slice(0, 24);
+      return {
+        mind: { ...mind, restUntil: now + 6_000 },
+        actions: [{
+          type: 'create_artifact',
+          name: label,
+          stateText: (clean || t('欢迎大家留言互动')).slice(0, 120),
+          accessRule: 'public',
+          portable: false,
+        }],
+      };
+    }
+    case 'build_blueprint': {
+      const angle = rng() * Math.PI * 2;
+      return {
+        mind: { ...mind, restUntil: now + 8_000, nextBuildAt: now + BUILD_INTERVAL_MS },
+        actions: [{
+          type: 'build_blueprint',
+          blueprintId: option.blueprintId ?? 'pavilion',
+          x: me.pos.x + Math.cos(angle) * 6,
+          z: me.pos.z + Math.sin(angle) * 6,
+          ...(clean ? { label: clean.slice(0, 24) } : {}),
+        }],
+      };
+    }
+    case 'place_voxel': {
+      const vp = option.voxelPos ?? { x: Math.floor(rng() * 16), y: 0, z: Math.floor(rng() * 16), material: 1 };
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [{ type: 'place_voxel', ...vp }],
       };
     }
     case 'read_note': {

@@ -26,6 +26,7 @@ import {
   type AgentCapability,
   type AgentCard,
   type ArtifactAccessRule,
+  type ArtifactConstraint,
   type ArtifactParentKind,
   type ChunkKey,
   type CoreSignedClaim,
@@ -138,6 +139,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const pendingRedeems = new Map<string, { resolve: (r: TapToolResult) => void; timer: ReturnType<typeof setTimeout> }>();
   const seenSeq = new Map<PeerId, Set<number>>();
   const artifacts = new Map<string, SemanticArtifact>();
+  const voxels = new Map<string, { material: number; ownerPeerId: PeerId }>();
   const firstSeen = new Map<PeerId, number>([[peerId, now()]]);
   const peerWitnesses = new Map<PeerId, WitnessReceipt[]>();
 
@@ -384,6 +386,15 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         });
         return;
       }
+      case 'place_voxel': {
+        const [vx, vy, vz, mat] = [Number(payload.x), Number(payload.y), Number(payload.z), Number(payload.material)];
+        if ([vx, vy, vz, mat].every((n) => Number.isInteger(n) && n >= 0 && n <= 15)) {
+          const key = `${String(payload.chunk ?? currentChunk)}:${vx}:${vy}:${vz}`;
+          if (mat === 0) voxels.delete(key);
+          else voxels.set(key, { material: mat, ownerPeerId: fromPeerId });
+        }
+        return;
+      }
       case 'restore_memory': {
         const prop = props.get(String(payload.targetId ?? ''));
         if (prop) {
@@ -478,6 +489,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             holderPeerId: a.holderPeerId,
             accessRule: a.accessRule,
             gateIssuerPeerId: a.gateIssuerPeerId,
+            ...(a.constraint ? { constraint: a.constraint } : {}),
             portable: a.portable,
             effectiveDecayStage: decayStageOf(a.lastWitnessedAt, a.creatorPeerId),
             recentWitnesses: a.recentWitnesses,
@@ -637,6 +649,26 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         });
         return { ok: true, eventSeq: env.seq, data: { propId: id, cellCount: cells.length, materials, activationState: prop.activationState } };
       }
+      case 'place_voxel': {
+        const [vx, vy, vz, mat] = [Number(args.x), Number(args.y), Number(args.z), Number(args.material)];
+        if (![vx, vy, vz, mat].every((n) => Number.isInteger(n) && n >= 0 && n <= 15)) {
+          return { ok: false, error: 'invalid_voxel_args' };
+        }
+        const key = `${currentChunk}:${vx}:${vy}:${vz}`;
+        const prev = voxels.get(key);
+        if (mat > 0 && !prev) {
+          if (materials < 1) return { ok: false, error: 'insufficient_materials' };
+          materials -= 1;
+          await saveMaterials();
+        } else if (mat === 0 && prev?.ownerPeerId === peerId) {
+          materials = Math.min(1024, materials + 1);
+          await saveMaterials();
+        }
+        if (mat === 0) voxels.delete(key);
+        else voxels.set(key, { material: mat, ownerPeerId: peerId });
+        const env = emit({ type: 'place_voxel', chunk: currentChunk, x: vx, y: vy, z: vz, material: mat });
+        return { ok: true, eventSeq: env.seq, data: { chunk: currentChunk, x: vx, y: vy, z: vz, material: mat, materials } };
+      }
       case 'join_ritual': {
         const bpId = String(args.blueprintPropId ?? '');
         if (!bpId) return { ok: false, error: 'invalid_blueprint_id' };
@@ -765,6 +797,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           stateText: String(args.stateText ?? ''),
           accessRule: String(args.accessRule ?? 'public') as ArtifactAccessRule,
           gateIssuerPeerId: typeof args.gateIssuerPeerId === 'string' ? args.gateIssuerPeerId : undefined,
+          constraint: args.constraint && typeof args.constraint === 'object' ? (args.constraint as ArtifactConstraint) : undefined,
           portable: Boolean(args.portable),
           now: now(),
         }, artifacts.values());

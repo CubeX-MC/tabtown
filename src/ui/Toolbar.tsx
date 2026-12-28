@@ -29,7 +29,6 @@ export const Toolbar = () => {
   const isAfk = useTownStore((s) => s.isAfk);
   const isMeshVisible = useTownStore((s) => s.isMeshVisible);
   const isPosing = useTownStore((s) => s.isPoseMenuOpen);
-  const isSparring = useTownStore((s) => s.hearts !== null);
   const pending = useTownStore((s) => s.exchange.requests.length);
   const isDebugging = useTownStore((s) => s.panel === 'debug');
   const isObserver = useTownStore((s) => s.viewMode === 'observer');
@@ -40,7 +39,6 @@ export const Toolbar = () => {
     <nav className="toolbar card" aria-label={t('工具')}>
       <Tool icon="build" name={t('建造')} hint={t('摆放物件、搭方块')} hotkey="B" isOn={isBuilding} onUse={toggleBuild} />
       <Tool icon="pose" name={t('动作')} hint={t('坐下、躺下、跳舞……')} hotkey="X" isOn={isPosing} onUse={togglePoseMenu} />
-      <Tool icon="spar" name={t('切磋')} hint={t('亮出架势，只和同样亮出架势的人过招')} hotkey="F" isOn={isSparring} onUse={town.spar.toggle} />
       <Tool icon="avatar" name={isAfk ? t('收回控制') : t('托管给分身')} hint={t('离开时让分身替你逛小镇')} isOn={isAfk} onUse={() => town.setAfk(!isAfk)} />
       <i className="divider" />
       <button

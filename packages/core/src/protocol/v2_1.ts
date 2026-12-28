@@ -10,8 +10,23 @@ import { isCoreClaimAuthentic, holderOfCoreClaim, type CoreSignedClaim } from '.
 
 export type ArtifactParentKind = 'prop' | 'chunk_ground' | 'actor_inventory';
 export type ArtifactAccessRule = 'public' | 'holder_only' | 'claim_gated' | 'trust_gated';
+export type ArtifactConstraintKind = 'none' | 'tether' | 'zone_lock';
 export type MetabolicTier = 'faint' | 'steady' | 'vivid' | 'resonant';
 export type WitnessKind = 'ritual' | 'claim_redeem' | 'chat_echo' | 'restore_or_mutate' | 'service_vouch';
+
+/**
+ * Optional generic spatial constraint attached to a SemanticArtifact.
+ * Lets communities build cuffs/tethers/zones/bail/courtrooms without hardcoding cops or jails.
+ * Bounded expiresAt and optional bail SignedClaim prevent permanent griefing/bricking.
+ */
+export interface ArtifactConstraint {
+  kind: ArtifactConstraintKind;
+  targetPeerId?: PeerId;
+  radiusM?: number;
+  anchorPos?: Vec3;
+  expiresAt?: number;
+  bailIssuerPeerId?: PeerId;
+}
 
 export interface ArtifactHistoryEntry {
   ts: number;
@@ -38,6 +53,7 @@ export interface SemanticArtifact {
   lastActionVerb?: string;         // <= 24 chars (UNTRUSTED)
   accessRule: ArtifactAccessRule;
   gateIssuerPeerId?: PeerId;       // used when accessRule === 'claim_gated'
+  constraint?: ArtifactConstraint; // optional generic tether/zone_lock hook (bounded TTL + bail)
   portable: boolean;
   createdAt: number;
   lastMutatedAt: number;
@@ -93,6 +109,64 @@ export const DECAY_RATE_BY_TIER: Readonly<Record<MetabolicTier, number>> = {
 
 export const ARTIFACT_PARENT_KINDS: readonly ArtifactParentKind[] = ['prop', 'chunk_ground', 'actor_inventory'];
 export const ARTIFACT_ACCESS_RULES: readonly ArtifactAccessRule[] = ['public', 'holder_only', 'claim_gated', 'trust_gated'];
+export const ARTIFACT_CONSTRAINT_KINDS: readonly ArtifactConstraintKind[] = ['none', 'tether', 'zone_lock'];
+export const DEFAULT_CONSTRAINT_TTL_MS = 10 * 60_000;
+export const MAX_CONSTRAINT_TTL_MS = 24 * 3_600_000;
+export const MAX_CONSTRAINT_RADIUS_M = 32;
+
+export const validateConstraint = (
+  raw: ArtifactConstraint | undefined,
+  now: number,
+): { ok: true; constraint?: ArtifactConstraint } | { ok: false; error: string } => {
+  if (!raw || raw.kind === 'none') return { ok: true };
+  if (!ARTIFACT_CONSTRAINT_KINDS.includes(raw.kind)) return { ok: false, error: 'invalid_constraint_kind' };
+  if (raw.targetPeerId !== undefined && !isPeerId(raw.targetPeerId)) return { ok: false, error: 'invalid_constraint_target' };
+  if (raw.bailIssuerPeerId !== undefined && !isPeerId(raw.bailIssuerPeerId)) return { ok: false, error: 'invalid_bail_issuer' };
+  const radiusM = raw.radiusM ?? (raw.kind === 'tether' ? 3 : 6);
+  if (typeof radiusM !== 'number' || !Number.isFinite(radiusM) || radiusM < 1 || radiusM > MAX_CONSTRAINT_RADIUS_M) {
+    return { ok: false, error: 'invalid_constraint_radius' };
+  }
+  const expiresAt = raw.expiresAt ?? now + DEFAULT_CONSTRAINT_TTL_MS;
+  if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt) || expiresAt <= now || expiresAt > now + MAX_CONSTRAINT_TTL_MS) {
+    return { ok: false, error: 'constraint_ttl_exceeded' };
+  }
+  return {
+    ok: true,
+    constraint: {
+      kind: raw.kind,
+      ...(raw.targetPeerId ? { targetPeerId: raw.targetPeerId } : {}),
+      radiusM,
+      ...(raw.anchorPos ? { anchorPos: { ...raw.anchorPos } } : {}),
+      expiresAt,
+      ...(raw.bailIssuerPeerId ? { bailIssuerPeerId: raw.bailIssuerPeerId } : {}),
+    },
+  };
+};
+
+export const evaluateConstraint = (
+  constraint: ArtifactConstraint | undefined,
+  targetPos: Vec3,
+  holderPos: Vec3 | undefined,
+  now: number,
+  bailClaim?: CoreSignedClaim,
+): { status: 'inactive' | 'expired' | 'bailed' | 'compliant' | 'violated'; distanceM?: number } => {
+  if (!constraint || constraint.kind === 'none') return { status: 'inactive' };
+  if (constraint.expiresAt !== undefined && now >= constraint.expiresAt) return { status: 'expired' };
+  if (
+    bailClaim &&
+    constraint.bailIssuerPeerId &&
+    bailClaim.terms.issuerPeerId === constraint.bailIssuerPeerId &&
+    (bailClaim.terms.expiresAt === undefined || now < bailClaim.terms.expiresAt) &&
+    isCoreClaimAuthentic(bailClaim)
+  ) {
+    return { status: 'bailed' };
+  }
+  const anchor = constraint.kind === 'tether' ? holderPos : constraint.anchorPos;
+  if (!anchor) return { status: 'compliant' };
+  const distanceM = Math.hypot(targetPos.x - anchor.x, targetPos.z - anchor.z);
+  const limit = constraint.radiusM ?? (constraint.kind === 'tether' ? 3 : 6);
+  return distanceM > limit ? { status: 'violated', distanceM } : { status: 'compliant', distanceM };
+};
 
 // ---------- Untrusted world text isolation ----------
 
@@ -244,6 +318,7 @@ export interface CreateArtifactInput {
   stateText: string;
   accessRule: ArtifactAccessRule;
   gateIssuerPeerId?: PeerId;
+  constraint?: ArtifactConstraint;
   portable?: boolean;
   now: number;
 }
@@ -261,6 +336,8 @@ export const validateAndCreateArtifact = (
   if (input.accessRule === 'claim_gated' && !isPeerId(input.gateIssuerPeerId)) {
     return { ok: false, error: 'gate_issuer_required' };
   }
+  const checkedConstraint = validateConstraint(input.constraint, input.now);
+  if (!checkedConstraint.ok) return checkedConstraint;
   const name = escapeUntrustedWorldText(input.name, MAX_ARTIFACT_NAME);
   if (!name) return { ok: false, error: 'empty_artifact_name' };
   const stateText = escapeUntrustedWorldText(input.stateText, MAX_ARTIFACT_STATE);
@@ -279,6 +356,7 @@ export const validateAndCreateArtifact = (
     stateText,
     accessRule: input.accessRule,
     ...(input.accessRule === 'claim_gated' && input.gateIssuerPeerId ? { gateIssuerPeerId: input.gateIssuerPeerId } : {}),
+    ...(checkedConstraint.constraint ? { constraint: checkedConstraint.constraint } : {}),
     portable: Boolean(input.portable),
     createdAt: input.now,
     lastMutatedAt: 0,

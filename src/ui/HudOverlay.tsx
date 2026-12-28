@@ -16,7 +16,7 @@ import { LibraryModal } from './LibraryModal';
 import { NoteBoxModal } from './NoteBoxModal';
 import { Onboarding } from './Onboarding';
 import { PixelBoardModal } from './PixelBoardModal';
-import { Crosshair, Hearts, Hotbar, NearbyPrompt, RegionTitle, TouchActions } from './PlayOverlay';
+import { Crosshair, Hotbar, NearbyPrompt, RegionTitle, TouchActions } from './PlayOverlay';
 import { PortalModal } from './PortalModal';
 import { PoseMenu } from './PoseMenu';
 import { PostcardModal } from './PostcardModal';
@@ -89,7 +89,6 @@ export const HudOverlay = () => {
       <Joystick />
       <TouchActions />
       <PoseMenu />
-      <Hearts />
       <Hotbar />
       <Crosshair />
       <RegionTitle />
