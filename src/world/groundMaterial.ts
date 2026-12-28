@@ -37,9 +37,19 @@ vec3 groundColor(vec2 p, vec2 w, vec3 low, vec3 high, vec3 stoneTint, vec3 surfa
   vec4 road = roadStones(abs(p.x) < abs(p.y) ? p : p.yx, blur);
   vec4 square = plazaStones(p, r, blur);
   float rim = smoothstep(plaza - 0.95, plaza - 0.9, r);
-  float star = smoothstep(0.04, 0.0, abs(r - plaza * 0.62) - 0.22);
+  float band = abs(r - plaza * 0.62);
+  float inset = 1.0 - smoothstep(0.20, 0.26 + blur * 0.3, band);
   vec3 sandy = mix(stoneTint, vec3(0.88, 0.80, 0.67), 0.5); vec3 roadTint = mix(sandy * 0.88, sandy * road.rgb, mix(1.0, road.a, 0.55 * gapShow));
-  vec3 slab = mix(stoneTint, vec3(0.90, 0.83, 0.72), 0.75); vec3 stone = mix(slab, slab * vec3(0.88, 0.88, 0.93), max(rim, star * 0.7));
+  roadTint *= 0.9 + 0.1 * smoothstep(0.12, 0.26, -edge);
+  vec3 slab = mix(stoneTint, vec3(0.90, 0.83, 0.72), 0.75); vec3 stone = mix(slab, slab * vec3(0.88, 0.88, 0.93), rim);
+  // 广场中圈的青绿镶边，每隔一段嵌一枚暖色菱形
+  if (inset > 0.0) {
+    float sector = atan(p.y, p.x) * (24.0 / 6.2831853);
+    float along = abs(fract(sector + 0.5) - 0.5) * r * (6.2831853 / 24.0);
+    float diamond = 1.0 - smoothstep(0.13, 0.18 + blur, band + along);
+    vec3 tile = mix(vec3(0.36, 0.60, 0.57), vec3(0.98, 0.84, 0.58), diamond * gapShow);
+    stone = mix(stone, tile, inset * 0.8);
+  }
   vec3 plazaTint = mix(slab * 0.84, stone * square.rgb, mix(1.0, square.a, 0.7 * gapShow));
   float wear = 0.94 + 0.12 * airNoise(w * 0.16);
   paved = max(inRoad, inPlaza); jointed = mix(mix(1.0, road.a, inRoad), square.a, inPlaza);
