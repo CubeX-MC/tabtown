@@ -17,6 +17,14 @@ export type AgentTier = 0 | 1 | 2 | 3;
 export type RenderMode = 'pixel2d' | '3d';
 export type ViewMode = 'visitor' | 'iso25d' | 'observer';
 
+const PLANNER_KEY = 'tabtown-planner';
+const loadPlannerEnabled = (): boolean => {
+  try {
+    return localStorage.getItem(PLANNER_KEY) !== '0';
+  } catch {
+    return true;
+  }
+};
 const THOUGHTS_KEY = 'tabtown-thoughts-pm';
 const loadThoughtsPerMinute = (): number => {
   try {
@@ -216,6 +224,7 @@ export interface TownState {
   viewMode: ViewMode;
   sovereignPeerId: PeerId | null;
   thoughtsPerMinute: number;
+  plannerEnabled: boolean;
   meshLayers: MeshLayers;
   agentCards: Record<string, AgentCard>;
   thoughtTraces: Record<string, ThoughtTracePayload[]>;
@@ -308,6 +317,7 @@ export const useTownStore = create<TownState>(() => ({
   viewMode: 'iso25d',
   sovereignPeerId: null,
   thoughtsPerMinute: loadThoughtsPerMinute(),
+  plannerEnabled: loadPlannerEnabled(),
   meshLayers: { network: true, economy: false, trust: false, entropy: false },
   agentCards: {},
   thoughtTraces: {},
@@ -368,4 +378,9 @@ export const chooseThoughtsPerMinute = (value: number): void => {
   const clamped = Math.max(1, Math.min(12, Math.round(value)));
   try { localStorage.setItem(THOUGHTS_KEY, String(clamped)); } catch { /* 隐私模式下只在本次有效 */ }
   patchTown({ thoughtsPerMinute: clamped });
+};
+
+export const choosePlannerEnabled = (enabled: boolean): void => {
+  try { localStorage.setItem(PLANNER_KEY, enabled ? '1' : '0'); } catch { /* 隐私模式下只在本次有效 */ }
+  patchTown({ plannerEnabled: enabled });
 };

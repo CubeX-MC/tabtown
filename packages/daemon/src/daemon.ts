@@ -549,7 +549,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'say': {
         const text = typeof args.text === 'string' ? args.text.trim().slice(0, 200) : '';
         if (!text) return { ok: false, error: 'empty_text' };
-        const channel = args.channel === 'chunk' ? 'chunk' : 'proximity';
+        if (args.channel === 'chunk') {
+          return { ok: false, error: 'direct_chunk_chat_disabled: use ring_bell or echo_chat for chunk-wide amplification' };
+        }
+        const channel = 'proximity' as const;
         const env = emit({ type: 'chat', actorId, channel, text, pos, ...(args.replyToSeq ? { replyToEventId: String(args.replyToSeq) } : {}) });
         chat.push({ peerId, actorId, name: displayName, text, channel, seq: env.seq, ts: env.timestamp, echoCount: 0, echoedBy: new Set() });
         return { ok: true, eventSeq: env.seq };
