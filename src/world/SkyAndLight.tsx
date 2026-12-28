@@ -42,7 +42,9 @@ export const SkyAndLight = ({ hasShadows }: { hasShadows: boolean }) => {
   const uniforms = useMemo(() => ({ top: { value: new THREE.Color() }, horizon: { value: new THREE.Color() } }), []);
   const mix = useMemo(() => new THREE.Color(), []);
   const drops = useMemo(rainGeometry, []);
-  const fog = useMemo(() => new THREE.Fog('#dcebe6', 38, 92), []);
+  const fog = useMemo(() => new THREE.Fog('#dcebe6', 42, 110), []);
+  const stars = useRef<THREE.Points>(null);
+  const starGeo = useMemo(() => { const rng = mulberry32(42); const pts = Array.from({ length: 420 }, () => { const a = rng() * Math.PI * 2; const e = Math.asin(rng() * 0.95); const r = 140; return [Math.cos(a) * Math.cos(e) * r, Math.sin(e) * r + 4, Math.sin(a) * Math.cos(e) * r]; }).flat(); return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)); }, []);
 
   useEffect(() => {
     scene.fog = fog;
@@ -62,6 +64,7 @@ export const SkyAndLight = ({ hasShadows }: { hasShadows: boolean }) => {
     fog.color.copy(uniforms.horizon.value);
     glowMaterial.color.setScalar(THREE.MathUtils.lerp(from.glow, to.glow, k));
     dome.current?.position.copy(camera.position);
+    if (stars.current) { stars.current.position.copy(camera.position); const m = stars.current.material as THREE.PointsMaterial; m.opacity = Math.max(0, THREE.MathUtils.lerp(from.glow, to.glow, k) - 0.55) * (isRaining ? 0.2 : 1); }
     if (hemi.current) {
       hemi.current.intensity = THREE.MathUtils.lerp(from.ambient, to.ambient, k);
       hemi.current.color.copy(uniforms.horizon.value);
@@ -90,6 +93,7 @@ export const SkyAndLight = ({ hasShadows }: { hasShadows: boolean }) => {
         shadow-mapSize={[2048, 2048]}
         shadow-bias={-0.0006}
         shadow-normalBias={0.04}
+        shadow-radius={4}
         shadow-camera-left={-SHADOW_RANGE}
         shadow-camera-right={SHADOW_RANGE}
         shadow-camera-top={SHADOW_RANGE}
@@ -100,6 +104,9 @@ export const SkyAndLight = ({ hasShadows }: { hasShadows: boolean }) => {
         <sphereGeometry args={[SKY_RADIUS, 24, 12]} />
         <shaderMaterial args={[{ uniforms, vertexShader: skyVertex, fragmentShader: skyFragment, side: THREE.BackSide, depthWrite: false, fog: false }]} />
       </mesh>
+      <points ref={stars} geometry={starGeo} frustumCulled={false}>
+        <pointsMaterial color="#eaf0ff" size={0.55} sizeAttenuation transparent opacity={0} depthWrite={false} fog={false} />
+      </points>
       <lineSegments ref={rain} geometry={drops} visible={false} frustumCulled={false}>
         <lineBasicMaterial color="#cfe3ea" transparent opacity={0.45} />
       </lineSegments>

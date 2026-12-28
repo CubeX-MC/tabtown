@@ -23,6 +23,8 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
   if (near(LANDMARKS.board)) return { nearby: 'bulletin', nearbyId: null };
   if (near(LANDMARKS.libraryDoor)) return { nearby: 'library', nearbyId: null };
   if (near(LANDMARKS.bell, BELL_REACH_M)) return { nearby: 'bell', nearbyId: null };
+  if (near(LANDMARKS.stall)) return { nearby: 'turing', nearbyId: null };
+  if (near(LANDMARKS.noteBox)) return { nearby: 'notebox', nearbyId: null };
   const landmark = props.find((p) => (p.prefabId === 'lighthouse' || p.prefabId === 'knowledge_pavilion') && p.activationState !== 'blueprint' && stageOf(p) !== 'forgotten' && near(p.pos));
   return { nearby: landmark ? 'landmark' : null, nearbyId: landmark?.id ?? null };
 };

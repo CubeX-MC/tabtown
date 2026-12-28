@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useTown } from '../app/context';
 import type { TownClient } from '../app/townClient';
 import { patchTown, useTownStore, type Panel } from '../state/useTownStore';
@@ -13,13 +13,16 @@ import { ChatPanel } from './ChatPanel';
 import { DebugPanel } from './DebugPanel';
 import { Joystick } from './Joystick';
 import { LandmarkModal } from './LandmarkModal';
+import { NoteBoxModal } from './NoteBoxModal';
 import { LibraryModal } from './LibraryModal';
+import { PixelBoardModal } from './PixelBoardModal';
 import { PortalModal } from './PortalModal';
 import { PostcardModal } from './PostcardModal';
 import { Banner, RitualHud } from './RitualHud';
 import { SettingsModal } from './SettingsModal';
+import { TuringStallModal } from './TuringStallModal';
 
-const TIER_LABEL = ['Tier 0 规则', 'Tier 1 轻量', 'Tier 2 主力', 'Tier 3 旗舰'] as const;
+const TIER_LABEL = ['未接模型', 'Tier 1 轻量', 'Tier 2 主力', 'Tier 3 旗舰'] as const;
 
 const StatusCard = () => {
   const network = useTownStore((s) => s.network);
@@ -57,7 +60,7 @@ const StatusCard = () => {
   );
 };
 
-const NEARBY_LABEL = { bulletin: '看公告板', library: '进图书馆', portal: '用传送门', gate: '穿过传送门', landmark: '看看里面', bell: '敲响钟楼', ruin: '铭记' } as const;
+const NEARBY_LABEL = { bulletin: '看公告板', library: '进图书馆', portal: '用传送门', gate: '穿过传送门', landmark: '看看里面', bell: '敲响钟楼', ruin: '铭记', turing: '玩图灵摊位', notebox: '玩音符盒' } as const;
 
 const interact = (town: TownClient) => {
   const { nearby } = useTownStore.getState();
@@ -129,6 +132,26 @@ const NearbyPrompt = () => {
   );
 };
 
+const ONBOARD_KEY = 'tabtown-onboarded-v1';
+const Onboarding = () => {
+  const identity = useTownStore((s) => s.identity);
+  const [isOpen, setOpen] = useState(() => { try { return !localStorage.getItem(ONBOARD_KEY); } catch { return true; } });
+  if (!isOpen) return null;
+  const close = () => { try { localStorage.setItem(ONBOARD_KEY, '1'); } catch { /* 隐私模式下不强求 */ } setOpen(false); };
+  return (
+    <section className="card onboarding" aria-label="新手引导">
+      <header><strong>欢迎来到 TabTown{identity ? `，${identity.displayName}` : ''}</strong>
+      <button type="button" className="link" onClick={close}>知道了</button></header>
+      <p>脚下有橙色光圈的就是你。没有后端：小镇由在场访客的浏览器共同运行。</p>
+      <ul>
+        <li><kbd>W A S D</kbd> 按住移动，或点击地面走过去；拖动旋转视角</li>
+        <li><kbd>E</kbd> 使用附近设施，<kbd>B</kbd> 建造，<kbd>G</kbd> 招手，回车聊天</li>
+        <li>点击别人看名片；触屏用右下角摇杆</li>
+      </ul>
+    </section>
+  );
+};
+
 const Toast = () => {
   const toast = useTownStore((s) => s.toast);
   return <div className="toast-area" role="status">{toast && <p className="toast">{toast}</p>}</div>;
@@ -142,6 +165,7 @@ export const HudOverlay = () => {
   return (
     <div className="hud">
       <StatusCard />
+      <Onboarding />
       <Toolbar />
       <NearbyPrompt />
       <ChatPanel />
@@ -158,6 +182,9 @@ export const HudOverlay = () => {
       {panel === 'settings' && <SettingsModal />}
       {panel === 'bell' && <BellModal />}
       {panel === 'debug' && <DebugPanel />}
+      {panel === 'pixel' && <PixelBoardModal />}
+      {panel === 'turing' && <TuringStallModal />}
+      {panel === 'notebox' && <NoteBoxModal />}
       {postcard && <PostcardModal key={postcard.postcard.id} delivery={postcard} />}
     </div>
   );

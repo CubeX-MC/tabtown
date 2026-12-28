@@ -92,6 +92,7 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
       .slice(0, MAX_BRIEFS),
     notes: around.notes, questions: around.questions, knowledge: around.cards, ruins: around.ruins,
     furniture: furnitureFor(actor, around.props),
+    hasRealLlm: (() => { const e = useTownStore.getState().engine; return e.tier > 0 && e.state === 'ready'; })(),
     timeLabel: clockLabel(zone.clock.seconds()), weatherLabel: WEATHER_LABEL[zone.clock.weather()],
   });
 

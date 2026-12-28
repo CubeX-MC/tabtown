@@ -124,7 +124,7 @@ export const createAgentController = (deps: AgentDeps) => {
     onGone: dropPuppet,
     onRetire: (actor) => {
       const puppet = puppets.get(actor.id);
-      speak(actor, actor.id === residency.residentId ? '人多热闹，我先回家啦。' : '忙完了，我先走一步。');
+      actor.bubble = '♪'; actor.bubbleUntil = Date.now() + 1800; // 退场只留符号，不模板告别
       send({ type: 'retire', agentId: actor.id });
       const { x, z } = chunkCenter(deps.chunk());
       if (puppet) Object.assign(puppet, { assist: null, gesture: null, target: { x: x + (actor.pos.x - x) * 2 + 4, z: z + (actor.pos.z - z) * 2 + 4 } });
@@ -435,6 +435,7 @@ export const createAgentController = (deps: AgentDeps) => {
       if (puppet && to) Object.assign(puppet, { target: { x: to.pos.x + 1.4, z: to.pos.z + 0.6 }, isSlow: false });
     },
     step: (dt: number, now: number) => {
+      if (afkSince !== null && !puppets.has(self.id)) { self.anim = 'sit'; if (now >= self.bubbleUntil) { self.bubble = '💤'; self.bubbleUntil = now + 60_000; } }
       for (const puppet of puppets.values()) {
         const speed = AGENT_SPEED * (puppet.isSlow ? SLOW_RATIO : 1);
         const isMoving = puppet.target !== null && advance(puppet, puppet.target, speed, dt);
@@ -449,12 +450,15 @@ export const createAgentController = (deps: AgentDeps) => {
         afkSince = Date.now();
         knownPortals = new Set(useTownStore.getState().portals.filter((p) => p.activationState === 'active').map((p) => p.id));
         self.kind = 'hybrid_afk';
-        addPuppet(self, deps.persona(), self.avatarSeed);
+        const { engine } = useTownStore.getState();
+        if (engine.tier > 0 && engine.state === 'ready') addPuppet(self, deps.persona(), self.avatarSeed);
+        else { self.anim = 'sit'; self.bubble = '💤'; self.bubbleUntil = Date.now() + 60_000; } // 无模型托管：原地休息，不乱逛不乱说
       } else {
         send({ type: 'summarize', agentId: self.id, since: afkSince! });
         afkSince = null;
         self.kind = 'human';
-        dropPuppet(self.id);
+        self.anim = 'idle'; self.bubble = null;
+        if (puppets.has(self.id)) dropPuppet(self.id);
       }
       patchTown({ isAfk });
     },

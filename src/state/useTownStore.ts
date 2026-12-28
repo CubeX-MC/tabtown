@@ -8,7 +8,7 @@ import type { ActorKind, BulletinNote, ChunkKey, PeerId, PlacedProp, PortalAncho
 import { BUILD_QUOTA } from '../types/world';
 
 export type AgentTier = 0 | 1 | 2 | 3;
-export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'landmark' | 'bell' | 'debug';
+export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'landmark' | 'bell' | 'debug' | 'pixel' | 'turing' | 'notebox';
 
 export interface ChatEntry {
   id: string;
@@ -98,6 +98,8 @@ export interface TownState {
   knowledge: BulletinNote[];
   worldLog: WorldLogEntry[];
   portals: PortalAnchor[];
+  /** 中心区块体素地块快照（4096 字节） */
+  voxelCells: Uint8Array;
   engine: EngineStatus;
   /** 本地显卡模型正在生成：渲染降到 30 帧 */
   isInferring: boolean;
@@ -109,7 +111,7 @@ export interface TownState {
   postcard: PostcardDelivery | null;
   /** 星光指引线的终点 */
   lead: Vec3 | null;
-  nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | null;
+  nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | 'turing' | 'notebox' | null;
   /** nearby 为 landmark / gate / ruin 时对应的摆件或锚点 */
   nearbyId: string | null;
   // UI 开关
@@ -127,7 +129,9 @@ export interface TownState {
   isHushed: boolean;
   isMeshVisible: boolean;
   isBuilding: boolean;
-  buildPrefab: PrefabId | 'remove' | 'nudge';
+  buildPrefab: PrefabId | 'remove' | 'nudge' | 'voxel';
+  /** 体素材质编号（0=拆除，见 VOXEL_PALETTE） */
+  buildMaterial: number;
   buildColor: string;
   buildLabel: string;
   buildLocked: boolean;
@@ -170,6 +174,7 @@ export const useTownStore = create<TownState>(() => ({
   knowledge: [],
   worldLog: [],
   portals: [],
+  voxelCells: new Uint8Array(4096),
   engine: { tier: 0, state: 'ready', progress: 1, message: '' },
   isInferring: false,
   standing: { score: 0, isLighthouse: false, quota: BUILD_QUOTA, used: 0 },
@@ -190,6 +195,7 @@ export const useTownStore = create<TownState>(() => ({
   isMeshVisible: false,
   isBuilding: false,
   buildPrefab: 'bench',
+  buildMaterial: 1,
   buildColor: '#c8553d',
   buildLabel: '',
   buildLocked: false,

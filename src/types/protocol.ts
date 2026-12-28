@@ -199,6 +199,14 @@ export interface PoseRecord {
   createdAt: number;
 }
 
+/** 体素编辑：一条签名差分记录，delta 为 RLE 编码的 base64（见 world/voxel.ts） */
+export interface VoxelEditRecord {
+  id: string;
+  delta: string;
+  authorPeerId: PeerId;
+  createdAt: number;
+}
+
 export interface BulletinNote {
   id: string;
   title: string;

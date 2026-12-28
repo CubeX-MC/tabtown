@@ -75,6 +75,8 @@ export interface Perception {
   ruins: RuinBrief[];
   /** AI 噪音预算已用完：只做动作，除非真人直接点名 */
   isHushed: boolean;
+  /** 本机已启用真实 LLM（WebGPU/本地桥接）；false 时只做动作、绝不模板发言 */
+  hasRealLlm?: boolean;
   /** 此刻手上的动作，发言时优先提到 */
   activity: string;
   timeLabel: string;

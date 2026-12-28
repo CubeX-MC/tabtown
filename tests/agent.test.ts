@@ -47,6 +47,12 @@ describe('规则引擎', () => {
     expect(decide(perception(), mind(), later, rng).actions[0]).toMatchObject({ type: 'build', prefabId: 'tree' });
     expect(decide(perception({ isTownSquare: false }), mind(), later, rng).actions[0]!.type).toBe('goto'); expect(decide(perception(), mind({ restUntil: later + 1 }), later, rng).actions).toEqual([]);
   });
+  test('无真模型时只做动作不模板发言', () => {
+    const d = decide(perception({ hasRealLlm: false, heard: [line()], nearby: [near] }), mind(), 10_000, rng);
+    expect(d.actions.every((a) => a.type !== 'say' || a.text === '？')).toBe(true);
+    const g = decide(perception({ hasRealLlm: false, nearby: [near] }), mind(), 10_000, rng);
+    expect(g.actions.map((a) => a.type)).toEqual(['wave']);
+  });
   test('未被点名时只偶尔插话', () => { expect(shouldAttend(line(), () => 0.9)).toBe(true); expect(shouldAttend(line({ isAddressed: false }), () => 0.9)).toBe(false); });
 });
 
@@ -74,7 +80,7 @@ describe('语言与记忆', () => {
 });
 
 test('居民弹性：少于 3 人补位，多于 8 人退场，中间保持', () => {
-  expect(planResident(1, true, false)).toBe('spawn'); expect(planResident(1, false, true)).toBe('retire'); expect(planResident(9, true, true)).toBe('retire'); expect(planResident(5, true, false)).toBe('keep'); expect(planResident(5, true, true)).toBe('keep');
+  expect(planResident(1, true, false)).toBe('keep'); expect(planResident(1, true, false, true)).toBe('spawn'); expect(planResident(1, true, true)).toBe('retire'); expect(planResident(1, false, true, true)).toBe('retire'); expect(planResident(9, true, true, true)).toBe('retire'); expect(planResident(5, true, false, true)).toBe('keep'); expect(planResident(5, true, true, true)).toBe('keep');
   const first = residentProfile('0'.repeat(64)); expect(residentProfile('0'.repeat(64), new Set([first.name])).name).not.toBe(first.name);
 });
 

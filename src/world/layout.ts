@@ -3,7 +3,7 @@ import { CHUNK_SIZE, chunkAt, chunkCenter, parseChunkKey, TOWN_SEED, WORLD_LIMIT
 import { between, choose, hashSeed, mulberry32, type Rng } from './random';
 
 export type LayoutKind =
-  | 'house' | 'library' | 'fountain' | 'board' | 'portal' | 'tree' | 'pine' | 'bush' | 'rock' | 'lamp' | 'flowers' | 'fence' | 'bell';
+  | 'house' | 'library' | 'fountain' | 'board' | 'portal' | 'tree' | 'pine' | 'bush' | 'rock' | 'lamp' | 'flowers' | 'fence' | 'bell' | 'stall' | 'notebox';
 
 export interface LayoutItem {
   kind: LayoutKind;
@@ -39,6 +39,10 @@ export const LANDMARKS = {
   libraryDoor: { x: -17, z: -10.5 },
   portal: { x: 0, z: -19 },
   bell: { x: -8.5, z: 7.5 },
+  /** 广场西北角的图灵摊位，与公告板、钟楼隔喷泉相望 */
+  stall: { x: -8.5, z: -7.5 },
+  /** 广场东南角的音符盒，补齐广场四角 */
+  noteBox: { x: 8.5, z: 7.5 },
   lawn: { x: 19, z: 18, half: 10.5 },
 } as const;
 
@@ -75,6 +79,8 @@ const colliderOf = (it: LayoutItem): Collider | null => {
     case 'fountain': return { type: 'circle', x: it.x, z: it.z, r: 3.6 };
     case 'board': return { type: 'circle', x: it.x, z: it.z, r: 1 };
     case 'bell': return { type: 'circle', x: it.x, z: it.z, r: 1.35 };
+    case 'stall': return { type: 'circle', x: it.x, z: it.z, r: 1.3 };
+    case 'notebox': return { type: 'circle', x: it.x, z: it.z, r: 1.1 };
     case 'tree':
     case 'pine': return { type: 'circle', x: it.x, z: it.z, r: 0.45 * w };
     case 'rock': return { type: 'circle', x: it.x, z: it.z, r: 0.7 * w };
@@ -102,6 +108,8 @@ const townItems = (rng: Rng): LayoutItem[] => [
   item('board', LANDMARKS.board.x, LANDMARKS.board.z, [1, 1, 1], '#a8683f', '#f0dfc0', -Math.PI / 4),
   item('library', LANDMARKS.library.x, LANDMARKS.library.z, [12, 6, 9], '#eadfcf', '#5b7a8c'),
   item('bell', LANDMARKS.bell.x, LANDMARKS.bell.z, [1, 1, 1], '#9a6a43', '#c8553d'),
+  item('stall', LANDMARKS.stall.x, LANDMARKS.stall.z, [1, 1, 1], '#a8683f', '#5b7a8c', Math.atan2(-LANDMARKS.stall.x, -LANDMARKS.stall.z)),
+  item('notebox', LANDMARKS.noteBox.x, LANDMARKS.noteBox.z, [1, 1, 1], '#8a5f3e', '#c8553d', Math.atan2(-LANDMARKS.noteBox.x, -LANDMARKS.noteBox.z)),
   item('portal', LANDMARKS.portal.x, LANDMARKS.portal.z, [1, 1, 1], '#8f8577', '#6fb7b0'),
   house(rng, 14, -24), house(rng, 25, -15), house(rng, -14, 20), house(rng, -24.5, 12), house(rng, -25, 24),
   ...lampRing(TOWN_PLAZA_RADIUS - 0.6, 8, Math.PI / 8),
