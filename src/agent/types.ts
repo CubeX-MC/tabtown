@@ -188,6 +188,7 @@ export type ToWorker =
   /** 主线程目击的事件：仪式、新传送门、修缮成功 */
   | { type: 'highlight'; agentId: string; event: HighlightEvent }
   | { type: 'budget'; thoughtsPerMinute: number }
+  | { type: 'planner'; enabled: boolean }
   | { type: 'retire'; agentId: string };
 
 export type FromWorker =

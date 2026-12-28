@@ -571,6 +571,7 @@ export const createAgentController = (deps: AgentDeps) => {
     },
     setEngine: (config: EngineConfig) => send({ type: 'engine', config }),
     setThoughtsPerMinute: (thoughtsPerMinute: number) => send({ type: 'budget', thoughtsPerMinute }),
+    setPlannerEnabled: (enabled: boolean) => send({ type: 'planner', enabled }),
     close: () => {
       timers.forEach(clearInterval);
       clearTimeout(firstSpawn);
