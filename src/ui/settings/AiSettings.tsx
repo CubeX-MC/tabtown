@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { adviseTier, probeHardware, type HardwareReport } from '../../agent/hardware';
 import { useTown } from '../../app/context';
-import { chooseThoughtsPerMinute, patchTown, showToast, useTownStore } from '../../state/useTownStore';
+import { choosePlannerEnabled, chooseThoughtsPerMinute, patchTown, showToast, useTownStore } from '../../state/useTownStore';
 import { DEFAULT_BRIDGE, loadBridge, saveBridge } from '../settingsStorage';
 import { CastSettings } from './CastSettings';
 import { ModelPicker } from './ModelPicker';
@@ -33,6 +33,7 @@ export const AiSettings = () => {
   const engine = useTownStore((s) => s.engine);
   const isHosting = useTownStore((s) => s.isHosting);
   const thoughtsPerMinute = useTownStore((s) => s.thoughtsPerMinute);
+  const plannerEnabled = useTownStore((s) => s.plannerEnabled);
   const [bridge, setBridge] = useState(DEFAULT_BRIDGE);
   const [report, setReport] = useState<HardwareReport | null>(null);
   const [probeError, setProbeError] = useState(false);
@@ -99,6 +100,18 @@ export const AiSettings = () => {
             town.setThoughtsPerMinute(next);
           }}
         />
+      </label>
+
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={plannerEnabled}
+          onChange={(e) => {
+            choosePlannerEnabled(e.target.checked);
+            town.setPlannerEnabled(e.target.checked);
+          }}
+        />
+        {t('启用内置日程规划与定时反思（仅作用于浏览器托管运行时，可关闭以保持自由响应）')}
       </label>
 
       <h3>{t('公益托管')}</h3>

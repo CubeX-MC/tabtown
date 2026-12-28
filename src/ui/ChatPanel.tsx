@@ -5,7 +5,7 @@ import { MAX_CHAT_LENGTH, PROXIMITY_RADIUS } from '../types/world';
 import { KIND_LABEL } from '../world/ActorMesh';
 import { t } from '../i18n';
 
-type Mode = 'proximity' | 'chunk' | 'agent' | 'swarm';
+type Mode = 'proximity' | 'agent' | 'swarm';
 
 const ECHO_WINDOW_MS = 10_000;
 /** 最近有人说话时每秒刷新一次，让“附议”按时消失 */
@@ -42,11 +42,11 @@ export const ChatPanel = () => {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const agents = useTownStore((s) => s.nearbyAgents);
   const nearest = agents[0];
-  const modes: Mode[] = ['proximity', 'chunk', ...(nearest ? ['agent' as const] : []), ...(agents.length > 1 ? ['swarm' as const] : [])];
+  const modes: Mode[] = ['proximity', ...(nearest ? ['agent' as const] : []), ...(agents.length > 1 ? ['swarm' as const] : [])];
   const mode = modes.includes(chosen) ? chosen : 'proximity';
   const now = useRecentClock(chat.at(-1)?.at ?? 0);
   const canEcho = (m: ChatEntry) => !m.isSelf && m.peerId !== town.peerId && m.channel === 'proximity' && !m.isAmplified && now - m.at < ECHO_WINDOW_MS;
-  const label = { proximity: t('附近'), chunk: t('全区'), agent: t('问{0}', nearest?.name ?? ''), swarm: t('群议') }[mode];
+  const label = { proximity: t('附近'), agent: t('问{0}', nearest?.name ?? ''), swarm: t('群议') }[mode];
   const input = useRef<HTMLInputElement>(null);
   const log = useRef<HTMLOListElement>(null);
 
@@ -94,7 +94,7 @@ export const ChatPanel = () => {
     if (!text.trim()) return;
     if (mode === 'agent' && nearest) town.ask(nearest, text);
     else if (mode === 'swarm') town.askSwarm(text);
-    else town.say(text, mode === 'chunk' ? 'chunk' : 'proximity');
+    else town.say(text, 'proximity');
     change('');
     input.current?.blur();
   };
@@ -129,7 +129,7 @@ export const ChatPanel = () => {
         <button
           type="button"
           className="channel"
-          title={t('切换发言对象：附近、全区，或向身边的人提问')}
+          title={t('近场 15 米内可见；敲响广场钟楼或获两人附议可传遍全区')}
           onClick={() => setMode(modes[(modes.indexOf(mode) + 1) % modes.length]!)}
         >
           {label}
@@ -139,7 +139,7 @@ export const ChatPanel = () => {
           value={text}
           maxLength={MAX_CHAT_LENGTH}
           aria-label={t('聊天内容')}
-          placeholder={t('说点什么')}
+          placeholder={t('说点什么（近场 15m）')}
           onChange={(e) => change(e.target.value)}
           onBlur={() => town.setTyping(false)}
           onKeyDown={(e) => e.key === 'Escape' && input.current?.blur()}
