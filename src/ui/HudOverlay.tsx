@@ -1,0 +1,156 @@
+import { useEffect } from 'react';
+import { useTown } from '../app/context';
+import type { TownClient } from '../app/townClient';
+import { patchTown, useTownStore, type Panel } from '../state/useTownStore';
+import { PREFABS } from '../types/world';
+import { STAGE_LABEL, stageOf } from '../state/decay';
+import { clockLabel, WEATHER_LABEL } from '../world/dayCycle';
+import { ActorCard } from './ActorCard';
+import { BellModal } from './BellModal';
+import { BuildToolbar } from './BuildToolbar';
+import { BulletinModal } from './BulletinModal';
+import { ChatPanel } from './ChatPanel';
+import { DebugPanel } from './DebugPanel';
+import { Joystick } from './Joystick';
+import { LandmarkModal } from './LandmarkModal';
+import { LibraryModal } from './LibraryModal';
+import { PortalModal } from './PortalModal';
+import { PostcardModal } from './PostcardModal';
+import { Banner, RitualHud } from './RitualHud';
+import { SettingsModal } from './SettingsModal';
+
+const TIER_LABEL = ['Tier 0 规则', 'Tier 1 轻量', 'Tier 2 主力', 'Tier 3 旗舰'] as const;
+
+const StatusCard = () => {
+  const network = useTownStore((s) => s.network);
+  const chunk = useTownStore((s) => s.chunk);
+  const tier = useTownStore((s) => s.engine.tier);
+  const isArbiter = useTownStore((s) => s.isArbiter);
+  const time = useTownStore((s) => s.worldTime);
+  const weather = useTownStore((s) => s.weather);
+  const alive = network.relays.filter((r) => r.alive).length;
+  return (
+    <section className="card status" aria-label="连接状态">
+      <header>
+        <strong>TabTown</strong>
+        <span>{clockLabel(time)} {WEATHER_LABEL[weather]}</span>
+      </header>
+      <dl>
+        <dt>直连居民</dt><dd data-testid="direct-peers">{network.directPeers}</dd>
+        <dt>信令源</dt><dd data-testid="relays">{alive}/{network.relays.length}</dd>
+        <dt>区块</dt><dd data-testid="chunk">{chunk.replace('_', ', ')}{isArbiter && <em title="你正在为本区块报时">报时人</em>}</dd>
+        <dt>算力</dt><dd>{TIER_LABEL[tier]}</dd>
+      </dl>
+      {alive === 0 && <p className="warn">正在寻找公开信令源…</p>}
+      {network.natBlocked && (
+        <p className="warn" role="status">网络受限：发现了附近的人，但防火墙或对称 NAT 阻止了直连。可换用其他网络再试。</p>
+      )}
+    </section>
+  );
+};
+
+const NEARBY_LABEL = { bulletin: '看公告板', library: '进图书馆', portal: '用传送门', gate: '穿过传送门', landmark: '看看里面', bell: '敲响钟楼', ruin: '铭记' } as const;
+
+const interact = (town: TownClient) => {
+  const { nearby } = useTownStore.getState();
+  if (nearby === 'gate') town.transit();
+  else if (nearby === 'ruin') town.remember();
+  else if (nearby) patchTown({ panel: nearby });
+};
+const togglePanel = (panel: Panel) => patchTown((s) => ({ panel: s.panel === panel ? 'none' : panel }));
+const toggleMesh = () => patchTown((s) => ({ isMeshVisible: !s.isMeshVisible }));
+const toggleBuild = () => patchTown((s) => ({ isBuilding: !s.isBuilding }));
+
+const useHotkeys = () => {
+  const town = useTown();
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const { panel, nearby, isBuilding } = useTownStore.getState();
+      const isTyping = document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement;
+      if (isTyping || (panel !== 'none' && panel !== 'debug') || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.code === 'KeyE' && nearby) interact(town);
+      else if (e.code === 'KeyB') toggleBuild();
+      else if (e.code === 'KeyG') town.beckon();
+      else if (e.code === 'Tab') toggleMesh();
+      else if (e.code === 'Escape' && isBuilding) toggleBuild();
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [town]);
+};
+
+const Toolbar = () => {
+  const town = useTown();
+  const isBuilding = useTownStore((s) => s.isBuilding);
+  const isAfk = useTownStore((s) => s.isAfk);
+  const isMeshVisible = useTownStore((s) => s.isMeshVisible);
+  const isDebugging = useTownStore((s) => s.panel === 'debug');
+  return (
+    <nav className="toolbar" aria-label="工具">
+      <button type="button" aria-pressed={isAfk} title="离开时让分身替你逛小镇" onClick={() => town.setAfk(!isAfk)}>
+        {isAfk ? '收回控制' : '托管给分身'}
+      </button>
+      <button type="button" aria-pressed={isBuilding} title="快捷键 B" onClick={toggleBuild}>建造</button>
+      <button type="button" aria-pressed={isMeshVisible} title="快捷键 Tab：显示节点之间的真实连接" onClick={toggleMesh}>连接透视</button>
+      <button type="button" title="快捷键 G：招呼附近的人过来" onClick={town.beckon}>招手</button>
+      <button type="button" onClick={() => togglePanel('settings')}>设置</button>
+      <button type="button" aria-pressed={isDebugging} title="身份标识、时间快进与居民怪癖" onClick={() => togglePanel('debug')}>调试</button>
+    </nav>
+  );
+};
+
+const NearbyPrompt = () => {
+  const town = useTown();
+  const nearby = useTownStore((s) => s.nearby);
+  const ruin = useTownStore((s) => (s.nearby === 'ruin' ? s.props.find((p) => p.id === s.nearbyId) : undefined));
+  if (!nearby) return null;
+  if (ruin) {
+    const stage = stageOf(ruin);
+    return (
+      <button type="button" className="nearby primary" onClick={() => interact(town)}>
+        <kbd>E</kbd> {stage === 'forgotten' ? '考古复原' : '铭记'}：{ruin.label || PREFABS[ruin.prefabId].name}{stage === 'phantom' ? '，正在从集体记忆中淡出' : `（${STAGE_LABEL[stage]}）`}
+      </button>
+    );
+  }
+  return (
+    <button type="button" className="nearby primary" onClick={() => interact(town)}>
+      <kbd>E</kbd> {NEARBY_LABEL[nearby]}
+    </button>
+  );
+};
+
+const Toast = () => {
+  const toast = useTownStore((s) => s.toast);
+  return <div className="toast-area" role="status">{toast && <p className="toast">{toast}</p>}</div>;
+};
+
+export const HudOverlay = () => {
+  const panel = useTownStore((s) => s.panel);
+  const isBuilding = useTownStore((s) => s.isBuilding);
+  const postcard = useTownStore((s) => s.postcard);
+  useHotkeys();
+  return (
+    <div className="hud">
+      <StatusCard />
+      <Toolbar />
+      <NearbyPrompt />
+      <ChatPanel />
+      <Joystick />
+      {isBuilding && <BuildToolbar />}
+      <RitualHud />
+      <ActorCard />
+      <Banner />
+      <Toast />
+      {panel === 'bulletin' && <BulletinModal />}
+      {panel === 'library' && <LibraryModal />}
+      {panel === 'portal' && <PortalModal />}
+      {panel === 'landmark' && <LandmarkModal />}
+      {panel === 'settings' && <SettingsModal />}
+      {panel === 'bell' && <BellModal />}
+      {panel === 'debug' && <DebugPanel />}
+      {postcard && <PostcardModal key={postcard.postcard.id} delivery={postcard} />}
+    </div>
+  );
+};

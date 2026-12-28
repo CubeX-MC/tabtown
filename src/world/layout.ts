@@ -1,0 +1,226 @@
+import type { ChunkKey, Vec3 } from '../types/protocol';
+import { CHUNK_SIZE, chunkAt, chunkCenter, parseChunkKey, TOWN_SEED, WORLD_LIMIT } from '../types/world';
+import { between, choose, hashSeed, mulberry32, type Rng } from './random';
+
+export type LayoutKind =
+  | 'house' | 'library' | 'fountain' | 'board' | 'portal' | 'tree' | 'pine' | 'bush' | 'rock' | 'lamp' | 'flowers' | 'fence' | 'bell';
+
+export interface LayoutItem {
+  kind: LayoutKind;
+  x: number;
+  z: number;
+  rotY: number;
+  /** 建筑为 [宽, 高, 深]；植物等只用第一个分量作缩放 */
+  size: readonly [number, number, number];
+  color: string;
+  accent: string;
+}
+
+export type Collider =
+  | { type: 'circle'; x: number; z: number; r: number }
+  | { type: 'box'; x: number; z: number; hx: number; hz: number };
+
+export interface ChunkLayout {
+  key: ChunkKey;
+  items: LayoutItem[];
+  colliders: Collider[];
+  plazaRadius: number;
+}
+
+export const ROAD_HALF_WIDTH = 2.6;
+const TOWN_PLAZA_RADIUS = 13;
+const SMALL_PLAZA_RADIUS = 6.5;
+
+export const LANDMARKS = {
+  fountain: { x: 0, z: 0 },
+  spawn: { x: 0, z: 8 },
+  board: { x: 8.5, z: -8.5 },
+  library: { x: -19, z: -17.5 },
+  libraryDoor: { x: -17, z: -10.5 },
+  portal: { x: 0, z: -19 },
+  bell: { x: -8.5, z: 7.5 },
+  lawn: { x: 19, z: 18, half: 10.5 },
+} as const;
+
+const WALLS = ['#f0dfc0', '#e8cfa4', '#eadfcf', '#d9b38c', '#e3d3bd'] as const;
+const ROOFS = ['#c8553d', '#b5653f', '#5b7a8c', '#7a5c61', '#cf9240'] as const;
+const LEAVES = ['#6d9a4f', '#7fa855', '#5c8a52', '#94ad4e', '#c99a45'] as const;
+const PLAYER_RADIUS = 0.45;
+
+export const portalPosition = (key: ChunkKey): Vec3 => {
+  const c = chunkCenter(key);
+  const offset = key === '0_0' ? LANDMARKS.portal : { x: 0, z: -3.5 };
+  return { x: c.x + offset.x, y: 0, z: c.z + offset.z };
+};
+
+/** 传送落点：门前 3 米，避免一落地就再次触发 */
+export const portalArrival = (key: ChunkKey): Vec3 => {
+  const p = portalPosition(key);
+  return { x: p.x, y: 0, z: p.z + 3 };
+};
+
+const item = (
+  kind: LayoutKind, x: number, z: number, size: readonly [number, number, number],
+  color = '#ffffff', accent = '#ffffff', rotY = 0,
+): LayoutItem => ({ kind, x, z, rotY, size, color, accent });
+
+const colliderOf = (it: LayoutItem): Collider | null => {
+  const [w, , d] = it.size;
+  switch (it.kind) {
+    case 'house':
+    case 'library': {
+      const isTurned = Math.abs(Math.sin(it.rotY)) > 0.5;
+      return { type: 'box', x: it.x, z: it.z, hx: (isTurned ? d : w) / 2, hz: (isTurned ? w : d) / 2 };
+    }
+    case 'fountain': return { type: 'circle', x: it.x, z: it.z, r: 3.6 };
+    case 'board': return { type: 'circle', x: it.x, z: it.z, r: 1 };
+    case 'bell': return { type: 'circle', x: it.x, z: it.z, r: 1.35 };
+    case 'tree':
+    case 'pine': return { type: 'circle', x: it.x, z: it.z, r: 0.45 * w };
+    case 'rock': return { type: 'circle', x: it.x, z: it.z, r: 0.7 * w };
+    case 'lamp': return { type: 'circle', x: it.x, z: it.z, r: 0.2 };
+    default: return null;
+  }
+};
+
+const house = (rng: Rng, x: number, z: number): LayoutItem => {
+  const size = [between(rng, 5.5, 8), between(rng, 3, 5), between(rng, 5, 6.5)] as const;
+  // 门朝向最近的道路
+  const isFacingX = Math.abs(x) < Math.abs(z);
+  const rotY = isFacingX ? (x > 0 ? -Math.PI / 2 : Math.PI / 2) : z > 0 ? Math.PI : 0;
+  return item('house', x, z, size, choose(rng, WALLS), choose(rng, ROOFS), rotY);
+};
+
+const lampRing = (radius: number, count: number, phase: number): LayoutItem[] =>
+  Array.from({ length: count }, (_, i) => {
+    const a = phase + (i / count) * Math.PI * 2;
+    return item('lamp', Math.cos(a) * radius, Math.sin(a) * radius, [1, 1, 1]);
+  });
+
+const townItems = (rng: Rng): LayoutItem[] => [
+  item('fountain', 0, 0, [1, 1, 1]),
+  item('board', LANDMARKS.board.x, LANDMARKS.board.z, [1, 1, 1], '#a8683f', '#f0dfc0', -Math.PI / 4),
+  item('library', LANDMARKS.library.x, LANDMARKS.library.z, [12, 6, 9], '#eadfcf', '#5b7a8c'),
+  item('bell', LANDMARKS.bell.x, LANDMARKS.bell.z, [1, 1, 1], '#9a6a43', '#c8553d'),
+  item('portal', LANDMARKS.portal.x, LANDMARKS.portal.z, [1, 1, 1], '#8f8577', '#6fb7b0'),
+  house(rng, 14, -24), house(rng, 25, -15), house(rng, -14, 20), house(rng, -24.5, 12), house(rng, -25, 24),
+  ...lampRing(TOWN_PLAZA_RADIUS - 0.6, 8, Math.PI / 8),
+  ...[-1, 1].flatMap((s) => [
+    item('fence', LANDMARKS.lawn.x, LANDMARKS.lawn.z + s * LANDMARKS.lawn.half, [21, 1, 1], '#c9a77a'),
+    item('fence', LANDMARKS.lawn.x + LANDMARKS.lawn.half, LANDMARKS.lawn.z + s * 5.6, [9.8, 1, 1], '#c9a77a', '', Math.PI / 2),
+  ]),
+];
+
+const HOUSE_SLOTS: readonly (readonly [number, number])[] = [
+  [13, 13], [25, 12], [13, 25], [-13, 13], [-25, 12], [-13, 25],
+  [13, -13], [25, -12], [13, -25], [-13, -13], [-25, -12], [-13, -25],
+];
+
+const countrysideItems = (rng: Rng): LayoutItem[] => {
+  const density = between(rng, 0.15, 0.7);
+  return [
+    item('portal', 0, -3.5, [1, 1, 1], '#8f8577', '#6fb7b0'),
+    ...lampRing(SMALL_PLAZA_RADIUS - 0.4, 4, Math.PI / 4),
+    ...HOUSE_SLOTS.filter(() => rng() < density).map(([x, z]) =>
+      house(rng, x + between(rng, -1, 1), z + between(rng, -1, 1))),
+  ];
+};
+
+const isBlocked = (x: number, z: number, margin: number, plaza: number, isTown: boolean, colliders: Collider[]) => {
+  if (Math.abs(x) < ROAD_HALF_WIDTH + margin || Math.abs(z) < ROAD_HALF_WIDTH + margin) return true;
+  if (Math.hypot(x, z) < plaza + margin) return true;
+  const { lawn, libraryDoor } = LANDMARKS;
+  if (isTown && Math.abs(x - lawn.x) < lawn.half + 1 && Math.abs(z - lawn.z) < lawn.half + 1) return true;
+  if (isTown && Math.hypot(x - libraryDoor.x, z - libraryDoor.z) < 4) return true;
+  return colliders.some((c) =>
+    c.type === 'circle'
+      ? Math.hypot(x - c.x, z - c.z) < c.r + margin
+      : Math.abs(x - c.x) < c.hx + margin && Math.abs(z - c.z) < c.hz + margin);
+};
+
+const SCATTER: readonly { kind: LayoutKind; count: number; margin: number; min: number; max: number }[] = [
+  { kind: 'tree', count: 22, margin: 1.6, min: 0.8, max: 1.5 },
+  { kind: 'pine', count: 12, margin: 1.4, min: 0.8, max: 1.6 },
+  { kind: 'bush', count: 18, margin: 0.9, min: 0.6, max: 1.2 },
+  { kind: 'rock', count: 6, margin: 1, min: 0.4, max: 1.1 },
+  { kind: 'flowers', count: 20, margin: 0.4, min: 0.7, max: 1.2 },
+];
+const FLOWERS = ['#e07a5f', '#f2cc8f', '#d96c8a', '#f7f3e9'] as const;
+
+const scatterColor = (rng: Rng, kind: LayoutKind): string => {
+  if (kind === 'pine') return '#4f7a5a';
+  if (kind === 'rock') return '#a39b8f';
+  return choose(rng, kind === 'flowers' ? FLOWERS : LEAVES);
+};
+
+/** 以区块中心为原点的局部坐标布局 */
+export const generateLayout = (key: ChunkKey): ChunkLayout => {
+  const [cx, cz] = parseChunkKey(key);
+  const rng = mulberry32(hashSeed(TOWN_SEED, cx, cz));
+  const isTown = key === '0_0';
+  const plazaRadius = isTown ? TOWN_PLAZA_RADIUS : SMALL_PLAZA_RADIUS;
+  const base = isTown ? townItems(rng) : countrysideItems(rng);
+  const blockers = base.map(colliderOf).filter((c) => c !== null);
+  const half = CHUNK_SIZE / 2 - 1;
+  const scattered = SCATTER.flatMap(({ kind, count, margin, min, max }) =>
+    Array.from({ length: count }, () => {
+      const x = between(rng, -half, half);
+      const z = between(rng, -half, half);
+      const s = between(rng, min, max);
+      return item(kind, x, z, [s, s, s], scatterColor(rng, kind), '#ffffff', rng() * Math.PI * 2);
+    }).filter((it) => !isBlocked(it.x, it.z, margin, plazaRadius, isTown, blockers)));
+  const items = [...base, ...scattered];
+  return { key, items, colliders: items.map(colliderOf).filter((c) => c !== null), plazaRadius };
+};
+
+const cache = new Map<ChunkKey, ChunkLayout>();
+export const layoutOf = (key: ChunkKey): ChunkLayout => {
+  const cached = cache.get(key);
+  if (cached) return cached;
+  const layout = generateLayout(key);
+  cache.set(key, layout);
+  return layout;
+};
+
+const pushOut = (x: number, z: number, c: Collider, radius: number): [number, number] => {
+  if (c.type === 'circle') {
+    const dx = x - c.x;
+    const dz = z - c.z;
+    const dist = Math.hypot(dx, dz);
+    const min = c.r + radius;
+    if (dist >= min) return [x, z];
+    return dist < 1e-4 ? [c.x + min, z] : [c.x + (dx / dist) * min, c.z + (dz / dist) * min];
+  }
+  const px = c.hx + radius - Math.abs(x - c.x);
+  const pz = c.hz + radius - Math.abs(z - c.z);
+  if (px <= 0 || pz <= 0) return [x, z];
+  return px < pz ? [x + Math.sign(x - c.x || 1) * px, z] : [x, z + Math.sign(z - c.z || 1) * pz];
+};
+
+const clampWorld = (v: number) => Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, v));
+
+/** 把目标位置推出障碍物并夹在世界边界内；沿墙滑动自然成立 */
+export const resolveCollisions = (x: number, z: number, radius = PLAYER_RADIUS): { x: number; z: number } => {
+  const key = chunkAt({ x, z });
+  const center = chunkCenter(key);
+  const [lx, lz] = layoutOf(key).colliders.reduce<[number, number]>(
+    ([px, pz], c) => pushOut(px, pz, c, radius),
+    [x - center.x, z - center.z],
+  );
+  return { x: clampWorld(lx + center.x), z: clampWorld(lz + center.z) };
+};
+
+/** 可建造：不压住建筑、道路与广场 */
+export const isBuildable = (x: number, z: number, radius: number): boolean => {
+  const key = chunkAt({ x, z });
+  const { colliders, plazaRadius } = layoutOf(key);
+  const center = chunkCenter(key);
+  const lx = x - center.x;
+  const lz = z - center.z;
+  if (Math.hypot(lx, lz) < plazaRadius + radius) return false;
+  if (Math.min(Math.abs(lx), Math.abs(lz)) < ROAD_HALF_WIDTH + radius) return false;
+  return colliders.every((c) => {
+    const [px, pz] = pushOut(lx, lz, c, radius);
+    return px === lx && pz === lz;
+  });
+};

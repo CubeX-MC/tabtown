@@ -1,0 +1,277 @@
+import type { JsonValue, MessageAction, Room } from '@trystero-p2p/core';
+import type { EnvelopeSigner } from '../crypto/signing';
+import type { ChunkKey, EphemeralTransformPacket, LinkPayload, PeerId, SignedEnvelope } from '../types/protocol';
+import { APP_ID, chunkDistance, NAT_TIMEOUT_MS, OUT_OF_RANGE_LINK_MS } from '../types/world';
+import { createRelayPool, relayHealth, type RelayConfig, type RelayHealth } from './relays';
+import { createSignalingHub } from './signaling';
+import { createEnvelopeGate, createRateLimiter, parseTransform, RATE_RULES, type RejectReason } from './validator';
+
+const FAST_CHANNEL_ID = 100;
+const FAST_BUFFER_LIMIT = 64 * 1024;
+const FAST_MAX_CHARS = 1_024;
+const HELLO_TIMEOUT_MS = 10_000;
+const HOUSEKEEPING_MS = 1_000;
+const MAX_VIOLATIONS = 50;
+const ROOM_ID = 'town';
+
+export interface Link {
+  readonly tid: string; // Trystero 会话 ID
+  peerId: PeerId | null; // 通过 hello 验签后才有值
+  chunk: ChunkKey;
+  interest: ChunkKey[];
+  lastSeen: number;
+  connectedAt: number;
+  outOfRangeSince: number | null;
+  violations: number;
+  fast: RTCDataChannel | null;
+  connection: RTCPeerConnection | null;
+}
+
+export type AuthedLink = Link & { peerId: PeerId };
+
+export interface TransportHandlers {
+  onLinkUp: (link: AuthedLink) => void;
+  onLinkDown: (link: AuthedLink) => void;
+  onInterest: (link: AuthedLink) => void;
+  onTransform: (packet: EphemeralTransformPacket, link: AuthedLink) => void;
+  onEvent: (env: SignedEnvelope<LinkPayload>, link: AuthedLink) => void;
+  onPulse: (raw: string) => void;
+}
+
+export interface NetworkStats {
+  relays: RelayHealth[];
+  directPeers: number;
+  natBlocked: boolean;
+  rejected: Partial<Record<RejectReason | 'rate' | 'transform' | 'speed', number>>;
+}
+
+const rateRuleFor = (type: LinkPayload['type']) => {
+  if (type === 'chat') return RATE_RULES.chat;
+  if (type === 'portal_jump' || type === 'portal_transit') return RATE_RULES.portal;
+  if (type === 'proxy_chat_request') return RATE_RULES.proxy;
+  if (type === 'gesture_beckon' || type === 'bell_broadcast' || type === 'chat_echo') return RATE_RULES.gesture;
+  return type.startsWith('crdt_') ? RATE_RULES.crdt : RATE_RULES.control;
+};
+
+/**
+ * P2P 传输：Trystero 负责撮合与可靠有序通道；
+ * 另在同一条 RTCPeerConnection 上协商一条 `ordered:false, maxRetransmits:0` 的低延迟通道。
+ */
+export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, handlers: TransportHandlers) => {
+  const pool = createRelayPool(config);
+  const links = new Map<string, Link>();
+  const gate = createEnvelopeGate();
+  const limiter = createRateLimiter();
+  const pendingPeers = new Map<string, number>(); // 已在信令层看到但尚未直连
+  const rejected: NetworkStats['rejected'] = {};
+  let selfTid = '';
+  let current: ChunkKey = '0_0';
+  let interest: ChunkKey[] = [];
+  let hasNatFailure = false;
+
+  const hub = createSignalingHub(pool, (tid) => {
+    if (!links.has(tid) && !pendingPeers.has(tid)) pendingPeers.set(tid, Date.now());
+  });
+
+  const room: Room = hub.joinRoom(
+    { appId: APP_ID, rtcConfig: { iceServers: config.stun.map((urls) => ({ urls })) } },
+    ROOM_ID,
+  );
+  const reliable: MessageAction<JsonValue> = room.makeAction<JsonValue>('ev');
+
+  const reject = (link: Link | null, reason: keyof NetworkStats['rejected']) => {
+    rejected[reason] = (rejected[reason] ?? 0) + 1;
+    if (!link) return;
+    link.violations += 1;
+    if (link.violations === MAX_VIOLATIONS) console.warn(`[net] 节点 ${link.tid} 违规过多，断开连接`);
+    if (link.violations >= MAX_VIOLATIONS) link.connection?.close();
+  };
+
+  const isAuthed = (link: Link): link is AuthedLink => link.peerId !== null;
+  const authed = (): AuthedLink[] => [...links.values()].filter(isAuthed);
+
+  const sendTo = (link: Link, payload: LinkPayload | SignedEnvelope<LinkPayload>) => {
+    const env = 'signature' in payload ? payload : signer.sign(payload);
+    reliable.send(env as unknown as JsonValue, { target: link.tid }).catch((err: unknown) => {
+      if (links.has(link.tid)) console.warn('[net] 可靠消息发送失败', err);
+    });
+  };
+
+  const dropLink = (tid: string) => {
+    const link = links.get(tid);
+    if (!link) return;
+    links.delete(tid);
+    pendingPeers.delete(tid);
+    limiter.forget(tid);
+    if (link.fast) {
+      link.fast.onmessage = null;
+      link.fast.close();
+    }
+    if (isAuthed(link)) handlers.onLinkDown(link);
+  };
+
+  const handleFast = (link: Link, data: unknown) => {
+    if (!isAuthed(link)) return;
+    if (typeof data !== 'string' || data.length > FAST_MAX_CHARS) return reject(link, 'transform');
+    if (!limiter.allow(`${link.tid}|transform`, RATE_RULES.transform)) return reject(link, 'rate');
+    let raw: unknown;
+    try {
+      raw = JSON.parse(data);
+    } catch {
+      return reject(link, 'transform');
+    }
+    const packet = parseTransform(raw, link.peerId);
+    if (!packet) return reject(link, 'transform');
+    link.lastSeen = Date.now();
+    handlers.onTransform(packet, link);
+  };
+
+  const openFastChannel = (link: Link) => {
+    if (!link.connection) return;
+    const channel = link.connection.createDataChannel('fast', {
+      negotiated: true,
+      id: FAST_CHANNEL_ID,
+      ordered: false,
+      maxRetransmits: 0,
+    });
+    channel.onmessage = (event) => handleFast(link, event.data);
+    link.fast = channel;
+  };
+
+  const handleHello = (link: Link, env: SignedEnvelope<LinkPayload>) => {
+    const { payload, senderPeerId } = env;
+    if (payload.type !== 'hello' || payload.from !== link.tid || payload.to !== selfTid) return reject(link, 'sender');
+    // 同一身份的旧连接（例如对方刷新页面后残留）由新连接取代
+    authed().filter((l) => l.peerId === senderPeerId && l !== link).forEach((stale) => {
+      stale.connection?.close();
+      dropLink(stale.tid);
+    });
+    link.peerId = senderPeerId;
+    link.chunk = payload.chunk;
+    link.interest = payload.interest;
+    link.lastSeen = Date.now();
+    if (isAuthed(link)) handlers.onLinkUp(link);
+  };
+
+  const sendHello = (link: Link) =>
+    sendTo(link, { type: 'hello', from: selfTid, to: link.tid, chunk: current, interest });
+
+  reliable.onMessage((raw, { peerId: tid }) => {
+    const link = links.get(tid);
+    if (!link) return;
+    // 限速先于验签，避免被签名计算量拖垮
+    const type = (raw as { payload?: { type?: LinkPayload['type'] } } | null)?.payload?.type;
+    if (typeof type !== 'string') return reject(link, 'shape');
+    const rule = rateRuleFor(type);
+    if (!limiter.allow(`${tid}|${rule.limit}/${rule.windowMs}`, rule)) return reject(link, 'rate');
+    const verdict = gate(raw, link.peerId);
+    if (!verdict.ok) return reject(link, verdict.reason);
+    const { env } = verdict;
+    if (!isAuthed(link)) return handleHello(link, env);
+    link.lastSeen = Date.now();
+    if (env.payload.type === 'interest') {
+      link.chunk = env.payload.chunk;
+      link.interest = env.payload.interest;
+      handlers.onInterest(link);
+      return;
+    }
+    // 对方仍在重发 hello，说明它漏收了我方的，补发一次
+    if (env.payload.type === 'hello') return sendHello(link);
+    handlers.onEvent(env, link);
+  });
+
+  const selfReady = room.getSelf().then((self) => {
+    selfTid = self.peerId;
+  });
+
+  room.onPeerJoin(({ peerId: tid }) => {
+    void selfReady.then(() => {
+      const now = Date.now();
+      const link: Link = {
+        tid,
+        peerId: null,
+        chunk: '0_0',
+        interest: [],
+        lastSeen: now,
+        connectedAt: now,
+        outOfRangeSince: null,
+        violations: 0,
+        fast: null,
+        connection: room.getPeers()[tid]?.connection ?? null,
+      };
+      links.set(tid, link);
+      pendingPeers.delete(tid);
+      hasNatFailure = false;
+      openFastChannel(link);
+      sendHello(link);
+    });
+  });
+  room.onPeerLeave(({ peerId: tid }) => dropLink(tid));
+  room.onError((error) => {
+    if (error.code === 'peer-connect-failed') hasNatFailure = true;
+    else console.warn(`[net] ${error.code}: ${error.message}`);
+  });
+  hub.onPulse(handlers.onPulse);
+
+  const housekeeping = setInterval(() => {
+    const now = Date.now();
+    for (const link of [...links.values()]) {
+      const isHelloOverdue = !link.peerId && now - link.connectedAt > HELLO_TIMEOUT_MS;
+      const isInRange = !link.peerId || chunkDistance(link.chunk, current) <= 1;
+      link.outOfRangeSince = isInRange ? null : (link.outOfRangeSince ?? now);
+      const isExpired = link.outOfRangeSince !== null && now - link.outOfRangeSince > OUT_OF_RANGE_LINK_MS;
+      if (isHelloOverdue || isExpired) {
+        link.connection?.close();
+        dropLink(link.tid);
+      } else if (!link.peerId) {
+        sendHello(link);
+      }
+    }
+    for (const [tid, since] of pendingPeers) if (now - since > 4 * NAT_TIMEOUT_MS) pendingPeers.delete(tid);
+  }, HOUSEKEEPING_MS);
+
+  return {
+    links: authed,
+    linkOf: (peerId: PeerId) => authed().find((l) => l.peerId === peerId),
+    setInterest: (nextCurrent: ChunkKey, nextInterest: ChunkKey[]) => {
+      current = nextCurrent;
+      interest = nextInterest;
+      hub.setInterest(current, interest);
+      authed().forEach((link) => sendTo(link, { type: 'interest', chunk: current, interest }));
+    },
+    send: sendTo,
+    reportViolation: reject,
+    /** 只签名一次再群发 */
+    broadcast: (payload: LinkPayload, filter: (link: AuthedLink) => boolean = () => true): SignedEnvelope<LinkPayload> => {
+      const env = signer.sign(payload);
+      authed().filter(filter).forEach((link) => sendTo(link, env));
+      return env;
+    },
+    /** 允许发送未签名/篡改的原始数据，仅供调试面板与验收测试验证接收端防护 */
+    sendRaw: (raw: unknown) => authed().forEach((l) => void reliable.send(raw as JsonValue, { target: l.tid })),
+    sendTransform: (packet: EphemeralTransformPacket) => {
+      const data = JSON.stringify(packet);
+      for (const { fast } of authed()) {
+        if (fast?.readyState === 'open' && fast.bufferedAmount < FAST_BUFFER_LIMIT) fast.send(data);
+      }
+    },
+    publishPulse: (content: string) => hub.publishPulse(content),
+    stats: (): NetworkStats => {
+      const now = Date.now();
+      const isStuck = [...pendingPeers.values()].some((since) => now - since > NAT_TIMEOUT_MS);
+      return {
+        relays: relayHealth(pool),
+        directPeers: authed().length,
+        natBlocked: authed().length === 0 && (isStuck || hasNatFailure),
+        rejected: { ...rejected },
+      };
+    },
+    close: async () => {
+      clearInterval(housekeeping);
+      await room.leave();
+      hub.close();
+    },
+  };
+};
+
+export type Transport = ReturnType<typeof createTransport>;

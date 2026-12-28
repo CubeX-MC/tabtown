@@ -1,0 +1,625 @@
+import { createAgentController } from '../agent/agentController';
+import type { EngineConfig } from '../agent/types';
+import { kvSet } from '../crypto/idb';
+import { sanitizeName, saveIdentity, type Identity } from '../crypto/identity';
+import { createSigner } from '../crypto/signing';
+import { createAoiManager, type AoiChange } from '../net/aoiManager';
+import type { RelayConfig } from '../net/relays';
+import { createTransport, type AuthedLink } from '../net/transport';
+import type { ReputationState } from '../net/reputation';
+import { actorIdFor, createMovementValidator, createRateLimiter, isValidTransit, RATE_RULES } from '../net/validator';
+import { actors, applyTransform, createActor, interpolateRemotes, toPacket, type ActorRuntime } from '../state/actors';
+import { pushArc } from '../state/arcs';
+import { patchIfChanged, patchTown, pushChat, showToast, useTownStore, type ChatEntry } from '../state/useTownStore';
+import { packMemorySlice, parseMemorySlice } from '../state/memorySlice';
+import { clarityAt, clarityStep, garble } from '../state/hearing';
+import { requiredOf } from '../state/overlays';
+import { pushRipple } from '../state/ripples';
+import { createYjsWorld, type Restoration } from '../state/yjsWorld';
+import type { AgentQuirk, BeckonIntent, BulletinNote, ChatPayload, ChunkKey, EphemeralTransformPacket, LinkPayload, PeerId, PortalTransit, SignedEnvelope, Vec3 } from '../types/protocol';
+import {
+  ACTOR_TIMEOUT_MS,
+  BUBBLE_MS,
+  CHUNK_SIZE,
+  chunkAt,
+  MAX_BELL_TEXT,
+  MAX_CHAT_LENGTH,
+  PROXIMITY_RADIUS,
+  TRANSFORM_HZ,
+  WALK_SPEED,
+} from '../types/world';
+import { LANDMARKS, portalArrival } from '../world/layout';
+import { createArchaeology } from './archaeology';
+import { createBackpack } from './backpack';
+import { createBuilder, TOWN_CHUNK } from './builder';
+import { createMemoryKeeper } from './memoryKeeper';
+import { moveByDirection, moveToward, type MoveTarget } from './movement';
+import { createMutualAid } from './mutualAid';
+import { arrivalOf, effectivePortals, gateNear, isTownAnchor } from './portals';
+import { createPostcards } from './postcards';
+import { charactersWithin, findNearby } from './proximity';
+import { createRitual } from './ritual';
+import { createSocial, type StoredMutes } from './social';
+import { createTuring, type Guess } from './turing';
+import { createVoice } from './voice';
+import { createZone } from './zone';
+
+const STATS_MS = 500;
+const RITUAL_TICK_MS = 200;
+const MAX_STEP_S = 0.1;
+const MAX_ACTORS_PER_PEER = 4;
+const ANTI_ENTROPY_MS = 20_000;
+const PORTAL_COOLDOWN_MS = 5_000;
+/** 先让已签名的传送事件抵达，再发送新坐标 */
+const PORTAL_LEAD_MS = 200;
+const TALK_RADIUS = 8;
+const BECKON_MS = 2_500;
+const BECKON_COOLDOWN_MS = 3_000;
+const RITUAL_HAIL_M = 12;
+/** 走到线索附近即视为找到；久未抵达则指引线自行消散 */
+const LEAD_REACHED_M = 4;
+const LEAD_TTL_MS = 5 * 60_000;
+/** 同一位旅人的光波间隔，防止有人反复灌入数据刷屏 */
+const RIPPLE_COOLDOWN_MS = 30_000;
+/** 等新区块从 IndexedDB 载入后再与见闻比对 */
+const CHUNK_SETTLE_MS = 1_500;
+export const SEEDING_KEY = 'is-seeding';
+
+export interface StoredTownState {
+  mutes: StoredMutes;
+  reputation: Partial<ReputationState>;
+  isSeeding: boolean;
+}
+
+export const createTownClient = (initialIdentity: Identity, relays: RelayConfig, stored: StoredTownState) => {
+  let identity = initialIdentity;
+  const signer = createSigner(identity.secretKeyHex);
+  const { peerId } = signer;
+  const movement = createMovementValidator();
+  const chatLimiter = createRateLimiter();
+  const timers: ReturnType<typeof setInterval>[] = [];
+  const input = { x: 0, z: 0 };
+  const joystick = { x: 0, y: 0 };
+  let nextPortalAt = 0;
+  let target: MoveTarget | null = null;
+  let beckonUntil = 0;
+  let leadUntil = 0;
+  let isTyping = false;
+  let settleTimer: ReturnType<typeof setTimeout> | undefined;
+  let engineConfig: EngineConfig = { tier: 0 };
+  let lastSentAt = 0;
+  let lastBeat = performance.now();
+
+  const zone = createZone(signer, () => transport);
+  const social = createSocial(stored.mutes, () => transport, () => aoi.current(), () => aid.reputation);
+  const world = createYjsWorld({
+    signer,
+    links: () => transport.links(),
+    send: (link, payload) => transport.send(link, payload),
+    onChange: () => syncWorldView(),
+    onRestored: (restoration) => onRestored(restoration),
+    onServed: (link) => aid.onSeeded(link.peerId),
+    onCold: (payload, link) => backpack.onCold(payload, link),
+  });
+  const aid = createMutualAid(stored.reputation, {
+    peerId,
+    selfActorId: actorIdFor(peerId, 'self'),
+    transport: () => transport,
+    agents: () => agents,
+    chunk: () => aoi.current(),
+    isMuted: social.isMuted,
+    isHosting: () => useTownStore.getState().isHosting,
+  });
+  const backpack = createBackpack({
+    world: () => world,
+    transport: () => transport,
+    peerId,
+    isSeeding: () => useTownStore.getState().isSeeding,
+    onSeeded: aid.thankSeeder,
+    onServed: aid.onSeeded,
+    onRuins: (link, digest) => archaeology.onRuins(link, digest),
+  });
+  backpack.load().catch((err: unknown) => console.warn('[backpack] 读取失败', err));
+
+  /** 灯塔 = 邻居们的回执达标，且此刻仍愿意托管智能体或保存备份 */
+  const isLighthouse = () => {
+    const { isHosting, isSeeding } = useTownStore.getState();
+    return (isHosting || isSeeding) && aid.reputation.standing(peerId).isLighthouse;
+  };
+  const builder = createBuilder(world, peerId, { isLighthouse });
+
+  const syncWorldView = () => {
+    const town = world.view(TOWN_CHUNK);
+    const visible = (n: BulletinNote) => !social.isHidden(n.authorPeerId);
+    patchTown({
+      props: world.allProps().filter((p) => !social.isHidden(p.creatorPeerId)),
+      notes: town.notes.filter(visible),
+      knowledge: town.knowledge.filter(visible),
+      portals: effectivePortals(world.portals().filter((a) => !social.isHidden(a.creatorPeerId))),
+      worldLog: world.view(aoi.current()).log.filter((e) => !social.isHidden(e.authorPeerId)),
+    });
+  };
+
+  const syncActorIds = () => patchIfChanged('actorIds', [...actors.keys()]);
+
+  // ---------- 本地角色 ----------
+  const jitter = () => (Math.random() - 0.5) * 6;
+  const self = createActor(
+    {
+      id: actorIdFor(peerId, 'self'),
+      ownerPeerId: peerId,
+      kind: 'human',
+      name: identity.displayName,
+      avatarSeed: identity.avatarSeed,
+      pos: { x: LANDMARKS.spawn.x + jitter(), y: 0, z: LANDMARKS.spawn.z + jitter() / 3 },
+    },
+    true,
+  );
+  actors.set(self.id, self);
+
+  const broadcast = (payload: LinkPayload) => void transport.broadcast(payload);
+  const keeper = createMemoryKeeper({ world, peerId, self, broadcast });
+  const ritual = createRitual({ world, peerId, broadcast, isHidden: social.isHidden, onLit: (prop, present) => agents.celebrate(prop, present) });
+  const voice = createVoice({ peerId, broadcast, actorIdOf: (id) => actorIdFor(id, 'self') });
+  const turing = createTuring();
+  const postcards = createPostcards();
+  const archaeology = createArchaeology({
+    self, current: () => aoi.current(), carriedRuins: backpack.ruinCount, hasNeighbors: () => transport.links().some((l) => l.chunk === TOWN_CHUNK),
+  });
+
+  const say = (actor: ActorRuntime, text: string) => {
+    actor.bubble = text;
+    actor.bubbleUntil = Date.now() + BUBBLE_MS;
+  };
+
+  // ---------- 远端角色 ----------
+  const removeActor = (id: string) => {
+    if (!actors.delete(id)) return;
+    movement.forget(id);
+    syncActorIds();
+  };
+
+  const onTransform = (packet: EphemeralTransformPacket, link: AuthedLink) => {
+    if (social.isHidden(link.peerId)) return;
+    if (!movement.accept(packet.actorId, packet.pos)) return transport.reportViolation(link, 'speed');
+    const existing = actors.get(packet.actorId);
+    if (existing) {
+      applyTransform(existing, packet, Date.now());
+      return;
+    }
+    const owned = [...actors.values()].filter((a) => a.ownerPeerId === link.peerId).length;
+    if (owned >= MAX_ACTORS_PER_PEER) return;
+    const actor = createActor(
+      { ...packet, id: packet.actorId, name: packet.displayName },
+      false,
+    );
+    applyTransform(actor, packet, Date.now());
+    actors.set(actor.id, actor);
+    syncActorIds();
+  };
+
+  /** 拉黑或共识折叠生效时，立即移除其角色与已显示的发言 */
+  const purgeHidden = () => {
+    for (const actor of [...actors.values()]) {
+      if (!actor.isLocal && social.isHidden(actor.ownerPeerId)) removeActor(actor.id);
+    }
+    const { chat } = useTownStore.getState();
+    const visible = chat.filter((c) => c.peerId === peerId || !social.isHidden(c.peerId));
+    if (visible.length !== chat.length) patchTown({ chat: visible });
+  };
+
+  // ---------- 聊天 ----------
+  /** 全区发言在本区块内总是清晰；近场发言随距离渐弱，0 即听不见 */
+  const clarityOf = (chat: ChatPayload): number =>
+    chat.channel === 'chunk'
+      ? Number(chunkAt(chat.pos) === aoi.current())
+      : clarityStep(clarityAt(Math.hypot(chat.pos.x - self.pos.x, chat.pos.z - self.pos.z)));
+
+  const receiveChat = (chat: ChatPayload, env: SignedEnvelope<LinkPayload>) => {
+    const eventId = `${env.senderPeerId.slice(0, 8)}-${env.seq}`;
+    agents.hear(chat, eventId); // 分身与居民以自己的位置判断能否听见
+    const isMyAnswer = aid.onReply(env.senderPeerId, chat.replyToEventId);
+    const actor = actors.get(chat.actorId);
+    const entry: ChatEntry = {
+      id: eventId,
+      seq: env.seq,
+      actorId: chat.actorId,
+      peerId: env.senderPeerId,
+      name: actor?.name ?? '远处的人',
+      kind: actor?.kind ?? 'human',
+      text: chat.text,
+      channel: chat.channel,
+      at: env.timestamp,
+      isSelf: env.senderPeerId === peerId && chat.actorId === self.id,
+    };
+    // 自己没听清也要记下：别人附议凑满两次后，这句话会传遍全区
+    if (chat.channel === 'proximity' && chunkAt(chat.pos) === aoi.current()) voice.record(env.senderPeerId, env.seq, { entry, pos: chat.pos, at: Date.now() });
+    const clarity = isMyAnswer ? 1 : clarityOf(chat);
+    if (clarity <= 0) return;
+    if (actor) say(actor, chat.text); // 头顶气泡由渲染层按实时距离处理
+    pushChat({ ...entry, text: garble(chat.text, clarity) });
+  };
+
+  const speakAs = (actor: ActorRuntime, rawText: string, channel: ChatPayload['channel'] = 'proximity', replyToEventId?: string) => {
+    const text = rawText.trim().slice(0, MAX_CHAT_LENGTH);
+    if (!text) return;
+    // 与接收端同一条限频规则：超出的消息别人也会丢弃，不如直接告诉自己
+    if (!chatLimiter.allow('chat', RATE_RULES.chat)) {
+      if (actor === self && !agents.isAfk()) showToast('说得太快了，歇一会儿再发');
+      return;
+    }
+    const payload: ChatPayload = { type: 'chat', actorId: actor.id, channel, text, pos: { ...actor.pos }, ...(replyToEventId && { replyToEventId }) };
+    receiveChat(payload, transport.broadcast(payload));
+    say(actor, text);
+  };
+
+  /** 向智能体提问只点对点发送，自己的聊天栏里留一行记录 */
+  const echoQuestion = (text: string, targetName: string) => {
+    say(self, text);
+    pushChat({
+      id: crypto.randomUUID(), seq: 0, actorId: self.id, peerId, name: self.name, kind: self.kind, text: `（对${targetName}）${text}`,
+      channel: 'proximity', at: Date.now(), isSelf: true,
+    });
+  };
+  const askAgents = (everyone: readonly { id: string; name: string }[], rawText: string) => {
+    const text = rawText.trim();
+    if (!text || !everyone.length) return;
+    const targets = everyone.filter((t) => actors.get(t.id)?.kind !== 'human');
+    // 对方是真人时就当面说；迷雾模式下两种情形看起来一样
+    if (!targets.length) return speakAs(self, everyone.length > 1 ? text : `${everyone[0]!.name}，${text}`);
+    if (!chatLimiter.allow('ask', RATE_RULES.chat)) return showToast('问得太快了，歇一会儿再发');
+    const isSwarm = targets.length > 1;
+    const sent = isSwarm ? aid.askSwarm(targets.map((t) => t.id), text) : Number(aid.askAgent(targets[0]!.id, text));
+    if (!sent) return showToast('对方刚刚离开，没有收到你的问题');
+    echoQuestion(text, isSwarm ? '身边的大家' : targets[0]!.name);
+  };
+
+  // ---------- 记忆重现 ----------
+  const rippledAt = new Map<PeerId, number>();
+  const onRestored = ({ link, chunk, count, isCarrier }: Restoration) => {
+    aid.thankSeeder(link.peerId, chunk);
+    if (!isCarrier || social.isHidden(link.peerId) || !aoi.window().includes(chunk)) return;
+    if (Date.now() - (rippledAt.get(link.peerId) ?? 0) < RIPPLE_COOLDOWN_MS) return;
+    rippledAt.set(link.peerId, Date.now());
+    const carrier = actors.get(actorIdFor(link.peerId, 'self'));
+    const origin = carrier?.pos ?? self.pos;
+    pushRipple(origin.x, origin.z);
+    showToast(`旅人 ${carrier?.name ?? '远方来客'} 带回了 ${count} 条遗失的街区记忆`);
+  };
+
+  // ---------- 网络 ----------
+  const onTransit = (payload: PortalTransit) => {
+    const anchor = world.portals().find((a) => a.id === payload.portalId && isTownAnchor(a) && a.activationState === 'active' && !social.isHidden(a.creatorPeerId));
+    if (isValidTransit(payload, anchor, movement.position(payload.actorId))) movement.allowTeleport(payload.actorId, payload.toPos);
+  };
+  const onBeckon = (actorId: string, intent: BeckonIntent) => {
+    const actor = actors.get(actorId);
+    if (actor) agents.onBeckon(intent, actor, ritual.nearestTo(actor.pos, RITUAL_HAIL_M));
+  };
+  const onEvent = (env: SignedEnvelope<LinkPayload>, link: AuthedLink) => {
+    const { payload, senderPeerId } = env;
+    if (social.isHidden(senderPeerId)) return undefined; // 被隔离者的任何数据都不处理、不转发
+    switch (payload.type) {
+      case 'chat': return receiveChat(payload, env);
+      case 'portal_jump': return void movement.allowTeleport(payload.actorId, portalArrival(payload.to));
+      case 'portal_transit': return onTransit(payload);
+      case 'service_vouch': return aid.onVouch(env);
+      case 'proxy_chat_request': return aid.onRequest(payload, link);
+      case 'chunk_digest_gossip': return backpack.hear(payload, link);
+      case 'restore_memory': return keeper.onRemote(payload);
+      case 'ritual_pulse': return ritual.onPulse(payload);
+      case 'bell_broadcast': return voice.onBell(payload, senderPeerId);
+      case 'chat_echo': return voice.onEcho(payload, senderPeerId);
+      case 'gesture_beckon': return onBeckon(payload.actorId, payload.intent);
+      case 'actor_leave': return removeActor(payload.actorId);
+      case 'agent_thought_arc': return pushArc(payload.fromActorId, payload.toActorId, payload.topic);
+      case 'arbiter_heartbeat': return zone.onHeartbeat(payload, senderPeerId);
+      case 'mute_signal':
+        social.recordSignal(senderPeerId, payload.targetPeerId, payload.muted);
+        purgeHidden();
+        return syncWorldView();
+      case 'crdt_state_vector':
+      case 'crdt_update': return world.receive(payload, link);
+      default: return undefined;
+    }
+  };
+
+  const transport = createTransport(relays, signer, {
+    onLinkUp: (link) => {
+      world.syncWith(link);
+      backpack.share([link]);
+      social.shareVotes((targetPeerId) => {
+        if (targetPeerId !== link.peerId) transport.send(link, { type: 'mute_signal', targetPeerId, muted: true });
+      });
+    },
+    onLinkDown: (link) => {
+      backpack.forgetPeer(link.peerId);
+      for (const actor of [...actors.values()]) if (actor.ownerPeerId === link.peerId) removeActor(actor.id);
+    },
+    onInterest: (link) => world.syncWith(link),
+    onTransform,
+    onEvent,
+    onPulse: zone.onPulse,
+  });
+
+  const isAlone = () => zone.online() === 1;
+  const onChunkChange = (change: AoiChange) => {
+    backpack.pack(isAlone());
+    zone.enter(change.current);
+    transport.setInterest(change.current, change.window);
+    world.setWindow(change.window);
+    patchTown({ chunk: change.current, window: change.window });
+    clearTimeout(settleTimer);
+    settleTimer = setTimeout(() => {
+      backpack.enter(change.window);
+      backpack.share(transport.links().filter((l) => l.chunk === change.current));
+      archaeology.onReturn();
+    }, CHUNK_SETTLE_MS);
+  };
+  const aoi = createAoiManager(onChunkChange);
+
+  // ---------- 智能体 ----------
+  const agents = createAgentController({
+    peerId,
+    self,
+    zone,
+    builder,
+    chunk: () => aoi.current(),
+    persona: () => identity.persona,
+    speakAs: (actor, text, replyTo) => speakAs(actor, text, 'proximity', replyTo),
+    onProxyReply: aid.onServed,
+    keeper,
+    onSnapshot: (highlight) => void postcards.snap(highlight),
+    onPostcard: (delivery) => void postcards.deliver(delivery),
+    broadcast,
+    isHidden: social.isHidden,
+    syncActorIds,
+    // 页面在后台时 requestAnimationFrame 停摆，由 Worker 心跳接管模拟与保活
+    onBeat: () => {
+      const now = performance.now();
+      if (document.hidden) tick((now - lastBeat) / 1000);
+      lastBeat = now;
+    },
+  });
+
+  // ---------- 模拟主循环 ----------
+  const stepSelf = (dt: number, now: number) => {
+    const before = { x: self.pos.x, z: self.pos.z };
+    if (input.x || input.z) {
+      target = null;
+      moveByDirection(self, input.x, input.z, WALK_SPEED, dt);
+    } else if (target && moveToward(self, target, WALK_SPEED, dt) !== 'moving') {
+      target = null;
+    }
+    const isMoving = Math.hypot(self.pos.x - before.x, self.pos.z - before.z) > 0.002;
+    if (isMoving) self.anim = 'walk';
+    else if (now < beckonUntil) self.anim = 'beckon';
+    else self.anim = isTyping ? 'think' : now < self.bubbleUntil ? 'talk' : 'idle';
+  };
+
+  const tick = (dtRaw: number) => {
+    const now = Date.now();
+    const dt = Math.min(dtRaw, MAX_STEP_S);
+    if (!agents.isAfk()) stepSelf(dt, now);
+    agents.step(dt, now);
+    interpolateRemotes(now);
+    aoi.update(self.pos);
+    if (now - lastSentAt < 1000 / TRANSFORM_HZ) return;
+    lastSentAt = now;
+    for (const actor of actors.values()) if (actor.isLocal) transport.sendTransform(toPacket(actor, now));
+  };
+
+  const pruneActors = (now: number) => {
+    for (const actor of [...actors.values()]) {
+      if (!actor.isLocal && now - actor.lastSeen > ACTOR_TIMEOUT_MS) removeActor(actor.id);
+    }
+  };
+
+  const syncStatus = () => {
+    const now = Date.now();
+    pruneActors(now);
+    patchIfChanged('avatarSeeds', Object.fromEntries([...actors.values()].map((a) => [a.id, a.avatarSeed])));
+    purgeHidden();
+    zone.update(now);
+    patchIfChanged('network', transport.stats());
+    patchIfChanged('peers', social.rows());
+    patchIfChanged('heatmap', zone.heatmap());
+    patchIfChanged('worldTime', Math.floor(zone.clock.seconds()));
+    patchIfChanged('weather', zone.clock.weather());
+    patchIfChanged('arbiter', zone.arbiter());
+    patchIfChanged('isArbiter', zone.isLeading());
+    if (!agents.isAfk()) keeper.tick(now);
+    turing.watch();
+    const { lead, isTuring } = useTownStore.getState();
+    if (lead && (now > leadUntil || Math.hypot(lead.x - self.pos.x, lead.z - self.pos.z) < LEAD_REACHED_M)) patchTown({ lead: null });
+    const { nearby, nearbyId } = findNearby(self, aoi.current(), keeper);
+    patchIfChanged('nearby', nearby);
+    patchIfChanged('nearbyId', nearbyId);
+    patchIfChanged('nearbyAgents', charactersWithin(self, TALK_RADIUS, social.isHidden, isTuring));
+    patchIfChanged('standing', {
+      score: Math.round(aid.reputation.standing(peerId).score * 10) / 10,
+      isLighthouse: isLighthouse(),
+      quota: builder.quota(),
+      used: builder.usedQuota(aoi.current()),
+    });
+  };
+
+  const jump = (announcement: LinkPayload, dest: Vec3): boolean => {
+    const now = Date.now();
+    if (now < nextPortalAt) return false;
+    nextPortalAt = now + PORTAL_COOLDOWN_MS;
+    transport.broadcast(announcement);
+    setTimeout(() => {
+      self.pos.x = dest.x;
+      self.pos.z = dest.z;
+      target = null;
+    }, PORTAL_LEAD_MS);
+    return true;
+  };
+  const teleport = (to: ChunkKey): boolean =>
+    to !== aoi.current() && jump({ type: 'portal_jump', actorId: self.id, to }, portalArrival(to));
+  /** 穿过共识传送门：两端坐标取自锚点，接收端会逐项核对 */
+  const transit = (): boolean => {
+    const gate = gateNear(useTownStore.getState().portals, self.pos);
+    if (!gate) return true;
+    const payload: PortalTransit = { type: 'portal_transit', actorId: self.id, portalId: gate.anchor.id, fromPos: gate.from, toPos: gate.to };
+    return jump(payload, arrivalOf(gate.to));
+  };
+  const setEngine = (config: EngineConfig) => {
+    engineConfig = config;
+    agents.setEngine(config);
+  };
+
+  /** 招手：附近有蓝图就请人来帮忙，否则只是打个招呼 */
+  const beckon = () => {
+    const now = Date.now();
+    if (now - beckonUntil < BECKON_COOLDOWN_MS - BECKON_MS) return;
+    beckonUntil = now + BECKON_MS;
+    const prop = ritual.nearestTo(self.pos, RITUAL_HAIL_M);
+    const intent: BeckonIntent = prop ? 'help_ritual' : 'follow_me';
+    broadcast({ type: 'gesture_beckon', actorId: self.id, pos: { ...self.pos }, intent });
+    const answered = agents.onBeckon(intent, self, prop);
+    if (prop) showToast(answered ? `${answered} 位居民正赶来帮忙` : `还需要 ${requiredOf(prop)} 人站进光圈，已向附近的人招手`);
+  };
+
+  timers.push(
+    setInterval(syncStatus, STATS_MS),
+    setInterval(() => ritual.tick(Date.now(), self.pos), RITUAL_TICK_MS),
+    // 反熵：定期与随机一位邻居对账，修复丢失的更新或彼此无法直连的节点间的差异
+    setInterval(() => {
+      const links = transport.links();
+      const link = links[Math.floor(Math.random() * links.length)];
+      if (link) world.syncWith(link);
+      backpack.pack(isAlone()); // 定期记录，直接关掉页面也不会丢失见闻
+    }, ANTI_ENTROPY_MS),
+  );
+
+  aoi.update(self.pos);
+  syncActorIds();
+  patchTown({ status: 'ready', identity, isSeeding: stored.isSeeding });
+
+  return {
+    peerId,
+    self,
+    input,
+    joystick,
+    clock: zone.clock,
+    builder,
+    isHidden: social.isHidden,
+    isArbiterActor: (actor: ActorRuntime): boolean => actor.id === actorIdFor(zone.arbiter() ?? '', 'self'),
+    buildAt: (x: number, z: number, rotY: number) => builder.click(self, x, z, rotY),
+    post: (collection: 'notes' | 'knowledge', draft: Pick<BulletinNote, 'title' | 'body' | 'tags'>) =>
+      builder.post(self, collection, draft),
+    setMuted: (id: PeerId, isMuted: boolean) => {
+      social.setMuted(id, isMuted);
+      purgeHidden();
+      const link = transport.linkOf(id);
+      if (!isMuted && link) world.syncWith(link); // 补回隔离期间忽略的世界改动
+      patchIfChanged('peers', social.rows());
+      syncWorldView();
+    },
+    teleport: (to: ChunkKey) => {
+      if (!teleport(to)) showToast('传送门还在充能，请稍候');
+    },
+    transit: () => {
+      if (!transit()) showToast('传送门还在充能，请稍候');
+    },
+    ask: (target: { id: string; name: string }, text: string) => askAgents([target], text),
+    /** 群体提问：由身边多位智能体各自作答 */
+    askSwarm: (text: string) => askAgents(charactersWithin(self, PROXIMITY_RADIUS, social.isHidden, true), text),
+    /** 本区块内可召唤的智能体 */
+    summonable: () => charactersWithin(self, CHUNK_SIZE, social.isHidden, false),
+    summon: (target: { id: string; name: string }) =>
+      showToast(aid.summon(target.id) ? `已请 ${target.name} 过来` : `${target.name} 刚刚离开了`),
+    setTrusted: (id: PeerId, isTrusted: boolean) => {
+      aid.reputation.setTrusted(id, isTrusted);
+      aid.save();
+      patchIfChanged('peers', social.rows());
+    },
+    setSeeding: (isSeeding: boolean) => {
+      patchTown({ isSeeding });
+      kvSet(SEEDING_KEY, isSeeding).catch((err: unknown) => console.warn('[backpack] 设置保存失败', err));
+    },
+    packMemory: packMemorySlice,
+    /** 载入记忆切片，返回合并的区块数；逐条验签后才会显示 */
+    absorbMemory: async (json: string): Promise<number> => {
+      const slices = parseMemorySlice(json);
+      for (const [chunk, update] of slices) await world.absorb(chunk, update);
+      return slices.length;
+    },
+    /** 渲染上下文丢失：立即卸下占用显卡的模型，把显存让回画面。返回是否真的卸下了模型 */
+    releaseGpu: (): boolean => {
+      if (engineConfig.tier === 0 || engineConfig.backend !== 'webllm') return false;
+      setEngine({ tier: 0 });
+      return true;
+    },
+    tick,
+    transport,
+    moveTo: (next: MoveTarget) => {
+      target = next;
+    },
+    setAfk: (isAfk: boolean) => {
+      target = null;
+      agents.setAfk(isAfk);
+    },
+    setEngine,
+    beckon,
+    /** 铭记身边正在褪色的东西 */
+    remember: () => {
+      const prop = keeper.decayingNear(self.pos);
+      if (prop) showToast(keeper.restoreProp(self, prop.id) ? '它重新鲜活了起来' : '刚刚才照看过，过一会儿再来');
+    },
+    rememberNote: keeper.restoreNote,
+    /** 敲钟：返回错误说明，成功为 null */
+    ringBell: (rawText: string): string | null => {
+      const text = rawText.trim().slice(0, MAX_BELL_TEXT);
+      if (!text) return '写一句想让大家听见的话';
+      const wait = Math.ceil(voice.cooldownMs() / 1000);
+      if (wait > 0) return `钟声还没散，${wait} 秒后再敲`;
+      voice.ring(self.id, text);
+      return null;
+    },
+    echo: voice.echo,
+    guess: (actorId: string, guess: Guess) => turing.guess(actorId, guess),
+    reveal: turing.reveal,
+    /** 循着明信片上的线索出发 */
+    follow: (pos: Vec3) => {
+      leadUntil = Date.now() + LEAD_TTL_MS;
+      patchTown({ lead: { ...pos } });
+    },
+    quirks: () => agents.quirks(),
+    setQuirk: (quirk: AgentQuirk) => agents.setQuirk(quirk),
+    setTyping: (value: boolean) => {
+      isTyping = value;
+    },
+    say: (text: string, channel: ChatPayload['channel']) => speakAs(self, text, channel),
+    updateProfile: async (patch: Partial<Pick<Identity, 'displayName' | 'avatarSeed' | 'persona'>>) => {
+      identity = { ...identity, ...patch, displayName: sanitizeName(patch.displayName ?? identity.displayName) };
+      self.name = identity.displayName;
+      self.avatarSeed = identity.avatarSeed;
+      patchTown({ identity });
+      await saveIdentity(identity);
+    },
+    close: async () => {
+      timers.forEach(clearInterval);
+      clearTimeout(settleTimer);
+      agents.close();
+      voice.close();
+      world.close();
+      await transport.close();
+      actors.clear();
+    },
+    debug: () => ({
+      peerId,
+      chunk: aoi.current(),
+      openDocs: world.openChunks(),
+      carried: backpack.carriedChunks(),
+      links: transport.links().map((l) => ({ peerId: l.peerId, chunk: l.chunk, fast: l.fast?.readyState })),
+      actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pos: { ...a.pos }, bubble: a.bubble })),
+      quirks: agents.quirks(),
+      state: useTownStore.getState(),
+    }),
+  };
+};
+
+export type TownClient = ReturnType<typeof createTownClient>;

@@ -1,0 +1,52 @@
+import ortWasmUrl from 'onnxruntime-web/ort-wasm-simd-threaded.wasm?url';
+import type { ChatMessage, TextEngine } from '../types';
+
+/** 兼容回退：Transformers.js v4 + ONNX/WASM，没有 WebGPU 也能运行，不占用显卡。 */
+
+interface ProgressInfo {
+  status: string;
+  file?: string;
+  loaded?: number;
+  total?: number;
+}
+
+export const readGenerated = (output: unknown): string => {
+  const first = (output as { generated_text?: unknown }[] | null)?.[0]?.generated_text;
+  if (typeof first === 'string') return first;
+  const last = Array.isArray(first) ? (first.at(-1) as { content?: unknown } | undefined) : undefined;
+  if (typeof last?.content !== 'string') throw new Error('模型返回了无法识别的内容');
+  return last.content;
+};
+
+/** 运行时文件由本站提供，不依赖第三方 CDN */
+export const loadTransformers = async () => {
+  const library = await import('@huggingface/transformers');
+  const { wasm } = library.env.backends.onnx;
+  if (!wasm) throw new Error('浏览器无法启动兼容推理引擎');
+  wasm.wasmPaths = { wasm: new URL(ortWasmUrl, self.location.href).href };
+  return library;
+};
+
+export const createTransformersEngine = async (
+  modelId: string,
+  onProgress: (progress: number, text: string) => void,
+): Promise<TextEngine> => {
+  onProgress(0, '正在载入推理引擎');
+  const { pipeline } = await loadTransformers();
+  const generator = await pipeline('text-generation', modelId, {
+    device: 'wasm',
+    dtype: 'int8',
+    progress_callback: (info: unknown) => {
+      const { status, file, loaded, total } = info as ProgressInfo;
+      if (status === 'progress' && file?.endsWith('.onnx') && loaded && total) {
+        onProgress(loaded / total, `正在下载 ${Math.round(loaded / 1e6)} / ${Math.round(total / 1e6)} MB`);
+      }
+    },
+  });
+  return {
+    usesGpu: false,
+    generate: async (messages: ChatMessage[], maxTokens: number) =>
+      readGenerated(await generator(messages, { max_new_tokens: maxTokens, do_sample: true, temperature: 0.8 })),
+    dispose: async () => void (await generator.dispose()),
+  };
+};

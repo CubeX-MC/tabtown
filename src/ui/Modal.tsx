@@ -1,0 +1,34 @@
+import { useEffect, useRef, type ReactNode } from 'react';
+import { patchTown } from '../state/useTownStore';
+
+export const closePanel = () => patchTown({ panel: 'none' });
+
+/** 原生 <dialog>：自带焦点圈定与 Esc 关闭 */
+export const Modal = ({ title, children, onClose = closePanel }: { title: string; children: ReactNode; onClose?: () => void }) => {
+  const dialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const element = dialog.current;
+    if (element && !element.open) element.showModal();
+    return () => element?.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className="modal"
+      aria-label={title}
+      onCancel={(e) => {
+        e.preventDefault();
+        onClose();
+      }}
+      onClick={(e) => e.target === dialog.current && onClose()}
+    >
+      <div className="modal-body">
+        <header>
+          <h2>{title}</h2>
+          <button type="button" onClick={onClose}>关闭</button>
+        </header>
+        {children}
+      </div>
+    </dialog>
+  );
+};

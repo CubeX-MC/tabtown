@@ -1,0 +1,302 @@
+import { isEnvelopeShape, isPeerId, verifyEnvelope } from '../crypto/signing';
+import type {
+  ActivationRecord,
+  ActorAnim,
+  ActorKind,
+  BulletinNote,
+  EphemeralTransformPacket,
+  LinkPayload,
+  PeerId,
+  PlacedProp,
+  PortalAnchor,
+  PortalTransit,
+  PoseRecord,
+  SignedEnvelope,
+  Vec3,
+  Weather,
+  WitnessRecord,
+  WorldLogEntry,
+} from '../types/protocol';
+import {
+  chunkAt,
+  isChunkKey,
+  MAX_ALLOWED_SPEED,
+  MAX_BELL_TEXT,
+  MAX_CHAT_LENGTH,
+  MAX_NAME_LENGTH,
+  MAX_NOTE_BODY,
+  MAX_NOTE_TITLE,
+  MAX_PROP_LABEL,
+  MAX_PROPS_PER_CHUNK,
+  PREFABS,
+  RESONATORS,
+  SPEED_TOLERANCE,
+  WORLD_LIMIT,
+} from '../types/world';
+
+// ---------- 基础形状校验 ----------
+
+const ANIMS: readonly ActorAnim[] = ['idle', 'walk', 'wave', 'think', 'talk', 'beckon', 'clap', 'sit', 'inspect'];
+const KINDS: readonly ActorKind[] = ['human', 'agent', 'hybrid_afk'];
+const WEATHERS: readonly Weather[] = ['sunny', 'dusk', 'night', 'rain'];
+const MAX_INTEREST = 9;
+const MAX_ID_LENGTH = 64;
+const SERVICE_KINDS = ['proxy_inference', 'swarm_query', 'chunk_seed'];
+export const MAX_PROMPT = 280;
+const MAX_CRDT_B64 = 3_000_000;
+const MAX_RESONATORS = 12;
+
+type Loose = Record<string, unknown>;
+
+const isStr = (v: unknown, max: number, min = 0): v is string =>
+  typeof v === 'string' && v.length >= min && v.length <= max;
+const isId = (v: unknown): v is string => isStr(v, MAX_ID_LENGTH, 1);
+const isNum = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+
+const isVec3 = (v: unknown): v is Vec3 => {
+  const p = v as Partial<Vec3> | null;
+  return (
+    !!p && isNum(p.x) && isNum(p.y) && isNum(p.z) &&
+    Math.abs(p.x) <= WORLD_LIMIT + 1 && Math.abs(p.z) <= WORLD_LIMIT + 1 && p.y >= -1 && p.y <= 30
+  );
+};
+
+/** 角色 ID 必须以所有者公钥前缀开头，任何人都无法冒用他人的角色 */
+export const actorIdFor = (peerId: PeerId, suffix: string): string => `${peerId.slice(0, 24)}:${suffix}`;
+export const isActorOf = (actorId: unknown, peerId: PeerId): actorId is string =>
+  isId(actorId) && actorId.startsWith(`${peerId.slice(0, 24)}:`);
+
+export const parseTransform = (raw: unknown, peerId: PeerId): EphemeralTransformPacket | null => {
+  const p = raw as Partial<EphemeralTransformPacket> | null;
+  if (
+    !p || p.type !== 'transform' || p.ownerPeerId !== peerId || !isActorOf(p.actorId, peerId) ||
+    !KINDS.includes(p.kind!) || !ANIMS.includes(p.anim!) || !isStr(p.displayName, MAX_NAME_LENGTH, 1) ||
+    !Number.isSafeInteger(p.avatarSeed) || !isVec3(p.pos) || !isNum(p.rotY) || !isNum(p.ts)
+  ) {
+    return null;
+  }
+  return p as EphemeralTransformPacket;
+};
+
+const isInterest = (v: unknown): boolean => Array.isArray(v) && v.length <= MAX_INTEREST && v.every(isChunkKey);
+
+const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) => boolean } = {
+  chat: (p, s) =>
+    isActorOf(p.actorId, s) && (p.channel === 'proximity' || p.channel === 'chunk') &&
+    isStr(p.text, MAX_CHAT_LENGTH, 1) && isVec3(p.pos) &&
+    (p.replyToEventId === undefined || isId(p.replyToEventId)),
+  agent_thought_arc: (p, s) => isActorOf(p.fromActorId, s) && isId(p.toActorId) && isStr(p.topic, 80),
+  mute_signal: (p, s) => isPeerId(p.targetPeerId) && p.targetPeerId !== s && typeof p.muted === 'boolean',
+  arbiter_heartbeat: (p) =>
+    isChunkKey(p.chunk) && isNum(p.worldTimeSeconds) && p.worldTimeSeconds >= 0 &&
+    WEATHERS.includes(p.weather as Weather),
+  hello: (p) => isId(p.from) && isId(p.to) && isChunkKey(p.chunk) && isInterest(p.interest),
+  interest: (p) => isChunkKey(p.chunk) && isInterest(p.interest),
+  portal_jump: (p, s) => isActorOf(p.actorId, s) && isChunkKey(p.to),
+  actor_leave: (p, s) => isActorOf(p.actorId, s),
+  service_vouch: (p, s) =>
+    isPeerId(p.providerPeerId) && p.providerPeerId !== s && SERVICE_KINDS.includes(p.serviceKind as string) && isChunkKey(p.chunk),
+  proxy_chat_request: (p) => isId(p.targetAgentActorId) && isStr(p.promptText, MAX_PROMPT, 1) && isId(p.requestId),
+  chunk_digest_gossip: (p) =>
+    isChunkKey(p.chunk) && Number.isInteger(p.propCount) && (p.propCount as number) >= 0 && (p.propCount as number) <= MAX_PROPS_PER_CHUNK &&
+    typeof p.stateHash === 'string' && /^[0-9a-f]{32}$/.test(p.stateHash) && isNum(p.updatedAt) &&
+    (p.ruinCount === undefined || (Number.isInteger(p.ruinCount) && (p.ruinCount as number) >= 0 && (p.ruinCount as number) <= MAX_PROPS_PER_CHUNK)),
+  portal_transit: (p, s) => isActorOf(p.actorId, s) && isId(p.portalId) && isVec3(p.fromPos) && isVec3(p.toPos),
+  restore_memory: (p) => (p.targetKind === 'prop' || p.targetKind === 'note') && isId(p.targetId) && isChunkKey(p.chunk),
+  ritual_pulse: (p, s) => isId(p.blueprintPropId) && isActorOf(p.actorId, s) && isChunkKey(p.chunk),
+  bell_broadcast: (p, s) => isActorOf(p.actorId, s) && isStr(p.text, MAX_BELL_TEXT, 1) && p.chunk === '0_0',
+  chat_echo: (p, s) => Number.isSafeInteger(p.targetEventSeq) && isPeerId(p.targetPeerId) && p.targetPeerId !== s,
+  gesture_beckon: (p, s) => isActorOf(p.actorId, s) && isVec3(p.pos) && (p.intent === 'help_ritual' || p.intent === 'follow_me'),
+  crdt_state_vector: (p) => isChunkKey(p.chunk) && isStr(p.vector, 200_000),
+  crdt_update: (p) => isChunkKey(p.chunk) && isStr(p.update, MAX_CRDT_B64),
+};
+
+export const isLinkPayload = (payload: unknown, sender: PeerId): payload is LinkPayload => {
+  const p = payload as Loose | null;
+  if (!p || typeof p.type !== 'string' || !Object.hasOwn(PAYLOAD_CHECKS, p.type)) return false;
+  return PAYLOAD_CHECKS[p.type as LinkPayload['type']](p, sender);
+};
+
+// ---------- 持久化记录校验（CRDT 内每条记录自带签名） ----------
+
+const isActivationState = (v: unknown): boolean => v === undefined || v === 'active' || v === 'blueprint';
+
+export const isPlacedProp = (v: unknown): v is PlacedProp => {
+  const p = v as Partial<PlacedProp> | null;
+  return (
+    !!p && isId(p.id) && typeof p.prefabId === 'string' && Object.hasOwn(PREFABS, p.prefabId) && isVec3(p.pos) &&
+    isNum(p.rotY) && typeof p.colorHex === 'string' && /^#[0-9a-f]{6}$/i.test(p.colorHex) &&
+    (p.label === undefined || isStr(p.label, MAX_PROP_LABEL)) && isPeerId(p.creatorPeerId) && isNum(p.createdAt) &&
+    isActivationState(p.activationState) && (p.requiredResonators === undefined || Number.isInteger(p.requiredResonators))
+  );
+};
+
+export const isBulletinNote = (v: unknown): v is BulletinNote => {
+  const n = v as Partial<BulletinNote> | null;
+  return (
+    !!n && isId(n.id) && isStr(n.title, MAX_NOTE_TITLE, 1) && isStr(n.body, MAX_NOTE_BODY) && isPeerId(n.authorPeerId) &&
+    isStr(n.authorName, MAX_NAME_LENGTH) && KINDS.includes(n.authorKind!) && isNum(n.createdAt) &&
+    Array.isArray(n.tags) && n.tags.length <= 6 && n.tags.every((t) => isStr(t, 80)) &&
+    (n.isPoeticReplyTo === undefined || isId(n.isPoeticReplyTo))
+  );
+};
+
+export const isPortalAnchor = (v: unknown): v is PortalAnchor => {
+  const a = v as Partial<PortalAnchor> | null;
+  return (
+    !!a && isId(a.id) && isStr(a.label, MAX_PROP_LABEL) && isChunkKey(a.sourceChunk) && isChunkKey(a.targetChunk) &&
+    a.sourceChunk !== a.targetChunk && isVec3(a.sourcePos) && isVec3(a.targetPos) &&
+    chunkAt(a.sourcePos) === a.sourceChunk && chunkAt(a.targetPos) === a.targetChunk &&
+    isPeerId(a.creatorPeerId) && isNum(a.createdAt) && (a.propId === undefined || isId(a.propId)) && isActivationState(a.activationState)
+  );
+};
+
+export const witnessIdOf = (targetId: string, peerId: PeerId): string => `${targetId}:${peerId.slice(0, 12)}`;
+
+export const isWitnessRecord = (v: unknown): v is WitnessRecord => {
+  const w = v as Partial<WitnessRecord> | null;
+  return (
+    !!w && isId(w.targetId) && (w.targetKind === 'prop' || w.targetKind === 'note') && isPeerId(w.witnessPeerId) &&
+    w.id === witnessIdOf(w.targetId, w.witnessPeerId) && isNum(w.createdAt)
+  );
+};
+
+/** 至少三个不同角色，且签名者自己托管的角色在场 */
+export const isActivationRecord = (v: unknown): v is ActivationRecord => {
+  const a = v as Partial<ActivationRecord> | null;
+  return (
+    !!a && isId(a.id) && isPeerId(a.activatorPeerId) && isNum(a.createdAt) && Array.isArray(a.resonators) &&
+    a.resonators.length >= RESONATORS && a.resonators.length <= MAX_RESONATORS && a.resonators.every(isId) &&
+    new Set(a.resonators).size === a.resonators.length && a.resonators.some((r) => isActorOf(r, a.activatorPeerId!))
+  );
+};
+
+export const isPoseRecord = (v: unknown): v is PoseRecord => {
+  const p = v as Partial<PoseRecord> | null;
+  return !!p && isId(p.id) && isVec3(p.pos) && isNum(p.rotY) && isPeerId(p.moverPeerId) && isActorOf(p.actorId, p.moverPeerId) && isNum(p.createdAt);
+};
+
+export const isWorldLogEntry = (v: unknown): v is WorldLogEntry => {
+  const e = v as Partial<WorldLogEntry> | null;
+  return !!e && isId(e.id) && isStr(e.text, 120, 1) && isPeerId(e.authorPeerId) && isNum(e.createdAt);
+};
+
+// ---------- 速率限制 ----------
+
+export interface RateRule {
+  limit: number;
+  windowMs: number;
+}
+
+export const RATE_RULES = {
+  chat: { limit: 5, windowMs: 10_000 },
+  crdt: { limit: 150, windowMs: 10_000 },
+  control: { limit: 120, windowMs: 10_000 },
+  transform: { limit: 400, windowMs: 5_000 },
+  portal: { limit: 3, windowMs: 15_000 },
+  proxy: { limit: 8, windowMs: 30_000 },
+  gesture: { limit: 12, windowMs: 10_000 },
+} as const satisfies Record<string, RateRule>;
+
+export const createRateLimiter = (now: () => number = Date.now) => {
+  const hits = new Map<string, number[]>();
+  return {
+    allow: (key: string, { limit, windowMs }: RateRule): boolean => {
+      const t = now();
+      const recent = (hits.get(key) ?? []).filter((h) => t - h < windowMs);
+      const isAllowed = recent.length < limit;
+      hits.set(key, isAllowed ? [...recent, t] : recent);
+      return isAllowed;
+    },
+    forget: (prefix: string) => {
+      for (const key of hits.keys()) if (key.startsWith(prefix)) hits.delete(key);
+    },
+  };
+};
+
+// ---------- 物理合理性 ----------
+
+const MAX_SPEED = MAX_ALLOWED_SPEED * SPEED_TOLERANCE;
+const JITTER_SLACK_M = 2;
+const TELEPORT_RADIUS_M = 10;
+const TELEPORT_WINDOW_MS = 5_000;
+
+/**
+ * 以“上次被接受的位置 + 本地经过时间”计算可达半径，超出即拒绝。
+ * 使用本地接收时间而非对方时间戳，发送端无法靠伪造 ts 换取更大位移。
+ */
+export const createMovementValidator = (now: () => number = Date.now) => {
+  const last = new Map<string, { x: number; z: number; at: number }>();
+  const teleports = new Map<string, { x: number; z: number; until: number }>();
+  return {
+    accept: (actorId: string, pos: Vec3): boolean => {
+      const t = now();
+      const prev = last.get(actorId);
+      if (prev) {
+        const reach = (MAX_SPEED * (t - prev.at)) / 1000 + JITTER_SLACK_M;
+        const portal = teleports.get(actorId);
+        const isArriving =
+          !!portal && t < portal.until && Math.hypot(pos.x - portal.x, pos.z - portal.z) < TELEPORT_RADIUS_M;
+        if (Math.hypot(pos.x - prev.x, pos.z - prev.z) > reach && !isArriving) return false;
+        if (isArriving) teleports.delete(actorId);
+      }
+      last.set(actorId, { x: pos.x, z: pos.z, at: t });
+      return true;
+    },
+    /** 收到已签名的传送门事件后，仅放行一次抵达目的地附近的大位移 */
+    allowTeleport: (actorId: string, dest: Pick<Vec3, 'x' | 'z'>) =>
+      void teleports.set(actorId, { x: dest.x, z: dest.z, until: now() + TELEPORT_WINDOW_MS }),
+    /** 最近一次被接受的位置 */
+    position: (actorId: string): Pick<Vec3, 'x' | 'z'> | null => last.get(actorId) ?? null,
+    forget: (actorId: string) => {
+      last.delete(actorId);
+      teleports.delete(actorId);
+    },
+  };
+};
+
+const PORTAL_REACH_M = 6;
+const ENDPOINT_EPSILON_M = 0.5;
+const flatDistance = (a: Pick<Vec3, 'x' | 'z'>, b: Pick<Vec3, 'x' | 'z'>) => Math.hypot(a.x - b.x, a.z - b.z);
+
+/** 传送声明只有在“锚点真实存在、两端吻合、人确实站在入口旁”时才成立；双向通行 */
+export const isValidTransit = (
+  transit: Pick<PortalTransit, 'fromPos' | 'toPos'>,
+  anchor: Pick<PortalAnchor, 'sourcePos' | 'targetPos'> | undefined,
+  lastPos: Pick<Vec3, 'x' | 'z'> | null,
+): boolean => {
+  if (!anchor || !lastPos) return false;
+  const matches = (from: Vec3, to: Vec3) =>
+    flatDistance(transit.fromPos, from) < ENDPOINT_EPSILON_M && flatDistance(transit.toPos, to) < ENDPOINT_EPSILON_M &&
+    flatDistance(lastPos, from) < PORTAL_REACH_M;
+  return matches(anchor.sourcePos, anchor.targetPos) || matches(anchor.targetPos, anchor.sourcePos);
+};
+
+// ---------- 信封校验 ----------
+
+const MAX_CLOCK_SKEW_MS = 10 * 60_000;
+const REPLAY_WINDOW = 1024;
+
+export type RejectReason = 'shape' | 'sender' | 'clock' | 'replay' | 'signature' | 'payload';
+export type EnvelopeVerdict =
+  | { ok: true; env: SignedEnvelope<LinkPayload> }
+  | { ok: false; reason: RejectReason };
+
+/**
+ * 序列号防重放：允许窗口内轻微乱序（大包分片可能晚于小包到达），但同一序号绝不接受两次。
+ */
+export const createEnvelopeGate = (now: () => number = Date.now) => {
+  const seen = new Map<PeerId, number[]>();
+  return (raw: unknown, expectedSender: PeerId | null): EnvelopeVerdict => {
+    if (!isEnvelopeShape(raw)) return { ok: false, reason: 'shape' };
+    if (expectedSender && raw.senderPeerId !== expectedSender) return { ok: false, reason: 'sender' };
+    if (Math.abs(now() - raw.timestamp) > MAX_CLOCK_SKEW_MS) return { ok: false, reason: 'clock' };
+    const history = seen.get(raw.senderPeerId) ?? [];
+    const isBelowWindow = history.length >= REPLAY_WINDOW && raw.seq < Math.min(...history);
+    if (isBelowWindow || history.includes(raw.seq)) return { ok: false, reason: 'replay' };
+    if (!isLinkPayload(raw.payload, raw.senderPeerId)) return { ok: false, reason: 'payload' };
+    if (!verifyEnvelope(raw)) return { ok: false, reason: 'signature' };
+    seen.set(raw.senderPeerId, [...history, raw.seq].slice(-REPLAY_WINDOW));
+    return { ok: true, env: raw as SignedEnvelope<LinkPayload> };
+  };
+};

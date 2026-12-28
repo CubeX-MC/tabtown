@@ -1,0 +1,468 @@
+import type { Builder } from '../app/builder';
+import type { MemoryKeeper } from '../app/memoryKeeper';
+import { moveToward, type MoveTarget } from '../app/movement';
+import type { Zone } from '../app/zone';
+import { actors, type ActorRuntime } from '../state/actors';
+import { pushArc, SUPPORT_TOPIC } from '../state/arcs';
+import { stageOf } from '../state/decay';
+import { clampBubble } from '../state/hearing';
+import { requiredOf } from '../state/overlays';
+import { patchIfChanged, patchTown, useTownStore } from '../state/useTownStore';
+import type { AgentQuirk, BeckonIntent, ChatPayload, ChunkKey, EpisodicHighlight, LinkPayload, PeerId, PlacedProp, PrefabId } from '../types/protocol';
+import { AGENT_SPEED, chunkAt, chunkCenter, PREFABS, PROXIMITY_RADIUS, RITUAL_RADIUS } from '../types/world';
+import { answerTag } from '../types/tags';
+import type { PostcardDelivery } from '../app/postcards';
+import { findRoute, isClear, type Waypoint } from '../world/route';
+import { createNoiseBudget } from './noiseBudget';
+import { quirkOf } from './quirkProfile';
+import { createResidency } from './residency';
+import { isCapableHost } from './residents';
+import { createSenses } from './senses';
+import type { AgentAction, EngineConfig, FromWorker, Gesture, HeardLine, HighlightEvent, ProxyRequest, ToWorker } from './types';
+
+const PERCEIVE_MS = 1_000;
+const RESIDENT_CHECK_MS = 3_000;
+const WAVE_MS = 1_800;
+const THINK_MS = 8_000;
+const BUILD_DISTANCE = 10;
+/** 智能体占用的是主人的配额，留足余量给主人自己 */
+const AGENT_BUILD_SHARE = 2;
+const SLOW_RATIO = 0.55;
+const BECKON_RANGE_M = 30;
+const ASSIST_CHANCE = 0.9;
+const ASSIST_MS = 40_000;
+const CHEER_MS = 3_000;
+const ACTIVITY_MS = 12_000;
+const PORTAL_SIGHT_M = 10;
+const CIRCLE_SLOTS = 9;
+const SLOT_GAP_M = 1.2;
+
+/** 赶来凑人数：站到法阵里，直到点亮或等得太久 */
+interface Assist {
+  propId: string;
+  until: number;
+}
+
+interface Puppet {
+  actor: ActorRuntime;
+  persona: string;
+  quirk: AgentQuirk;
+  home: { x: number; z: number };
+  target: MoveTarget | null;
+  /** 受阻后算出的绕行路线，最后一站就是原目标 */
+  route: Waypoint[];
+  isSlow: boolean;
+  heard: HeardLine[];
+  waveUntil: number;
+  thinkUntil: number;
+  /** 手势在停下脚步后才开始计时 */
+  gesture: { anim: Gesture; ms: number; until: number | null } | null;
+  assist: Assist | null;
+  activity: { text: string; until: number };
+}
+
+export interface AgentDeps {
+  peerId: PeerId;
+  self: ActorRuntime;
+  zone: Zone;
+  builder: Builder;
+  keeper: Pick<MemoryKeeper, 'restoreProp'>;
+  chunk: () => ChunkKey;
+  persona: () => string;
+  speakAs: (actor: ActorRuntime, text: string, replyToEventId?: string) => void;
+  /** 一次代理推理完成 */
+  onProxyReply: (request: ProxyRequest) => void;
+  /** 托管期间的高光时刻与回归明信片 */
+  onSnapshot: (highlight: EpisodicHighlight) => void;
+  onPostcard: (delivery: PostcardDelivery) => void;
+  broadcast: (payload: LinkPayload) => void;
+  isHidden: (id: PeerId) => boolean;
+  syncActorIds: () => void;
+  onBeat: () => void;
+}
+
+const distance = (a: { x: number; z: number }, b: { x: number; z: number }) => Math.hypot(a.x - b.x, a.z - b.z);
+const face = (actor: ActorRuntime, to: { x: number; z: number }) => {
+  actor.rotY = Math.atan2(to.x - actor.pos.x, to.z - actor.pos.z);
+};
+
+/** 主线程与智能体 Worker 的桥接：汇集感知、执行动作、AFK 托管与弹性居民。 */
+export const createAgentController = (deps: AgentDeps) => {
+  const { peerId, self, zone, builder } = deps;
+  const worker = new Worker(new URL('./agent.worker.ts', import.meta.url), { type: 'module', name: 'town-agents' });
+  const puppets = new Map<string, Puppet>();
+  const budget = createNoiseBudget();
+  const send = (message: ToWorker) => worker.postMessage(message);
+  const senses = createSenses({ peerId, zone, chunk: deps.chunk, isHidden: deps.isHidden, isHushed: () => budget.isSpent(Date.now()) });
+  let afkSince: number | null = null;
+  let knownPortals = new Set<string>();
+
+  const addPuppet = (actor: ActorRuntime, persona: string, seed: number) => {
+    const { x, z } = chunkCenter(deps.chunk());
+    puppets.set(actor.id, {
+      actor, persona, quirk: quirkOf(seed), home: { x, z }, target: null, route: [], isSlow: false, heard: [], waveUntil: 0, thinkUntil: 0,
+      gesture: null, assist: null, activity: { text: '', until: 0 },
+    });
+  };
+  const dropPuppet = (id: string) => {
+    puppets.delete(id);
+    send({ type: 'retire', agentId: id });
+  };
+
+  /** 自主闲聊计入噪音预算；直接回答真人的提问不受限 */
+  const speak = (actor: ActorRuntime, text: string, replyTo?: string): boolean => {
+    if (!replyTo && budget.isSpent(Date.now())) return false;
+    deps.speakAs(actor, clampBubble(text), replyTo);
+    return true;
+  };
+
+  const residency = createResidency({
+    peerId, zone, chunk: deps.chunk, broadcast: deps.broadcast, syncActorIds: deps.syncActorIds,
+    onArrive: addPuppet,
+    onGone: dropPuppet,
+    onRetire: (actor) => {
+      const puppet = puppets.get(actor.id);
+      speak(actor, actor.id === residency.residentId ? '人多热闹，我先回家啦。' : '忙完了，我先走一步。');
+      send({ type: 'retire', agentId: actor.id });
+      const { x, z } = chunkCenter(deps.chunk());
+      if (puppet) Object.assign(puppet, { assist: null, gesture: null, target: { x: x + (actor.pos.x - x) * 2 + 4, z: z + (actor.pos.z - z) * 2 + 4 } });
+    },
+  });
+
+  // ---------- 感知 ----------
+  const sensed = (p: Puppet) => ({
+    actor: p.actor, persona: p.persona, home: p.home, quirk: p.quirk, isMoving: p.target !== null,
+    activity: Date.now() < p.activity.until ? p.activity.text : '',
+  });
+  const drainHeard = (puppet: Puppet): HeardLine[] => {
+    const { heard } = puppet;
+    puppet.heard = [];
+    return heard;
+  };
+
+  /** 说话者附近最近的非人类角色负责接话，其余只偶尔插嘴 */
+  const isAddressed = (listener: ActorRuntime, speaker: ActorRuntime | undefined, text: string): boolean => {
+    if (text.includes(listener.name)) return true;
+    if (!speaker) return false;
+    const candidates = [...actors.values()].filter((a) => a.id !== speaker.id && a.kind !== 'human');
+    return candidates.every((a) => distance(a.pos, speaker.pos) >= distance(listener.pos, speaker.pos));
+  };
+
+  const hear = (chat: ChatPayload, eventId: string) => {
+    const speaker = actors.get(chat.actorId);
+    const isChatter = !!speaker && speaker.kind !== 'human' && !chat.replyToEventId;
+    if (isChatter && chunkAt(chat.pos) === deps.chunk()) budget.note(Date.now());
+    for (const { actor, heard } of puppets.values()) {
+      if (actor.id === chat.actorId || distance(chat.pos, actor.pos) > PROXIMITY_RADIUS) continue;
+      heard.push({
+        id: eventId, fromId: chat.actorId, fromName: speaker?.name ?? '有人', fromKind: speaker?.kind ?? 'human',
+        text: chat.text, isAddressed: isAddressed(actor, speaker, chat.text),
+      });
+    }
+  };
+
+  // ---------- 见闻 ----------
+  const witness = (actorId: string, event: Omit<HighlightEvent, 'chunk' | 'pos'>) => {
+    const puppet = puppets.get(actorId);
+    if (puppet) send({ type: 'highlight', agentId: actorId, event: { ...event, chunk: chunkAt(puppet.actor.pos), pos: { ...puppet.actor.pos } } });
+  };
+  const noticePortals = () => {
+    if (afkSince === null) return;
+    for (const { id, label, sourcePos, targetPos, activationState } of useTownStore.getState().portals) {
+      const isInSight = [sourcePos, targetPos].some((p) => distance(p, self.pos) < PORTAL_SIGHT_M);
+      if (activationState !== 'active' || !isInSight || knownPortals.has(id)) continue;
+      knownPortals = new Set([...knownPortals, id]);
+      witness(self.id, { kind: 'portal_found', rawSummary: label });
+    }
+  };
+
+  // ---------- 动作 ----------
+  const connectThought = (from: ActorRuntime, toId: string | undefined, topic: string | undefined) => {
+    const to = toId ? actors.get(toId) : undefined;
+    if (!to || to.kind === 'human' || !topic) return;
+    pushArc(from.id, to.id, topic);
+    deps.broadcast({ type: 'agent_thought_arc', fromActorId: from.id, toActorId: to.id, topic: topic.slice(0, 80) });
+  };
+
+  const buildNearby = (actor: ActorRuntime, id: PrefabId) => {
+    const angle = Math.random() * Math.PI * 2;
+    // 随机挑的位置不合适就作罢，下次再说
+    if (builder.usedQuota(deps.chunk()) >= AGENT_BUILD_SHARE) return;
+    const x = actor.pos.x + Math.cos(angle) * BUILD_DISTANCE;
+    const z = actor.pos.z + Math.sin(angle) * BUILD_DISTANCE;
+    builder.place(actor, { prefabId: id, colorHex: PREFABS[id].defaultColor, rotY: angle }, x, z);
+  };
+
+  const restore = ({ actor }: Puppet, propId: string) => {
+    const saved = deps.keeper.restoreProp(actor, propId);
+    if (!saved) return;
+    // saved 是修缮之前的样子
+    const kind = stageOf(saved) === 'weathered' ? 'encounter' : 'rescue_ruin';
+    witness(actor.id, { kind, rawSummary: saved.label || PREFABS[saved.prefabId].name });
+  };
+
+  const gesture = (puppet: Puppet, anim: Gesture, ms: number) => {
+    puppet.gesture = { anim, ms, until: null };
+  };
+  const busyWith = (puppet: Puppet, text: string) => {
+    puppet.activity = { text, until: Date.now() + ACTIVITY_MS };
+  };
+
+  const perform = (puppet: Puppet, action: AgentAction) => {
+    const { actor } = puppet;
+    const now = Date.now();
+    // 正在法阵里帮忙：可以说话，但不离开
+    if (puppet.assist && action.type !== 'say' && action.type !== 'think') return;
+    switch (action.type) {
+      case 'goto':
+        Object.assign(puppet, { target: { x: action.x, z: action.z }, isSlow: !!action.isSlow, gesture: null });
+        return;
+      case 'halt':
+        puppet.target = null;
+        return;
+      case 'say': {
+        puppet.thinkUntil = 0;
+        if (!speak(actor, action.text, action.replyTo)) return;
+        const listener = action.toId ? actors.get(action.toId) : undefined;
+        if (listener) face(actor, listener.pos);
+        return connectThought(actor, action.toId, action.topic);
+      }
+      case 'wave':
+        puppet.waveUntil = now + WAVE_MS;
+        return;
+      case 'think':
+        puppet.thinkUntil = now + THINK_MS;
+        return;
+      case 'gesture':
+        return gesture(puppet, action.anim, action.ms);
+      case 'arrange':
+        puppet.thinkUntil = 0;
+        face(actor, action);
+        busyWith(puppet, '把长椅和路灯摆整齐');
+        return void builder.nudge(actor, action.propId, { x: action.x, z: action.z }, action.rotY);
+      case 'remember':
+        busyWith(puppet, '照看快被忘掉的旧物');
+        return restore(puppet, action.propId);
+      case 'post':
+        if (action.isPoeticReplyTo) busyWith(puppet, '给留言配一句诗');
+        return void builder.post(actor, 'notes', { title: action.title, body: action.body, tags: action.tags ?? [], ...(action.isPoeticReplyTo && { isPoeticReplyTo: action.isPoeticReplyTo }) });
+      case 'answer':
+        puppet.thinkUntil = 0;
+        return void builder.post(actor, 'knowledge', { title: `答：${action.title}`, body: action.body, tags: [answerTag(action.questionId)] });
+      case 'build':
+        return buildNearby(actor, action.prefabId);
+    }
+  };
+
+  const supportArc = (from: ActorRuntime, toId: string) => {
+    pushArc(from.id, toId, SUPPORT_TOPIC);
+    deps.broadcast({ type: 'agent_thought_arc', fromActorId: from.id, toActorId: toId, topic: SUPPORT_TOPIC });
+  };
+
+  const finishProxy = (puppet: Puppet, request: ProxyRequest, text: string) => {
+    const { actor } = puppet;
+    puppet.thinkUntil = 0;
+    const asker = actors.get(request.fromId);
+    if (asker) face(actor, asker.pos);
+    speak(actor, text, request.requestId);
+    supportArc(actor, request.fromId);
+    deps.onProxyReply(request);
+  };
+
+  const animate = (puppet: Puppet, isMoving: boolean, now: number) => {
+    const { actor, gesture: g } = puppet;
+    if (isMoving) {
+      actor.anim = 'walk';
+      return;
+    }
+    if (g && g.until === null) g.until = now + g.ms;
+    if (g && now >= g.until!) puppet.gesture = null;
+    if (now < puppet.waveUntil) actor.anim = 'wave';
+    else if (now < puppet.thinkUntil) actor.anim = 'think';
+    else if (puppet.gesture) actor.anim = puppet.gesture.anim;
+    else actor.anim = now < actor.bubbleUntil ? 'talk' : 'idle';
+  };
+
+  /** 朝目标走一步；受阻时绕行一次，绕不过去才放弃 */
+  const advance = (puppet: Puppet, target: MoveTarget, speed: number, dt: number): boolean => {
+    const goal = puppet.route.at(-1);
+    if (goal && (goal.x !== target.x || goal.z !== target.z)) puppet.route = []; // 中途换了目标
+    const result = moveToward(puppet.actor, puppet.route[0] ?? target, speed, dt);
+    if (result === 'arrived' && puppet.route.length > 1) puppet.route = puppet.route.slice(1);
+    else if (result === 'stuck' && !puppet.route.length) puppet.route = findRoute(puppet.actor.pos, target) ?? [];
+    else return result === 'moving';
+    return puppet.route.length > 0;
+  };
+
+  // ---------- 共鸣凑数 ----------
+  /** 光圈内一处站得下、没人占、离来者最近的位置 */
+  const spotIn = (prop: PlacedProp, puppet: Puppet): MoveTarget => {
+    const taken = [...actors.values()].filter((a) => a !== puppet.actor).map((a) => a.pos as MoveTarget)
+      .concat([...puppets.values()].flatMap((p) => (p !== puppet && p.assist && p.target ? [p.target] : [])));
+    const reach = RITUAL_RADIUS * 0.7;
+    const spots = Array.from({ length: CIRCLE_SLOTS }, (_, i) => (i / CIRCLE_SLOTS) * Math.PI * 2)
+      .map((angle) => ({ x: prop.pos.x + Math.cos(angle) * reach, z: prop.pos.z + Math.sin(angle) * reach }))
+      .filter((s) => isClear(s.x, s.z) && taken.every((t) => Math.hypot(t.x - s.x, t.z - s.z) > SLOT_GAP_M))
+      .sort((a, b) => distance(a, puppet.actor.pos) - distance(b, puppet.actor.pos));
+    return spots[0] ?? { x: prop.pos.x, z: prop.pos.z + reach };
+  };
+  const join = (puppet: Puppet, prop: PlacedProp) => {
+    Object.assign(puppet, {
+      assist: { propId: prop.id, until: Date.now() + ASSIST_MS }, isSlow: false, gesture: null, thinkUntil: 0,
+      target: spotIn(prop, puppet), route: [],
+    });
+    busyWith(puppet, '帮忙点亮法阵');
+  };
+  const isIdle = (p: Puppet) => p.actor !== self && !p.assist && !residency.isRetiring(p.actor.id);
+  /** 帮完忙的临时帮手退场，其余恢复自由 */
+  const releaseAssist = (puppet: Puppet) => {
+    puppet.assist = null;
+    if (puppet.actor !== self && puppet.actor.id !== residency.residentId) residency.retire(puppet.actor.id);
+  };
+  const reviewAssists = () => {
+    const now = Date.now();
+    const { props } = useTownStore.getState();
+    for (const puppet of [...puppets.values()]) {
+      if (!puppet.assist) continue;
+      const { propId, until } = puppet.assist;
+      if (now >= until || !props.some((p) => p.id === propId && p.activationState === 'blueprint')) releaseAssist(puppet);
+      else if (!puppet.target) {
+        const prop = props.find((p) => p.id === propId)!;
+        if (distance(puppet.actor.pos, prop.pos) > RITUAL_RADIUS) puppet.target = spotIn(prop, puppet); // 半路被挡下，重新找路
+      }
+    }
+  };
+
+  /** 有人招手：空闲智能体大概率走进法阵；本机玩家招呼时，人手不够就再请帮手 */
+  const onBeckon = (intent: BeckonIntent, from: ActorRuntime, prop: PlacedProp | null): number => {
+    const idle = [...puppets.values()].filter((p) => isIdle(p) && distance(p.actor.pos, from.pos) < BECKON_RANGE_M && (!prop || findRoute(p.actor.pos, spotIn(prop, p)) !== null));
+    if (intent !== 'help_ritual' || !prop) return idle.length;
+    const willing = from === self ? idle : idle.filter(() => Math.random() < ASSIST_CHANCE);
+    willing.forEach((p) => join(p, prop));
+    if (from !== self) return willing.length;
+    const present = [...actors.values()].filter((a) => distance(a.pos, prop.pos) <= RITUAL_RADIUS && !willing.some((p) => p.actor === a)).length;
+    const helpers = residency.callHelpers(requiredOf(prop) - present - willing.length, prop.pos);
+    helpers.forEach((id) => join(puppets.get(id)!, prop));
+    return willing.length + helpers.length;
+  };
+
+  /** 仪式完成：在场的本地智能体鼓掌并记下这件事 */
+  const celebrate = (prop: PlacedProp, present: readonly string[]) => {
+    for (const id of present) {
+      const puppet = puppets.get(id);
+      if (!puppet) continue;
+      const companion = present.map((other) => actors.get(other)).find((a) => a && a.id !== id);
+      witness(id, { kind: 'ritual', rawSummary: prop.label || PREFABS[prop.prefabId].name, ...(companion && { otherActorName: companion.name }) });
+      gesture(puppet, 'clap', CHEER_MS);
+    }
+  };
+
+  // ---------- Worker 消息 ----------
+  worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
+    switch (data.type) {
+      case 'beat': return deps.onBeat();
+      case 'engine': return patchTown({ engine: data.report });
+      case 'actions': {
+        const puppet = puppets.get(data.agentId);
+        if (puppet) data.actions.forEach((a) => perform(puppet, a));
+        return;
+      }
+      case 'inferring': return patchTown({ isInferring: data.isActive });
+      case 'proxy_reply': {
+        const puppet = puppets.get(data.agentId);
+        if (puppet) finishProxy(puppet, data.request, data.text);
+        return;
+      }
+      case 'snapshot':
+        if (data.agentId === self.id) deps.onSnapshot(data.highlight);
+        return;
+      case 'postcard':
+        return deps.onPostcard({ postcard: data.postcard, friends: data.friends, lines: data.lines });
+    }
+  };
+  worker.onerror = (event) => {
+    console.error('[agent] Worker 异常', event.message);
+    patchTown({ engine: { tier: 0, state: 'error', progress: 0, message: '智能体线程启动失败' } });
+  };
+
+  const manageResidents = () => {
+    reviewAssists();
+    const persona = residency.manage();
+    const resident = puppets.get(residency.residentId);
+    if (persona && resident) resident.persona = persona;
+  };
+  const timers = [
+    setInterval(() => {
+      patchIfChanged('isHushed', budget.isSpent(Date.now()));
+      noticePortals();
+      const active = [...puppets.values()].filter((p) => !residency.isRetiring(p.actor.id));
+      if (!active.length) return;
+      const around = senses.survey();
+      send({ type: 'perceive', perceptions: active.map((p) => senses.perceive(sensed(p), around, drainHeard(p))) });
+    }, PERCEIVE_MS),
+    setInterval(manageResidents, RESIDENT_CHECK_MS),
+  ];
+  patchTown({ isHosting: isCapableHost() });
+  const firstSpawn = setTimeout(manageResidents, 800);
+
+  return {
+    hear,
+    onBeckon,
+    celebrate,
+    /** 我托管的智能体是否存在 */
+    hosts: (actorId: string) => puppets.has(actorId),
+    /** 调试：查看与改换本机居民的怪癖 */
+    quirks: () => [...puppets.values()].map((p) => ({ id: p.actor.id, name: p.actor.name, quirk: p.quirk })),
+    setQuirk: (quirk: AgentQuirk) => {
+      const resident = puppets.get(residency.residentId);
+      if (resident) resident.quirk = quirk;
+    },
+    /** 替他人推理；返回 false 表示该智能体不由我托管 */
+    serve: (actorId: string, request: ProxyRequest): boolean => {
+      const puppet = puppets.get(actorId);
+      if (!puppet || residency.isRetiring(actorId)) return false;
+      puppet.thinkUntil = Date.now() + THINK_MS;
+      supportArc(puppet.actor, request.fromId);
+      send({ type: 'proxy', request, perception: senses.perceive(sensed(puppet), senses.survey()) });
+      return true;
+    },
+    /** 召唤：走到对方身边 */
+    summon: (actorId: string, toId: string) => {
+      const puppet = puppets.get(actorId);
+      const to = actors.get(toId);
+      if (puppet && to) Object.assign(puppet, { target: { x: to.pos.x + 1.4, z: to.pos.z + 0.6 }, isSlow: false });
+    },
+    step: (dt: number, now: number) => {
+      for (const puppet of puppets.values()) {
+        const speed = AGENT_SPEED * (puppet.isSlow ? SLOW_RATIO : 1);
+        const isMoving = puppet.target !== null && advance(puppet, puppet.target, speed, dt);
+        if (!isMoving) Object.assign(puppet, { target: null, route: [] });
+        animate(puppet, isMoving, now);
+      }
+    },
+    isAfk: () => afkSince !== null,
+    setAfk: (isAfk: boolean) => {
+      if (isAfk === (afkSince !== null)) return;
+      if (isAfk) {
+        afkSince = Date.now();
+        knownPortals = new Set(useTownStore.getState().portals.filter((p) => p.activationState === 'active').map((p) => p.id));
+        self.kind = 'hybrid_afk';
+        addPuppet(self, deps.persona(), self.avatarSeed);
+      } else {
+        send({ type: 'summarize', agentId: self.id, since: afkSince! });
+        afkSince = null;
+        self.kind = 'human';
+        dropPuppet(self.id);
+      }
+      patchTown({ isAfk });
+    },
+    setEngine: (config: EngineConfig) => send({ type: 'engine', config }),
+    close: () => {
+      timers.forEach(clearInterval);
+      clearTimeout(firstSpawn);
+      worker.terminate();
+    },
+  };
+};
+
+export type AgentController = ReturnType<typeof createAgentController>;

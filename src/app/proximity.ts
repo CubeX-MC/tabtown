@@ -1,0 +1,42 @@
+import { actors, type ActorRuntime } from '../state/actors';
+import { stageOf } from '../state/decay';
+import { useTownStore } from '../state/useTownStore';
+import type { ChunkKey, PeerId } from '../types/protocol';
+import { LANDMARKS, portalPosition } from '../world/layout';
+import type { MemoryKeeper } from './memoryKeeper';
+import { gateNear } from './portals';
+import { BELL_REACH_M } from './voice';
+
+const INTERACT_RADIUS = 4;
+
+export type NearbyState = Pick<ReturnType<typeof useTownStore.getState>, 'nearby' | 'nearbyId'>;
+
+/** 身边可以按 E 使用的东西；快要消失的旧物优先 */
+export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKeeper): NearbyState => {
+  const near = (p: { x: number; z: number }, radius = INTERACT_RADIUS) => Math.hypot(self.pos.x - p.x, self.pos.z - p.z) < radius;
+  const { portals, props } = useTownStore.getState();
+  const ruin = keeper.decayingNear(self.pos);
+  if (ruin) return { nearby: 'ruin', nearbyId: ruin.id };
+  if (near(portalPosition(chunk))) return { nearby: 'portal', nearbyId: null };
+  const gate = gateNear(portals, self.pos);
+  if (gate) return { nearby: 'gate', nearbyId: gate.anchor.id };
+  if (near(LANDMARKS.board)) return { nearby: 'bulletin', nearbyId: null };
+  if (near(LANDMARKS.libraryDoor)) return { nearby: 'library', nearbyId: null };
+  if (near(LANDMARKS.bell, BELL_REACH_M)) return { nearby: 'bell', nearbyId: null };
+  const landmark = props.find((p) => (p.prefabId === 'lighthouse' || p.prefabId === 'knowledge_pavilion') && p.activationState !== 'blueprint' && stageOf(p) !== 'forgotten' && near(p.pos));
+  return { nearby: landmark ? 'landmark' : null, nearbyId: landmark?.id ?? null };
+};
+
+export interface Neighbor {
+  id: string;
+  name: string;
+}
+
+/** 某半径内的角色，由近及远。迷雾模式下连同真人一起列出，否则名单本身就会泄露身份 */
+export const charactersWithin = (self: ActorRuntime, radius: number, isHidden: (id: PeerId) => boolean, includesHumans: boolean): Neighbor[] =>
+  [...actors.values()]
+    .filter((a) => a.id !== self.id && (includesHumans || a.kind !== 'human') && !isHidden(a.ownerPeerId))
+    .map((a) => ({ id: a.id, name: a.name, dist: Math.hypot(a.pos.x - self.pos.x, a.pos.z - self.pos.z) }))
+    .filter((a) => a.dist <= radius)
+    .sort((a, b) => a.dist - b.dist)
+    .map(({ id, name }) => ({ id, name }));

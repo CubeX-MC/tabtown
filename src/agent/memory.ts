@@ -1,0 +1,53 @@
+import { kvGet, kvSet } from '../crypto/idb';
+import type { Episode } from './types';
+
+/** 本地情景记忆：环形缓冲 + 旧片段压缩。仅存在自己的浏览器里，从不经网络广播。 */
+
+export const MEMORY_CAPACITY = 60;
+const COMPRESS_BATCH = 20;
+const MAX_QUOTE = 24;
+
+const quote = (text: string): string => (text.length > MAX_QUOTE ? `${text.slice(0, MAX_QUOTE)}…` : text);
+
+const unique = (list: (string | undefined)[]): string[] => [...new Set(list.filter((v): v is string => !!v))];
+
+/** 把一段经历归纳为几句人能读懂的话 */
+export const summarizeEpisodes = (episodes: readonly Episode[]): string[] => {
+  const of = (kind: Episode['kind']) => episodes.filter((e) => e.kind === kind);
+  const talks = episodes.filter((e) => (e.kind === 'heard' || e.kind === 'said') && e.who);
+  const conversations = unique(talks.map((t) => t.who)).map((who) => {
+    const withWho = talks.filter((t) => t.who === who);
+    const last = withWho.filter((t) => t.kind === 'heard').at(-1);
+    return last ? `和${who}聊了 ${withWho.length} 句，对方说：“${quote(last.text)}”` : `向${who}打了招呼`;
+  });
+  const reads = unique(of('read').map((e) => e.text));
+  return [
+    ...of('summary').map((e) => e.text),
+    ...conversations,
+    ...(reads.length ? [`读了公告：${reads.slice(-3).map((t) => `《${quote(t)}》`).join('、')}${reads.length > 3 ? ` 等 ${reads.length} 条` : ''}`] : []),
+    ...of('answered').map((e) => `在图书馆回答了“${quote(e.text)}”`),
+    ...of('posted').map((e) => `贴出了《${quote(e.text)}》`),
+    ...of('built').map((e) => `在草地上摆了${e.text}`),
+  ];
+};
+
+/** 追加一段经历；超出容量时把最旧的一批压缩成一条摘要 */
+export const remember = (episodes: readonly Episode[], next: Episode): Episode[] => {
+  const all = [...episodes, next];
+  if (all.length <= MEMORY_CAPACITY) return all;
+  const old = all.slice(0, COMPRESS_BATCH);
+  const text = summarizeEpisodes(old).slice(-4).join('；');
+  return [{ at: old.at(-1)!.at, kind: 'summary', text }, ...all.slice(COMPRESS_BATCH)];
+};
+
+/** 供大模型提示词使用的近期记忆 */
+export const recall = (episodes: readonly Episode[], limit = 6): string =>
+  episodes.slice(-limit).map((e) => {
+    if (e.kind === 'heard') return `${e.who}说：${e.text}`;
+    if (e.kind === 'said') return `你说：${e.text}`;
+    return e.text;
+  }).join('\n');
+
+const keyOf = (agentId: string) => `memory:${agentId}`;
+export const loadMemory = async (agentId: string): Promise<Episode[]> => (await kvGet<Episode[]>(keyOf(agentId))) ?? [];
+export const saveMemory = (agentId: string, episodes: Episode[]) => kvSet(keyOf(agentId), episodes);

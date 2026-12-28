@@ -1,0 +1,198 @@
+import { create } from 'zustand';
+import type { Identity } from '../crypto/identity';
+import type { NetworkStats } from '../net/transport';
+import { EMPTY_TURING, type TuringState } from './turingScore';
+import type { PostcardDelivery } from '../app/postcards';
+import type { ActorKind, BulletinNote, ChunkKey, PeerId, PlacedProp, PortalAnchor, PrefabId, Vec3, Weather, WorldLogEntry } from '../types/protocol';
+import { BUILD_QUOTA } from '../types/world';
+
+export type AgentTier = 0 | 1 | 2 | 3;
+export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'landmark' | 'bell' | 'debug';
+
+export interface ChatEntry {
+  id: string;
+  /** 对应信封的序号，附议时用来指认这句话 */
+  seq: number;
+  actorId: string;
+  peerId: PeerId;
+  name: string;
+  kind: ActorKind;
+  text: string;
+  channel: 'proximity' | 'chunk';
+  at: number;
+  isSelf: boolean;
+  /** 我已附议 */
+  isEchoed?: boolean;
+  /** 经附议或钟楼升级为全区可见 */
+  isAmplified?: boolean;
+}
+
+export interface PeerRow {
+  peerId: PeerId;
+  name: string;
+  chunk: ChunkKey;
+  isMuted: boolean;
+  isFlagged: boolean;
+  isHidden: boolean;
+  votes: number;
+  eligible: number;
+  score: number;
+  isLighthouse: boolean;
+  isTrusted: boolean;
+  /** 用户手动信任 */
+  isPinned: boolean;
+}
+
+export interface AgentRef {
+  id: string;
+  name: string;
+}
+
+export interface RitualHint {
+  propId: string;
+  name: string;
+  present: number;
+  required: number;
+  progress: number;
+}
+
+export interface EngineStatus {
+  tier: AgentTier;
+  state: 'idle' | 'loading' | 'ready' | 'error';
+  progress: number;
+  message: string;
+}
+
+export interface TownState {
+  status: 'loading' | 'ready' | 'error';
+  error: string | null;
+  identity: Identity | null;
+  chunk: ChunkKey;
+  window: ChunkKey[];
+  actorIds: string[];
+  /** 角色 ID → 外观种子；对方更换形象时据此重建模型 */
+  avatarSeeds: Record<string, number>;
+  network: NetworkStats;
+  isArbiter: boolean;
+  arbiter: PeerId | null;
+  weather: Weather;
+  worldTime: number;
+  chat: ChatEntry[];
+  peers: PeerRow[];
+  heatmap: { chunk: ChunkKey; online: number }[];
+  props: PlacedProp[];
+  notes: BulletinNote[];
+  knowledge: BulletinNote[];
+  worldLog: WorldLogEntry[];
+  portals: PortalAnchor[];
+  engine: EngineStatus;
+  /** 本地显卡模型正在生成：渲染降到 30 帧 */
+  isInferring: boolean;
+  standing: { score: number; isLighthouse: boolean; quota: number; used: number };
+  /** 身边可直接对话的智能体，由近及远 */
+  nearbyAgents: AgentRef[];
+  isAfk: boolean;
+  /** 刚收到、尚未合上的见闻明信片 */
+  postcard: PostcardDelivery | null;
+  /** 星光指引线的终点 */
+  lead: Vec3 | null;
+  nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | null;
+  /** nearby 为 landmark / gate / ruin 时对应的摆件或锚点 */
+  nearbyId: string | null;
+  // UI 开关
+  panel: Panel;
+  /** 图灵迷雾：隐藏人类与智能体的标识，默认开启 */
+  isTuring: boolean;
+  turing: TuringState;
+  /** 点开名片的角色 */
+  inspectedId: string | null;
+  /** 亲手铭记过的次数，仅本机统计 */
+  guardCount: number;
+  ritual: RitualHint | null;
+  banner: { name: string; text: string } | null;
+  /** 正处于 AI 噪音预算上限，本机托管的智能体只做动作 */
+  isHushed: boolean;
+  isMeshVisible: boolean;
+  isBuilding: boolean;
+  buildPrefab: PrefabId | 'remove' | 'nudge';
+  buildColor: string;
+  buildLabel: string;
+  buildLocked: boolean;
+  useConsensus: boolean;
+  isHosting: boolean;
+  /** 自愿为荒野区块保存备份 */
+  isSeeding: boolean;
+  toast: string | null;
+}
+
+const CHAT_HISTORY = 80;
+const TOAST_MS = 3_200;
+
+export const useTownStore = create<TownState>(() => ({
+  status: 'loading',
+  error: null,
+  identity: null,
+  chunk: '0_0',
+  window: [],
+  actorIds: [],
+  avatarSeeds: {},
+  network: { relays: [], directPeers: 0, natBlocked: false, rejected: {} },
+  isArbiter: false,
+  arbiter: null,
+  weather: 'sunny',
+  worldTime: 0,
+  chat: [],
+  peers: [],
+  heatmap: [],
+  props: [],
+  notes: [],
+  knowledge: [],
+  worldLog: [],
+  portals: [],
+  engine: { tier: 0, state: 'ready', progress: 1, message: '' },
+  isInferring: false,
+  standing: { score: 0, isLighthouse: false, quota: BUILD_QUOTA, used: 0 },
+  nearbyAgents: [],
+  isAfk: false,
+  postcard: null,
+  lead: null,
+  nearby: null,
+  nearbyId: null,
+  panel: 'none',
+  isTuring: true,
+  turing: EMPTY_TURING,
+  inspectedId: null,
+  guardCount: 0,
+  ritual: null,
+  banner: null,
+  isHushed: false,
+  isMeshVisible: false,
+  isBuilding: false,
+  buildPrefab: 'bench',
+  buildColor: '#c8553d',
+  buildLabel: '',
+  buildLocked: false,
+  useConsensus: true,
+  isHosting: true,
+  isSeeding: false,
+  toast: null,
+}));
+
+export const patchTown = useTownStore.setState;
+
+/** 内容未变时跳过更新，避免周期性轮询触发无意义重渲染 */
+export const patchIfChanged = <K extends keyof TownState>(key: K, value: TownState[K]): void => {
+  if (JSON.stringify(useTownStore.getState()[key]) !== JSON.stringify(value)) {
+    patchTown({ [key]: value } as Pick<TownState, K>);
+  }
+};
+
+export const pushChat = (entry: ChatEntry): void =>
+  patchTown((s) => ({ chat: [...s.chat, entry].slice(-CHAT_HISTORY) }));
+
+let toastTimer: ReturnType<typeof setTimeout> | undefined;
+export const showToast = (toast: string): void => {
+  clearTimeout(toastTimer);
+  patchTown({ toast });
+  toastTimer = setTimeout(() => patchTown({ toast: null }), TOAST_MS);
+};

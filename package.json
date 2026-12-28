@@ -1,0 +1,49 @@
+{
+  "name": "symbiotic-town",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "typecheck": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage",
+    "e2e": "node e2e/phase1.mjs && node e2e/phase2.mjs && node e2e/phase3.mjs && node e2e/phase4.mjs && node e2e/v11.mjs && node e2e/v11-render.mjs && node e2e/v12.mjs && node e2e/extra.mjs",
+    "probe": "node scripts/probe-relays.mjs"
+  },
+  "dependencies": {
+    "@huggingface/transformers": "^4.3.2",
+    "@mlc-ai/web-llm": "^0.2.89",
+    "@noble/ed25519": "^3.3.0",
+    "@noble/hashes": "^2.5.1",
+    "@noble/secp256k1": "^3.3.0",
+    "@react-three/fiber": "^8.18.0",
+    "@trystero-p2p/core": "^0.27.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "three": "^0.170.0",
+    "y-indexeddb": "^9.0.12",
+    "yjs": "^13.6.33",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "@trystero-p2p/nostr": "^0.27.0",
+    "@trystero-p2p/torrent": "^0.27.0",
+    "@types/node": "^26.6.12",
+    "@types/react": "^18.3.33",
+    "@types/react-dom": "^18.3.7",
+    "@types/three": "^0.170.0",
+    "@vitejs/plugin-react": "^6.4.0",
+    "@vitest/coverage-v8": "^5.1.2",
+    "fake-indexeddb": "^6.2.9",
+    "playwright": "^1.66.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.6",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=22.12.0"
+  }
+}
