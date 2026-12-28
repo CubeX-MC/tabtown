@@ -1,7 +1,7 @@
 import type { ActorRuntime } from '../../state/actors';
 import { mbtiForSeed } from '../mbtiAvatars';
 import { darkenHex, lightenHex, MBTI_PIXEL_STYLES, OUTLINE } from './palette';
-import { px, shadowOval } from './sprites';
+import { castDiscShadow, px } from './sprites';
 
 export type Facing = 'down' | 'up' | 'left' | 'right';
 
@@ -36,7 +36,7 @@ export const drawPixelCharacter = (
   ctx.save();
   if (opts.alpha !== undefined && opts.alpha < 1) ctx.globalAlpha = opts.alpha;
 
-  shadowOval(ctx, sx, sy + 1, 7.5, 3.2, 0.28);
+  castDiscShadow(ctx, sx, sy + 1, 7, 18, 0.24);
 
   if (opts.isSelf) {
     ctx.strokeStyle = '#ffe6aa';
@@ -165,7 +165,7 @@ export const drawPixelCharacter = (
 
 export const drawPixelCat = (ctx: CanvasRenderingContext2D, sx: number, sy: number, t: number) => {
   const wag = Math.round(Math.sin(t * 5) * 1.5);
-  shadowOval(ctx, sx, sy + 1, 6, 2.2, 0.24);
+  castDiscShadow(ctx, sx, sy + 1, 5.5, 8, 0.22);
   px(ctx, sx - 5, sy - 6, 10, 6, OUTLINE);
   px(ctx, sx - 4, sy - 5, 8, 5, '#d9893b');
   px(ctx, sx - 4, sy - 9, 8, 5, OUTLINE);
@@ -186,7 +186,7 @@ export const drawPixelPigeon = (ctx: CanvasRenderingContext2D, sx: number, sy: n
 
 export const drawPixelBot = (ctx: CanvasRenderingContext2D, sx: number, sy: number, t: number) => {
   const bob = Math.sin(t * 6) > 0 ? -1 : 0;
-  shadowOval(ctx, sx, sy + 2, 6, 3, 0.24);
+  castDiscShadow(ctx, sx, sy + 2, 5.5, 11, 0.22);
   px(ctx, sx - 5, sy - 11 + bob, 10, 9, OUTLINE);
   px(ctx, sx - 4, sy - 10 + bob, 8, 7, '#a8967c');
   px(ctx, sx - 3, sy - 8 + bob, 6, 4, '#243038');
