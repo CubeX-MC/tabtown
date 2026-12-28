@@ -2,22 +2,21 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useTown } from '../app/context';
-import { DAY_LENGTH_S } from '../types/world';
+import { chunkAt } from '../types/world';
+import { air } from './atmosphere';
+import { regionOf } from './biomes';
 import { skyAt } from './dayCycle';
 import { glowMaterial } from './geometry';
 import { mulberry32 } from './random';
+import { lightDirection, orbAt, SKY_FRAGMENT, SKY_VERTEX, type Orb } from './sky';
 
 const SHADOW_RANGE = 34;
 const SKY_RADIUS = 150;
+const LIGHT_DISTANCE = 46;
+const UP = new THREE.Vector3(0, 1, 0);
 const RAIN_COUNT = 500;
 const RAIN_AREA = 40;
 const RAIN_HEIGHT = 18;
-
-const skyVertex = `varying float h; void main(){ h = normalize(position).y; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`;
-const skyFragment = `uniform vec3 top; uniform vec3 horizon; varying float h;
-void main(){ gl_FragColor = vec4(mix(horizon, top, smoothstep(0.02, 0.6, h)), 1.0);
-#include <colorspace_fragment>
-}`;
 
 const rainGeometry = (): THREE.BufferGeometry => {
   const rng = mulberry32(9);
@@ -30,7 +29,7 @@ const rainGeometry = (): THREE.BufferGeometry => {
   return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(points, 3));
 };
 
-export const SkyAndLight = ({ hasShadows }: { hasShadows: boolean }) => {
+export const SkyAndLight = ({ shadow }: { shadow: number }) => {
   const town = useTown();
   const scene = useThree((s) => s.scene);
   const camera = useThree((s) => s.camera);
@@ -39,10 +38,16 @@ export const SkyAndLight = ({ hasShadows }: { hasShadows: boolean }) => {
   const dome = useRef<THREE.Mesh>(null);
   const rain = useRef<THREE.LineSegments>(null);
 
-  const uniforms = useMemo(() => ({ top: { value: new THREE.Color() }, horizon: { value: new THREE.Color() } }), []);
+  const uniforms = useMemo(() => ({
+    top: { value: new THREE.Color() }, horizon: { value: new THREE.Color() }, orb: { value: new THREE.Color() }, orbDir: { value: new THREE.Vector3(0, 1, 0) },
+    night: { value: 0 }, rain: { value: 0 }, time: { value: 0 },
+  }), []);
+  const orb = useMemo<Orb>(() => ({ dir: new THREE.Vector3(), isMoon: false, strength: 1 }), []);
+  const aim = useMemo(() => ({ dir: new THREE.Vector3(), right: new THREE.Vector3(), up: new THREE.Vector3(), at: new THREE.Vector3() }), []);
+  const skyTint = useMemo(() => ({ color: new THREE.Color('#cfe6ea'), mix: 0 }), []);
   const mix = useMemo(() => new THREE.Color(), []);
   const drops = useMemo(rainGeometry, []);
-  const fog = useMemo(() => new THREE.Fog('#dcebe6', 42, 110), []);
+  const fog = useMemo(() => new THREE.Fog('#dcebe6', 48, 118), []);
   const stars = useRef<THREE.Points>(null);
   const starGeo = useMemo(() => { const rng = mulberry32(42); const pts = Array.from({ length: 420 }, () => { const a = rng() * Math.PI * 2; const e = Math.asin(rng() * 0.95); const r = 140; return [Math.cos(a) * Math.cos(e) * r, Math.sin(e) * r + 4, Math.sin(a) * Math.cos(e) * r]; }).flat(); return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)); }, []);
 
@@ -55,28 +60,54 @@ export const SkyAndLight = ({ hasShadows }: { hasShadows: boolean }) => {
     };
   }, [scene, fog, drops, starGeo]);
 
-  useFrame((_, dt) => {
+  useFrame(({ clock }, dt) => {
     const seconds = town.clock.seconds();
     const { from, to, k } = skyAt(seconds);
     const isRaining = town.clock.weather() === 'rain';
     const dim = isRaining ? 0.65 : 1;
     uniforms.top.value.set(from.top).lerp(mix.set(to.top), k).multiplyScalar(dim);
     uniforms.horizon.value.set(from.horizon).lerp(mix.set(to.horizon), k).multiplyScalar(dim);
+    // 每片区域的天色：走过去时慢慢换
+    const { biome } = regionOf(chunkAt(town.self.pos));
+    const ease = Math.min(1, dt * 0.8);
+    skyTint.color.lerp(mix.set(biome.sky), ease);
+    skyTint.mix += (biome.skyMix - skyTint.mix) * ease;
+    const level = (c: THREE.Color) => Math.max(c.r, c.g, c.b);
+    uniforms.horizon.value.lerp(mix.copy(skyTint.color).multiplyScalar(level(uniforms.horizon.value)), skyTint.mix);
+    uniforms.top.value.lerp(mix.copy(skyTint.color).multiplyScalar(level(uniforms.top.value) * 0.8), skyTint.mix * 0.4);
     fog.color.copy(uniforms.horizon.value);
-    glowMaterial.color.setScalar(THREE.MathUtils.lerp(from.glow, to.glow, k));
+    const glow = THREE.MathUtils.lerp(from.glow, to.glow, k);
+    glowMaterial.color.setScalar(0.25 + glow * 0.85);
+    const night = THREE.MathUtils.clamp((glow - 0.45) / 0.5, 0, 1);
+    air.night.value = night;
+    air.cloud.value = (isRaining ? 0.1 : 0.34) * (1 - night);
+    orbAt(seconds, orb);
+    uniforms.orbDir.value.copy(orb.dir);
+    uniforms.orb.value.set(from.sun).lerp(mix.set(to.sun), k);
+    uniforms.night.value += (Number(orb.isMoon) - uniforms.night.value) * Math.min(1, dt * 1.5);
+    uniforms.rain.value += (Number(isRaining) - uniforms.rain.value) * Math.min(1, dt * 0.6);
+    uniforms.time.value = clock.elapsedTime;
     dome.current?.position.copy(camera.position);
     if (stars.current) { stars.current.position.copy(camera.position); const m = stars.current.material as THREE.PointsMaterial; m.opacity = Math.max(0, THREE.MathUtils.lerp(from.glow, to.glow, k) - 0.55) * (isRaining ? 0.2 : 1); }
     if (hemi.current) {
       hemi.current.intensity = THREE.MathUtils.lerp(from.ambient, to.ambient, k);
-      hemi.current.color.copy(uniforms.horizon.value);
+      // 天光偏向天顶的冷色，和太阳的暖色拉开
+      hemi.current.color.set(from.fill).lerp(mix.set(to.fill), k);
     }
     const { x, z } = town.self.pos;
     if (sun.current) {
-      const angle = ((seconds % DAY_LENGTH_S) / DAY_LENGTH_S) * Math.PI * 2;
-      sun.current.intensity = THREE.MathUtils.lerp(from.sunIntensity, to.sunIntensity, k) * dim;
-      sun.current.color.set(from.sun).lerp(mix.set(to.sun), k);
-      sun.current.position.set(x + Math.cos(angle) * 22, 32, z + 16 + Math.sin(angle) * 8);
-      sun.current.target.position.set(x, 0, z);
+      sun.current.intensity = THREE.MathUtils.lerp(from.sunIntensity, to.sunIntensity, k) * dim * orb.strength;
+      sun.current.color.copy(uniforms.orb.value);
+      // 阴影相机按贴图格子对齐移动，走动时影子边缘不会爬行
+      lightDirection(orb.dir, aim.dir);
+      aim.right.crossVectors(UP, aim.dir).normalize();
+      aim.up.crossVectors(aim.dir, aim.right);
+      const texel = (SHADOW_RANGE * 2) / (shadow || 1024);
+      const snap = (axis: THREE.Vector3) => Math.round((x * axis.x + z * axis.z) / texel) * texel;
+      const depth = x * aim.dir.x + z * aim.dir.z;
+      aim.at.set(0, 0, 0).addScaledVector(aim.right, snap(aim.right)).addScaledVector(aim.up, snap(aim.up)).addScaledVector(aim.dir, depth);
+      sun.current.target.position.copy(aim.at);
+      sun.current.position.copy(aim.at).addScaledVector(aim.dir, LIGHT_DISTANCE);
       sun.current.target.updateMatrixWorld();
     }
     if (rain.current) {
@@ -87,22 +118,22 @@ export const SkyAndLight = ({ hasShadows }: { hasShadows: boolean }) => {
 
   return (
     <>
-      <hemisphereLight ref={hemi} groundColor="#7d8a5c" />
+      <hemisphereLight ref={hemi} groundColor="#7c7a58" />
       <directionalLight
         ref={sun}
-        castShadow={hasShadows}
-        shadow-mapSize={[2048, 2048]}
+        castShadow={shadow > 0}
+        shadow-mapSize={[shadow || 1024, shadow || 1024]}
         shadow-bias={-0.0006}
         shadow-normalBias={0.04}
         shadow-camera-left={-SHADOW_RANGE}
         shadow-camera-right={SHADOW_RANGE}
         shadow-camera-top={SHADOW_RANGE}
         shadow-camera-bottom={-SHADOW_RANGE}
-        shadow-camera-far={90}
+        shadow-camera-far={110}
       />
       <mesh ref={dome} renderOrder={-1} frustumCulled={false}>
-        <sphereGeometry args={[SKY_RADIUS, 24, 12]} />
-        <shaderMaterial args={[{ uniforms, vertexShader: skyVertex, fragmentShader: skyFragment, side: THREE.BackSide, depthWrite: false, fog: false }]} />
+        <sphereGeometry args={[SKY_RADIUS, 32, 20]} />
+        <shaderMaterial args={[{ uniforms, vertexShader: SKY_VERTEX, fragmentShader: SKY_FRAGMENT, side: THREE.BackSide, depthWrite: false, fog: false }]} />
       </mesh>
       <points ref={stars} geometry={starGeo} frustumCulled={false}>
         <pointsMaterial color="#eaf0ff" size={0.55} sizeAttenuation transparent opacity={0} depthWrite={false} fog={false} />

@@ -3,6 +3,7 @@ import type { PlacedProp } from '../types/protocol';
 import { PREFABS } from '../types/world';
 import { box, mergeParts } from './geometry';
 import { mulberry32 } from './random';
+import { heightAt } from './relief';
 
 /** 风化到底时保留的饱和度 */
 const MIN_SATURATION = 0.55;
@@ -38,7 +39,7 @@ export const weather = (geometry: THREE.BufferGeometry, wear: number, seed: numb
 /** 被遗忘之处：地面上一圈淡蓝残印 */
 export const residue = ({ prefabId, pos }: PlacedProp): THREE.BufferGeometry => {
   const { radius } = PREFABS[prefabId];
-  return new THREE.RingGeometry(radius * 0.8, radius, 28).rotateX(-Math.PI / 2).translate(pos.x, 0.07, pos.z);
+  return new THREE.RingGeometry(radius * 0.8, radius, 28).rotateX(-Math.PI / 2).translate(pos.x, 0.07 + heightAt(pos.x, pos.z), pos.z);
 };
 
 /** 虚影周围上飘的微粒：起点烘焙，上升由着色器完成 */
