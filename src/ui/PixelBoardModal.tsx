@@ -8,12 +8,13 @@ import {
 } from '../world/pixelBoard';
 import { VOXEL_PALETTE } from '../world/voxel';
 import { Modal } from './Modal';
+import { t } from '../i18n';
 
 const cellsHere = (s: ReturnType<typeof useTownStore.getState>) => (s.plots[s.chunk] ?? EMPTY_PLOT).cells;
 
 type Tool = 'brush' | 'fill' | 'eraser';
 const CURSOR_KEYS: Record<string, readonly [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
-const TOOL_LABEL: Record<Tool, string> = { brush: '画笔', fill: '填充', eraser: '橡皮' };
+const TOOL_LABEL: Record<Tool, string> = { brush: t('画笔'), fill: t('填充'), eraser: t('橡皮') };
 
 /**
  * 16×16 像素画板：打开时读入墙上现在的画，改完立回体素地块远边的墙。
@@ -51,18 +52,18 @@ export const PixelBoardModal = () => {
   };
   const publish = () => {
     const problem = town.mason.publishPixelBoard(board);
-    showToast(problem ?? '像素画立好了，去方块地块的远边看看');
+    showToast(problem ?? t('像素画立好了，去方块地块的远边看看'));
   };
 
   return (
-    <Modal title="像素画板">
-      <p className="hint">16×16，立到这片街区的方块地块上，占南边的一面墙，从北边看是正的。打开时已读入墙上现在的画。方向键移动，空格或回车上色。</p>
+    <Modal title={t('像素画板')}>
+      <p className="hint">{t('16×16，立到这片街区的方块地块上，占南边的一面墙，从北边看是正的。打开时已读入墙上现在的画。方向键移动，空格或回车上色。')}</p>
       <div
         ref={grid}
         onKeyDown={moveCursor}
         className="pixel-grid"
         role="grid"
-        aria-label="16×16 画布"
+        aria-label={t('16×16 画布')}
         onPointerLeave={() => { isPainting.current = false; }}
       >
         {Array.from({ length: PIXEL_BOARD_SIZE * PIXEL_BOARD_SIZE }, (_, i) => {
@@ -75,7 +76,7 @@ export const PixelBoardModal = () => {
               type="button"
               role="gridcell"
               className={cell ? 'pixel-cell' : 'pixel-cell empty'}
-              aria-label={`第 ${row + 1} 行第 ${col + 1} 列${cell ? `，${VOXEL_PALETTE[cell]!.name}` : '，空'}`}
+              aria-label={t('第 {0} 行第 {1} 列{2}', row + 1, col + 1, cell ? t('，{0}', VOXEL_PALETTE[cell]!.name) : t('，空'))}
               style={cell ? { background: VOXEL_PALETTE[cell]!.color } : undefined}
               tabIndex={i === cursor ? 0 : -1}
               onPointerDown={(e) => {
@@ -92,14 +93,14 @@ export const PixelBoardModal = () => {
           );
         })}
       </div>
-      <div className="row wrap" aria-label="工具">
+      <div className="row wrap" aria-label={t('工具')}>
         {(Object.keys(TOOL_LABEL) as Tool[]).map((id) => (
           <button key={id} type="button" aria-pressed={tool === id} onClick={() => setTool(id)}>{TOOL_LABEL[id]}</button>
         ))}
-        <button type="button" onClick={() => setBoard(pixelBoardFromVoxels(voxelCells))}>读入墙上的画</button>
-        <button type="button" onClick={() => setBoard(emptyPixelBoard())}>清空</button>
+        <button type="button" onClick={() => setBoard(pixelBoardFromVoxels(voxelCells))}>{t('读入墙上的画')}</button>
+        <button type="button" onClick={() => setBoard(emptyPixelBoard())}>{t('清空')}</button>
       </div>
-      <div className="row wrap" aria-label="材质">
+      <div className="row wrap" aria-label={t('材质')}>
         {VOXEL_PALETTE.slice(1).map((spec, i) => (
           <button
             key={spec.name}
@@ -115,9 +116,9 @@ export const PixelBoardModal = () => {
       </div>
       <div className="row">
         <button type="button" className="primary" disabled={!changes} onClick={publish}>
-          立到地块墙上{changes ? `（改 ${changes} 格）` : ''}
+          {t('立到地块墙上')}{changes ? t('（改 {0} 格）', changes) : ''}
         </button>
-        <span className="hint">{changes ? '只发送改动的格子' : '和墙上现在一样'}</span>
+        <span className="hint">{changes ? t('只发送改动的格子') : t('和墙上现在一样')}</span>
       </div>
     </Modal>
   );

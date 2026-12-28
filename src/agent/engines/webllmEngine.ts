@@ -1,6 +1,7 @@
 import { getGpu } from '../gpu';
 import { DEFAULT_SOURCE, mirrored, mirroredLib } from '../modelSource';
 import type { ChatMessage, TextEngine } from '../types';
+import { t } from '../../i18n';
 
 /** Tier 1：纯浏览器 WebGPU 推理。仅在用户主动启用后才加载库与权重。 */
 
@@ -15,10 +16,10 @@ const MIN_BUFFER_BYTES = 128 * 1024 * 1024;
 export const detectGpu = async (): Promise<GpuSupport> => {
   const gpu = getGpu();
   const no = (reason: string): GpuSupport => ({ isSupported: false, hasF16: false, reason });
-  if (!gpu) return no('这个浏览器不支持 WebGPU');
+  if (!gpu) return no(t('这个浏览器不支持 WebGPU'));
   const adapter = await gpu.requestAdapter({ powerPreference: 'high-performance' }).catch(() => null);
-  if (!adapter) return no('没有找到可用的显卡');
-  if (adapter.limits.maxStorageBufferBindingSize < MIN_BUFFER_BYTES) return no('显卡可用缓冲区太小');
+  if (!adapter) return no(t('没有找到可用的显卡'));
+  if (adapter.limits.maxStorageBufferBindingSize < MIN_BUFFER_BYTES) return no(t('显卡可用缓冲区太小'));
   return { isSupported: true, hasF16: adapter.features.has('shader-f16'), reason: '' };
 };
 
@@ -36,7 +37,7 @@ export const createWebllmEngine = async (
 ): Promise<TextEngine> => {
   const support = await detectGpu();
   if (!support.isSupported) throw new Error(support.reason);
-  onProgress(0, '正在载入推理引擎');
+  onProgress(0, t('正在载入推理引擎'));
   const { CreateMLCEngine, prebuiltAppConfig } = await import('@mlc-ai/web-llm');
   const engine = await CreateMLCEngine(resolveModelId(modelId, support.hasF16), {
     initProgressCallback: ({ progress, text }) => onProgress(progress, text),

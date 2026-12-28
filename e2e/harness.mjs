@@ -79,6 +79,8 @@ export const openTown = async (browser, url, { context, name, relays, viewport =
   });
   // 既有验收按“拖动视角 + 中文”编写；要测锁定鼠标或别的语言时由 init 覆盖
   await page.addInitScript(() => { localStorage.setItem('tabtown-controls', 'drag'); localStorage.setItem('tabtown-lang', 'zh'); });
+  // QUALITY=ultra 可让任意脚本在指定画质下重跑
+  if (process.env.QUALITY) await page.addInitScript((level) => localStorage.setItem('tabtown-quality', level), process.env.QUALITY);
   if (init) await page.addInitScript(init);
   if (relays) {
     await page.addInitScript((value) => {

@@ -1,3 +1,4 @@
+import { lang, type Lang } from '../i18n';
 import type { ChunkKey } from '../types/protocol';
 import { CHUNK_SIZE, parseChunkKey, TOWN_SEED, WORLD_RADIUS_CHUNKS } from '../types/world';
 import { choose, hashSeed, mulberry32, type Rng } from './random';
@@ -208,10 +209,10 @@ const EPITHETS = {
   zh: ['静语', '远星', '微风', '长歌', '初雾', '半梦', '回声', '拾光', '归雁', '听雨', '无名', '晚钟'],
   en: ['Quiet', 'Farstar', 'Breezy', 'Longsong', 'Mistborn', 'Halfdream', 'Echoing', 'Gleaming', 'Homing', 'Rainlit', 'Nameless', 'Evenbell'],
 } as const;
-export const regionName = (key: ChunkKey, lang: 'zh' | 'en' = 'zh'): string => {
-  if (key === '0_0') return lang === 'zh' ? '中心小镇' : 'Town Centre';
+export const regionName = (key: ChunkKey, as: Lang = lang): string => {
+  if (key === '0_0') return as === 'zh' ? '中心小镇' : 'Town Center';
   const { id, seed } = regionOf(key);
   const rng = mulberry32(hashSeed(seed, 11));
   const [a, b] = [Math.floor(rng() * EPITHETS.zh.length), Math.floor(rng() * PLACES[id].zh.length)];
-  return lang === 'zh' ? `${EPITHETS.zh[a]}${PLACES[id].zh[b]}` : `${EPITHETS.en[a]} ${PLACES[id].en[b]}`;
+  return as === 'zh' ? `${EPITHETS.zh[a]}${PLACES[id].zh[b]}` : `${EPITHETS.en[a]} ${PLACES[id].en[b]}`;
 };

@@ -1,4 +1,5 @@
 /** 智能体思维弧线：短暂的可视化事件，非响应式，由 MeshOverlay 每帧读取 */
+import { t } from '../i18n';
 export interface ThoughtArc {
   from: string;
   to: string;
@@ -8,7 +9,7 @@ export interface ThoughtArc {
   at: number;
 }
 
-export const SUPPORT_TOPIC = '算力支援';
+export const SUPPORT_TOPIC = t('算力支援');
 export const ARC_LIFETIME_MS = 6_000;
 const MAX_ARCS = 32;
 

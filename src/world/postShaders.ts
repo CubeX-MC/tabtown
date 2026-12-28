@@ -3,7 +3,7 @@ export const SCREEN_VERTEX = 'varying vec2 vUv; void main(){ vUv = uv; gl_Positi
 
 /** 只凭深度估算角落与接触处的暗部；每 4×4 像素转一个方向，合成时恰好抹平 */
 export const NOOK_FRAGMENT = `varying vec2 vUv; uniform sampler2D depth; uniform vec4 lens; uniform vec2 texel;
-float away(vec2 uv){ float z = texture2D(depth, uv).r * 2.0 - 1.0; return 2.0 * lens.x * lens.y / (lens.y + lens.x - z * (lens.y - lens.x)); }
+float away(vec2 uv){ float z = textureLod(depth, uv, 0.0).r * 2.0 - 1.0; return 2.0 * lens.x * lens.y / (lens.y + lens.x - z * (lens.y - lens.x)); }
 vec3 spot(vec2 uv){ uv = (floor(uv / texel) + 0.5) * texel; float d = away(uv); return vec3((uv * 2.0 - 1.0) * lens.zw * d, -d); }
 void main(){
   vec3 p = spot(vUv); float far = -p.z;

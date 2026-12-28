@@ -2,8 +2,9 @@ import { useTown } from '../app/context';
 import { playEffect } from '../app/sounds';
 import { MENU_POSES, type MenuPose } from '../state/pose';
 import { patchTown, useTownStore } from '../state/useTownStore';
+import { t } from '../i18n';
 
-const POSE_LABEL: Record<MenuPose, string> = { lounge: '席地而坐', lie: '躺下', belly: '趴着', spin: '转圈', dance: '跳舞', bow: '鞠躬', cheer: '欢呼' };
+const POSE_LABEL: Record<MenuPose, string> = { lounge: t('席地而坐'), lie: t('躺下'), belly: t('趴着'), spin: t('转圈'), dance: t('跳舞'), bow: t('鞠躬'), cheer: t('欢呼') };
 
 /** 动作菜单：挑一个就摆出来，再挑一次或走动就结束 */
 export const PoseMenu = () => {
@@ -16,11 +17,11 @@ export const PoseMenu = () => {
     patchTown({ isPoseMenuOpen: false });
   };
   return (
-    <section className="card poses" aria-label="动作菜单">
+    <section className="card poses" aria-label={t('动作菜单')}>
       <div className="row wrap">
         {MENU_POSES.map((pose) => <button key={pose} type="button" onClick={() => strike(pose)}>{POSE_LABEL[pose]}</button>)}
       </div>
-      <p className="hint">走动或跳起就会结束动作。长椅、凳子和床沿可以走近按 E 坐下。</p>
+      <p className="hint">{t('走动或跳起就会结束动作。长椅、凳子和床沿可以走近按 E 坐下。')}</p>
     </section>
   );
 };

@@ -4,6 +4,7 @@ import { patchTown, pushChat, useTownStore, type ChatEntry } from '../state/useT
 import type { LinkPayload, PeerId, Vec3 } from '../types/protocol';
 import { BELL_COOLDOWN_MS, HEARING_LIMIT } from '../types/world';
 import { LANDMARKS } from '../world/layout';
+import { t } from '../i18n';
 
 const ECHO_WINDOW_MS = 10_000;
 const ECHOES_NEEDED = 2;
@@ -76,7 +77,7 @@ export const createVoice = ({ peerId, broadcast }: VoiceDeps) => {
     bell.rungAt = now;
     const actor = actors.get(actorId);
     const entry: ChatEntry = {
-      id: crypto.randomUUID(), seq: 0, actorId, peerId: author, name: actor?.name ?? '远处的人', kind: actor?.kind ?? 'human',
+      id: crypto.randomUUID(), seq: 0, actorId, peerId: author, name: actor?.name ?? t('远处的人'), kind: actor?.kind ?? 'human',
       text, channel: 'chunk', at: now, isSelf: author === peerId, isAmplified: true,
     };
     pushChat(entry);

@@ -7,6 +7,7 @@ import { pointer } from '../pointer';
 import { clampPitch, type Rig } from './cameraRig';
 import type { LockedMouse } from './lockedMouse';
 import { isMasonry, type Picker } from './picker';
+import { t } from '../../i18n';
 
 const DRAG_THRESHOLD_PX = 6;
 /** 按住方块不动多久后开始连续搭建，以及之后的间隔 */
@@ -96,7 +97,7 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     if (picked) return patchTown({ inspectedId: picked });
     if (!ground) return;
     patchTown({ inspectedId: null });
-    if (isMasonry()) return showToast('方块只能搭在木框围出的地块里');
+    if (isMasonry()) return showToast(t('方块只能搭在木框围出的地块里'));
     if (isBuilding) return town.buildAt(ground.x, ground.z, rig.yaw);
     town.moveTo({ x: ground.x, z: ground.z });
     onWalk(ground);

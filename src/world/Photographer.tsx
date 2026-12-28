@@ -1,6 +1,7 @@
 import { useThree } from '@react-three/fiber';
 import { useEffect } from 'react';
 import { setCamera } from '../state/photo';
+import { t } from '../i18n';
 
 const WIDTH = 320;
 const HEIGHT = 180;
@@ -9,7 +10,7 @@ const QUALITY = 0.72;
 const toDataUrl = (blob: Blob): Promise<string> => new Promise((ok, fail) => {
   const reader = new FileReader();
   reader.onload = () => ok(String(reader.result));
-  reader.onerror = () => fail(reader.error ?? new Error('读取快照失败'));
+  reader.onerror = () => fail(reader.error ?? new Error(t('读取快照失败')));
   reader.readAsDataURL(blob);
 });
 

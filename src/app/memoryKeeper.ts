@@ -9,6 +9,7 @@ import type { BulletinNote, LinkPayload, PeerId, PlacedProp } from '../types/pro
 import { chunkAt } from '../types/world';
 import { LANDMARKS } from '../world/layout';
 import { TOWN_CHUNK } from './builder';
+import { t } from '../i18n';
 
 const GUARD_KEY = 'memory-guard-count';
 export const REMEMBER_REACH_M = 3.5;
@@ -93,7 +94,7 @@ export const createMemoryKeeper = ({ world, peerId, self, broadcast, onKept }: K
       }
       if (now - dwell.since < DWELL_MS) return;
       dwell = null;
-      if (restoreProp(self, prop.id)) showToast('你停下来看了一会儿，它重新鲜活了起来');
+      if (restoreProp(self, prop.id)) showToast(t('你停下来看了一会儿，它重新鲜活了起来'));
     },
   };
 };

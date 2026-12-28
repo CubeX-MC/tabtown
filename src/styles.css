@@ -65,11 +65,10 @@ ol, ul { list-style: none; }
 .joystick { display: none; position: absolute; right: 22px; bottom: 30px; width: 124px; height: 124px; border-radius: 50%; background: rgb(255 250 240 / 0.5); border: 1px solid var(--line); touch-action: none; place-items: center; }
 .joystick div { width: 54px; height: 54px; border-radius: 50%; background: var(--paper); border: 1px solid var(--line); box-shadow: 0 2px 8px rgb(60 40 20 / 0.25); }
 @media (pointer: coarse) { .joystick { display: grid; } }
-.touch-actions { display: none; position: absolute; right: 156px; bottom: 34px; gap: 8px; flex-direction: column; }
-.touch-actions button { width: 50px; height: 36px; padding: 0; border-radius: 18px; background: rgb(255 250 240 / 0.7); }
+.touch-actions { display: none; position: absolute; right: 14px; bottom: 164px; gap: 6px; }
+.touch-actions button { min-width: 50px; height: 36px; padding: 0 9px; border-radius: 18px; background: rgb(255 250 240 / 0.7); }
 .touch-actions button[aria-pressed="true"] { background: var(--clay); }
 .touch-only { display: none; }
-@media (pointer: coarse) { .touch-actions { display: flex; } .touch-only { display: block; } .onboarding .keys { display: none; } }
 
 .icon { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 .toolbar { position: absolute; top: 12px; right: 12px; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 3px; padding: 4px; max-width: calc(100vw - 270px); }
@@ -243,3 +242,9 @@ button:active { transform: translateY(0) scale(.98); }
 .keys kbd { background: #fff; font-size: 12px; }
 .keys b { color: var(--ink); margin-right: 4px; }
 @media (prefers-reduced-motion: reduce) { *, *::before { transition: none !important; animation-duration: .01ms !important; } .hud > .region-title { animation: none; } }
+
+/* 西文界面：西文字体在前，弯引号才不会按全角排 */
+:root:lang(en) { font-family: "Segoe UI", system-ui, -apple-system, Roboto, "PingFang SC", "Microsoft YaHei", sans-serif; }
+:root:lang(en) .narrative { font-family: Georgia, "Times New Roman", serif; font-size: 16px; }
+.status-line span { white-space: nowrap; }
+@media (pointer: coarse) { .poses { bottom: 212px; } .hearts { bottom: 212px; } .touch-actions { display: flex; } .touch-only { display: block; } .onboarding .keys { display: none; } }
