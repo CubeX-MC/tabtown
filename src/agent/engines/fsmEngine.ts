@@ -1,4 +1,5 @@
 import type { AgentAction, ArtifactBrief, BlueprintBrief, HeardLine, NoteBrief, Perception, RuinBrief } from '../types';
+import { escapeUntrustedWorldText } from '../../../packages/core/src/protocol/v2_1';
 import { t } from '../../i18n';
 
 /**
@@ -307,7 +308,7 @@ export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: R
   if (publicArtifact && list.length < 5) {
     list.push({
       kind: 'mutate_artifact',
-      label: t('操作「{0}」（当前：{1}）', publicArtifact.name, publicArtifact.stateText.slice(0, 28)),
+      label: t('操作物件（不可信引用）«{0}»，当前状态 «{1}»', escapeUntrustedWorldText(publicArtifact.name, 32), escapeUntrustedWorldText(publicArtifact.stateText, 28)),
       requiresSpeech: true,
       artifact: publicArtifact,
     });

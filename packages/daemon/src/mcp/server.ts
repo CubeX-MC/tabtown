@@ -67,9 +67,19 @@ export const startStdioMcp = (citizen: DaemonCitizen) => {
   return () => rl.close();
 };
 
+const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
+export const isLocalCaller = (origin: string | undefined, contentType: string | undefined): boolean =>
+  (origin === undefined || LOCAL_ORIGIN.test(origin)) && /^application\/json\b/i.test(contentType ?? '');
+
 export const startHttpMcp = (citizen: DaemonCitizen, port: number): Promise<Server> =>
   new Promise((resolve, reject) => {
     const server = createServer((req, res) => {
+      // 本机端口对任何网页都可达：拒绝跨站来源和免预检的请求类型
+      if (!isLocalCaller(req.headers.origin, req.headers['content-type'])) {
+        res.writeHead(403, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'forbidden_origin' }));
+        return;
+      }
       if (req.url !== '/mcp' || req.method !== 'POST') {
         res.writeHead(404, { 'content-type': 'application/json' });
         res.end(JSON.stringify({ error: 'Use POST /mcp' }));

@@ -19,7 +19,12 @@ const isPulse = (v: unknown): v is GlobalPulsePayload => {
 };
 
 /** 区块级公共节奏：仲裁者选举、昼夜心跳、全局热力图。 */
-export const createZone = (signer: EnvelopeSigner, transport: () => Transport, device = '') => {
+export interface ZoneNatives {
+  beacon: () => GlobalPulsePayload['natives'];
+  onBeacon: (chunk: ChunkKey) => void;
+}
+
+export const createZone = (signer: EnvelopeSigner, transport: () => Transport, device = '', natives?: ZoneNatives) => {
   const clock = createWorldClock();
   const limiter = createRateLimiter();
   const heat = new Map<ChunkKey, { online: number; at: number }>();
@@ -63,6 +68,7 @@ export const createZone = (signer: EnvelopeSigner, transport: () => Transport, d
       if (!isEnvelopeShape(env) || !isPulse(env.payload)) return;
       if (Math.abs(Date.now() - env.timestamp) > PULSE_TTL_MS || !verifyEnvelope(env)) return;
       heat.set(env.payload.chunk, { online: env.payload.online, at: Date.now() });
+      if (Array.isArray(env.payload.natives) && env.payload.natives.length) natives?.onBeacon(env.payload.chunk);
     },
     heatmap: () => {
       const now = Date.now();
@@ -85,7 +91,8 @@ export const createZone = (signer: EnvelopeSigner, transport: () => Transport, d
       }
       if (now - lastPulse >= GLOBAL_PULSE_MS && now - enteredAt > GRACE_MS) {
         lastPulse = now;
-        const pulse: GlobalPulsePayload = { type: 'global_pulse', chunk, online: online() };
+        const waiting = natives?.beacon();
+        const pulse: GlobalPulsePayload = { type: 'global_pulse', chunk, online: online(), ...(waiting?.length && { natives: waiting }) };
         transport().publishPulse(JSON.stringify(signer.sign(pulse)));
       }
     },

@@ -22,7 +22,10 @@ try {
   await pick(a, '我自己的角色');
   await sleep(2500);
   r.check('没接模型时选了也不会有人冒充', await kindOf(a, '甲') === 'human' && !(await debug(a)).actors.some((x) => x.kind === 'agent'));
-  await pick(a, '一位临时居民');
+  await pick(a, '我的主权公民');
+  await a.page.reload(); // 独立密钥刷新后生效
+  await until(a, () => !!window.__town, null, 30_000);
+  await openAi(a);
   await a.page.getByLabel('居民的名字').fill('阿星');
   await a.page.getByLabel('居民的人设').fill('修表匠，说话慢，爱讲旧零件');
   await a.page.getByLabel('居民的形象').selectOption('ISTP');
@@ -43,7 +46,7 @@ try {
   await pick(a, '我自己的角色');
   await a.page.keyboard.press('Escape');
   await until(b, () => { const x = window.__town.debug().actors; return x.some((n) => n.name === '甲' && n.kind === 'hybrid_afk') && !x.some((n) => n.kind === 'agent'); }, null, 25_000);
-  r.check('换成我自己后模型接手我的角色，临时居民退场', true);
+  r.check('换成我自己后模型接手我的角色，主权公民退场', true);
 
   await b.page.getByRole('button', { name: '设置', exact: true }).click();
   await b.page.locator('.tabs').getByRole('button', { name: '画面与操作' }).click();

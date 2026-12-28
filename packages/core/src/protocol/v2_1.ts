@@ -257,8 +257,13 @@ export const computeMetabolicSnapshot = (
   let trustedTotal = 0;
   let untrustedTotal = 0;
 
-  for (const r of windowReceipts) {
+  // 同一见证者在去重窗口内只计一次：调用方即使没有预先去重，也刷不出分数
+  const countedAt = new Map<PeerId, number>();
+  for (const r of [...windowReceipts].sort((a, b) => a.ts - b.ts)) {
     seenWitnesses.add(r.witnessPeerId);
+    const last = countedAt.get(r.witnessPeerId);
+    if (last !== undefined && r.ts - last < WITNESS_DEDUP_MS) continue;
+    countedAt.set(r.witnessPeerId, r.ts);
     const base = WITNESS_BASE_VALUE[r.kind] ?? 0;
     const rawWeight = trust.weightOf(r.witnessPeerId);
     if (rawWeight > 0) {
@@ -437,6 +442,12 @@ export const mutateArtifactIfAllowed = (
   return { ok: true, artifact: updated, witnessed: isExternalWitness };
 };
 
+/** 随身物件只有携带者能交出；地上或摆件上的非公开物件只有持有人能挪走 */
+export const canMoveArtifact = (artifact: SemanticArtifact, actorPeerId: PeerId): boolean => {
+  if (artifact.parentKind === 'actor_inventory') return artifact.parentId === actorPeerId;
+  return artifact.accessRule === 'public' || artifact.holderPeerId === actorPeerId;
+};
+
 export const transferArtifactIfAllowed = (
   artifact: SemanticArtifact,
   targetKind: ArtifactParentKind,
@@ -445,7 +456,9 @@ export const transferArtifactIfAllowed = (
   distanceM: number,
   existing: Iterable<SemanticArtifact>,
   now: number,
+  actorPeerId: PeerId,
 ): { ok: true; artifact: SemanticArtifact } | { ok: false; error: string } => {
+  if (!canMoveArtifact(artifact, actorPeerId)) return { ok: false, error: `access_denied:${artifact.accessRule}` };
   if (!artifact.portable) return { ok: false, error: 'artifact_not_portable' };
   if (!ARTIFACT_PARENT_KINDS.includes(targetKind)) return { ok: false, error: 'invalid_parent_kind' };
   if (targetKind === 'actor_inventory' && distanceM > ARTIFACT_REACH_M) return { ok: false, error: 'too_far' };
@@ -463,6 +476,23 @@ export const transferArtifactIfAllowed = (
     lastMutatedAt: now,
   };
   return { ok: true, artifact: updated };
+};
+
+/**
+ * 经 CRDT 或网络到达的物件可能绕过了创建校验：按创建先后保留每个挂载点上限以内的部分。
+ * 纯函数，所有节点对同一份数据得出相同结果。
+ */
+export const enforceArtifactCaps = <T extends SemanticArtifact>(artifacts: readonly T[]): T[] => {
+  const counts = new Map<string, number>();
+  return [...artifacts]
+    .sort((a, b) => a.createdAt - b.createdAt || (a.artifactId < b.artifactId ? -1 : 1))
+    .filter((a) => {
+      const key = `${a.parentKind}|${a.parentId}`;
+      const count = counts.get(key) ?? 0;
+      if (count >= mountCapFor(a.parentKind)) return false;
+      counts.set(key, count + 1);
+      return true;
+    });
 };
 
 export type TownEventPayloadV2_1 =

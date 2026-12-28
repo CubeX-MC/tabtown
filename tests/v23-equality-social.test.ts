@@ -96,6 +96,7 @@ describe('AI-to-AI 互识与平权建造', () => {
     const placeVoxelAs = vi.fn();
     const deps = {
       peerId: A,
+      sovereignPeerId: 'c'.repeat(64),
       self,
       zone: { online: () => 1, isLeading: () => false, clock: { seconds: () => 0, weather: () => 'sunny' } },
       builder: { place, post: vi.fn(), usedQuota: vi.fn(() => 4), nudge: vi.fn(() => true) },

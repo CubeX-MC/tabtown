@@ -1,5 +1,6 @@
 import { isEnvelopeShape, isPeerId, verifyEnvelope } from '../crypto/signing';
 import { isSignedClaim, REJECT_REASONS } from './claimShape';
+import { isGenesisCore } from '../../packages/core/src/native/harness';
 import { MAX_POSE_CODE } from '../state/pose';
 import type {
   ActivationRecord,
@@ -45,6 +46,7 @@ import {
 
 const ANIMS: readonly ActorAnim[] = ['idle', 'walk', 'wave', 'think', 'talk', 'beckon', 'clap', 'sit', 'inspect'];
 const KINDS: readonly ActorKind[] = ['human', 'agent', 'hybrid_afk', 'sprite'];
+/** ephemeral_filler 已在 v2.2 移除；仍接收旧版节点的名片 */
 const CITIZEN_KINDS = ['ephemeral_filler', 'sovereign_citizen', 'human'];
 const AGENT_RUNTIMES = ['browser_webgpu', 'bridge_api', 'headless_mcp', 'human_client'];
 const AGENT_CAPS = ['proxy_inference', 'chunk_seeding', 'blueprint_builder', 'credit_rater', 'explorer'];
@@ -109,7 +111,7 @@ export const MAX_TRUST_ENTRIES = 100;
 const isTrustEntry = (v: unknown, sender: PeerId): boolean => {
   const e = v as Partial<TrustListEntry> | null;
   return !!e && isPeerId(e.target) && e.target !== sender && (e.stance === 1 || e.stance === -1) &&
-    (e.tag === undefined || e.tag === (e.stance === 1 ? 'reliable' : 'defaulted')) && (e.refDisputeId === undefined || isId(e.refDisputeId));
+    (e.tag === undefined || (e.stance === 1 ? e.tag === 'reliable' : e.tag === 'defaulted' || e.tag === 'low_quality_host')) && (e.refDisputeId === undefined || isId(e.refDisputeId));
 };
 
 const isAgentCard = (v: unknown, sender: PeerId): boolean => {
@@ -123,7 +125,29 @@ const isAgentCard = (v: unknown, sender: PeerId): boolean => {
 
 /** 与 app/noteBox.ts 的分享码格式一致 */
 const MELODY_CODE = /^TT1-[0-8]{1,32}$/;
+const isNativeKey = (v: unknown): boolean => typeof v === 'string' && /^native:[0-9a-f]{16}$/.test(v);
+const isOwnReceipt = (v: unknown, sender: PeerId): boolean => {
+  const r = v as { nativeId?: unknown; executorPeerId?: unknown } | null;
+  return !!r && r.executorPeerId === sender && isNativeKey(r.nativeId);
+};
+/** 远区块原住民文档的上限：3 位 × 24KB 加签名提交 */
+const MAX_NATIVE_STATE = 400_000;
+
 const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) => boolean } = {
+  native_lease_bid: (p, s) =>
+    p.hostPeerId === s && isNativeKey(p.nativeId) && Number.isSafeInteger(p.leaseBucket) && isStr(p.modelLabel, 64) &&
+    [1, 2, 3].includes(p.modelTier as number) && ['public_charity', 'witness_barter', 'claim_backed'].includes(p.pricingMode as string) && typeof p.sponsorMatch === 'boolean',
+  native_tick_commit: (p, s) =>
+    isNativeKey(p.nativeId) && isChunkKey(p.chunk) && isOwnReceipt(p.receipt, s) && Array.isArray(p.worldActions) && p.worldActions.length <= 2 &&
+    typeof p.workspaceDiff === 'object' && p.workspaceDiff !== null,
+  native_claim_redeem: (p, s) => isStr(p.claimId, 64, 1) && isOwnReceipt(p.receipt, s),
+  native_doc_request: (p) => isChunkKey(p.chunk),
+  native_doc_state: (p) => isChunkKey(p.chunk) && isStr(p.update, MAX_NATIVE_STATE, 1),
+  native_watch: (p) => isInterest(p.chunks),
+  native_cosign_request: (p, s) =>
+    isGenesisCore(p.genesisCore) && p.genesisCore.founderPeerIds[0] === s && typeof p.initialGoal === 'string' && p.initialGoal.length <= 120 &&
+    isChunkKey(p.chunk) && isId(p.cradleId),
+  native_cosign: (p) => isNativeKey(p.nativeId) && isStr(p.signature, 128, 1),
   chat: (p, s) =>
     isActorOf(p.actorId, s) && (p.channel === 'proximity' || p.channel === 'chunk') &&
     isStr(p.text, MAX_CHAT_LENGTH, 1) && isVec3(p.pos) &&
@@ -224,6 +248,17 @@ const isConstraintShape = (v: unknown): boolean => {
     (c.expiresAt === undefined || isNum(c.expiresAt));
 };
 
+const WITNESS_KINDS = ['ritual', 'claim_redeem', 'chat_echo', 'restore_or_mutate', 'service_vouch'];
+const isWitnessReceipt = (v: unknown): boolean => {
+  const w = v as Record<string, unknown> | null;
+  return !!w && isPeerId(w.witnessPeerId) && WITNESS_KINDS.includes(w.kind as string) && isNum(w.ts);
+};
+/** 历史条目会被界面直接渲染，逐项限长，防止借它膨胀文档 */
+export const isHistoryEntry = (v: unknown): boolean => {
+  const h = v as Record<string, unknown> | null;
+  return !!h && isNum(h.ts) && isPeerId(h.actorPeerId) && isStr(h.verb, 24) && isStr(h.statePreview, 80);
+};
+
 export const isSemanticArtifact = (v: unknown): v is SemanticArtifact => {
   const a = v as Partial<SemanticArtifact> | null;
   return (
@@ -235,8 +270,9 @@ export const isSemanticArtifact = (v: unknown): v is SemanticArtifact => {
     (a.gateIssuerPeerId === undefined || isPeerId(a.gateIssuerPeerId)) &&
     (a.constraint === undefined || isConstraintShape(a.constraint)) &&
     typeof a.portable === 'boolean' && isNum(a.createdAt) && isNum(a.lastMutatedAt) && isNum(a.lastWitnessedAt) &&
-    Array.isArray(a.recentWitnesses) && a.recentWitnesses.length <= 16 &&
-    Array.isArray(a.historyTail) && a.historyTail.length <= 5
+    Array.isArray(a.recentWitnesses) && a.recentWitnesses.length <= 16 && a.recentWitnesses.every(isWitnessReceipt) &&
+    Array.isArray(a.historyTail) && a.historyTail.length <= 5 && a.historyTail.every(isHistoryEntry) &&
+    (a.lastActionVerb === undefined || isStr(a.lastActionVerb, 24))
   );
 };
 

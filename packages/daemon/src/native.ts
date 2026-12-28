@@ -1,0 +1,266 @@
+import * as Y from 'yjs';
+import {
+  createNativeRegistry, createRentalEngine, createSponsorDesk, escapeUntrustedWorldText, issueCoreClaim, issueSponsorClaim,
+  nativeIdOf, pruneMoved, readNativeDoc, roomyChunk, shiftPos, writeNativeDoc, NATIVE_MAP,
+  type ChunkKey, type ComputeRentalConfig, type CoreSignedClaim, type EnvelopeSigner, type NativeClaimRedeemPayload,
+  type NativeGenesisPayload, type NativeId, type NativeLeaseBidPayload, type NativeRecord, type NativeTickCommitPayload,
+  type PeerId, type PromptMessage, type SignedEnvelope, type StorageAdapter, type TransportAdapter, type Vec3,
+} from '@tabtown/core';
+import { createNativeCradle } from './nativeCradle.js';
+import type { BudgetGate } from './sandbox/budgetGate.js';
+
+/** Headless hosting of world natives: chunk documents without any renderer. */
+
+export interface NativeHostOptions {
+  signer: EnvelopeSigner;
+  transport: TransportAdapter;
+  storage: StorageAdapter;
+  budget: BudgetGate;
+  displayName: string;
+  now: () => number;
+  chunk: () => ChunkKey;
+  pos: () => Vec3;
+  rental?: Partial<ComputeRentalConfig>;
+  /** absent: this daemon never takes rental work */
+  generate?: (messages: PromptMessage[], maxTokens: number) => Promise<string>;
+  modelLabel?: string;
+  modelTier?: number;
+  trustOf: (peer: PeerId) => number;
+  onSay?: (nativeId: NativeId, name: string, text: string, seq: number, ts: number) => void;
+  cradleAt: (propId: string) => Vec3 | null;
+  others: () => Iterable<[PeerId, Vec3]>;
+}
+
+const BEACON_MS = 60_000;
+const STORE_KEY = 'state:natives';
+const REDEEMED_KEY = 'state:nativeRedeemed';
+const REWARD_PREFIX = 'native-reward-';
+
+const encode = (doc: Y.Doc): string => Buffer.from(Y.encodeStateAsUpdate(doc)).toString('base64');
+
+export const createNativeHost = async (opts: NativeHostOptions) => {
+  const { signer, now } = opts;
+  const registry = createNativeRegistry(now);
+  const docs = new Map<ChunkKey, Y.Doc>();
+  const requested = new Map<ChunkKey, number>();
+  let lastBeaconAt = 0;
+
+  const docOf = (chunk: ChunkKey): Y.Doc => {
+    const doc = docs.get(chunk) ?? new Y.Doc();
+    docs.set(chunk, doc);
+    return doc;
+  };
+  const save = () =>
+    void opts.storage.set(STORE_KEY, [...docs].map(([chunk, doc]) => [chunk, encode(doc)]));
+  const applyState = (chunk: ChunkKey, update: string) => {
+    try {
+      const doc = docOf(chunk);
+      Y.applyUpdate(doc, Buffer.from(update, 'base64'));
+      readNativeDoc(doc, registry);
+      // Repair our own replica if the peer's copy carried something we reject.
+      pruneMoved(doc, chunk, registry);
+      for (const s of registry.list(chunk)) writeNativeDoc(doc, registry, s.nativeId);
+      save();
+    } catch {
+      // A malformed update from a stranger is dropped; our replica is unchanged.
+    }
+  };
+
+  for (const [chunk, update] of (await opts.storage.get<[ChunkKey, string][]>(STORE_KEY)) ?? []) applyState(chunk, update);
+
+  const persist = (record: NativeRecord) => {
+    writeNativeDoc(docOf(record.state.chunk), registry, record.state.nativeId);
+    for (const [chunk, doc] of docs) pruneMoved(doc, chunk, registry);
+    save();
+  };
+  const send = <T>(payload: T, to?: PeerId) => {
+    const env = signer.sign(payload);
+    if (to) opts.transport.send(to, env);
+    else opts.transport.broadcast(env);
+    return env;
+  };
+  const sayFrom = (env: SignedEnvelope<NativeTickCommitPayload>) => {
+    const native = registry.get(env.payload.nativeId);
+    for (const action of env.payload.worldActions) {
+      if (native && action.type === 'say') opts.onSay?.(native.nativeId, native.genesisCore.name, action.text, env.seq, env.timestamp);
+    }
+  };
+
+  const engine = createRentalEngine({
+    signer,
+    registry,
+    now,
+    config: () => ({ enabled: !!opts.generate, scope: 'local_chunk', pricingMode: 'public_charity', maxTicksPerHour: 60, minSponsorTrust: 0.5, ...opts.rental }),
+    model: () => (opts.generate ? { label: opts.modelLabel ?? 'Daemon-LLM', tier: opts.modelTier ?? 2 } : null),
+    generate: async (messages, maxTokens) => {
+      const verdict = opts.budget.consumeNativeTick();
+      if (!verdict.ok) throw new Error(verdict.reason);
+      return opts.generate!(messages, Math.min(maxTokens, opts.budget.config().maxTokensPerProxy));
+    },
+    chunk: opts.chunk,
+    broadcast: (env) => opts.transport.broadcast(env),
+    persist,
+    sendRedeem: (issuer, payload) => void send(payload, issuer),
+    trustOf: opts.trustOf,
+    onTick: (_record, env) => sayFrom(env),
+  });
+
+  const desk = createSponsorDesk({
+    issuer: signer.peerId,
+    registry,
+    now,
+    redeemed: (await opts.storage.get<string[]>(REDEEMED_KEY)) ?? [],
+    onRedeemed: (executor, claim, ledger) => {
+      void opts.storage.set(REDEEMED_KEY, ledger.slice(-500));
+      // The reward is a new claim on my own compute, so it is bounded by the same budget.
+      if (!opts.budget.consumeClaimIssue(1).ok) return;
+      const reward = issueCoreClaim(signer, {
+        claimId: `${REWARD_PREFIX}${claim.terms.claimId}-${ledger.length}`, issuerName: opts.displayName, beneficiaryPeerId: executor,
+        serviceKind: 'proxy_inference', priorityWeight: 1, description: '为世界原住民提供算力的回报', transferable: true, burnOnRedeem: true, issuedAt: now(),
+      });
+      send({ type: 'claim_transfer', claim: reward }, executor);
+    },
+  });
+
+  const cradle = createNativeCradle({
+    signer, registry, persist, now,
+    transport: opts.transport, chunk: opts.chunk, pos: opts.pos, cradleAt: opts.cradleAt, others: opts.others,
+  });
+
+  const requestChunk = (chunk: ChunkKey, from: PeerId) => {
+    if (now() - (requested.get(chunk) ?? 0) < BEACON_MS) return;
+    requested.set(chunk, now());
+    send({ type: 'native_doc_request', chunk }, from);
+  };
+
+  const beacon = () => {
+    if (now() - lastBeaconAt < BEACON_MS) return;
+    const mine = registry.list().filter((s) =>
+      registry.recordOf(s.nativeId)?.genesis.senderPeerId === signer.peerId || registry.sponsorsOf(s.nativeId).some((c) => c.terms.issuerPeerId === signer.peerId));
+    if (!mine.length) return;
+    lastBeaconAt = now();
+    for (const chunk of new Set(mine.map((s) => s.chunk))) {
+      const natives = mine.filter((s) => s.chunk === chunk).map((s) => ({
+        nativeId: s.nativeId, stateVersion: s.stateVersion, sponsorWeight: Math.max(0, ...registry.sponsorsOf(s.nativeId).map((c) => c.terms.priorityWeight)),
+      }));
+      send({ type: 'native_lease_beacon', chunk, natives });
+    }
+  };
+
+  const spend = (ticks: unknown): { ok: true; ticks: number } | { ok: false; error: string } => {
+    if (!Number.isInteger(ticks) || (ticks as number) < 1 || (ticks as number) > 100) return { ok: false, error: 'invalid_ticks' };
+    const verdict = opts.budget.consumeClaimIssue(ticks as number);
+    return verdict.ok ? { ok: true, ticks: ticks as number } : { ok: false, error: verdict.reason! };
+  };
+
+  return {
+    engine,
+    registry,
+    /** true when the message was a native-protocol message */
+    handle: (env: SignedEnvelope<unknown>, from: PeerId): boolean => {
+      const p = env.payload as { type: string; chunk?: ChunkKey; natives?: { nativeId: NativeId; stateVersion: number }[]; update?: string; claim?: CoreSignedClaim };
+      switch (p.type) {
+        case 'native_genesis': {
+          const born = registry.found(env as SignedEnvelope<NativeGenesisPayload>);
+          if (born.ok) persist(born.record);
+          return true;
+        }
+        case 'native_lease_bid':
+          engine.onBid(env as SignedEnvelope<NativeLeaseBidPayload>);
+          return true;
+        case 'native_tick_commit': {
+          const commit = env as SignedEnvelope<NativeTickCommitPayload>;
+          const applied = registry.commit(commit);
+          if (applied.ok) {
+            persist(applied.record);
+            sayFrom(commit);
+          } else if (commit.payload.chunk && docs.has(commit.payload.chunk)) requestChunk(commit.payload.chunk, from);
+          return true;
+        }
+        case 'native_cosign_request':
+          cradle.onRequest(env.payload as Record<string, unknown>, from);
+          return true;
+        case 'native_cosign':
+          cradle.onCosign(env.payload as Record<string, unknown>, from);
+          return true;
+        case 'native_claim_redeem':
+          desk.handle(from, p as unknown as NativeClaimRedeemPayload);
+          return true;
+        case 'native_sponsor':
+          if (p.claim && registry.addSponsor(p.claim)) {
+            const native = registry.get(p.claim.terms.beneficiaryPeerId as NativeId);
+            const record = native && registry.recordOf(native.nativeId);
+            if (record) persist(record);
+          }
+          return true;
+        case 'native_lease_beacon': {
+          const isWanted = opts.rental?.scope === 'global_market' || p.chunk === opts.chunk();
+          const isStale = p.natives?.some((n) => (registry.get(n.nativeId)?.stateVersion ?? -1) < n.stateVersion);
+          if (p.chunk && isWanted && isStale) requestChunk(p.chunk, from);
+          return true;
+        }
+        case 'native_doc_request': {
+          const doc = p.chunk ? docs.get(p.chunk) : undefined;
+          if (doc?.getMap(NATIVE_MAP).size) send({ type: 'native_doc_state', chunk: p.chunk, update: encode(doc) }, from);
+          return true;
+        }
+        case 'native_doc_state':
+          if (p.chunk && typeof p.update === 'string' && p.update.length < 1_000_000) applyState(p.chunk, p.update);
+          return true;
+        case 'claim_transfer':
+          if (p.claim?.terms?.claimId?.startsWith(REWARD_PREFIX) && p.claim.terms.beneficiaryPeerId === signer.peerId) engine.noteRedeemed();
+          return false; // the citizen still files it among held claims
+        default:
+          return false;
+      }
+    },
+    /** One scheduling step: announce what I back, then maybe host one tick. */
+    step: async (): Promise<NativeId | null> => {
+      beacon();
+      return engine.step();
+    },
+    create: (args: Record<string, unknown>) => {
+      const paid = spend(args.ticks);
+      if (!paid.ok) return paid;
+      const at = now();
+      const genesisCore = {
+        name: escapeUntrustedWorldText(String(args.name ?? ''), 24),
+        temperament: escapeUntrustedWorldText(String(args.temperament ?? ''), 160),
+        coreValues: (Array.isArray(args.coreValues) ? args.coreValues : []).slice(0, 4).map((v) => escapeUntrustedWorldText(String(v), 80)).filter(Boolean),
+        createdAt: at,
+        founderPeerIds: [signer.peerId],
+      };
+      const nativeId = nativeIdOf(genesisCore);
+      const endowmentClaim = issueSponsorClaim(signer, nativeId, paid.ticks, opts.displayName, `endow-${nativeId}`, at);
+      const here = opts.chunk();
+      const chunk = roomyChunk(registry, here);
+      if (!chunk) return { ok: false as const, error: 'chunk_full' };
+      const env = signer.sign<NativeGenesisPayload>({
+        type: 'native_genesis', genesisCore, initialGoal: String(args.goal ?? ''), chunk, pos: shiftPos(opts.pos(), here, chunk), endowmentClaim,
+      });
+      const born = registry.found(env);
+      if (!born.ok) return born;
+      persist(born.record);
+      opts.transport.broadcast(env);
+      return { ok: true as const, nativeId, eventSeq: env.seq };
+    },
+    sponsor: (args: Record<string, unknown>) => {
+      const nativeId = String(args.nativeId ?? '') as NativeId;
+      const record = registry.recordOf(nativeId);
+      if (!record) return { ok: false as const, error: 'native_not_found' };
+      const paid = spend(args.ticks);
+      if (!paid.ok) return paid;
+      const claim = issueSponsorClaim(signer, nativeId, paid.ticks, opts.displayName, `sp-${nativeId.slice(7)}-${now()}`, now());
+      if (!registry.addSponsor(claim)) return { ok: false as const, error: 'invalid_claim' };
+      persist(record);
+      const env = send({ type: 'native_sponsor', claim });
+      return { ok: true as const, claimId: claim.terms.claimId, eventSeq: env.seq };
+    },
+    gather: cradle.gather,
+    cosign: cradle.cosign,
+    view: () => ({ natives: registry.list(), rental: engine.stats(), invites: cradle.invites() }),
+    chunkState: (chunk: ChunkKey): string | null => (docs.has(chunk) ? encode(docs.get(chunk)!) : null),
+  };
+};
+
+export type NativeHost = Awaited<ReturnType<typeof createNativeHost>>;

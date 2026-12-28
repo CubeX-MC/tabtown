@@ -16,6 +16,7 @@ import { loadRelayConfig } from './net/relays';
 import { resolveTurn } from './net/turn';
 import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { AmbientSound } from './ui/AmbientSound';
+import { CradleInviteCard } from './ui/CradleInviteCard';
 import { HudOverlay } from './ui/HudOverlay';
 import { PixelTownCanvas } from './world/PixelTownCanvas';
 import { TownCanvas } from './world/TownCanvas';
@@ -101,6 +102,7 @@ export const App = () => {
     <TownContext.Provider value={town}>
       {renderMode === 'pixel2d' ? <PixelTownCanvas /> : <TownCanvas />}
       <HudOverlay />
+      <CradleInviteCard />
       <AmbientSound />
     </TownContext.Provider>
   );
