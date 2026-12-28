@@ -18,10 +18,10 @@ export interface TextStyle {
 }
 
 export const NAME_STYLE: TextStyle = {
-  size: 20, weight: 600, color: '#2f2a26', background: 'rgba(255,250,240,0.88)', maxWidth: 320, maxLines: 1, padding: 8,
+  size: 19, weight: 600, color: '#2b241f', background: 'rgba(255,253,247,0.93)', maxWidth: 300, maxLines: 1, padding: 8,
 };
 export const BUBBLE_STYLE: TextStyle = {
-  size: 24, weight: 500, color: '#2f2a26', background: '#fffaf0', maxWidth: 320, maxLines: 4, padding: 14, hasTail: true,
+  size: 22, weight: 500, color: '#2b241f', background: 'rgba(255,253,247,0.96)', maxWidth: 300, maxLines: 4, padding: 13, hasTail: true,
 };
 
 export const wrap = (ctx: CanvasRenderingContext2D, text: string, { maxWidth, maxLines }: Pick<TextStyle, 'maxWidth' | 'maxLines'>): string[] => {
@@ -46,6 +46,7 @@ export interface TextSprite {
   readonly sprite: THREE.Sprite;
   set: (text: string, badge?: string) => void;
   setOpacity: (opacity: number) => void;
+  setScale: (multiplier: number) => void;
   dispose: () => void;
 }
 
@@ -56,44 +57,62 @@ export const createTextSprite = (style: TextStyle): TextSprite => {
   const sprite = new THREE.Sprite(material);
   sprite.center.set(0.5, 0);
   let current = '';
+  let baseW = 0;
+  let baseH = 0;
+  let scaleMul = 1;
 
   const draw = (text: string, badgeColor?: string) => {
     const font = `${style.weight} ${style.size}px ${FONT}`;
     ctx.font = font;
     const lines = wrap(ctx, text, style);
     const lineHeight = style.size * 1.35;
-    const dot = badgeColor ? style.size * 0.75 : 0;
-    const tail = style.hasTail ? 10 : 0;
-    const width = Math.ceil(Math.max(...lines.map((l) => ctx.measureText(l).width)) + style.padding * 2 + dot);
-    const height = Math.ceil(lines.length * lineHeight + style.padding * 1.2);
+    const dot = badgeColor ? style.size * 0.78 : 0;
+    const tail = style.hasTail ? 9 : 0;
+    const margin = 4;
+    const boxW = Math.ceil(Math.max(...lines.map((l) => ctx.measureText(l).width)) + style.padding * 2 + dot);
+    const boxH = Math.ceil(lines.length * lineHeight + style.padding * 1.15);
+    const width = boxW + margin * 2;
+    const height = boxH + tail + margin * 2;
     canvas.width = width * SCALE;
-    canvas.height = (height + tail) * SCALE;
+    canvas.height = height * SCALE;
     ctx.scale(SCALE, SCALE);
+    ctx.save();
+    ctx.shadowColor = 'rgba(42, 30, 18, 0.18)';
+    ctx.shadowBlur = 5;
+    ctx.shadowOffsetY = 2;
     ctx.fillStyle = style.background;
     ctx.beginPath();
-    ctx.roundRect(0, 0, width, height, 10);
+    ctx.roundRect(margin, margin, boxW, boxH, style.hasTail ? 12 : 999);
     if (tail) {
-      ctx.moveTo(width / 2 - 8, height - 1);
-      ctx.lineTo(width / 2, height + tail);
-      ctx.lineTo(width / 2 + 8, height - 1);
+      ctx.moveTo(width / 2 - 7, margin + boxH - 1);
+      ctx.lineTo(width / 2, margin + boxH + tail);
+      ctx.lineTo(width / 2 + 7, margin + boxH - 1);
     }
     ctx.fill();
+    ctx.restore();
+    ctx.strokeStyle = 'rgba(170, 145, 110, 0.42)';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.roundRect(margin, margin, boxW, boxH, style.hasTail ? 12 : 999);
+    ctx.stroke();
     if (badgeColor) {
       ctx.fillStyle = badgeColor;
       ctx.beginPath();
-      ctx.arc(style.padding + dot * 0.3, height / 2, style.size * 0.24, 0, Math.PI * 2);
+      ctx.arc(margin + style.padding + dot * 0.28, margin + boxH / 2, style.size * 0.24, 0, Math.PI * 2);
       ctx.fill();
     }
     ctx.font = font;
     ctx.fillStyle = style.color;
     ctx.textBaseline = 'middle';
-    lines.forEach((line, i) => ctx.fillText(line, style.padding + dot, style.padding * 0.6 + lineHeight * (i + 0.5)));
+    lines.forEach((line, i) => ctx.fillText(line, margin + style.padding + dot, margin + style.padding * 0.58 + lineHeight * (i + 0.5)));
     material.map?.dispose(); // 尺寸变化后旧 GPU 纹理不可复用
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
     material.map = texture;
     material.needsUpdate = true;
-    sprite.scale.set(width * WORLD_PER_PX, (height + tail) * WORLD_PER_PX, 1);
+    baseW = width * WORLD_PER_PX;
+    baseH = height * WORLD_PER_PX;
+    sprite.scale.set(baseW * scaleMul, baseH * scaleMul, 1);
   };
 
   return {
@@ -107,6 +126,11 @@ export const createTextSprite = (style: TextStyle): TextSprite => {
     },
     setOpacity: (opacity) => {
       material.opacity = opacity;
+    },
+    setScale: (multiplier) => {
+      if (Math.abs(scaleMul - multiplier) < 0.01) return;
+      scaleMul = multiplier;
+      if (baseW > 0) sprite.scale.set(baseW * scaleMul, baseH * scaleMul, 1);
     },
     dispose: () => {
       material.map?.dispose();

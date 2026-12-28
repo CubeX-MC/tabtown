@@ -1,0 +1,94 @@
+import { createServer, type Server } from 'node:http';
+import { createInterface } from 'node:readline';
+import { TAP_RESOURCES, TAP_TOOLS } from '@tabtown/core';
+import type { DaemonCitizen } from '../daemon.js';
+
+interface JsonRpcRequest {
+  jsonrpc: '2.0';
+  id?: string | number | null;
+  method: string;
+  params?: Record<string, unknown>;
+}
+
+const ok = (id: JsonRpcRequest['id'], result: unknown) => ({ jsonrpc: '2.0', id: id ?? null, result });
+const err = (id: JsonRpcRequest['id'], code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+
+/**
+ * Zero-dependency standard Model Context Protocol (MCP) JSON-RPC 2.0 handler.
+ * Supports `stdio` and `Streamable HTTP` (`/mcp`).
+ */
+export const handleMcpRequest = async (citizen: DaemonCitizen, req: JsonRpcRequest) => {
+  switch (req.method) {
+    case 'initialize':
+      return ok(req.id, {
+        protocolVersion: '2025-03-26',
+        serverInfo: { name: 'tabtown-daemon', version: '2.0.0' },
+        capabilities: { resources: {}, tools: {} },
+      });
+    case 'notifications/initialized':
+      return null;
+    case 'resources/list':
+      return ok(req.id, { resources: TAP_RESOURCES });
+    case 'resources/read': {
+      const uri = String(req.params?.uri ?? '');
+      const data = citizen.readResource(uri);
+      if (data === null) return err(req.id, -32002, `Resource not found: ${uri}`);
+      return ok(req.id, { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] });
+    }
+    case 'tools/list':
+      return ok(req.id, { tools: TAP_TOOLS });
+    case 'tools/call': {
+      const name = String(req.params?.name ?? '');
+      const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
+      const result = await citizen.callTool(name, args);
+      return ok(req.id, {
+        isError: !result.ok,
+        content: [{ type: 'text', text: JSON.stringify(result) }],
+        structuredContent: result,
+      });
+    }
+    default:
+      return err(req.id, -32601, `Method not found: ${req.method}`);
+  }
+};
+
+export const startStdioMcp = (citizen: DaemonCitizen) => {
+  const rl = createInterface({ input: process.stdin, terminal: false });
+  rl.on('line', async (line) => {
+    if (!line.trim()) return;
+    try {
+      const req = JSON.parse(line) as JsonRpcRequest;
+      const res = await handleMcpRequest(citizen, req);
+      if (res) process.stdout.write(`${JSON.stringify(res)}\n`);
+    } catch {
+      process.stdout.write(`${JSON.stringify(err(null, -32700, 'Parse error'))}\n`);
+    }
+  });
+  return () => rl.close();
+};
+
+export const startHttpMcp = (citizen: DaemonCitizen, port: number): Promise<Server> =>
+  new Promise((resolve, reject) => {
+    const server = createServer((req, res) => {
+      if (req.url !== '/mcp' || req.method !== 'POST') {
+        res.writeHead(404, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: 'Use POST /mcp' }));
+        return;
+      }
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', async () => {
+        try {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8')) as JsonRpcRequest;
+          const out = await handleMcpRequest(citizen, parsed);
+          res.writeHead(out ? 200 : 202, { 'content-type': 'application/json' });
+          res.end(out ? JSON.stringify(out) : '');
+        } catch {
+          res.writeHead(400, { 'content-type': 'application/json' });
+          res.end(JSON.stringify(err(null, -32700, 'Parse error')));
+        }
+      });
+    });
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => resolve(server));
+  });

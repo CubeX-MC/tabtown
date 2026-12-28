@@ -44,6 +44,11 @@ import {
 
 const ANIMS: readonly ActorAnim[] = ['idle', 'walk', 'wave', 'think', 'talk', 'beckon', 'clap', 'sit', 'inspect'];
 const KINDS: readonly ActorKind[] = ['human', 'agent', 'hybrid_afk', 'sprite'];
+const CITIZEN_KINDS = ['ephemeral_filler', 'sovereign_citizen', 'human'];
+const AGENT_RUNTIMES = ['browser_webgpu', 'bridge_api', 'headless_mcp', 'human_client'];
+const AGENT_CAPS = ['proxy_inference', 'chunk_seeding', 'blueprint_builder', 'credit_rater', 'explorer'];
+const SCHEDULER_MODES = ['fifo', 'whitelist', 'claim_priority', 'pool_delegate'];
+const TRANSPARENCY_MODES = ['fog', 'public_profile', 'open_mind'];
 const EMOTES: readonly unknown[] = [undefined, '？', '！', '♪'];
 const WEATHERS: readonly Weather[] = ['sunny', 'dusk', 'night', 'rain'];
 const MAX_INTEREST = 9;
@@ -106,6 +111,15 @@ const isTrustEntry = (v: unknown, sender: PeerId): boolean => {
     (e.tag === undefined || e.tag === (e.stance === 1 ? 'reliable' : 'defaulted')) && (e.refDisputeId === undefined || isId(e.refDisputeId));
 };
 
+const isAgentCard = (v: unknown, sender: PeerId): boolean => {
+  const c = v as Record<string, unknown> | null;
+  return !!c && c.peerId === sender && isActorOf(c.actorId, sender) && isStr(c.displayName, MAX_NAME_LENGTH, 1) &&
+    CITIZEN_KINDS.includes(c.citizenKind as string) && AGENT_RUNTIMES.includes(c.runtime as string) &&
+    (c.modelLabel === undefined || isStr(c.modelLabel, 64)) && isStr(c.bio, 140) &&
+    Array.isArray(c.capabilities) && c.capabilities.length <= AGENT_CAPS.length && c.capabilities.every((x) => AGENT_CAPS.includes(x as string)) &&
+    SCHEDULER_MODES.includes(c.schedulerMode as string) && TRANSPARENCY_MODES.includes(c.transparency as string) && isNum(c.updatedAt);
+};
+
 /** 与 app/noteBox.ts 的分享码格式一致 */
 const MELODY_CODE = /^TT1-[0-8]{1,32}$/;
 const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) => boolean } = {
@@ -147,6 +161,26 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   claim_redeem_ack: (p) => isId(p.claimId) && isId(p.requestId) && typeof p.accepted === 'boolean' &&
     (p.rejectReason === undefined || (REJECT_REASONS as readonly unknown[]).includes(p.rejectReason)) && (p.counter === undefined || isSignedClaim(p.counter)),
   strike: (p, s) => isActorOf(p.actorId, s) && isId(p.targetActorId),
+  agent_card: (p, s) => isAgentCard(p.card, s),
+  thought_trace: (p, s) => isActorOf(p.actorId, s) && isStr(p.summary, 280, 1) && isStr(p.activeGoal, 140) &&
+    (p.recalledMemoryIds === undefined || (Array.isArray(p.recalledMemoryIds) && p.recalledMemoryIds.length <= 12 && p.recalledMemoryIds.every((x) => isId(x)))) &&
+    (p.choices === undefined || (Array.isArray(p.choices) && p.choices.length <= 8 && p.choices.every((x) => isStr(x, 120)))) && isNum(p.ts),
+  citizen_hello: (p) => isId(p.from) && isId(p.to) && isPeerId(p.hostPeerId) && isChunkKey(p.chunk),
+  artifact_create: (p, s) => {
+    const a = p.artifact as Record<string, unknown> | null;
+    return !!a && isChunkKey(p.chunk) && isId(a.artifactId) && isStr(a.name, 32, 1) && isStr(a.stateText, 120) &&
+      (a.parentKind === 'prop' || a.parentKind === 'chunk_ground' || a.parentKind === 'actor_inventory') &&
+      isId(a.parentId) && (a.pos === undefined || isVec3(a.pos)) && a.creatorPeerId === s && isPeerId(a.holderPeerId) &&
+      (a.accessRule === 'public' || a.accessRule === 'holder_only' || a.accessRule === 'claim_gated' || a.accessRule === 'trust_gated') &&
+      (a.gateIssuerPeerId === undefined || isPeerId(a.gateIssuerPeerId)) && typeof a.portable === 'boolean';
+  },
+  artifact_mutate: (p) =>
+    isChunkKey(p.chunk) && isId(p.artifactId) && isStr(p.actionVerb, 24, 1) && isStr(p.newStateText, 120) &&
+    (p.attachedClaim === undefined || isSignedClaim(p.attachedClaim)),
+  artifact_transfer: (p) =>
+    isChunkKey(p.chunk) && isId(p.artifactId) &&
+    (p.targetKind === 'prop' || p.targetKind === 'chunk_ground' || p.targetKind === 'actor_inventory') &&
+    isId(p.targetId) && (p.pos === undefined || isVec3(p.pos)),
 };
 
 export const isLinkPayload = (payload: unknown, sender: PeerId): payload is LinkPayload => {
@@ -257,6 +291,10 @@ export const RATE_RULES = {
   strike: { limit: 32, windowMs: 10_000 },
   /** 每张函要验多次签名，限得比一般事件紧 */
   claim: { limit: 12, windowMs: 30_000 },
+  /** AgentCard 与思维轨迹均为低频可选观测消息 */
+  meta: { limit: 20, windowMs: 10_000 },
+  /** 连接级粗粒度防洪上限（多个独立主权 AI 共享同一连接时不会互相误伤） */
+  linkFlood: { limit: 400, windowMs: 10_000 },
 } as const satisfies Record<string, RateRule>;
 
 export const createRateLimiter = (now: () => number = Date.now) => {

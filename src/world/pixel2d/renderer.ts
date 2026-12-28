@@ -1,0 +1,644 @@
+import { actors, type ActorRuntime } from '../../state/actors';
+import { thoughtArcs, ARC_LIFETIME_MS } from '../../state/arcs';
+import { stageOf } from '../../state/decay';
+import { useTownStore } from '../../state/useTownStore';
+import { holderOf } from '../../net/claims';
+import type { ChunkKey, Vec3 } from '../../types/protocol';
+import { CHUNK_SIZE, chunkCenter, parseChunkKey, TOWN_SEED } from '../../types/world';
+import { regionOf } from '../biomes';
+import { skyAt } from '../dayCycle';
+import { layoutOf, PLOT_SIZE, ROAD_HALF_WIDTH, type LayoutItem } from '../layout';
+import { hashSeed, mulberry32 } from '../random';
+import { drawPixelBot, drawPixelCat, drawPixelCharacter, drawPixelPigeon } from './characters';
+import { OUTLINE, pixelPaletteForBiome } from './palette';
+import {
+  drawArtifactTotem,
+  drawBellTower,
+  drawBoard,
+  drawBush,
+  drawFlowers,
+  drawFountain,
+  drawHouse,
+  drawLamp,
+  drawLibrary,
+  drawNoteBox,
+  drawPlacedProp,
+  drawPortal,
+  drawRock,
+  drawStall,
+  drawTree,
+  PX_PER_M,
+} from './sprites';
+
+const CHUNK_PX = CHUNK_SIZE * PX_PER_M; // 768x768 crisp logical pixel canvas per chunk
+const TILE_PX = 8; // 半米一格细腻草砖与石砖
+const chunkCache = new Map<ChunkKey, HTMLCanvasElement>();
+
+/** 渲染单区块静态像素地砖缓存（只绘制一次，每帧一次 drawImage 极速贴图） */
+export const buildChunkTerrainCanvas = (chunk: ChunkKey): HTMLCanvasElement => {
+  const existing = chunkCache.get(chunk);
+  if (existing) return existing;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = CHUNK_PX;
+  canvas.height = CHUNK_PX;
+  const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingEnabled = false;
+
+  const layout = layoutOf(chunk);
+  const { id: biomeId } = regionOf(chunk);
+  const pal = pixelPaletteForBiome(biomeId);
+  const [cx, cz] = parseChunkKey(chunk);
+  const rng = mulberry32(hashSeed(TOWN_SEED, cx, cz, 404));
+  const half = CHUNK_PX / 2;
+  const plazaPx = layout.plazaRadius * PX_PER_M;
+  const roadHalfPx = ROAD_HALF_WIDTH * PX_PER_M;
+
+  // 1. 温润柔和的星露谷风格有机草地（大块柔斑 + 小草芽/野花，告别棋盘格感）
+  ctx.fillStyle = pal.grassA;
+  ctx.fillRect(0, 0, CHUNK_PX, CHUNK_PX);
+  for (let i = 0; i < 160; i += 1) {
+    const px0 = Math.floor(rng() * CHUNK_PX);
+    const py0 = Math.floor(rng() * CHUNK_PX);
+    const pw = 24 + Math.floor(rng() * 44);
+    const ph = 18 + Math.floor(rng() * 34);
+    ctx.fillStyle = rng() > 0.45 ? pal.grassB : pal.grassLight;
+    ctx.globalAlpha = 0.26;
+    ctx.fillRect(px0 - Math.floor(pw / 2), py0 - Math.floor(ph / 2), pw, ph);
+  }
+  ctx.globalAlpha = 1;
+  for (let ty = 0; ty < CHUNK_PX; ty += TILE_PX * 2) {
+    for (let tx = 0; tx < CHUNK_PX; tx += TILE_PX * 2) {
+      const noise = rng();
+      if (noise > 0.72) {
+        const ox = tx + Math.floor(rng() * 10);
+        const oy = ty + Math.floor(rng() * 10);
+        ctx.fillStyle = pal.grassDark;
+        ctx.fillRect(ox, oy + 2, 2, 3);
+        ctx.fillRect(ox + 3, oy + 3, 2, 2);
+        ctx.fillStyle = pal.grassLight;
+        ctx.fillRect(ox + 1, oy, 2, 2);
+      } else if (noise < 0.08) {
+        const ox = tx + Math.floor(rng() * 10);
+        const oy = ty + Math.floor(rng() * 10);
+        ctx.fillStyle = pal.grassDark;
+        ctx.fillRect(ox, oy + 2, 2, 2);
+        ctx.fillStyle = pal.flowers[Math.floor(rng() * pal.flowers.length)]!;
+        ctx.fillRect(ox - 1, oy, 3, 2);
+        ctx.fillStyle = '#fff5b5';
+        ctx.fillRect(ox, oy, 1, 1);
+      }
+    }
+  }
+
+  // 2. 十字石板主干道（自然错缝石砖 + 边缘草色压边）
+  const paintRoad = (rx: number, ry: number, rw: number, rh: number, horizontal: boolean) => {
+    ctx.fillStyle = pal.roadEdge;
+    ctx.fillRect(rx - 2, ry - 2, rw + 4, rh + 4);
+    ctx.fillStyle = pal.roadA;
+    ctx.fillRect(rx, ry, rw, rh);
+    const stepX = horizontal ? 14 : 12;
+    const stepY = horizontal ? 12 : 14;
+    for (let y = ry; y < ry + rh; y += stepY) {
+      const shift = (Math.floor((y - ry) / stepY) % 2) * Math.floor(stepX / 2);
+      for (let x = rx + shift - stepX; x < rx + rw; x += stepX) {
+        const bx = Math.max(rx, x + 1);
+        const by = Math.max(ry, y + 1);
+        const bw = Math.min(rx + rw, x + stepX - 1) - bx;
+        const bh = Math.min(ry + rh, y + stepY - 1) - by;
+        if (bw > 2 && bh > 2) {
+          ctx.fillStyle = rng() > 0.45 ? pal.roadA : pal.roadB;
+          ctx.fillRect(bx, by, bw, bh);
+          ctx.fillStyle = 'rgba(255,250,240,0.22)';
+          ctx.fillRect(bx, by, bw, 1);
+          ctx.fillStyle = 'rgba(110,88,60,0.2)';
+          ctx.fillRect(bx, by + bh - 1, bw, 1);
+        }
+      }
+    }
+  };
+  paintRoad(0, Math.round(half - roadHalfPx), CHUNK_PX, Math.round(roadHalfPx * 2), true);
+  paintRoad(Math.round(half - roadHalfPx), 0, Math.round(roadHalfPx * 2), CHUNK_PX, false);
+
+  // 3. 圆形中心广场（同心砂岩石砖 + 青绿金菱镶嵌环）
+  ctx.fillStyle = pal.plazaRim;
+  ctx.beginPath(); ctx.arc(half, half, plazaPx + 4, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = pal.plazaA;
+  ctx.beginPath(); ctx.arc(half, half, plazaPx, 0, Math.PI * 2); ctx.fill();
+
+  const rings = Math.floor(plazaPx / 16);
+  for (let i = rings; i >= 1; i -= 1) {
+    const rad = i * 16;
+    ctx.strokeStyle = 'rgba(140, 118, 92, 0.25)';
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(half, half, rad, 0, Math.PI * 2); ctx.stroke();
+    const count = Math.max(8, Math.floor((rad * Math.PI * 2) / 18));
+    for (let k = 0; k < count; k += 1) {
+      const a = (k / count) * Math.PI * 2 + i * 0.25;
+      ctx.beginPath();
+      ctx.moveTo(half + Math.cos(a) * (rad - 16), half + Math.sin(a) * (rad - 16));
+      ctx.lineTo(half + Math.cos(a) * rad, half + Math.sin(a) * rad);
+      ctx.stroke();
+    }
+  }
+  // 青绿镶边中环 + 暖金菱形
+  const midRing = plazaPx * 0.62;
+  ctx.strokeStyle = pal.mosaicTeal;
+  ctx.lineWidth = 9;
+  ctx.beginPath(); ctx.arc(half, half, midRing, 0, Math.PI * 2); ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,250,240,0.3)';
+  ctx.lineWidth = 1;
+  ctx.beginPath(); ctx.arc(half, half, midRing - 4, 0, Math.PI * 2); ctx.stroke();
+  const diamonds = 24;
+  ctx.fillStyle = pal.mosaicGold;
+  for (let k = 0; k < diamonds; k += 1) {
+    const a = (k / diamonds) * Math.PI * 2;
+    const dx = Math.round(half + Math.cos(a) * midRing);
+    const dy = Math.round(half + Math.sin(a) * midRing);
+    ctx.fillRect(dx - 2, dy - 2, 4, 4);
+  }
+
+  // 4. 方块建造地块细框
+  const px0 = Math.round(half + layout.plot.x * PX_PER_M);
+  const py0 = Math.round(half + layout.plot.z * PX_PER_M);
+  const pSize = Math.round(PLOT_SIZE * PX_PER_M);
+  ctx.strokeStyle = 'rgba(138, 102, 66, 0.55)';
+  ctx.lineWidth = 2;
+  ctx.setLineDash([6, 4]);
+  ctx.strokeRect(px0, py0, pSize, pSize);
+  ctx.setLineDash([]);
+
+  // 5. 若区块含池塘奇观，绘制细腻像素池塘
+  if (layout.wonder?.kind === 'pond') {
+    const wx = half + layout.wonder.x * PX_PER_M;
+    const wy = half + layout.wonder.z * PX_PER_M;
+    const wr = layout.wonder.r * PX_PER_M;
+    ctx.fillStyle = pal.roadEdge;
+    ctx.beginPath(); ctx.ellipse(wx, wy, wr + 4, wr * 0.8 + 4, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = pal.waterDeep;
+    ctx.beginPath(); ctx.ellipse(wx, wy, wr, wr * 0.8, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = pal.waterMid;
+    ctx.beginPath(); ctx.ellipse(wx, wy, wr - 6, wr * 0.8 - 5, 0, 0, Math.PI * 2); ctx.fill();
+  }
+
+  chunkCache.set(chunk, canvas);
+  return canvas;
+};
+
+export interface PixelCamera {
+  x: number;
+  z: number;
+  zoom: number;
+}
+
+export interface PixelHitTarget {
+  kind: 'actor' | 'artifact';
+  id: string;
+  sx: number;
+  sy: number;
+  r: number;
+}
+
+export interface RenderFrameResult {
+  hits: PixelHitTarget[];
+}
+
+const actorForPeer = (peerId: string): ActorRuntime | undefined =>
+  actors.get(`${peerId.slice(0, 24)}:self`) ?? [...actors.values()].find((a) => a.ownerPeerId === peerId && a.kind !== 'sprite');
+
+const drawBubbleAndName = (
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  actor: ActorRuntime,
+  isSelf: boolean,
+  isTuring: boolean,
+  zoom: number,
+) => {
+  ctx.save();
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'center';
+  const kindColor = actor.kind === 'human' ? '#c8553d' : actor.kind === 'hybrid_afk' ? '#d9a441' : '#3d8586';
+  const label = isSelf ? '' : (!isTuring && actor.kind !== 'human' ? `${actor.name}` : actor.name);
+  if (label) {
+    ctx.font = `600 ${Math.round(Math.max(10, Math.min(13, 4.5 * zoom)))}px "PingFang SC","Microsoft YaHei",system-ui,sans-serif`;
+    const tw = ctx.measureText(label).width;
+    const dot = isTuring ? 0 : 9;
+    const bw = Math.ceil(tw + 14 + dot);
+    const bh = 20;
+    const bx = Math.round(sx - bw / 2);
+    const by = Math.round(sy - 33 * zoom - bh);
+    ctx.fillStyle = 'rgba(255, 253, 246, 0.92)';
+    ctx.strokeStyle = 'rgba(92, 68, 48, 0.45)';
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 999);
+    ctx.fill();
+    ctx.stroke();
+    if (!isTuring) {
+      ctx.fillStyle = kindColor;
+      ctx.beginPath();
+      ctx.arc(bx + 10, by + bh / 2, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = '#2d231c';
+    ctx.fillText(label, bx + bw / 2 + (dot ? 4 : 0), by + bh / 2 + 0.5);
+  }
+
+  const now = Date.now();
+  if (actor.bubble && now < actor.bubbleUntil) {
+    const text = actor.bubble.length > 36 ? `${actor.bubble.slice(0, 35)}…` : actor.bubble;
+    ctx.font = `500 ${Math.round(Math.max(11, Math.min(13, 4.6 * zoom)))}px "PingFang SC","Microsoft YaHei",system-ui,sans-serif`;
+    const maxW = 196;
+    const lines: string[] = [];
+    let cur = '';
+    for (const ch of text) {
+      if (ctx.measureText(cur + ch).width > maxW && cur) {
+        lines.push(cur);
+        cur = ch;
+      } else cur += ch;
+    }
+    if (cur) lines.push(cur);
+    const lh = 16;
+    const bw = Math.ceil(Math.max(...lines.map((l) => ctx.measureText(l).width)) + 18);
+    const bh = lines.length * lh + 10;
+    const bx = Math.round(sx - bw / 2);
+    const by = Math.round(sy - 33 * zoom - (label ? 24 : 0) - bh - 6);
+    ctx.fillStyle = 'rgba(255, 253, 248, 0.96)';
+    ctx.strokeStyle = OUTLINE;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, 8);
+    ctx.fill();
+    ctx.stroke();
+    // 尖角尾巴（先用填充色盖住底边线，再描两侧斜边，无缝一体）
+    ctx.fillStyle = 'rgba(255, 253, 248, 0.96)';
+    ctx.beginPath();
+    ctx.moveTo(sx - 4, by + bh - 2);
+    ctx.lineTo(sx, by + bh + 5);
+    ctx.lineTo(sx + 4, by + bh - 2);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE;
+    ctx.beginPath();
+    ctx.moveTo(sx - 4, by + bh);
+    ctx.lineTo(sx, by + bh + 5);
+    ctx.lineTo(sx + 4, by + bh);
+    ctx.stroke();
+    ctx.fillStyle = '#2b2019';
+    lines.forEach((line, idx) => ctx.fillText(line, sx, by + 5 + lh * (idx + 0.5)));
+  }
+  ctx.restore();
+};
+
+const drawMeshOverlay2D = (
+  ctx: CanvasRenderingContext2D,
+  toScreen: (x: number, z: number) => [number, number],
+  selfPos: Vec3,
+  t: number,
+  hiddenFn: (peerId: string) => boolean,
+) => {
+  const { viewMode, meshLayers, peers, standing, exchange, credits, props, witnessLinks } = useTownStore.getState();
+
+  const arc = (a: { x: number; z: number }, b: { x: number; z: number }, color: string, width: number, dashed = false, lift = 28) => {
+    const [ax, ay] = toScreen(a.x, a.z);
+    const [bx, by] = toScreen(b.x, b.z);
+    const mx = (ax + bx) / 2;
+    const my = (ay + by) / 2 - lift - Math.hypot(bx - ax, by - ay) * 0.14;
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    if (dashed) ctx.setLineDash([6, 5]);
+    ctx.beginPath();
+    ctx.moveTo(ax, ay - 12);
+    ctx.quadraticCurveTo(mx, my, bx, by - 12);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  const ring = (pos: { x: number; z: number }, r: number, color: string, width = 2.5) => {
+    const [x, y] = toScreen(pos.x, pos.z);
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width;
+    ctx.beginPath();
+    ctx.ellipse(x, y, r, r * 0.52, 0, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  if (meshLayers.network) {
+    if (viewMode !== 'observer' && standing.score >= 1) ring(selfPos, 24 + Math.sin(t * 2.5) * 2, '#ffc93c', standing.isLighthouse ? 3.5 : 2.2);
+    if (viewMode !== 'observer') {
+      for (const actor of actors.values()) {
+        if (actor.isLocal || !actor.id.endsWith(':self') || hiddenFn(actor.ownerPeerId)) continue;
+        arc(selfPos, actor.pos, 'rgba(18, 169, 156, 0.85)', 2, false, 20);
+      }
+    }
+    const now = Date.now();
+    for (const a of thoughtArcs.list) {
+      const [from, to] = [actors.get(a.from), actors.get(a.to)];
+      if (from && to && now - a.at < ARC_LIFETIME_MS) {
+        arc(from.pos, to.pos, a.kind === 'support' ? 'rgba(232,70,124,0.9)' : 'rgba(245,154,0,0.9)', 2.5, false, 34);
+      }
+    }
+  }
+  if (meshLayers.economy) {
+    const seen = new Set<string>();
+    const drawClaim = (fromPeer: string, toPeer: string) => {
+      const key = `${fromPeer}|${toPeer}`;
+      if (fromPeer === toPeer || seen.has(key)) return;
+      seen.add(key);
+      const [a, b] = [actorForPeer(fromPeer), actorForPeer(toPeer)];
+      if (a && b) arc(a.pos, b.pos, 'rgba(255, 179, 0, 0.95)', 3.2, false, 38);
+    };
+    for (const h of exchange.holdings) drawClaim(h.claim.terms.issuerPeerId, holderOf(h.claim));
+    for (const i of exchange.issued) drawClaim(i.claim.terms.issuerPeerId, holderOf(i.claim));
+    for (const g of exchange.given) drawClaim(g.terms.issuerPeerId, holderOf(g));
+  }
+  if (meshLayers.trust) {
+    for (const actor of actors.values()) {
+      if (actor.kind === 'sprite' || hiddenFn(actor.ownerPeerId)) continue;
+      const tag = credits[actor.ownerPeerId];
+      const peer = peers.find((p) => p.peerId === actor.ownerPeerId);
+      const color = tag === 'defaulted' || peer?.isListed || peer?.isFlagged ? '#d9483b' : tag === 'reliable' || peer?.isTrusted ? '#3ea87b' : '#4f8a8b';
+      ring(actor.pos, 22, color, 2.8);
+    }
+    for (const d of exchange.disputes) {
+      const [a, b] = [actorForPeer(d.complainantPeerId), actorForPeer(d.accusedPeerId)];
+      if (a && b) arc(a.pos, b.pos, 'rgba(217, 72, 59, 0.92)', 2.4, true, 24);
+    }
+  }
+  if (meshLayers.entropy) {
+    for (const prop of props.slice(0, 48)) {
+      const stage = stageOf(prop);
+      if (stage === 'forgotten') continue;
+      ring(prop.pos, 20, stage === 'fresh' ? '#35c2a1' : stage === 'weathered' ? '#e69f22' : '#5ca8f0', 2);
+    }
+    for (const w of witnessLinks) {
+      const from = actorForPeer(w.witnessPeerId);
+      const to = w.targetPos ?? actorForPeer(w.targetPeerId)?.pos;
+      if (from && to) arc(from.pos, to, 'rgba(100, 217, 232, 0.85)', 2, false, 30);
+    }
+  }
+};
+
+export interface PixelSceneState {
+  self: ActorRuntime;
+  seconds: number;
+  weather: 'sunny' | 'dusk' | 'night' | 'rain';
+  time: number;
+  walkMarker: { x: number; z: number; until: number } | null;
+  hiddenFn: (peerId: string) => boolean;
+}
+
+/** 渲染一帧完整的 2D 像素小镇（含地形缓存、Y 排序深度、日夜暖灯、雨滴、气泡与四层态势图） */
+export const renderPixelTownFrame = (
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  cam: PixelCamera,
+  state: PixelSceneState,
+): RenderFrameResult => {
+  const store = useTownStore.getState();
+  const zoom = cam.zoom;
+  const scale = PX_PER_M * zoom;
+  const toScreen = (wx: number, wz: number): [number, number] => [
+    Math.round((wx - cam.x) * scale + width / 2),
+    Math.round((wz - cam.z) * scale + height / 2),
+  ];
+
+  // 清屏背景（匹配当前天光地平色）
+  const { from, to, k } = skyAt(state.seconds);
+  const glow = from.glow + (to.glow - from.glow) * k;
+  ctx.imageSmoothingEnabled = false;
+  ctx.fillStyle = glow > 0.7 ? '#24324f' : '#6e9d52';
+  ctx.fillRect(0, 0, width, height);
+
+  // 1. 贴入可见区块的像素地砖缓存
+  const visibleChunks = store.window.length > 0 ? store.window : (['0_0'] as ChunkKey[]);
+  const lamps: [number, number][] = [];
+  const drawables: { z: number; draw: () => void }[] = [];
+  const hits: PixelHitTarget[] = [];
+
+  for (const chunk of visibleChunks) {
+    const center = chunkCenter(chunk);
+    const tileCanvas = buildChunkTerrainCanvas(chunk);
+    const [cx0, cy0] = toScreen(center.x - CHUNK_SIZE / 2, center.z - CHUNK_SIZE / 2);
+    const size = Math.ceil(CHUNK_SIZE * scale);
+    if (cx0 + size < 0 || cx0 > width || cy0 + size < 0 || cy0 > height) continue;
+    ctx.drawImage(tileCanvas, cx0, cy0, size, size);
+
+    const layout = layoutOf(chunk);
+    for (const item of layout.items) {
+      const wx = center.x + item.x;
+      const wz = center.z + item.z;
+      const [sx, sy] = toScreen(wx, wz);
+      if (sx < -220 || sx > width + 220 || sy < -220 || sy > height + 220) continue;
+      if (item.kind === 'lamp') lamps.push([sx, sy - 34 * zoom]);
+      if (item.kind === 'portal') lamps.push([sx, sy - 18 * zoom]);
+      if (item.kind === 'house' && glow > 0.35) lamps.push([sx, sy - 14 * zoom]);
+
+      const drawItem = (it: LayoutItem) => () => {
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.scale(zoom, zoom);
+        if (it.kind === 'house') drawHouse(ctx, 0, 0, it, glow, state.time);
+        else if (it.kind === 'library') drawLibrary(ctx, 0, 0, it, glow);
+        else if (it.kind === 'fountain') drawFountain(ctx, 0, 0, state.time);
+        else if (it.kind === 'bell') drawBellTower(ctx, 0, 0, state.time);
+        else if (it.kind === 'board') drawBoard(ctx, 0, 0);
+        else if (it.kind === 'stall') drawStall(ctx, 0, 0, glow);
+        else if (it.kind === 'notebox') drawNoteBox(ctx, 0, 0, state.time);
+        else if (it.kind === 'portal') drawPortal(ctx, 0, 0, state.time);
+        else if (it.kind === 'lamp') drawLamp(ctx, 0, 0, glow);
+        else if (it.kind === 'bush') drawBush(ctx, 0, 0, it);
+        else if (it.kind === 'flowers') drawFlowers(ctx, 0, 0, it);
+        else if (it.kind === 'rock') drawRock(ctx, 0, 0, it);
+        else if (it.kind === 'fence') {
+          ctx.fillStyle = OUTLINE;
+          ctx.fillRect(-13, -10, 26, 5);
+          ctx.fillRect(-9, -13, 5, 15);
+          ctx.fillRect(4, -13, 5, 15);
+          ctx.fillStyle = '#a6794d';
+          ctx.fillRect(-12, -9, 24, 3);
+          ctx.fillRect(-8, -12, 3, 13);
+          ctx.fillRect(5, -12, 3, 13);
+          ctx.fillStyle = '#c99c6e';
+          ctx.fillRect(-8, -12, 3, 2);
+          ctx.fillRect(5, -12, 3, 2);
+        } else {
+          drawTree(ctx, 0, 0, it, state.time);
+        }
+        ctx.restore();
+      };
+      const sortBias = item.kind === 'flowers' ? -2 : item.kind === 'fountain' ? -0.4 : 0;
+      drawables.push({ z: wz + sortBias, draw: drawItem(item) });
+    }
+  }
+
+  // 2. 地面点击目标涟漪
+  if (state.walkMarker && Date.now() < state.walkMarker.until) {
+    const [mx, my] = toScreen(state.walkMarker.x, state.walkMarker.z);
+    const p = 1 - (state.walkMarker.until - Date.now()) / 500;
+    ctx.strokeStyle = `rgba(255, 250, 224, ${(1 - p).toFixed(2)})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(mx, my, (6 + p * 14) * zoom * 0.5, (3 + p * 7) * zoom * 0.5, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+
+  // 3. 玩家摆放的物件 / 蓝图
+  for (const prop of store.props) {
+    const [sx, sy] = toScreen(prop.pos.x, prop.pos.z);
+    if (sx < -80 || sx > width + 80 || sy < -80 || sy > height + 80) continue;
+    const stage = stageOf(prop);
+    drawables.push({
+      z: prop.pos.z,
+      draw: () => {
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.scale(zoom, zoom);
+        drawPlacedProp(ctx, 0, 0, prop, stage);
+        ctx.restore();
+      },
+    });
+  }
+
+  // 4. v2.1 可变语义物件微图腾
+  for (const art of store.artifacts) {
+    const spot = art.parentKind === 'chunk_ground'
+      ? art.pos
+      : art.parentKind === 'prop'
+        ? store.props.find((p) => p.id === art.parentId)?.pos
+        : undefined;
+    if (!spot) continue;
+    const ax = spot.x + (art.parentKind === 'prop' ? 0.9 : 0);
+    const [sx, sy] = toScreen(ax, spot.z);
+    if (sx < -40 || sx > width + 40 || sy < -40 || sy > height + 40) continue;
+    hits.push({ kind: 'artifact', id: art.artifactId, sx, sy: sy - 14 * zoom, r: 16 * zoom });
+    drawables.push({
+      z: spot.z + 0.1,
+      draw: () => {
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.scale(zoom, zoom);
+        drawArtifactTotem(ctx, 0, 0, art, state.time);
+        ctx.restore();
+      },
+    });
+  }
+
+  // 5. 小镇可爱环境生物（橘猫、白鸽、方盒小机器人）
+  const catX = -2.8 + Math.sin(state.time * 0.18) * 1.4;
+  const catZ = 4.6 + Math.cos(state.time * 0.18) * 0.5;
+  const [csx, csy] = toScreen(catX, catZ);
+  drawables.push({
+    z: catZ,
+    draw: () => { ctx.save(); ctx.translate(csx, csy); ctx.scale(zoom, zoom); drawPixelCat(ctx, 0, 0, state.time); ctx.restore(); },
+  });
+  const botX = 1.9 + Math.cos(state.time * 0.45) * 0.9;
+  const botZ = 5.4 + Math.sin(state.time * 0.45) * 0.5;
+  const [bsx, bsy] = toScreen(botX, botZ);
+  drawables.push({
+    z: botZ,
+    draw: () => { ctx.save(); ctx.translate(bsx, bsy); ctx.scale(zoom, zoom); drawPixelBot(ctx, 0, 0, state.time); ctx.restore(); },
+  });
+  for (let i = 0; i < 3; i += 1) {
+    const a = state.time * 0.7 + i * 2.1;
+    const pxW = Math.cos(a) * 3.1;
+    const pzW = Math.sin(a) * 2.2;
+    const [psx, psy] = toScreen(pxW, pzW);
+    drawables.push({
+      z: pzW + 0.2,
+      draw: () => { ctx.save(); ctx.translate(psx, psy - 18 * zoom); ctx.scale(zoom, zoom); drawPixelPigeon(ctx, 0, 0, state.time + i); ctx.restore(); },
+    });
+  }
+
+  // 6. 所有角色（Y 排序穿插于建筑与树冠前后）
+  const shownActors: { actor: ActorRuntime; sx: number; sy: number; isSelf: boolean }[] = [];
+  for (const actor of actors.values()) {
+    if (actor.kind === 'sprite' || state.hiddenFn(actor.ownerPeerId)) continue;
+    const isSelf = actor.id === state.self.id;
+    if (isSelf && store.viewMode === 'observer') continue;
+    const [sx, sy] = toScreen(actor.pos.x, actor.pos.z);
+    if (sx < -60 || sx > width + 60 || sy < -80 || sy > height + 60) continue;
+    const meta = store.metabolicByPeer[actor.ownerPeerId];
+    const alpha = store.viewMode === 'observer' && meta?.tier === 'faint' ? 0.58 : 1;
+    shownActors.push({ actor, sx, sy, isSelf });
+    hits.push({ kind: 'actor', id: actor.id, sx, sy: sy - 14 * zoom, r: 16 * zoom });
+    drawables.push({
+      z: actor.pos.z,
+      draw: () => {
+        ctx.save();
+        ctx.translate(sx, sy);
+        ctx.scale(zoom, zoom);
+        drawPixelCharacter(ctx, 0, 0, actor, state.time, { isSelf, alpha });
+        ctx.restore();
+      },
+    });
+  }
+
+  drawables.sort((a, b) => a.z - b.z);
+  for (const item of drawables) item.draw();
+
+  // 7. 昼夜色温滤镜 + 暖金路灯/窗户/传送门光晕（夜晚超有吉卜力氛围！）
+  const isRaining = state.weather === 'rain';
+  if (glow > 0.38 || isRaining) {
+    const nightAmt = Math.min(1, Math.max(0, (glow - 0.35) / 0.65));
+    ctx.fillStyle = state.weather === 'night' || nightAmt > 0.68
+      ? `rgba(14, 24, 62, ${(0.24 + nightAmt * 0.30).toFixed(2)})`
+      : state.weather === 'dusk'
+        ? `rgba(224, 118, 62, ${(0.18 + nightAmt * 0.08).toFixed(2)})`
+        : 'rgba(56, 78, 108, 0.14)';
+    ctx.fillRect(0, 0, width, height);
+
+    if (glow > 0.38) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      for (const [lx, ly] of lamps) {
+        const radius = 72 * zoom * (0.78 + nightAmt * 0.45);
+        const grad = ctx.createRadialGradient(lx, ly, 2, lx, ly, radius);
+        grad.addColorStop(0, `rgba(255, 222, 138, ${(0.42 * nightAmt + 0.10).toFixed(2)})`);
+        grad.addColorStop(0.5, `rgba(255, 182, 82, ${(0.18 * nightAmt).toFixed(2)})`);
+        grad.addColorStop(1, 'rgba(255, 182, 82, 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(lx, ly, radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+  }
+
+  // 8. 漂浮萤火 / 金色花粉微粒
+  ctx.fillStyle = glow > 0.55 ? 'rgba(255, 232, 138, 0.8)' : 'rgba(255, 250, 224, 0.55)';
+  for (let i = 0; i < 18; i += 1) {
+    const mx = ((i * 197 + state.time * 14 * ((i % 3) + 1) * 0.4) % width);
+    const my = ((i * 131 + Math.sin(state.time * 1.1 + i) * 28) % height + height) % height;
+    ctx.fillRect(Math.round(mx), Math.round(my), 2, 2);
+  }
+
+  // 9. 像素雨丝
+  if (isRaining) {
+    ctx.strokeStyle = 'rgba(205, 232, 245, 0.52)';
+    ctx.lineWidth = 1.5;
+    for (let i = 0; i < 55; i += 1) {
+      const rx = ((i * 97 - state.time * 140) % width + width) % width;
+      const ry = ((i * 61 + state.time * 360) % height);
+      ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(rx - 4, ry + 11); ctx.stroke();
+    }
+  }
+
+  // 10. 四层宏观社会态势图（2D 原生渲染）
+  if (store.isMeshVisible) {
+    drawMeshOverlay2D(ctx, toScreen, state.self.pos, state.time, state.hiddenFn);
+  }
+
+  // 11. 斯坦福小镇式对话气泡与精致名牌（顶层绘制，不被遮挡）
+  for (const s of shownActors) {
+    drawBubbleAndName(ctx, s.sx, s.sy, s.actor, s.isSelf, store.isTuring, zoom);
+  }
+
+  return { hits };
+};

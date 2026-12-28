@@ -20,10 +20,19 @@ describe('规则引擎', () => {
     const d = decide(perception({ heard: [line()] }), mind(), 10_000, rng); expect(d.actions[0]).toMatchObject({ type: 'say', toId: 'p' }); expect((d.actions[0] as { text: string }).text).toBe(''); expect(d.speech).toMatchObject({ kind: 'reply', prompt: '你是谁？' });
     expect(decide(perception({ heard: [line()] }), d.mind, 11_000, rng).speech).toBeNull();
   });
-  test('智能体之间每 2 分钟最多两轮且间隔至少 6 秒', () => {
-    let m = mind(); let replies = 0; const me = perception({ heard: [line({ fromKind: 'agent', text: '嗨' })], isMoving: true });
-    for (let t = 10_000; t < 100_000; t += 1000) { const d = decide(me, m, t, rng); m = d.mind; if (d.speech) replies += 1; } expect(replies).toBe(2);
-    for (let t = 10_000; t < 50_000; t += 3000) { const d = decide(perception({ heard: [line()], isMoving: true }), m, t + 100_000, rng); m = d.mind; if (d.speech) replies += 1; } expect(replies).toBeGreaterThan(10);
+  test('智能体之间动态最多 8 轮且带间隔与话题收敛', () => {
+    let m = mind(); let replies = 0;
+    for (let i = 0; i < 15; i += 1) {
+      const me = perception({ heard: [line({ id: `m${i}`, fromKind: 'agent', text: `第${i}个想法` })], isMoving: true });
+      const d = decide(me, m, 10_000 + i * 5_000, rng);
+      m = d.mind;
+      if (d.speech) replies += 1;
+    }
+    expect(replies).toBe(8);
+    // 告别后收敛不再接话
+    const bye1 = decide(perception({ heard: [line({ id: 'b1', fromKind: 'agent', text: '再见啦' })], isMoving: true }), mind(), 10_000, rng);
+    const bye2 = decide(perception({ heard: [line({ id: 'b2', fromKind: 'agent', text: '再见啦' })], isMoving: true }), bye1.mind, 20_000, rng);
+    expect(bye2.speech).toBeNull();
   });
   test('问候附近的人，五分钟内不重复', () => {
     const d = decide(perception({ nearby: [near] }), mind(), 10_000, rng); expect(d.actions.map((a) => a.type)).toEqual(['wave', 'say']); expect(d.speech).toMatchObject({ kind: 'greet', actionIndex: 1 });
@@ -45,17 +54,18 @@ describe('规则引擎', () => {
     expect(decide(perception(), mind(), later, rng).actions[0]).toMatchObject({ type: 'build', prefabId: 'tree' });
     expect(decide(perception({ isTownSquare: false }), mind(), later, rng).actions[0]!.type).toBe('goto'); expect(decide(perception(), mind({ restUntil: later + 1 }), later, rng).actions).toEqual([]);
   });
-  test('静默观察时只回答真人的点名，也不和小精灵打招呼', () => {
-    const hush = (patch: Partial<Parameters<typeof perception>[0]>) => decide(perception({ isHushed: true, ...patch }), mind(), 10_000, rng);
-    expect(hush({ heard: [line()] })).toMatchObject({ actions: [{ type: 'say', replyTo: '1' }], speech: { kind: 'reply' } }); expect(hush({ nearby: [near] })).toMatchObject({ actions: [{ type: 'wave' }], speech: null });
+  test('不再因拥挤硬禁言，但不和小精灵打招呼', () => {
+    const busy = (patch: Partial<Parameters<typeof perception>[0]>) => decide(perception({ isHushed: true, ...patch }), mind(), 10_000, rng);
+    expect(busy({ heard: [line()] })).toMatchObject({ actions: [{ type: 'say', replyTo: '1' }], speech: { kind: 'reply' } });
+    expect(busy({ nearby: [near] })).toMatchObject({ actions: [{ type: 'wave' }, { type: 'say' }], speech: { kind: 'greet' } });
     expect(decide(perception({ nearby: [{ ...near, kind: 'sprite' }] }), mind(), 10_000, rng).actions.some((x) => x.type === 'wave')).toBe(false);
   });
   test('未被点名时只偶尔插话', () => { expect(shouldAttend(line(), () => 0.9)).toBe(true); expect(shouldAttend(line({ isAddressed: false }), () => 0.9)).toBe(false); });
 });
 
 describe('语言与记忆', () => {
-  test('记忆压缩不丢失总体脉络', async () => {
-    let m: Episode[] = []; for (let i = 0; i < 200; i += 1) m = remember(m, { at: i, kind: 'heard', who: '甲', text: `话${i}` }); expect(m.length).toBeLessThanOrEqual(MEMORY_CAPACITY); expect(m[0]!.kind).toBe('summary');
+  test('记忆按日压缩不丢失总体脉络', async () => {
+    let m: Episode[] = []; for (let i = 0; i < 1200; i += 1) m = remember(m, { at: i * 1000, kind: 'heard', who: '甲', text: `话${i}` }); expect(m.length).toBeLessThanOrEqual(MEMORY_CAPACITY); expect(m[0]!.kind).toBe('summary');
     await saveMemory('a', m); expect(await loadMemory('a')).toEqual(m); expect(await loadMemory('none')).toEqual([]);
   });
   test('摘要涵盖各类经历', () => {
@@ -76,9 +86,13 @@ test('居民弹性：少于 3 人补位，多于 8 人退场，中间保持', ()
 });
 
 describe('推理引擎', () => {
-  test('桥接只允许回环地址', () => { expect(normalizeBridgeUrl(' http://localhost:11434/v1/ ')).toBe('http://localhost:11434/v1'); for (const u of ['x', 'https://a.com', 'ftp://localhost', 'http://localhost.evil.com']) expect(() => normalizeBridgeUrl(u)).toThrow(); });
+  test('桥接支持本机与自定义 http(s) 网关', () => {
+    expect(normalizeBridgeUrl(' http://localhost:11434/v1/ ')).toBe('http://localhost:11434/v1');
+    expect(normalizeBridgeUrl('https://api.example.com/v1/')).toBe('https://api.example.com/v1');
+    for (const u of ['x', 'ftp://localhost']) expect(() => normalizeBridgeUrl(u)).toThrow();
+  });
   test('桥接调用与各类失败', async () => {
-    const ok = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status }); const f = vi.fn().mockResolvedValueOnce(ok({})); vi.stubGlobal('fetch', f); const e = await createBridgeEngine('http://127.0.0.1:1', 'm');
+    const ok = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status }); const f = vi.fn().mockResolvedValueOnce(ok({})); vi.stubGlobal('fetch', f); const e = await createBridgeEngine('http://127.0.0.1:1', 'm', 'sk-test');
     f.mockResolvedValueOnce(ok({ choices: [{ message: { content: '嗨' } }] })); expect(await e.generate([], 9)).toBe('嗨'); f.mockResolvedValueOnce(ok({}, 500)); await expect(e.generate([], 9)).rejects.toThrow('500'); f.mockResolvedValueOnce(ok({})); await expect(e.generate([], 9)).rejects.toThrow('无法识别');
     f.mockRejectedValueOnce(new Error('down')); await expect(createBridgeEngine('http://127.0.0.1:1', 'm')).rejects.toThrow('连不上'); await e.dispose();
   });

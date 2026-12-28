@@ -21,6 +21,8 @@ const isTerms = (v: unknown): v is ClaimTerms => {
   const t = v as Partial<ClaimTerms> | null;
   return !!t && isText(t.claimId, 64, 1) && isPeerId(t.issuerPeerId) && isPeerId(t.beneficiaryPeerId) && t.issuerPeerId !== t.beneficiaryPeerId &&
     isText(t.issuerName, MAX_NAME_LENGTH, 1) && CLAIM_KINDS.includes(t.kind!) &&
+    (t.serviceKind === undefined || isText(t.serviceKind, 48, 1)) &&
+    (t.priorityWeight === undefined || (typeof t.priorityWeight === 'number' && Number.isFinite(t.priorityWeight) && t.priorityWeight > 0 && t.priorityWeight <= 1000)) &&
     Number.isInteger(t.amount) && t.amount! >= 1 && t.amount! <= (t.kind === 'materials' ? MAX_CLAIM_BLOCKS : 1) &&
     isText(t.description, MAX_CLAIM_TEXT) && typeof t.transferable === 'boolean' && typeof t.burnOnRedeem === 'boolean' &&
     // 能反复兑付的建材或约定等于无底洞，只有推理可以长期有效

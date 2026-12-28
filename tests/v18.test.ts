@@ -195,10 +195,10 @@ describe('模型来扮演谁', () => {
     expect(loadCasting('none')).toEqual(casting);
     kept.set('tabtown-cast', '{坏');
     expect(loadCasting('resident').role).toBe('resident');
-    expect(loadFog()).toBe(true); saveFog(false); expect(loadFog()).toBe(false);
+    expect(loadFog()).toBe(false); saveFog(true); expect(loadFog()).toBe(true);
     vi.stubGlobal('localStorage', { getItem: () => { throw new Error('禁用'); }, setItem: () => { throw new Error('禁用'); } });
     expect(() => { saveCasting(casting); saveFog(true); }).not.toThrow();
-    expect(loadCasting('none').role).toBe('none'); expect(loadFog()).toBe(true);
+    expect(loadCasting('none').role).toBe('none'); expect(loadFog()).toBe(false);
   });
   test('居民照主人定的样子来；名字被占用就换现成的，不顶替别人', () => {
     const wish = { name: '阿星', persona: '修表匠', look: 'ISTP' as const };

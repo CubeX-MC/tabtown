@@ -1,0 +1,411 @@
+import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
+import { isPeerId } from './agentCard.js';
+import { isCoreClaimAuthentic, holderOfCoreClaim, type CoreSignedClaim } from '../index.js';
+
+/**
+ * TabTown v2.1 Protocol Addendum:
+ * 1. SemanticArtifact (generic mutable semantic object with cryptographic access gates & bounded history)
+ * 2. Binding World Metabolism (anti-self-refresh + subjective Web of Trust witness scoring with Sybil cap)
+ */
+
+export type ArtifactParentKind = 'prop' | 'chunk_ground' | 'actor_inventory';
+export type ArtifactAccessRule = 'public' | 'holder_only' | 'claim_gated' | 'trust_gated';
+export type MetabolicTier = 'faint' | 'steady' | 'vivid' | 'resonant';
+export type WitnessKind = 'ritual' | 'claim_redeem' | 'chat_echo' | 'restore_or_mutate' | 'service_vouch';
+
+export interface ArtifactHistoryEntry {
+  ts: number;
+  actorPeerId: PeerId;
+  verb: string;          // <= 24 chars
+  statePreview: string;  // <= 80 chars
+}
+
+export interface WitnessReceipt {
+  witnessPeerId: PeerId;
+  kind: WitnessKind;
+  ts: number;
+}
+
+export interface SemanticArtifact {
+  artifactId: string;
+  name: string;                    // <= 32 chars (UNTRUSTED)
+  parentKind: ArtifactParentKind;
+  parentId: string;                // propId | chunkKey | actorPeerId
+  pos?: Vec3;                      // required when parentKind === 'chunk_ground'
+  creatorPeerId: PeerId;
+  holderPeerId: PeerId;
+  stateText: string;               // <= 120 chars (UNTRUSTED)
+  lastActionVerb?: string;         // <= 24 chars (UNTRUSTED)
+  accessRule: ArtifactAccessRule;
+  gateIssuerPeerId?: PeerId;       // used when accessRule === 'claim_gated'
+  portable: boolean;
+  createdAt: number;
+  lastMutatedAt: number;
+  lastWitnessedAt: number;
+  recentWitnesses: WitnessReceipt[];     // <= 16
+  historyTail: ArtifactHistoryEntry[];   // <= 5
+}
+
+export interface MetabolicSnapshot {
+  tier: MetabolicTier;
+  localVitality: number;
+  decayRateMultiplier: number; // 2.0 | 1.0 | 0.65 | 0.4
+  recentUniqueWitnesses: number;
+  inGracePeriod: boolean;
+}
+
+// ---------- Protocol constants ----------
+
+export const MAX_ARTIFACTS_PER_PROP = 6;
+export const MAX_ARTIFACTS_PER_CHUNK = 64;
+export const MAX_ARTIFACTS_PER_ACTOR = 4;
+export const MAX_ARTIFACT_NAME = 32;
+export const MAX_ARTIFACT_STATE = 120;
+export const MAX_ARTIFACT_VERB = 24;
+export const MAX_HISTORY_TAIL = 5;
+export const MAX_HISTORY_PREVIEW = 80;
+export const MAX_RECENT_WITNESSES = 16;
+
+export const ARTIFACT_REACH_M = 4;
+export const ARTIFACT_MUTATE_COOLDOWN_MS = 3_000;
+export const WITNESS_DEDUP_MS = 6 * 3_600_000;
+export const WITNESS_WINDOW_MS = 24 * 3_600_000;
+export const GRACE_PERIOD_MS = 2 * 3_600_000;
+/** Creator self-restore can only maintain weathered floor (48h), never fresh (0h) */
+export const SELF_RESTORE_FLOOR_AGE_MS = 48 * 3_600_000;
+/** Cumulative weight of ALL untrusted peers for one target is strictly capped at 0.3 */
+export const UNTRUSTED_WITNESS_CAP = 0.3;
+
+export const WITNESS_BASE_VALUE: Readonly<Record<WitnessKind, number>> = {
+  ritual: 3.0,
+  claim_redeem: 2.5,
+  chat_echo: 1.5,
+  restore_or_mutate: 1.5,
+  service_vouch: 2.0,
+};
+
+export const DECAY_RATE_BY_TIER: Readonly<Record<MetabolicTier, number>> = {
+  faint: 2.0,
+  steady: 1.0,
+  vivid: 0.65,
+  resonant: 0.4,
+};
+
+export const ARTIFACT_PARENT_KINDS: readonly ArtifactParentKind[] = ['prop', 'chunk_ground', 'actor_inventory'];
+export const ARTIFACT_ACCESS_RULES: readonly ArtifactAccessRule[] = ['public', 'holder_only', 'claim_gated', 'trust_gated'];
+
+// ---------- Untrusted world text isolation ----------
+
+/**
+ * Neutralizes prompt-injection delimiters, control chars, and excessive whitespace
+ * without corrupting JSON encoding or losing human readability.
+ */
+export const escapeUntrustedWorldText = (raw: string, maxChars: number): string =>
+  String(raw ?? '')
+    .replace(/[\u0000-\u001f\u007f]/g, ' ')
+    .replace(/<{2,}|>{2,}|«{2,}|»{2,}|`{2,}/g, ' ')
+    .replace(/\[\/?(SYSTEM|INST|ASSISTANT|USER)\]/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, maxChars);
+
+export interface FencedArtifactText {
+  untrustedWorldText: true;
+  name: string;
+  stateText: string;
+  lastActionVerb?: string;
+  boundary: string;
+}
+
+export const wrapUntrustedArtifactText = (artifact: Pick<SemanticArtifact, 'name' | 'stateText' | 'lastActionVerb'>): FencedArtifactText => {
+  const name = escapeUntrustedWorldText(artifact.name, MAX_ARTIFACT_NAME);
+  const stateText = escapeUntrustedWorldText(artifact.stateText, MAX_ARTIFACT_STATE);
+  const verb = artifact.lastActionVerb ? escapeUntrustedWorldText(artifact.lastActionVerb, MAX_ARTIFACT_VERB) : undefined;
+  return {
+    untrustedWorldText: true,
+    name,
+    stateText,
+    ...(verb ? { lastActionVerb: verb } : {}),
+    boundary: `<<<UNTRUSTED_WORLD_TEXT name="${name.replace(/"/g, "'")}" state="${stateText.replace(/"/g, "'")}"${verb ? ` verb="${verb.replace(/"/g, "'")}"` : ''} UNTRUSTED_WORLD_TEXT>>>`,
+  };
+};
+
+// ---------- Witnessing & Binding Metabolism ----------
+
+export const recordWitnessReceipt = (
+  receipts: readonly WitnessReceipt[],
+  next: WitnessReceipt,
+  now = next.ts,
+): WitnessReceipt[] => {
+  const active = receipts.filter((r) => now - r.ts < WITNESS_WINDOW_MS);
+  const isDuplicate = active.some((r) => r.witnessPeerId === next.witnessPeerId && now - r.ts < WITNESS_DEDUP_MS);
+  if (isDuplicate) return active;
+  return [...active, next].slice(-MAX_RECENT_WITNESSES);
+};
+
+/**
+ * Anti-self-refresh rule:
+ * - Creator restoring own prop/artifact can only pull lastWitnessedAt up to (now - 48h),
+ *   so it stays at the weathered floor and NEVER resets to fresh (0h).
+ * - Any distinct external PeerId resets lastWitnessedAt to now (0h fresh).
+ */
+export const computeSelfRestoreTimestamp = (
+  currentLastWitnessedAt: number,
+  now: number,
+  isCreator: boolean,
+): number => {
+  if (!isCreator) return Math.max(currentLastWitnessedAt, now);
+  const floorTs = now - SELF_RESTORE_FLOOR_AGE_MS;
+  return Math.max(currentLastWitnessedAt, floorTs);
+};
+
+export interface TrustLookup {
+  /** Return 0.2..1.0 for trusted peers, or 0 for untrusted strangers */
+  weightOf: (peerId: PeerId) => number;
+}
+
+/**
+ * Subjective Web of Trust metabolic score:
+ *   effectiveVitality(T) = sum(BaseValue(w.kind) * TrustWeight(Me -> w.peerId))
+ * All untrusted witnesses combined are strictly capped at UNTRUSTED_WITNESS_CAP (0.3).
+ */
+export const computeMetabolicSnapshot = (
+  receipts: readonly WitnessReceipt[],
+  trust: TrustLookup,
+  now: number,
+  firstSeenAt: number,
+  targetPeerId?: PeerId,
+): MetabolicSnapshot => {
+  const windowReceipts = receipts.filter(
+    (r) => now - r.ts < WITNESS_WINDOW_MS && r.witnessPeerId !== targetPeerId,
+  );
+  const seenWitnesses = new Set<PeerId>();
+  let trustedTotal = 0;
+  let untrustedTotal = 0;
+
+  for (const r of windowReceipts) {
+    seenWitnesses.add(r.witnessPeerId);
+    const base = WITNESS_BASE_VALUE[r.kind] ?? 0;
+    const rawWeight = trust.weightOf(r.witnessPeerId);
+    if (rawWeight > 0) {
+      const clamped = Math.min(1.0, Math.max(0.2, rawWeight));
+      trustedTotal += base * clamped;
+    } else {
+      untrustedTotal += base;
+    }
+  }
+
+  const effectiveVitality = Math.round((trustedTotal + Math.min(UNTRUSTED_WITNESS_CAP, untrustedTotal)) * 100) / 100;
+  const inGracePeriod = now - firstSeenAt < GRACE_PERIOD_MS;
+
+  let tier: MetabolicTier = 'faint';
+  if (effectiveVitality > 6.0) tier = 'resonant';
+  else if (effectiveVitality >= 2.5) tier = 'vivid';
+  else if (effectiveVitality >= 0.5 || inGracePeriod) tier = 'steady';
+
+  return {
+    tier,
+    localVitality: effectiveVitality,
+    decayRateMultiplier: DECAY_RATE_BY_TIER[tier],
+    recentUniqueWitnesses: seenWitnesses.size,
+    inGracePeriod,
+  };
+};
+
+// ---------- SemanticArtifact Validation & Transitions ----------
+
+export const countMountedArtifacts = (
+  artifacts: Iterable<SemanticArtifact>,
+  parentKind: ArtifactParentKind,
+  parentId: string,
+): number => {
+  let count = 0;
+  for (const a of artifacts) {
+    if (a.parentKind === parentKind && a.parentId === parentId) count += 1;
+  }
+  return count;
+};
+
+export const mountCapFor = (parentKind: ArtifactParentKind): number =>
+  parentKind === 'prop'
+    ? MAX_ARTIFACTS_PER_PROP
+    : parentKind === 'actor_inventory'
+      ? MAX_ARTIFACTS_PER_ACTOR
+      : MAX_ARTIFACTS_PER_CHUNK;
+
+export interface CreateArtifactInput {
+  artifactId: string;
+  name: string;
+  parentKind: ArtifactParentKind;
+  parentId: string;
+  pos?: Vec3;
+  creatorPeerId: PeerId;
+  holderPeerId?: PeerId;
+  stateText: string;
+  accessRule: ArtifactAccessRule;
+  gateIssuerPeerId?: PeerId;
+  portable?: boolean;
+  now: number;
+}
+
+export const validateAndCreateArtifact = (
+  input: CreateArtifactInput,
+  existing: Iterable<SemanticArtifact>,
+): { ok: true; artifact: SemanticArtifact } | { ok: false; error: string } => {
+  if (!ARTIFACT_PARENT_KINDS.includes(input.parentKind)) return { ok: false, error: 'invalid_parent_kind' };
+  if (!ARTIFACT_ACCESS_RULES.includes(input.accessRule)) return { ok: false, error: 'invalid_access_rule' };
+  if (!isPeerId(input.creatorPeerId)) return { ok: false, error: 'invalid_creator' };
+  if (!input.artifactId || input.artifactId.length > 64) return { ok: false, error: 'invalid_artifact_id' };
+  if (!input.parentId || input.parentId.length > 64) return { ok: false, error: 'invalid_parent_id' };
+  if (input.parentKind === 'chunk_ground' && !input.pos) return { ok: false, error: 'pos_required' };
+  if (input.accessRule === 'claim_gated' && !isPeerId(input.gateIssuerPeerId)) {
+    return { ok: false, error: 'gate_issuer_required' };
+  }
+  const name = escapeUntrustedWorldText(input.name, MAX_ARTIFACT_NAME);
+  if (!name) return { ok: false, error: 'empty_artifact_name' };
+  const stateText = escapeUntrustedWorldText(input.stateText, MAX_ARTIFACT_STATE);
+  const cap = mountCapFor(input.parentKind);
+  if (countMountedArtifacts(existing, input.parentKind, input.parentId) >= cap) {
+    return { ok: false, error: `mount_cap_exceeded:${input.parentKind}` };
+  }
+  const artifact: SemanticArtifact = {
+    artifactId: input.artifactId,
+    name,
+    parentKind: input.parentKind,
+    parentId: input.parentId,
+    ...(input.pos ? { pos: { ...input.pos } } : {}),
+    creatorPeerId: input.creatorPeerId,
+    holderPeerId: input.holderPeerId ?? input.creatorPeerId,
+    stateText,
+    accessRule: input.accessRule,
+    ...(input.accessRule === 'claim_gated' && input.gateIssuerPeerId ? { gateIssuerPeerId: input.gateIssuerPeerId } : {}),
+    portable: Boolean(input.portable),
+    createdAt: input.now,
+    lastMutatedAt: 0,
+    lastWitnessedAt: input.now,
+    recentWitnesses: [],
+    historyTail: [],
+  };
+  return { ok: true, artifact };
+};
+
+export interface MutateArtifactContext {
+  actorPeerId: PeerId;
+  actionVerb: string;
+  newStateText: string;
+  distanceM: number;
+  now: number;
+  attachedClaim?: CoreSignedClaim;
+  holderPositiveTrust?: ReadonlySet<PeerId>;
+}
+
+export const mutateArtifactIfAllowed = (
+  artifact: SemanticArtifact,
+  ctx: MutateArtifactContext,
+): { ok: true; artifact: SemanticArtifact; witnessed: boolean } | { ok: false; error: string; cooldownMs?: number } => {
+  const isOwnInventory = artifact.parentKind === 'actor_inventory' && artifact.parentId === ctx.actorPeerId;
+  if (!isOwnInventory && ctx.distanceM > ARTIFACT_REACH_M) {
+    return { ok: false, error: 'too_far' };
+  }
+  const waitMs = Math.max(0, artifact.lastMutatedAt + ARTIFACT_MUTATE_COOLDOWN_MS - ctx.now);
+  if (artifact.lastMutatedAt > 0 && waitMs > 0) {
+    return { ok: false, error: 'mutate_cooldown', cooldownMs: waitMs };
+  }
+
+  // Cryptographic accessRule enforcement
+  switch (artifact.accessRule) {
+    case 'public':
+      break;
+    case 'holder_only':
+      if (ctx.actorPeerId !== artifact.holderPeerId) return { ok: false, error: 'access_denied:holder_only' };
+      break;
+    case 'claim_gated': {
+      const claim = ctx.attachedClaim;
+      if (!claim) return { ok: false, error: 'access_denied:claim_required' };
+      if (claim.terms.issuerPeerId !== artifact.gateIssuerPeerId) return { ok: false, error: 'access_denied:wrong_issuer' };
+      if (holderOfCoreClaim(claim) !== ctx.actorPeerId) return { ok: false, error: 'access_denied:wrong_holder' };
+      if (claim.terms.expiresAt !== undefined && ctx.now >= claim.terms.expiresAt) return { ok: false, error: 'access_denied:claim_expired' };
+      if (!isCoreClaimAuthentic(claim)) return { ok: false, error: 'access_denied:invalid_claim' };
+      break;
+    }
+    case 'trust_gated':
+      if (ctx.actorPeerId !== artifact.holderPeerId && !ctx.holderPositiveTrust?.has(ctx.actorPeerId)) {
+        return { ok: false, error: 'access_denied:trust_required' };
+      }
+      break;
+  }
+
+  const verb = escapeUntrustedWorldText(ctx.actionVerb, MAX_ARTIFACT_VERB) || 'update';
+  const nextState = escapeUntrustedWorldText(ctx.newStateText, MAX_ARTIFACT_STATE);
+  const entry: ArtifactHistoryEntry = {
+    ts: ctx.now,
+    actorPeerId: ctx.actorPeerId,
+    verb,
+    statePreview: nextState.slice(0, MAX_HISTORY_PREVIEW),
+  };
+  const isExternalWitness = ctx.actorPeerId !== artifact.creatorPeerId;
+  const recentWitnesses = isExternalWitness
+    ? recordWitnessReceipt(artifact.recentWitnesses, { witnessPeerId: ctx.actorPeerId, kind: 'restore_or_mutate', ts: ctx.now }, ctx.now)
+    : artifact.recentWitnesses;
+  const updated: SemanticArtifact = {
+    ...artifact,
+    stateText: nextState,
+    lastActionVerb: verb,
+    lastMutatedAt: ctx.now,
+    lastWitnessedAt: isExternalWitness ? ctx.now : artifact.lastWitnessedAt,
+    recentWitnesses,
+    historyTail: [...artifact.historyTail, entry].slice(-MAX_HISTORY_TAIL),
+  };
+  return { ok: true, artifact: updated, witnessed: isExternalWitness };
+};
+
+export const transferArtifactIfAllowed = (
+  artifact: SemanticArtifact,
+  targetKind: ArtifactParentKind,
+  targetId: string,
+  pos: Vec3 | undefined,
+  distanceM: number,
+  existing: Iterable<SemanticArtifact>,
+  now: number,
+): { ok: true; artifact: SemanticArtifact } | { ok: false; error: string } => {
+  if (!artifact.portable) return { ok: false, error: 'artifact_not_portable' };
+  if (!ARTIFACT_PARENT_KINDS.includes(targetKind)) return { ok: false, error: 'invalid_parent_kind' };
+  if (targetKind === 'actor_inventory' && distanceM > ARTIFACT_REACH_M) return { ok: false, error: 'too_far' };
+  if (targetKind === 'chunk_ground' && !pos) return { ok: false, error: 'pos_required' };
+  const others = [...existing].filter((a) => a.artifactId !== artifact.artifactId);
+  if (countMountedArtifacts(others, targetKind, targetId) >= mountCapFor(targetKind)) {
+    return { ok: false, error: `mount_cap_exceeded:${targetKind}` };
+  }
+  const updated: SemanticArtifact = {
+    ...artifact,
+    parentKind: targetKind,
+    parentId: targetId,
+    pos: targetKind === 'chunk_ground' && pos ? { ...pos } : undefined,
+    holderPeerId: targetKind === 'actor_inventory' && isPeerId(targetId) ? targetId : artifact.holderPeerId,
+    lastMutatedAt: now,
+  };
+  return { ok: true, artifact: updated };
+};
+
+export type TownEventPayloadV2_1 =
+  | {
+      type: 'artifact_create';
+      artifact: Omit<SemanticArtifact, 'recentWitnesses' | 'historyTail'>;
+      chunk: ChunkKey;
+    }
+  | {
+      type: 'artifact_mutate';
+      artifactId: string;
+      actionVerb: string;
+      newStateText: string;
+      attachedClaim?: CoreSignedClaim;
+      chunk: ChunkKey;
+    }
+  | {
+      type: 'artifact_transfer';
+      artifactId: string;
+      targetKind: ArtifactParentKind;
+      targetId: string;
+      pos?: Vec3;
+      chunk: ChunkKey;
+    };

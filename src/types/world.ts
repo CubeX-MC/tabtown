@@ -33,7 +33,7 @@ export const DAY_LENGTH_S = 600;
 /** 近场发言在此距离内清晰可闻，之后逐渐残缺，超过 HEARING_LIMIT 完全听不见 */
 export const PROXIMITY_RADIUS = 15;
 export const HEARING_LIMIT = 25;
-export const MAX_AGENT_BUBBLE = 60;
+export const MAX_AGENT_BUBBLE = 100;
 export const MAX_CHAT_LENGTH = 280;
 export const MAX_NAME_LENGTH = 20;
 export const BUBBLE_MS = 7_000;
@@ -68,6 +68,8 @@ export const MAX_BELL_TEXT = 80;
 // 弹性居民
 export const RESIDENT_SPAWN_BELOW = 3;
 export const RESIDENT_RETIRE_ABOVE = 8;
+/** 浏览器端默认 AI 自主思考预算（次/分钟） */
+export const DEFAULT_LOCAL_THOUGHTS_PER_MIN = 4;
 
 export const PREFABS: Record<PrefabId, { name: string; defaultColor: string; radius: number; isExclusive?: boolean }> = {
   bench: { name: t('长椅'), defaultColor: '#a8683f', radius: 0.9 },

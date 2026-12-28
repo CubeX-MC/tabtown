@@ -1,9 +1,28 @@
-import type { PeerId, TrustListEntry } from '../types/protocol';
+import type { PeerId, SchedulerMode, TrustListEntry } from '../types/protocol';
 
 /** 替别人推理时先帮谁，由主人自己决定；全部在本机计算，不向外宣布，也没有默认的“官方”规则。 */
 export type ServeMode = 'mutual' | 'claims' | 'fifo' | 'trusted';
 export const SERVE_MODES: readonly ServeMode[] = ['mutual', 'claims', 'fifo', 'trusted'];
+export const SCHEDULER_MODES: readonly SchedulerMode[] = ['fifo', 'whitelist', 'claim_priority', 'pool_delegate'];
 export const isServeMode = (v: unknown): v is ServeMode => SERVE_MODES.includes(v as ServeMode);
+
+/** ServeMode（内部枚举）与 TAP AgentCard 公开制度名（SchedulerMode）的双向映射 */
+export const serveModeToScheduler = (mode: ServeMode): SchedulerMode => {
+  switch (mode) {
+    case 'fifo': return 'fifo';
+    case 'trusted': return 'whitelist';
+    case 'claims': return 'claim_priority';
+    case 'mutual': return 'pool_delegate';
+  }
+};
+export const schedulerToServeMode = (mode: SchedulerMode): ServeMode => {
+  switch (mode) {
+    case 'fifo': return 'fifo';
+    case 'whitelist': return 'trusted';
+    case 'claim_priority': return 'claims';
+    case 'pool_delegate': return 'mutual';
+  }
+};
 
 /** 订阅名单的满分意见，折合多少互助分 */
 const LIST_POINTS = 3;
