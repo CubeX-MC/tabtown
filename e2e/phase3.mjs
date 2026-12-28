@@ -60,7 +60,7 @@ try {
   r.check('拒绝非本机地址并降级到 Tier 0', (await debug(a)).state.engine.tier === 0, (await debug(a)).state.engine.message);
   // 阻断权重下载，验证 Tier 1 失败路径（不下载 GB 级文件）
   await a.ctx.route(/huggingface|githubusercontent/, (route) => route.abort());
-  await a.page.evaluate(() => window.__town.setEngine({ tier: 1, backend: 'webllm', modelId: 'Qwen2.5-0.5B-Instruct-q4f16_1-MLC' }));
+  await a.page.evaluate(() => window.__town.setEngine({ tier: 1, backend: 'webllm', modelId: 'Qwen3.5-0.8B-q4f16_1-MLC' }));
   await until(a, () => { const e = window.__town.debug().state.engine; return e.tier === 0 && e.state === 'error' && !/本机地址/.test(e.message); }, null, 25_000);
   r.check('Tier 1 加载失败时优雅降级', true, (await debug(a)).state.engine.message.slice(0, 80));
   const bad = [...a.logs, ...b.logs].filter((l) => /^pageerror/.test(l));

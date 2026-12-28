@@ -53,8 +53,16 @@ const findChromium = () => {
   return exe || undefined;
 };
 const ARGS = ['--enable-gpu', '--use-angle=d3d11', '--ignore-gpu-blocklist', '--disable-backgrounding-occluded-windows'];
-export const launch = (kind = 'chromium') =>
-  chromium.launch({ headless: true, args: ARGS, ...(kind === 'edge' ? { channel: 'msedge' } : { executablePath: findChromium(), channel: undefined }) });
+export const launch = (kind = 'chromium', extra = []) =>
+  chromium.launch({ headless: true, args: [...ARGS, ...extra], ...(kind === 'edge' ? { channel: 'msedge' } : { executablePath: findChromium(), channel: undefined }) });
+
+/** 普通（非无痕）档案，缓存真正落盘；关闭时一并清掉临时目录 */
+export const launchProfile = async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'town-profile-'));
+  const ctx = await chromium.launchPersistentContext(dir, { headless: true, args: ARGS, executablePath: findChromium() });
+  ctx.on('close', () => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 }));
+  return ctx;
+};
 
 /** 每个窗口使用独立的 BrowserContext（等价无痕窗口：独立 IndexedDB 与身份） */
 export const openTown = async (browser, url, { context, name, relays, viewport = { width: 1280, height: 760 }, init, device = {} } = {}) => {

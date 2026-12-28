@@ -26,9 +26,8 @@ export const detectGpu = async (): Promise<GpuSupport> => {
 export const resolveModelId = (modelId: string, hasF16: boolean): string =>
   hasF16 ? modelId : modelId.replace('q4f16_1', 'q4f32_1');
 
-/** Qwen3 默认先输出长段思考，会耗尽短回复的额度 */
-const thinkingOff = (modelId: string) =>
-  modelId.startsWith('Qwen3') ? { extra_body: { enable_thinking: false } } : {};
+/** 目录里的模型都会先输出长段思考，会耗尽短回复的额度，一律关闭 */
+const THINKING_OFF = { extra_body: { enable_thinking: false } } as const;
 
 export const createWebllmEngine = async (
   modelId: string,
@@ -48,7 +47,7 @@ export const createWebllmEngine = async (
   });
   return {
     generate: async (messages: ChatMessage[], maxTokens: number) => {
-      const res = await engine.chat.completions.create({ messages, max_tokens: maxTokens, temperature: 0.8, ...thinkingOff(modelId) });
+      const res = await engine.chat.completions.create({ messages, max_tokens: maxTokens, temperature: 0.8, ...THINKING_OFF });
       return res.choices[0]?.message.content ?? '';
     },
     usesGpu: true,
