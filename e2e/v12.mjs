@@ -135,7 +135,9 @@ const quirks = async () => {
   // 三位访客都转为托管，凑成五个智能体聚在喷泉旁
   await Promise.all([a, b, c].map((w, i) => w.page.evaluate((n) => { const t = window.__town; t.self.pos.x = n * 3 - 3; t.self.pos.z = 9; t.setAfk(true); }, i)));
   await sleep(1500); const from = Date.now();
-  for (let s = 0; s < WATCH_S; s += 1) { most = Math.max(most, (await debug(c)).actors.filter((x) => x.kind === 'agent' || x.kind === 'hybrid_afk').length); await sleep(1000); }
+  const crowd = new Set();
+  for (let s = 0; s < WATCH_S; s += 1) { const bots = (await debug(c)).actors.filter((x) => x.kind === 'agent' || x.kind === 'hybrid_afk'); bots.forEach((x) => crowd.add(`${x.name}(${x.id.slice(0, 4)}:${x.id.split(':').pop()})`)); most = Math.max(most, bots.length); await sleep(1000); }
+  r.info(`在场智能体：${[...crowd].join('、')}`);
   const talk = (await state(c)).chat.filter((m) => m.at >= from && m.kind !== 'human');
   let burst = 0; for (const m of talk) burst = Math.max(burst, talk.filter((n) => n.at >= m.at && n.at < m.at + 15_000).length);
   r.check('三人的分身加两位居民同区，聊天不刷屏', most === 5 && talk.length <= 12 && burst <= 4, `${most} 个智能体，60 秒 ${talk.length} 句，15 秒内最多 ${burst} 句`);
