@@ -9,7 +9,9 @@ try {
   const a = await openTown(chrome, server.url, { name: '受限', init: blocked });
   const b = await openTown(edge, server.url, { name: '远方' });
   const t0 = Date.now();
-  await a.page.getByText('网络受限').waitFor({ timeout: 45_000 });
+  await a.page.getByText('没法和别人直连').waitFor({ timeout: 45_000 });
+  await b.page.getByText('你这边没有发现问题').waitFor({ timeout: 60_000 }); // 正常的一方不该被说成网络受限
+  r.check('正常的一方得知问题在对方', !(await b.page.locator('.status .warn').count()));
   r.check('打洞失败后给出明确提示', true, `${((Date.now() - t0) / 1000).toFixed(0)}s`);
   await a.page.evaluate(() => window.__town.say('单机仍可玩', 'proximity'));
   r.check('受限时本地仍可正常使用', (await debug(a)).state.chat.some((c) => c.text === '单机仍可玩'));

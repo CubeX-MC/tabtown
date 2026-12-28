@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { EMPTY_PLOT } from '../app/mason';
 import { useTown } from '../app/context';
 import { showToast, useTownStore } from '../state/useTownStore';
 import {
@@ -8,7 +9,10 @@ import {
 import { VOXEL_PALETTE } from '../world/voxel';
 import { Modal } from './Modal';
 
+const cellsHere = (s: ReturnType<typeof useTownStore.getState>) => (s.plots[s.chunk] ?? EMPTY_PLOT).cells;
+
 type Tool = 'brush' | 'fill' | 'eraser';
+const CURSOR_KEYS: Record<string, readonly [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
 const TOOL_LABEL: Record<Tool, string> = { brush: '画笔', fill: '填充', eraser: '橡皮' };
 
 /**
@@ -17,11 +21,13 @@ const TOOL_LABEL: Record<Tool, string> = { brush: '画笔', fill: '填充', eras
  */
 export const PixelBoardModal = () => {
   const town = useTown();
-  const voxelCells = useTownStore((s) => s.voxelCells);
+  const voxelCells = useTownStore(cellsHere);
   const buildMaterial = useTownStore((s) => s.buildMaterial);
-  const [board, setBoard] = useState<PixelBoard>(() => pixelBoardFromVoxels(useTownStore.getState().voxelCells));
+  const [board, setBoard] = useState<PixelBoard>(() => pixelBoardFromVoxels(cellsHere(useTownStore.getState())));
   const [material, setMaterial] = useState(() => (buildMaterial > 0 ? buildMaterial : 12));
   const [tool, setTool] = useState<Tool>('brush');
+  const [cursor, setCursor] = useState(0);
+  const grid = useRef<HTMLDivElement>(null);
   const isPainting = useRef(false);
   const changes = useMemo(() => pixelBoardChanges(board, voxelCells).length, [board, voxelCells]);
 
@@ -35,15 +41,25 @@ export const PixelBoardModal = () => {
     const ink = tool === 'eraser' ? 0 : material;
     setBoard((prev) => (tool === 'fill' ? floodFillPixel(prev, col, row, ink) : paintPixel(prev, col, row, ink)));
   };
+  const moveCursor = (e: KeyboardEvent) => {
+    const step = CURSOR_KEYS[e.key];
+    if (!step) return;
+    e.preventDefault();
+    const clamp = (v: number) => Math.min(PIXEL_BOARD_SIZE - 1, Math.max(0, v));
+    const next = clamp(Math.floor(cursor / PIXEL_BOARD_SIZE) + step[1]) * PIXEL_BOARD_SIZE + clamp((cursor % PIXEL_BOARD_SIZE) + step[0]);
+    (grid.current?.children[next] as HTMLElement | undefined)?.focus();
+  };
   const publish = () => {
-    const problem = town.builder.publishPixelBoard(town.self, board);
-    showToast(problem ?? '像素画立好了，去草坪墙边看看');
+    const problem = town.mason.publishPixelBoard(board);
+    showToast(problem ?? '像素画立好了，去方块地块的远边看看');
   };
 
   return (
     <Modal title="像素画板">
-      <p className="hint">16×16，立到广场东南草坪远边的墙上，从广场看不镜像。打开时已读入墙上现在的画。</p>
+      <p className="hint">16×16，立到这片街区的方块地块上，占南边的一面墙，从北边看是正的。打开时已读入墙上现在的画。方向键移动，空格或回车上色。</p>
       <div
+        ref={grid}
+        onKeyDown={moveCursor}
         className="pixel-grid"
         role="grid"
         aria-label="16×16 画布"
@@ -61,7 +77,16 @@ export const PixelBoardModal = () => {
               className={cell ? 'pixel-cell' : 'pixel-cell empty'}
               aria-label={`第 ${row + 1} 行第 ${col + 1} 列${cell ? `，${VOXEL_PALETTE[cell]!.name}` : '，空'}`}
               style={cell ? { background: VOXEL_PALETTE[cell]!.color } : undefined}
-              onPointerDown={(e) => { e.preventDefault(); isPainting.current = true; apply(col, row); }}
+              tabIndex={i === cursor ? 0 : -1}
+              onPointerDown={(e) => {
+                e.preventDefault();
+                // 触屏会把指针锁在按下的格子上，放开后拖动才能连续上色
+                if (e.currentTarget.hasPointerCapture(e.pointerId)) e.currentTarget.releasePointerCapture(e.pointerId);
+                isPainting.current = true;
+                apply(col, row);
+              }}
+              onClick={(e) => { if (e.detail === 0) apply(col, row); }}
+              onFocus={() => setCursor(i)}
               onPointerEnter={() => { if (isPainting.current && tool !== 'fill') apply(col, row); }}
             />
           );
@@ -90,7 +115,7 @@ export const PixelBoardModal = () => {
       </div>
       <div className="row">
         <button type="button" className="primary" disabled={!changes} onClick={publish}>
-          立到草坪墙上{changes ? `（改 ${changes} 格）` : ''}
+          立到地块墙上{changes ? `（改 ${changes} 格）` : ''}
         </button>
         <span className="hint">{changes ? '只发送改动的格子' : '和墙上现在一样'}</span>
       </div>

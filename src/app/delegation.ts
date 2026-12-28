@@ -3,17 +3,25 @@ import { isServeMode, opinionOf, priorityFor, type Requester, type ServeMode, ty
 import type { AuthedLink, Transport } from '../net/transport';
 import { MAX_TRUST_ENTRIES } from '../net/validator';
 import { patchTown, type TrustListRow } from '../state/useTownStore';
-import type { LinkPayload, PeerId, SignedEnvelope, TrustListEntry } from '../types/protocol';
+import type { CreditTag, LinkPayload, PeerId, SignedEnvelope, TrustListEntry } from '../types/protocol';
 
 /** 自愿的信任委托：谁愿意公开名单、谁愿意参考谁，全由各人决定；没有默认订阅，也没有中心名单。 */
 const STORE_KEY = 'delegation';
 const MAX_HEARD = 50;
 const MAX_FOLLOWED = 50;
+const MAX_CREDITS = 100;
 
 export interface StoredDelegation {
   mode: ServeMode;
   isPublishing: boolean;
   follows: [PeerId, Subscription][];
+  /** 我对别人履约的评价 */
+  credits?: [PeerId, Credit][];
+}
+
+export interface Credit {
+  tag: CreditTag;
+  refDisputeId?: string;
 }
 
 export const loadDelegation = async (): Promise<StoredDelegation> => {
@@ -22,6 +30,7 @@ export const loadDelegation = async (): Promise<StoredDelegation> => {
     mode: isServeMode(stored?.mode) ? stored.mode : 'mutual',
     isPublishing: stored?.isPublishing === true,
     follows: Array.isArray(stored?.follows) ? stored.follows : [],
+    credits: Array.isArray(stored?.credits) ? stored.credits : [],
   };
 };
 
@@ -37,6 +46,7 @@ export const createDelegation = (stored: StoredDelegation, deps: DelegationDeps)
   let { mode, isPublishing } = stored;
   const follows = new Map<PeerId, Subscription>(stored.follows);
   const heard = new Map<PeerId, TrustList>();
+  const credits = new Map<PeerId, Credit>(stored.credits);
 
   const rows = (): TrustListRow[] =>
     [...new Set([...follows.keys(), ...heard.keys()])].map((peerId) => {
@@ -44,10 +54,10 @@ export const createDelegation = (stored: StoredDelegation, deps: DelegationDeps)
       const { weight = 0 } = follows.get(peerId) ?? {};
       return { peerId, name: list?.name ?? peerId.slice(0, 8), count: list?.entries.length ?? 0, weight, isKnown: list !== null };
     });
-  const sync = () => patchTown({ serveMode: mode, isPublishingTrust: isPublishing, trustLists: rows() });
+  const sync = () => patchTown({ serveMode: mode, isPublishingTrust: isPublishing, trustLists: rows(), credits: Object.fromEntries([...credits].map(([id, c]) => [id, c.tag])) });
   const save = () => {
     sync();
-    const state: StoredDelegation = { mode, isPublishing, follows: [...follows] };
+    const state: StoredDelegation = { mode, isPublishing, follows: [...follows], credits: [...credits] };
     kvSet(STORE_KEY, state).catch((err: unknown) => console.warn('[delegation] 保存失败', err));
   };
 
@@ -55,14 +65,32 @@ export const createDelegation = (stored: StoredDelegation, deps: DelegationDeps)
     const { trusted, muted } = deps.stances();
     const entries: TrustListEntry[] = [
       ...muted.map((target) => ({ target, stance: -1 as const })),
-      ...trusted.filter((id) => !muted.includes(id)).map((target) => ({ target, stance: 1 as const })),
+      ...[...credits].filter(([id]) => !muted.includes(id)).map(([target, c]) => ({ target, stance: c.tag === 'reliable' ? 1 as const : -1 as const, ...c })),
+      ...trusted.filter((id) => !muted.includes(id) && !credits.has(id)).map((target) => ({ target, stance: 1 as const })),
     ];
     return { type: 'trust_list', name: deps.displayName(), entries: isPublishing ? entries.slice(0, MAX_TRUST_ENTRIES) : [] };
   };
   const publish = () => void deps.transport().broadcast(ownList());
 
+  /** 含履约评价的总体意见：我自己的评价作数，否则看订阅的名单 */
+  const creditOf = (target: PeerId): number => {
+    const own = credits.get(target);
+    if (target === deps.peerId) return 0;
+    return own ? (own.tag === 'reliable' ? 1 : -1) : opinionOf(target, follows.values(), Date.now(), 'all');
+  };
+
   sync();
   return {
+    creditOf,
+    /** 记下某人守约或失信；null 为撤回 */
+    setCredit: (target: PeerId, tag: CreditTag | null, refDisputeId?: string) => {
+      if (target === deps.peerId) return;
+      credits.delete(target);
+      if (tag) credits.set(target, { tag, ...(refDisputeId && { refDisputeId }) });
+      if (credits.size > MAX_CREDITS) credits.delete(credits.keys().next().value!);
+      save();
+      if (isPublishing) publish();
+    },
     opinion: (target: PeerId): number => (target === deps.peerId ? 0 : opinionOf(target, follows.values(), Date.now())),
     priority: (requester: Requester): number | null => priorityFor(mode, requester),
     share: (link: AuthedLink) => {
@@ -77,7 +105,7 @@ export const createDelegation = (stored: StoredDelegation, deps: DelegationDeps)
       const followed = follows.get(senderPeerId);
       const known = heard.get(senderPeerId) ?? followed?.list;
       if (known && known.at >= timestamp) return;
-      const list: TrustList = { name: payload.name, entries: payload.entries.map(({ target, stance }) => ({ target, stance })), at: timestamp };
+      const list: TrustList = { name: payload.name, entries: payload.entries.map(({ target, stance, tag, refDisputeId }) => ({ target, stance, ...(tag && { tag }), ...(refDisputeId && { refDisputeId }) })), at: timestamp };
       heard.delete(senderPeerId);
       if (list.entries.length) heard.set(senderPeerId, list);
       if (heard.size > MAX_HEARD) heard.delete(heard.keys().next().value!);

@@ -5,6 +5,7 @@ export const PeerSettings = () => {
   const town = useTown();
   const peers = useTownStore((s) => s.peers);
   const standing = useTownStore((s) => s.standing);
+  const credits = useTownStore((s) => s.credits);
   const useConsensus = useTownStore((s) => s.useConsensus);
   return (
     <div className="stack">
@@ -25,6 +26,7 @@ export const PeerSettings = () => {
               {p.isFlagged && <em className="flag" title="本区块过半居民拉黑了此人">社区标记 {p.votes}/{p.eligible}</em>}
               {p.score > 0 && <span className="hint"> 互助分 {Math.round(p.score * 10) / 10}</span>}
               {p.isLighthouse && <em className="flag good">灯塔</em>}
+              {credits[p.peerId] && <em className={credits[p.peerId] === 'reliable' ? 'flag good' : 'flag'}>{credits[p.peerId] === 'reliable' ? '守约' : '失信'}</em>}
               {p.isListed && !p.isMuted && <em className="flag" title="你参考的名单反对此人">名单隐藏</em>}
               {p.isHidden && !p.isMuted && !p.isListed && <em className="flag">已自动隐藏</em>}
             </div>
@@ -33,6 +35,9 @@ export const PeerSettings = () => {
               <button type="button" aria-pressed={p.isPinned} title="信任的人签发的致谢，才会在你这里计入分数" onClick={() => town.setTrusted(p.peerId, !p.isPinned)}>
                 {p.isPinned ? '已信任' : '信任'}
               </button>
+            )}
+            {!p.isMuted && !p.isHidden && (
+              <button type="button" aria-pressed={credits[p.peerId] === 'reliable'} title="记下此人说到做到；公开名单后，参考你的人也能看到" onClick={() => town.setCredit(p.peerId, credits[p.peerId] ? null : 'reliable')}>{credits[p.peerId] ? '撤回评价' : '守约'}</button>
             )}
             <button type="button" onClick={() => town.setMuted(p.peerId, !(p.isMuted || p.isHidden))}>
               {p.isMuted || p.isHidden ? '解除' : '拉黑'}

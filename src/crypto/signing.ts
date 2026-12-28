@@ -30,6 +30,8 @@ export const canonicalJson = (value: unknown): string => {
 const signingBytes = (payload: unknown, seq: number, timestamp: number): Uint8Array =>
   utf8ToBytes(canonicalJson({ payload, seq, timestamp }));
 
+const detachedBytes = (domain: string, value: unknown): Uint8Array => utf8ToBytes(`${domain}\n${canonicalJson(value)}`);
+
 export const generateSecretKeyHex = (): string => bytesToHex(ed.utils.randomSecretKey());
 
 export const publicKeyFromSecret = (secretKeyHex: string): PeerId =>
@@ -38,6 +40,8 @@ export const publicKeyFromSecret = (secretKeyHex: string): PeerId =>
 export interface EnvelopeSigner {
   readonly peerId: PeerId;
   sign: <T>(payload: T) => SignedEnvelope<T>;
+  /** 对可转手的内容单独签名；domain 隔开用途，签名不能挪到别处冒用 */
+  signDetached: (domain: string, value: unknown) => string;
 }
 
 /** 序列号取 max(上次+1, 当前毫秒)：跨页面重启依旧单调，无需落盘。 */
@@ -47,6 +51,7 @@ export const createSigner = (secretKeyHex: string, now: () => number = Date.now)
   let lastSeq = 0;
   return {
     peerId,
+    signDetached: (domain, value) => bytesToHex(ed.sign(detachedBytes(domain, value), secret)),
     sign: (payload) => {
       const timestamp = now();
       lastSeq = Math.max(lastSeq + 1, timestamp);
@@ -77,6 +82,14 @@ export const verifyEnvelope = (env: SignedEnvelope<unknown>): boolean => {
       signingBytes(env.payload, env.seq, env.timestamp),
       hexToBytes(env.senderPeerId),
     );
+  } catch {
+    return false; // 畸形输入一律视为验签失败
+  }
+};
+
+export const verifyDetached = (domain: string, value: unknown, signature: string, peerId: PeerId): boolean => {
+  try {
+    return ed.verify(hexToBytes(signature), detachedBytes(domain, value), hexToBytes(peerId));
   } catch {
     return false; // 畸形输入一律视为验签失败
   }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTown } from '../../app/context';
 import { DEFAULT_RELAYS, isValidRelayUrl, loadRelayConfig, saveRelayConfig, type RelayConfig } from '../../net/relays';
 import { formatTurnLines, isValidEndpoint, parseTurnLines } from '../../net/turn';
+import { ReachHelp } from './ReachHelp';
 import { downloadText } from '../download';
 import { showToast, useTownStore } from '../../state/useTownStore';
 import { wipeLocalWorld } from '../../state/yjsWorld';
@@ -28,6 +29,7 @@ export const NetworkSettings = () => {
   const relays = useTownStore((s) => s.network.relays);
   const isSeeding = useTownStore((s) => s.isSeeding);
   const turnServers = useTownStore((s) => s.turnServers);
+  const trouble = useTownStore((s) => s.network.trouble);
   const file = useRef<HTMLInputElement>(null);
   const [drafts, setDrafts] = useState<Drafts>(toDrafts(DEFAULT_RELAYS));
 
@@ -61,6 +63,7 @@ export const NetworkSettings = () => {
 
   return (
     <div className="stack">
+      {(trouble === 'hidden' || trouble === 'local') && <ReachHelp trouble={trouble} hasTurn={turnServers > 0} />}
       <ul className="relays">
         {relays.map((r) => <li key={r.url} className={r.alive ? 'up' : 'down'}>{r.url.replace('wss://', '')}<span>{r.alive ? '在线' : '离线'}</span></li>)}
       </ul>

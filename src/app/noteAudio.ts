@@ -2,8 +2,8 @@ import { melodyDurationMs, scheduleMelody, type Melody } from './noteBox';
 
 /**
  * 音符盒发声：WebAudio 现场合成八音盒音色（基频 + 三次泛音，指数衰减），
- * 不加载任何音频文件。AudioContext 懒创建、只在用户敲击后 resume，
- * 符合浏览器自动播放策略；无 WebAudio 的环境（测试、旧浏览器）静默跳过。
+ * 不加载任何音频文件。AudioContext 懒创建并复用；浏览器在用户操作之前不允许出声，
+ * 无 WebAudio 的环境（测试、旧浏览器）静默跳过。
  */
 
 let context: AudioContext | null = null;
@@ -14,20 +14,16 @@ const audioContext = (): AudioContext | null => {
     ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
   if (!Ctor) return null;
   context ??= new Ctor();
-  if (context.state === 'suspended') void context.resume();
+  if (context.state === 'suspended') context.resume().catch((err: unknown) => console.warn('[audio] 暂时不能出声', err));
   return context;
 };
 
-/** 在指定时刻敲一个音；when 省略为立刻 */
-export const playFrequency = (frequency: number, when?: number): void => {
-  const ctx = audioContext();
-  if (!ctx) return;
-  const start = when ?? ctx.currentTime;
+const strike = (ctx: AudioContext, output: AudioNode, frequency: number, start: number): void => {
   const gain = ctx.createGain();
   gain.gain.setValueAtTime(0.0001, start);
   gain.gain.exponentialRampToValueAtTime(0.32, start + 0.008);
   gain.gain.exponentialRampToValueAtTime(0.0001, start + 1.6);
-  gain.connect(ctx.destination);
+  gain.connect(output);
   for (const [multiple, level] of [[1, 1], [3, 0.28], [5, 0.08]] as const) {
     const osc = ctx.createOscillator();
     osc.type = 'sine';
@@ -40,42 +36,45 @@ export const playFrequency = (frequency: number, when?: number): void => {
   }
 };
 
+/** 立刻敲一个音 */
+export const playFrequency = (frequency: number): void => {
+  const ctx = audioContext();
+  if (ctx) strike(ctx, ctx.destination, frequency, ctx.currentTime);
+};
+
 export interface MelodyPlayback {
   stop: () => void;
 }
 
-/**
- * 回放整段旋律；onStep 在每步（含休止）开始时回调下标，供界面高亮，
- * onDone 在自然播完时回调。stop 后不再回调。
- */
-export const playMelody = (
-  melody: Melody,
-  onStep: (index: number) => void,
-  onDone: () => void,
-): MelodyPlayback => {
+export interface PlaybackOptions {
+  volume?: number;
+  /** 每步（含休止）开始时回调下标，供界面高亮 */
+  onStep?: (index: number) => void;
+  /** 自然播完时回调；中途停下不会触发 */
+  onDone?: () => void;
+}
+
+const LEAD_MS = 50;
+
+/** 回放整段旋律。每次回放有自己的音量节点，停下一段不影响别的声音 */
+export const playMelody = (melody: Melody, { volume = 1, onStep, onDone }: PlaybackOptions = {}): MelodyPlayback => {
   const ctx = audioContext();
-  const timers: ReturnType<typeof setTimeout>[] = [];
-  let stopped = false;
-  const stepMs = melody.length > 0 ? melodyDurationMs(melody) / melody.length : 0;
-  if (ctx) {
-    const startAt = ctx.currentTime + 0.05;
-    for (const note of scheduleMelody(melody)) {
-      playFrequency(note.frequency, startAt + note.atMs / 1000);
-    }
+  const output = ctx?.createGain();
+  if (ctx && output) {
+    output.gain.value = volume;
+    output.connect(ctx.destination);
+    const startAt = ctx.currentTime + LEAD_MS / 1000;
+    for (const note of scheduleMelody(melody)) strike(ctx, output, note.frequency, startAt + note.atMs / 1000);
   }
-  melody.forEach((_, i) => {
-    timers.push(setTimeout(() => { if (!stopped) onStep(i); }, 50 + i * stepMs));
-  });
-  timers.push(setTimeout(() => { if (!stopped) onDone(); }, 50 + melodyDurationMs(melody)));
+  const stepMs = melody.length > 0 ? melodyDurationMs(melody) / melody.length : 0;
+  const timers = [
+    ...(onStep ? melody.map((_, i) => setTimeout(() => onStep(i), LEAD_MS + i * stepMs)) : []),
+    setTimeout(() => onDone?.(), LEAD_MS + melodyDurationMs(melody)),
+  ];
   return {
     stop: () => {
-      stopped = true;
       timers.forEach(clearTimeout);
-      // 已排进 AudioContext 的音无法逐个撤回；关掉并重建 context 是最干净的停法
-      if (context) {
-        void context.close().catch(() => undefined);
-        context = null;
-      }
+      output?.disconnect();
     },
   };
 };

@@ -6,6 +6,7 @@ import { createSigner } from '../crypto/signing';
 import { createAoiManager, type AoiChange } from '../net/aoiManager';
 import type { ServeMode } from '../net/policy';
 import type { RelayConfig } from '../net/relays';
+import { probeReach } from '../net/reach';
 import type { TurnServer } from '../net/turn';
 import { createTransport, type AuthedLink } from '../net/transport';
 import type { ReputationState } from '../net/reputation';
@@ -19,7 +20,7 @@ import { clarityAt, clarityStep, garble } from '../state/hearing';
 import { requiredOf } from '../state/overlays';
 import { pushRipple } from '../state/ripples';
 import { createYjsWorld, type Restoration } from '../state/yjsWorld';
-import type { AgentQuirk, BeckonIntent, BulletinNote, ChatPayload, ChunkKey, EphemeralTransformPacket, LinkPayload, PeerId, PortalTransit, SignedEnvelope, Vec3 } from '../types/protocol';
+import type { BeckonIntent, BulletinNote, ChatPayload, ChunkKey, EphemeralTransformPacket, LinkPayload, PeerId, PortalTransit, SignedEnvelope, Vec3 } from '../types/protocol';
 import {
   ACTOR_TIMEOUT_MS,
   BUBBLE_MS,
@@ -35,14 +36,20 @@ import { LANDMARKS, portalArrival } from '../world/layout';
 import { createArchaeology } from './archaeology';
 import { createBackpack } from './backpack';
 import { createBuilder, TOWN_CHUNK } from './builder';
+import { createMason } from './mason';
+import { createExchange } from './exchange';
+import { createMaterials } from './materials';
 import { createDelegation, type StoredDelegation } from './delegation';
 import { createMemoryKeeper } from './memoryKeeper';
-import { moveByDirection, moveToward, type MoveTarget } from './movement';
+import { moveByDirection, type MoveTarget } from './movement';
+import { advance, type Walker } from './navigate';
 import { createMutualAid } from './mutualAid';
 import { createOwnDevices, type StoredDevices } from './ownDevices';
 import { arrivalOf, effectivePortals, gateNear, isTownAnchor } from './portals';
 import { createPostcards } from './postcards';
 import { charactersWithin, findNearby } from './proximity';
+import { createQuizPool } from './quizPool';
+import { createRecital } from './recital';
 import { createRitual } from './ritual';
 import { createSocial, type StoredMutes } from './social';
 import { createTuring, type Guess } from './turing';
@@ -52,13 +59,15 @@ import { createZone } from './zone';
 const STATS_MS = 500;
 const RITUAL_TICK_MS = 200;
 const MAX_STEP_S = 0.1;
-const MAX_ACTORS_PER_PEER = 4;
+/** 本人、一位居民、两位帮手，报时人另带一对小精灵 */
+const MAX_ACTORS_PER_PEER = 6;
 const ANTI_ENTROPY_MS = 20_000;
 const PORTAL_COOLDOWN_MS = 5_000;
 /** 先让已签名的传送事件抵达，再发送新坐标 */
 const PORTAL_LEAD_MS = 200;
 const TALK_RADIUS = 8;
 const BECKON_MS = 2_500;
+const IDLE_TALK_RULE = { limit: RATE_RULES.chat.limit - 2, windowMs: RATE_RULES.chat.windowMs };
 const BECKON_COOLDOWN_MS = 3_000;
 const RITUAL_HAIL_M = 12;
 /** 走到线索附近即视为找到；久未抵达则指引线自行消散 */
@@ -79,6 +88,8 @@ export interface StoredTownState {
   /** 本次标签页会话的随机标识 */
   device: string;
   turn: readonly TurnServer[];
+  materials: unknown;
+  claims: unknown;
 }
 
 export const createTownClient = (initialIdentity: Identity, relays: RelayConfig, stored: StoredTownState) => {
@@ -117,8 +128,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   const aid = createMutualAid(stored.reputation, {
     peerId,
     selfActorId: actorIdFor(peerId, 'self', device),
-    priorityOf: (id) => delegation.priority({
-      score: aid.reputation.standing(id).score, isTrusted: aid.reputation.isTrusted(id), opinion: delegation.opinion(id),
+    priorityOf: (id, hasClaim) => delegation.priority({
+      score: aid.reputation.standing(id).score, isTrusted: aid.reputation.isTrusted(id), opinion: delegation.creditOf(id), hasClaim,
     }),
     transport: () => transport,
     agents: () => agents,
@@ -147,7 +158,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const { isHosting, isSeeding } = useTownStore.getState();
     return (isHosting || isSeeding) && aid.reputation.standing(peerId).isLighthouse;
   };
-  const builder = createBuilder(world, peerId, { isLighthouse });
+  const builder = createBuilder(world, peerId, { isLighthouse, isBuiltOver: (x, z, radius) => mason.isBuiltOver(x, z, radius) });
 
   const syncWorldView = () => {
     const town = world.view(TOWN_CHUNK);
@@ -158,8 +169,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       knowledge: town.knowledge.filter(visible),
       portals: effectivePortals(world.portals().filter((a) => !social.isHidden(a.creatorPeerId))),
       worldLog: world.view(aoi.current()).log.filter((e) => !social.isHidden(e.authorPeerId)),
-      voxelCells: town.voxels,
     });
+    mason.sync();
+    if (aoi.window().includes(TOWN_CHUNK)) exchange.onDisputes(town.disputes);
   };
 
   const syncActorIds = () => patchIfChanged('actorIds', [...actors.keys()]);
@@ -178,12 +190,23 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     true,
   );
   actors.set(self.id, self);
+  const materials = createMaterials(stored.materials);
+  const exchange = createExchange(stored.claims, {
+    signer, materials, transport: () => transport, displayName: () => identity.displayName, isHidden: social.isHidden,
+    serve: aid.serveClaim, expect: aid.expect, publishDispute: (record) => world.addDispute(TOWN_CHUNK, record),
+  });
+  const mason = createMason({ world, peerId, self, isHidden: social.isHidden, materials });
 
   const broadcast = (payload: LinkPayload) => void transport.broadcast(payload);
-  const keeper = createMemoryKeeper({ world, peerId, self, broadcast });
-  const ritual = createRitual({ world, peerId, broadcast, isHidden: social.isHidden, onLit: (prop, present) => agents.celebrate(prop, present) });
+  const keeper = createMemoryKeeper({ world, peerId, self, broadcast, onKept: () => materials.earn('remember') });
+  const ritual = createRitual({ world, peerId, broadcast, isHidden: social.isHidden, onLit: (prop, present) => {
+    agents.celebrate(prop, present);
+    if (Math.hypot(prop.pos.x - self.pos.x, prop.pos.z - self.pos.z) < RITUAL_HAIL_M) materials.earn('ritual');
+  } });
   const voice = createVoice({ peerId, broadcast });
   const turing = createTuring();
+  const quiz = createQuizPool();
+  const recital = createRecital({ self, chunk: () => aoi.current(), broadcast, positionOf: (id) => actors.get(id) });
   const postcards = createPostcards(() => devices.offerSoon());
   const archaeology = createArchaeology({
     self, current: () => aoi.current(), carriedRuins: backpack.ruinCount, hasNeighbors: () => transport.links().some((l) => l.chunk === TOWN_CHUNK),
@@ -242,6 +265,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     agents.hear(chat, eventId); // 分身与居民以自己的位置判断能否听见
     const isMyAnswer = aid.onReply(env.senderPeerId, chat.replyToEventId);
     const actor = actors.get(chat.actorId);
+    if (actor?.kind === 'sprite') return; // 小精灵不会说话
     const entry: ChatEntry = {
       id: eventId,
       seq: env.seq,
@@ -258,6 +282,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (chat.channel === 'proximity' && chunkAt(chat.pos) === aoi.current()) voice.record(env.senderPeerId, env.seq, { entry, pos: chat.pos, at: Date.now() });
     const clarity = isMyAnswer ? 1 : clarityOf(chat);
     if (clarity <= 0) return;
+    if (chat.isQuizzable && !entry.isSelf && env.senderPeerId !== peerId && clarity === 1 && actor) {
+      quiz.offer({ id: eventId, peerId: env.senderPeerId, kind: actor.kind, text: chat.text, names: [...actors.values()].map((a) => a.name) });
+    }
     if (actor) say(actor, chat.text); // 头顶气泡由渲染层按实时距离处理
     pushChat({ ...entry, text: garble(chat.text, clarity) });
   };
@@ -265,12 +292,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   const speakAs = (actor: ActorRuntime, rawText: string, channel: ChatPayload['channel'] = 'proximity', replyToEventId?: string) => {
     const text = rawText.trim().slice(0, MAX_CHAT_LENGTH);
     if (!text) return;
+    // 主人和他的居民共用一份额度：居民主动闲聊只能用掉一部分，留给主人说话和别人点名要的回答
+    if (actor !== self && !replyToEventId && !chatLimiter.allow('idle', IDLE_TALK_RULE)) return;
     // 与接收端同一条限频规则：超出的消息别人也会丢弃，不如直接告诉自己
     if (!chatLimiter.allow('chat', RATE_RULES.chat)) {
       if (actor === self && !agents.isAfk()) showToast('说得太快了，歇一会儿再发');
       return;
     }
-    const payload: ChatPayload = { type: 'chat', actorId: actor.id, channel, text, pos: { ...actor.pos }, ...(replyToEventId && { replyToEventId }) };
+    const payload: ChatPayload = { type: 'chat', actorId: actor.id, channel, text, pos: { ...actor.pos }, ...(replyToEventId && { replyToEventId }), ...(useTownStore.getState().isQuizzable && { isQuizzable: true as const }) };
     receiveChat(payload, transport.broadcast(payload));
     say(actor, text);
   };
@@ -325,7 +354,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'chat': return receiveChat(payload, env);
       case 'portal_jump': return void movement.allowTeleport(payload.actorId, portalArrival(payload.to));
       case 'portal_transit': return onTransit(payload);
-      case 'service_vouch': return aid.onVouch(env);
+      case 'service_vouch':
+        if (payload.providerPeerId === peerId) materials.earn('thanks');
+        return aid.onVouch(env);
       case 'proxy_chat_request': return aid.onRequest(payload, link);
       case 'chunk_digest_gossip': return backpack.hear(payload, link);
       case 'restore_memory': return keeper.onRemote(payload);
@@ -344,8 +375,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'trust_list':
         delegation.onList(env);
         return refreshTrust();
+      case 'melody_play': return void recital.onRemote(payload);
       case 'proxy_decline':
-        return aid.onDecline(senderPeerId, payload.requestId) ? showToast('对方现在只替自己信任的人推理') : undefined;
+        if (aid.onDecline(senderPeerId, payload.requestId)) showToast(payload.reason === 'failed' ? '对方的模型没能答出来，换个问法再试' : '对方现在只替自己信任的人推理');
+        return undefined;
+      case 'claim_transfer':
+      case 'claim_redeem_request':
+      case 'claim_redeem_ack': return exchange.onEvent(payload, link);
       case 'crdt_state_vector':
       case 'crdt_update': return world.receive(payload, link);
       default: return undefined;
@@ -370,7 +406,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     onTransform,
     onEvent,
     onPulse: zone.onPulse,
-  }, { device, turn: stored.turn });
+  }, { device, turn: stored.turn, probe: probeReach });
 
   // ---------- 我的名单与我的设备 ----------
   /** 名单变化后，立即重算谁可见、谁有分数 */
@@ -414,6 +450,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     patchTown({ chunk: change.current, window: change.window });
     clearTimeout(settleTimer);
     settleTimer = setTimeout(() => {
+      materials.enter(change.current, change.current === TOWN_CHUNK);
       backpack.enter(change.window);
       backpack.share(transport.links().filter((l) => l.chunk === change.current));
       archaeology.onReturn();
@@ -431,7 +468,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     chunk: () => aoi.current(),
     persona: () => identity.persona,
     speakAs: (actor, text, replyTo) => speakAs(actor, text, 'proximity', replyTo),
-    onProxyReply: aid.onServed,
+    onProxyReply: (request) => {
+      aid.onServed(request);
+      exchange.onServed(request.requestId, true);
+    },
+    onProxyFailed: (request) => {
+      aid.onFailed(request);
+      exchange.onServed(request.requestId, false);
+    },
     keeper,
     onSnapshot: (highlight) => void postcards.snap(highlight),
     onPostcard: (delivery) => void postcards.deliver(delivery),
@@ -447,12 +491,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   });
 
   // ---------- 模拟主循环 ----------
+  const walker: Walker = { actor: self, route: [] };
   const stepSelf = (dt: number, now: number) => {
     const before = { x: self.pos.x, z: self.pos.z };
     if (input.x || input.z) {
       target = null;
       moveByDirection(self, input.x, input.z, WALK_SPEED, dt);
-    } else if (target && moveToward(self, target, WALK_SPEED, dt) !== 'moving') {
+    } else if (target && !advance(walker, target, WALK_SPEED, dt)) {
       target = null;
     }
     const isMoving = Math.hypot(self.pos.x - before.x, self.pos.z - before.z) > 0.002;
@@ -544,7 +589,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const intent: BeckonIntent = prop ? 'help_ritual' : 'follow_me';
     broadcast({ type: 'gesture_beckon', actorId: self.id, pos: { ...self.pos }, intent });
     const answered = agents.onBeckon(intent, self, prop);
-    if (prop) showToast(answered ? `${answered} 位居民正赶来帮忙` : `还需要 ${requiredOf(prop)} 人站进光圈，已向附近的人招手`);
+    if (prop) showToast(answered ? `${answered} 位居民正赶来帮忙` : `要 ${requiredOf(prop)} 人同时站进光圈，已向附近的人招手`);
   };
 
   timers.push(
@@ -570,12 +615,17 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     joystick,
     clock: zone.clock,
     builder,
+    mason,
     isHidden: social.isHidden,
     isArbiterActor: (actor: ActorRuntime): boolean => {
       const arbiter = zone.arbiter();
       return !!arbiter && actor.id === actorIdFor(arbiter.peerId, 'self', arbiter.device);
     },
-    buildAt: (x: number, z: number, rotY: number) => builder.click(self, x, z, rotY),
+    buildAt: (x: number, z: number, rotY: number) => {
+      if (useTownStore.getState().buildPrefab !== 'voxel') return builder.click(self, x, z, rotY);
+      const problem = mason.stackAt(x, z);
+      if (problem) showToast(problem);
+    },
     post: (collection: 'notes' | 'knowledge', draft: Pick<BulletinNote, 'title' | 'body' | 'tags'>) =>
       builder.post(self, collection, draft),
     setMuted: (id: PeerId, isMuted: boolean) => decide({ kind: 'mute', peerId: id, value: Number(isMuted) }),
@@ -596,6 +646,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     /** 参考某人公开的名单；权重 0 即取消，影响立即消失 */
     followList: (id: PeerId, weight: number) => decide({ kind: 'follow', peerId: id, value: weight }),
     setServeMode: (mode: ServeMode) => delegation.setMode(mode),
+    exchange,
+    nameOf: social.nameOf,
+    creditOf: delegation.creditOf,
+    /** 记下某人守约或失信；开着公开名单时，参考我的人会跟着受影响 */
+    setCredit: delegation.setCredit,
     setPublishingTrust: (isPublishing: boolean) => delegation.setPublishing(isPublishing),
     setSelfSync: devices.setEnabled,
     setSeeding: (isSeeding: boolean) => {
@@ -619,6 +674,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     transport,
     moveTo: (next: MoveTarget) => {
       target = next;
+      walker.route = [];
     },
     setAfk: (isAfk: boolean) => {
       target = null;
@@ -642,6 +698,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       return null;
     },
     echo: voice.echo,
+    playMelody: recital.perform,
+    /** 镇上的人同意匿名出题的发言 */
+    quizCards: () => quiz.cards(social.isHidden),
     guess: (actorId: string, guess: Guess) => turing.guess(actorId, guess),
     reveal: turing.reveal,
     /** 循着明信片上的线索出发 */
@@ -649,8 +708,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       leadUntil = Date.now() + LEAD_TTL_MS;
       patchTown({ lead: { ...pos } });
     },
-    quirks: () => agents.quirks(),
-    setQuirk: (quirk: AgentQuirk) => agents.setQuirk(quirk),
     setTyping: (value: boolean) => {
       isTyping = value;
     },
@@ -667,6 +724,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       clearTimeout(settleTimer);
       agents.close();
       voice.close();
+      recital.close();
+      mason.close();
       devices.close();
       world.close();
       await transport.close();
@@ -679,8 +738,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       openDocs: world.openChunks(),
       carried: backpack.carriedChunks(),
       links: transport.links().map((l) => ({ peerId: l.peerId, device: l.device, chunk: l.chunk, fast: l.fast?.readyState })),
-      actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pos: { ...a.pos }, bubble: a.bubble })),
-      quirks: agents.quirks(),
+      actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pos: { ...a.pos }, bubble: a.bubble, emote: Date.now() < a.emoteUntil ? a.emote : null, restingSince: a.restingSince })),
       state: useTownStore.getState(),
     }),
   };

@@ -1,14 +1,20 @@
 import { create } from 'zustand';
+import type { PlotView } from './voxelSync';
 import type { Identity } from '../crypto/identity';
 import type { ServeMode } from '../net/policy';
 import type { NetworkStats } from '../net/transport';
 import { EMPTY_TURING, type TuringState } from './turingScore';
+import { EMPTY_EXCHANGE, type ExchangeView } from '../app/exchangeView';
 import type { PostcardDelivery } from '../app/postcards';
-import type { ActorKind, BulletinNote, ChunkKey, PeerId, PlacedProp, PortalAnchor, PrefabId, Vec3, Weather, WorldLogEntry } from '../types/protocol';
+import type { ActorKind, BulletinNote, ChunkKey, CreditTag, PeerId, PlacedProp, PortalAnchor, PrefabId, Vec3, Weather, WorldLogEntry } from '../types/protocol';
 import { BUILD_QUOTA } from '../types/world';
 
 export type AgentTier = 0 | 1 | 2 | 3;
-export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'landmark' | 'bell' | 'debug' | 'pixel' | 'turing' | 'notebox';
+export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'landmark' | 'bell' | 'debug' | 'pixel' | 'turing' | 'notebox' | 'claims';
+
+/** 逐格、整面铺满、写标签 */
+export type BuildBrush = 'single' | 'fill' | 'tag';
+export type SettingsTab = 'identity' | 'peers' | 'policy' | 'ai' | 'network';
 
 export interface ChatEntry {
   id: string;
@@ -98,8 +104,10 @@ export interface TownState {
   knowledge: BulletinNote[];
   worldLog: WorldLogEntry[];
   portals: PortalAnchor[];
-  /** 中心区块体素地块快照（4096 字节） */
-  voxelCells: Uint8Array;
+  /** 视野内搭过方块的地块 */
+  plots: Record<ChunkKey, PlotView>;
+  /** 手上的建材 */
+  blocks: number;
   engine: EngineStatus;
   /** 本地显卡模型正在生成：渲染降到 30 帧 */
   isInferring: boolean;
@@ -114,6 +122,10 @@ export interface TownState {
   nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | 'turing' | 'notebox' | null;
   /** nearby 为 landmark / gate / ruin 时对应的摆件或锚点 */
   nearbyId: string | null;
+  /** 自己的公开发言可以匿名用作图灵摊位的题目；默认不同意，只在本次打开有效 */
+  isQuizzable: boolean;
+  /** 打开设置时停在哪一页 */
+  settingsTab: SettingsTab;
   // UI 开关
   panel: Panel;
   /** 图灵迷雾：隐藏人类与智能体的标识，默认开启 */
@@ -132,6 +144,9 @@ export interface TownState {
   buildPrefab: PrefabId | 'remove' | 'nudge' | 'voxel';
   /** 体素材质编号（0=拆除，见 VOXEL_PALETTE） */
   buildMaterial: number;
+  buildBrush: BuildBrush;
+  /** 方块标签的草稿 */
+  buildTag: string;
   buildColor: string;
   buildLabel: string;
   buildLocked: boolean;
@@ -145,6 +160,9 @@ export interface TownState {
   serveMode: ServeMode;
   isPublishingTrust: boolean;
   trustLists: TrustListRow[];
+  /** 我对别人履约的评价 */
+  credits: Record<PeerId, CreditTag>;
+  exchange: ExchangeView;
   /** 本次会话可用的 TURN 服务器数 */
   turnServers: number;
   toast: string | null;
@@ -161,7 +179,7 @@ export const useTownStore = create<TownState>(() => ({
   window: [],
   actorIds: [],
   avatarSeeds: {},
-  network: { relays: [], directPeers: 0, natBlocked: false, rejected: {} },
+  network: { relays: [], directPeers: 0, trouble: 'none', rejected: {} },
   isArbiter: false,
   arbiter: null,
   weather: 'sunny',
@@ -174,7 +192,8 @@ export const useTownStore = create<TownState>(() => ({
   knowledge: [],
   worldLog: [],
   portals: [],
-  voxelCells: new Uint8Array(4096),
+  plots: {},
+  blocks: 0,
   engine: { tier: 0, state: 'ready', progress: 1, message: '' },
   isInferring: false,
   standing: { score: 0, isLighthouse: false, quota: BUILD_QUOTA, used: 0 },
@@ -192,10 +211,14 @@ export const useTownStore = create<TownState>(() => ({
   ritual: null,
   banner: null,
   isHushed: false,
+  isQuizzable: false,
+  settingsTab: 'identity',
   isMeshVisible: false,
   isBuilding: false,
   buildPrefab: 'bench',
   buildMaterial: 1,
+  buildBrush: 'single',
+  buildTag: '',
   buildColor: '#c8553d',
   buildLabel: '',
   buildLocked: false,
@@ -207,6 +230,8 @@ export const useTownStore = create<TownState>(() => ({
   serveMode: 'mutual',
   isPublishingTrust: false,
   trustLists: [],
+  credits: {},
+  exchange: EMPTY_EXCHANGE,
   turnServers: 0,
   toast: null,
 }));
@@ -228,4 +253,10 @@ export const showToast = (toast: string): void => {
   clearTimeout(toastTimer);
   patchTown({ toast });
   toastTimer = setTimeout(() => patchTown({ toast: null }), TOAST_MS);
+};
+
+/** 本机是否有真模型可用。没有时小镇不生成居民，也不替谁说话 */
+export const hasLiveModel = (): boolean => {
+  const { engine } = useTownStore.getState();
+  return engine.tier > 0 && engine.state === 'ready';
 };

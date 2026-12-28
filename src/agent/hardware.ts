@@ -124,7 +124,7 @@ export const adviseTier = (report: HardwareReport): TierAdvice => {
   const capability = capabilityOf(report);
   const recommended = Math.max(0, capability - 1) as HardwareTier;
   if (report.isMobile) return { capability, recommended, reason: '移动设备不建议运行本地模型，附近的居民会替你推理。' };
-  if (capability === 0) return { capability, recommended, reason: '没有检测到合适的 WebGPU 显卡，直接用内置规则即可。' };
+  if (capability === 0) return { capability, recommended, reason: '没有检测到合适的 WebGPU 显卡，不接模型也能游玩。' };
   return {
     capability,
     recommended,

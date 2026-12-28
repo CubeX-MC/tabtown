@@ -37,7 +37,7 @@ export interface Neighbor {
 /** 某半径内的角色，由近及远。迷雾模式下连同真人一起列出，否则名单本身就会泄露身份 */
 export const charactersWithin = (self: ActorRuntime, radius: number, isHidden: (id: PeerId) => boolean, includesHumans: boolean): Neighbor[] =>
   [...actors.values()]
-    .filter((a) => a.id !== self.id && (includesHumans || a.kind !== 'human') && !isHidden(a.ownerPeerId))
+    .filter((a) => a.id !== self.id && a.kind !== 'sprite' && (includesHumans || a.kind !== 'human') && !isHidden(a.ownerPeerId))
     .map((a) => ({ id: a.id, name: a.name, dist: Math.hypot(a.pos.x - self.pos.x, a.pos.z - self.pos.z) }))
     .filter((a) => a.dist <= radius)
     .sort((a, b) => a.dist - b.dist)

@@ -16,6 +16,7 @@ export const isFromFuture = (createdAt: number, now = Date.now()): boolean => cr
 /** 验签较慢（毫秒级），按时间片在空隙中完成，冷启动载入数百条记录也不会卡住渲染。 */
 export const createRecordVerifier = (onProgress: () => void) => {
   const verdicts = new WeakMap<object, boolean>();
+  const queued = new WeakSet<object>();
   let queue: SignedEnvelope<unknown>[] = [];
   let isRunning = false;
 
@@ -40,7 +41,10 @@ export const createRecordVerifier = (onProgress: () => void) => {
     check: (env: SignedEnvelope<unknown>): boolean | undefined => {
       const known = verdicts.get(env);
       if (known !== undefined) return known;
-      if (!queue.includes(env)) queue = [...queue, env];
+      if (!queued.has(env)) {
+        queued.add(env);
+        queue.push(env);
+      }
       if (!isRunning) {
         isRunning = true;
         setTimeout(drain, 0);

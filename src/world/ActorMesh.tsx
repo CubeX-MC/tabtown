@@ -2,20 +2,22 @@ import { useFrame } from '@react-three/fiber';
 import { memo, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useTown } from '../app/context';
+import { restLabel } from '../agent/rest';
 import { actors, type ActorRuntime } from '../state/actors';
 import { clarityAt, clarityStep, garble } from '../state/hearing';
 import { useTownStore } from '../state/useTownStore';
 import type { ActorKind } from '../types/protocol';
 import { blob, box, cone, cylinder, flatMaterial, mergeParts } from './geometry';
 import { choose, mulberry32 } from './random';
+import { SpriteMesh } from './SpriteMesh';
 import { BUBBLE_STYLE, createTextSprite, NAME_STYLE } from './textSprite';
 
 const SKINS = ['#f2c9a1', '#e0a878', '#b97a50', '#8a5638', '#f7d9bd'] as const;
 const SHIRTS = ['#c8553d', '#4f8a8b', '#d9a441', '#6d7fae', '#8a5a83', '#7fa855', '#e08e79', '#39556b'] as const;
 const PANTS = ['#4a4e69', '#6b4f3a', '#3f4a4a', '#7a6f5d'] as const;
 const HAIRS = ['#3a2a21', '#6b4226', '#a9713f', '#d8b26e', '#8f8f8f', '#25252b'] as const;
-const KIND_BADGE: Record<ActorKind, string> = { human: '#c8553d', agent: '#4f8a8b', hybrid_afk: '#d9a441' };
-export const KIND_LABEL: Record<ActorKind, string> = { human: '人类', agent: '智能体', hybrid_afk: '分身托管' };
+const KIND_BADGE: Record<ActorKind, string> = { human: '#c8553d', agent: '#4f8a8b', hybrid_afk: '#d9a441', sprite: '#8f8577' };
+export const KIND_LABEL: Record<ActorKind, string> = { human: '人类', agent: '智能体', hybrid_afk: '分身托管', sprite: '小精灵' };
 
 const NAME_Y = 2.12;
 const BUBBLE_Y = 2.6;
@@ -101,6 +103,27 @@ const animate = (actor: ActorRuntime, torso: THREE.Object3D, limbs: Limbs, t: nu
   }
 };
 
+const POSE_RATE = 14;
+/** 头顶显示什么：正在说的话，其次一个符号，再次休息标记 */
+const overheadOf = (actor: ActorRuntime, step: number, now: number): string => {
+  if (step <= 0) return '';
+  if (actor.bubble && now < actor.bubbleUntil) return garble(actor.bubble, step);
+  if (actor.emote && now < actor.emoteUntil) return actor.emote;
+  return actor.restingSince ? restLabel(actor.restingSince, now) : '';
+};
+
+const poseOf = (torso: THREE.Object3D, { armL, armR, legL, legR }: Limbs): number[] =>
+  [torso, armL, armR, legL, legR].flatMap((o) => (o ? [o.rotation.x, o.rotation.y, o.rotation.z] : [0, 0, 0])).concat(torso.position.y);
+/** 换动作时不再瞬间跳变 */
+const easePose = (torso: THREE.Object3D, limbs: Limbs, before: readonly number[], dt: number) => {
+  const k = 1 - Math.exp(-dt * POSE_RATE);
+  const mix = (from: number, to: number) => from + (to - from) * k;
+  [torso, limbs.armL, limbs.armR, limbs.legL, limbs.legR].forEach((o, i) => {
+    o?.rotation.set(mix(before[i * 3]!, o.rotation.x), mix(before[i * 3 + 1]!, o.rotation.y), mix(before[i * 3 + 2]!, o.rotation.z));
+  });
+  torso.position.y = mix(before[15]!, torso.position.y);
+};
+
 export const ActorMesh = memo(({ id }: { id: string }) => {
   const town = useTown();
   const root = useRef<THREE.Group>(null);
@@ -119,7 +142,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     labels.bubble.dispose();
   }, [labels]);
 
-  useFrame(({ clock }) => {
+  useFrame(({ clock }, dt) => {
     const actor = actors.get(id);
     const group = root.current;
     if (!actor || !group || !torso.current) return;
@@ -128,12 +151,13 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     if (!group.visible) return;
     group.position.set(actor.pos.x, actor.pos.y, actor.pos.z);
     group.rotation.y = actor.rotY;
+    const before = poseOf(torso.current, limbs.current);
     animate(actor, torso.current, limbs.current, clock.elapsedTime + phase);
+    easePose(torso.current, limbs.current, before, dt);
     labels.name.set(actor.name, isTuring ? undefined : KIND_BADGE[actor.kind]);
     // 渐隐连续变化，残缺分档变化：贴图只在跨档时重绘
     const clarity = clarityAt(Math.hypot(actor.pos.x - town.self.pos.x, actor.pos.z - town.self.pos.z));
-    const isSpeaking = !!actor.bubble && Date.now() < actor.bubbleUntil && clarity > 0;
-    labels.bubble.set(isSpeaking ? garble(actor.bubble!, clarityStep(clarity)) : '');
+    labels.bubble.set(overheadOf(actor, clarityStep(clarity), Date.now()));
     labels.bubble.setOpacity(clarity);
     if (selfRing.current) { const isSelf = actor.id === town.self.id; selfRing.current.visible = isSelf; if (isSelf) { const s = 1 + Math.sin(clock.elapsedTime * 3) * 0.07; selfRing.current.scale.set(s, s, 1); } }
     if (crown.current) {
@@ -168,5 +192,5 @@ ActorMesh.displayName = 'ActorMesh';
 
 export const ActorsLayer = () => {
   const ids = useTownStore((s) => s.actorIds);
-  return <>{ids.map((id) => <ActorMesh key={id} id={id} />)}</>;
+  return <>{ids.map((id) => (actors.get(id)?.kind === 'sprite' ? <SpriteMesh key={id} id={id} /> : <ActorMesh key={id} id={id} />))}</>;
 };

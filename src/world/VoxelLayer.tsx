@@ -34,8 +34,7 @@ export const VoxelLayer = ({ cells, origin = [0, 0, 0] }: { cells: Uint8Array; o
       mesh.instanceMatrix.needsUpdate = true;
       mesh.castShadow = !isGlass;
       mesh.receiveShadow = true;
-      // 实例包围球默认只算原点附近，开剔除会整块消失
-      mesh.frustumCulled = false;
+      mesh.computeBoundingSphere(); // 按全部实例计算，视野外的地块整块剔除
       return mesh;
     });
   }, [cells, ox, oy, oz]);

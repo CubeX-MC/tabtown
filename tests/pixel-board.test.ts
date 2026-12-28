@@ -2,12 +2,18 @@ import { describe, expect, test } from 'vitest';
 import { composeVoxelCells, encodeVoxelDelta, MAX_VOXEL_CELLS_PER_EDIT } from '../src/state/voxelSync';
 import type { PeerId, VoxelEditRecord } from '../src/types/protocol';
 import {
-  emptyPixelBoard, floodFillPixel, paintPixel, pixelAt, pixelBoardChanges, pixelBoardDeltas,
-  pixelBoardFromVoxels, pixelWallEntry, PIXEL_WALL_Z,
+  emptyPixelBoard, floodFillPixel, paintPixel, pixelAt, pixelBoardChanges,
+  pixelBoardFromVoxels, pixelWallEntry, PIXEL_WALL_Z, type PixelBoard,
 } from '../src/world/pixelBoard';
-import { VOXEL_CELLS, voxelIndex } from '../src/world/voxel';
+import { VOXEL_CELLS, VoxelDelta, voxelIndex } from '../src/world/voxel';
 
 const A = 'a'.repeat(64) as PeerId;
+
+/** 与 mason 写入世界时相同的分批方式 */
+const pixelBoardDeltas = (board: PixelBoard, cells: Uint8Array, size: number): VoxelDelta[] => {
+  const changes = pixelBoardChanges(board, cells);
+  return Array.from({ length: Math.ceil(changes.length / size) }, (_, i) => changes.slice(i * size, (i + 1) * size).reduce((d, e) => d.set(e), new VoxelDelta()));
+};
 
 describe('16×16 像素画板', () => {
   test('朝向：画板左上对应墙面 x=15、y=15、z=远边，从广场看不镜像', () => {

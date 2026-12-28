@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { patchTown, useTownStore } from '../state/useTownStore';
 import { Modal } from './Modal';
 import { AiSettings } from './settings/AiSettings';
 import { IdentitySettings } from './settings/IdentitySettings';
@@ -15,13 +15,13 @@ const TABS = [
 ] as const;
 
 export const SettingsModal = () => {
-  const [active, setActive] = useState<(typeof TABS)[number]['id']>('identity');
+  const active = useTownStore((s) => s.settingsTab);
   const { Panel } = TABS.find((t) => t.id === active)!;
   return (
     <Modal title="设置">
       <nav className="tabs">
         {TABS.map((t) => (
-          <button key={t.id} type="button" aria-pressed={t.id === active} onClick={() => setActive(t.id)}>{t.label}</button>
+          <button key={t.id} type="button" aria-pressed={t.id === active} onClick={() => patchTown({ settingsTab: t.id })}>{t.label}</button>
         ))}
       </nav>
       <Panel />

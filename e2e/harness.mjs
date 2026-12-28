@@ -14,7 +14,7 @@ mkdirSync(OUTPUT, { recursive: true });
 const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json' };
 
 /** 每次运行使用独立的联机房间：脚本可并行，也不会闯进真实小镇 */
-const PUBLIC_APP_ID = 'symbiotic-town-v1';
+const PUBLIC_APP_ID = 'symbiotic-town-v2';
 const TEST_APP_ID = `symbiotic-town-e2e-${randomUUID()}`;
 const isolate = (source) => source.replaceAll(PUBLIC_APP_ID, TEST_APP_ID);
 
@@ -99,6 +99,23 @@ export const untilKv = async (w, key, test, timeout = 20_000) => {
     if (Date.now() > end) throw new Error(`等待本地数据 ${key} 超时`);
     await sleep(300);
   }
+};
+/** 模拟本机 OpenAI 兼容服务：没有真模型就没有居民，凡是要用到居民的验收都先接上它 */
+export const mockLlm = async (answer = '桥接模型在此。') => {
+  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'content-type': 'application/json' };
+  const prompts = [];
+  const server = createServer(async (req, res) => {
+    if (req.method === 'OPTIONS') return res.writeHead(204, cors).end();
+    let body = ''; for await (const part of req) body += part;
+    if (body) prompts.push(body);
+    return res.writeHead(200, cors).end(JSON.stringify(req.url.endsWith('/models') ? { data: [] } : { choices: [{ message: { content: answer } }] }));
+  });
+  await new Promise((ok) => server.listen(0, '127.0.0.1', ok));
+  return { baseUrl: `http://127.0.0.1:${server.address().port}/v1`, prompts, close: () => server.close() };
+};
+export const connectModel = async (w, llm) => {
+  await w.page.evaluate((baseUrl) => window.__town.setEngine({ tier: 3, backend: 'bridge', baseUrl, model: 'mock' }), llm.baseUrl);
+  await until(w, () => { const e = window.__town.debug().state.engine; return e.tier === 3 && e.state === 'ready'; });
 };
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 

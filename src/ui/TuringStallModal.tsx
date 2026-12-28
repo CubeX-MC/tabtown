@@ -1,8 +1,10 @@
 import { useState } from 'react';
 import {
-  answerTuring, currentCard, nextTuring, startTuringRound, turingVerdict,
+  answerTuring, currentCard, mixBank, nextTuring, startTuringRound, turingVerdict,
   type TuringGameState, type TuringTruth,
 } from '../app/turingGame';
+import { useTown } from '../app/context';
+import { patchTown, useTownStore } from '../state/useTownStore';
 import { Modal } from './Modal';
 
 const BEST_KEY = 'tabtown-turing-stall-best';
@@ -17,13 +19,16 @@ const TRUTH_LABEL: Record<TuringTruth, string> = { human: '真人', ai: 'AI / �
 
 /**
  * 广场图灵摊位：看一条匿名线索，猜是真人还是 AI/脚本，揭晓计分。
- * 题目是预置示例题库并逐题标注来源，不冒充镇上访客（见 turingGame.ts）。
+ * 题目来自预置题库，以及镇上的人自愿匿名出题的发言，揭晓时逐题标注来源。
  * 战绩只存本机，不产生任何网络消息。
  */
 export const TuringStallModal = () => {
-  const [game, setGame] = useState<TuringGameState>(() => startTuringRound(Math.random));
+  const town = useTown();
+  const isQuizzable = useTownStore((s) => s.isQuizzable);
+  const [bank, setBank] = useState(() => mixBank(Math.random, town.quizCards()));
+  const [game, setGame] = useState<TuringGameState>(() => startTuringRound(Math.random, bank));
   const [best, setBest] = useState(loadBest);
-  const card = currentCard(game);
+  const card = currentCard(game, bank);
   const total = game.deck.length;
 
   const advance = () => {
@@ -34,13 +39,17 @@ export const TuringStallModal = () => {
     }
     setGame(next);
   };
-  const restart = () => setGame(startTuringRound(Math.random, undefined, undefined, game.deck[game.deck.length - 1]));
+  const restart = () => {
+    const next = mixBank(Math.random, town.quizCards());
+    setBank(next);
+    setGame(startTuringRound(Math.random, next, undefined, game.deck.at(-1)));
+  };
 
   return (
     <Modal title="图灵摊位">
       <p className="hint">
-        看一条匿名线索，猜说话/做事的是真人还是 AI、脚本。题目来自预置示例题库，
-        揭晓时会标注来源——不冒充镇上访客。想猜真人，点开别人的名片玩「图灵直觉」。
+        看一条匿名线索，猜说话、做事的是真人还是 AI、脚本。题目来自预置题库，
+        也可能是镇上有人自愿拿来出题的真实发言，揭晓时会写明来源。
       </p>
       <div className="row wrap" aria-label="战绩">
         <span>第 {Math.min(game.index + 1, total)}/{total} 题</span>
@@ -56,8 +65,8 @@ export const TuringStallModal = () => {
           </div>
           {game.phase === 'asking' ? (
             <div className="row turing-guess">
-              <button type="button" onClick={() => setGame(answerTuring(game, 'human'))}>猜是真人</button>
-              <button type="button" onClick={() => setGame(answerTuring(game, 'ai'))}>猜是 AI / 脚本</button>
+              <button type="button" onClick={() => setGame(answerTuring(game, 'human', bank))}>猜是真人</button>
+              <button type="button" onClick={() => setGame(answerTuring(game, 'ai', bank))}>猜是 AI / 脚本</button>
             </div>
           ) : (
             <>
@@ -75,6 +84,11 @@ export const TuringStallModal = () => {
           )}
         </>
       )}
+      <label className="check">
+        <input type="checkbox" checked={isQuizzable} onChange={(e) => patchTown({ isQuizzable: e.target.checked })} />
+        我接下来的公开发言可以匿名出题
+      </label>
+      <p className="hint">默认关闭，只在这次打开小镇期间有效。勾选后，听见你说话的人可能在自己的摊位上抽到这句话，不显示你的名字。</p>
       {game.phase === 'done' && (
         <>
           <p role="status">本局答对 {game.correct}/{total}，最高连胜 {game.bestStreak}。{turingVerdict(game.correct, total)}。</p>

@@ -2,6 +2,7 @@ import type { JsonValue, MessageAction, Room } from '@trystero-p2p/core';
 import type { EnvelopeSigner } from '../crypto/signing';
 import type { ChunkKey, EphemeralTransformPacket, LinkPayload, PeerId, SignedEnvelope } from '../types/protocol';
 import { APP_ID, chunkDistance, NAT_TIMEOUT_MS, OUT_OF_RANGE_LINK_MS } from '../types/world';
+import { diagnose, type Reach, type Trouble } from './reach';
 import type { TurnServer } from './turn';
 import { createRelayPool, relayHealth, type RelayConfig, type RelayHealth } from './relays';
 import { createSignalingHub } from './signaling';
@@ -16,6 +17,15 @@ const MAX_VIOLATIONS = 50;
 const ROOM_ID = 'town';
 /** 同一身份最多几台设备同时在场 */
 const MAX_DEVICES = 3;
+/** 打洞失败的提示保留多久；对方可能早已离开 */
+const FAILURE_TTL_MS = 60_000;
+/** 多久没再听到宣告，就当对方已经离开（正常每 25 秒宣告一次） */
+const SIGHTING_TTL_MS = 40_000;
+
+interface Sighting {
+  first: number;
+  last: number;
+}
 
 export interface Link {
   readonly tid: string; // Trystero 会话 ID
@@ -48,20 +58,24 @@ export interface TransportHandlers {
 export interface NetworkStats {
   relays: RelayHealth[];
   directPeers: number;
-  natBlocked: boolean;
+  /** 连不上别人的原因 */
+  trouble: Trouble;
   rejected: Partial<Record<RejectReason | 'rate' | 'transform' | 'speed', number>>;
 }
 
 export interface TransportOptions {
   device?: string;
   turn?: readonly TurnServer[];
+  /** 检查本机是否具备直连条件 */
+  probe?: (iceServers: RTCIceServer[]) => Promise<Reach>;
 }
 
 const rateRuleFor = (type: LinkPayload['type']) => {
   if (type === 'chat') return RATE_RULES.chat;
   if (type === 'portal_jump' || type === 'portal_transit') return RATE_RULES.portal;
   if (type === 'proxy_chat_request') return RATE_RULES.proxy;
-  if (type === 'gesture_beckon' || type === 'bell_broadcast' || type === 'chat_echo') return RATE_RULES.gesture;
+  if (type === 'gesture_beckon' || type === 'bell_broadcast' || type === 'chat_echo' || type === 'melody_play') return RATE_RULES.gesture;
+  if (type.startsWith('claim_')) return RATE_RULES.claim;
   return type.startsWith('crdt_') || type === 'self_sync' ? RATE_RULES.crdt : RATE_RULES.control;
 };
 
@@ -69,24 +83,36 @@ const rateRuleFor = (type: LinkPayload['type']) => {
  * P2P 传输：Trystero 负责撮合与可靠有序通道；
  * 另在同一条 RTCPeerConnection 上协商一条 `ordered:false, maxRetransmits:0` 的低延迟通道。
  */
-export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, handlers: TransportHandlers, { device = '', turn = [] }: TransportOptions = {}) => {
+export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, handlers: TransportHandlers, { device = '', turn = [], probe }: TransportOptions = {}) => {
   const pool = createRelayPool(config);
   const links = new Map<string, Link>();
   const limiter = createRateLimiter();
-  const pendingPeers = new Map<string, number>(); // 已在信令层看到但尚未直连
+  const pendingPeers = new Map<string, Sighting>(); // 已在信令层看到但尚未直连
   const rejected: NetworkStats['rejected'] = {};
   let selfTid = '';
   let current: ChunkKey = '0_0';
   let interest: ChunkKey[] = [];
-  let hasNatFailure = false;
+  let failedAt = -Infinity;
+  let reach: Reach = 'unknown';
   let keepsOwnDevices = false;
 
   const hub = createSignalingHub(pool, (tid) => {
-    if (!links.has(tid) && !pendingPeers.has(tid)) pendingPeers.set(tid, Date.now());
+    if (links.has(tid)) return;
+    const now = Date.now();
+    pendingPeers.set(tid, { first: pendingPeers.get(tid)?.first ?? now, last: now });
   });
+  const iceServers: RTCIceServer[] = [...config.stun.map((urls) => ({ urls })), ...turn];
+  const checkReach = () => {
+    probe?.(iceServers).then((result) => {
+      if (result !== 'unknown') reach = result;
+    }, (err: unknown) => console.warn('[net] 直连自检失败', err));
+  };
+  checkReach();
+  // 换了网络（切换 Wi-Fi、开关 VPN）后重新判断
+  globalThis.addEventListener?.('online', checkReach);
 
   const room: Room = hub.joinRoom(
-    { appId: APP_ID, rtcConfig: { iceServers: [...config.stun.map((urls) => ({ urls })), ...turn] } },
+    { appId: APP_ID, rtcConfig: { iceServers } },
     ROOM_ID,
   );
   const reliable: MessageAction<JsonValue> = room.makeAction<JsonValue>('ev');
@@ -220,14 +246,14 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
       };
       links.set(tid, link);
       pendingPeers.delete(tid);
-      hasNatFailure = false;
+      failedAt = -Infinity;
       openFastChannel(link);
       sendHello(link);
     });
   });
   room.onPeerLeave(({ peerId: tid }) => dropLink(tid));
   room.onError((error) => {
-    if (error.code === 'peer-connect-failed') hasNatFailure = true;
+    if (error.code === 'peer-connect-failed') failedAt = Date.now();
     else console.warn(`[net] ${error.code}: ${error.message}`);
   });
   hub.onPulse(handlers.onPulse);
@@ -247,7 +273,7 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
         sendHello(link);
       }
     }
-    for (const [tid, since] of pendingPeers) if (now - since > 4 * NAT_TIMEOUT_MS) pendingPeers.delete(tid);
+    for (const [tid, { last }] of pendingPeers) if (now - last > SIGHTING_TTL_MS) pendingPeers.delete(tid);
   }, HOUSEKEEPING_MS);
 
   return {
@@ -285,16 +311,18 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
     publishPulse: (content: string) => hub.publishPulse(content),
     stats: (): NetworkStats => {
       const now = Date.now();
-      const isStuck = [...pendingPeers.values()].some((since) => now - since > NAT_TIMEOUT_MS);
+      // 隔了一段时间仍在宣告，说明人还在却连不上；只听到过一次的多半已经离开
+      const isStuck = [...pendingPeers.values()].some(({ first, last }) => last - first > NAT_TIMEOUT_MS) || now - failedAt < FAILURE_TTL_MS;
       return {
         relays: relayHealth(pool),
         directPeers: authed().length,
-        natBlocked: authed().length === 0 && (isStuck || hasNatFailure),
+        trouble: diagnose(reach, isStuck, authed().length),
         rejected: { ...rejected },
       };
     },
     close: async () => {
       clearInterval(housekeeping);
+      globalThis.removeEventListener?.('online', checkReach);
       await room.leave();
       hub.close();
     },

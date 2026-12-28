@@ -63,5 +63,19 @@ export const gable = (w: number, h: number, d: number, color: string, place?: Pl
 
 /** 全场景共用材质：颜色全部来自顶点色 */
 export const flatMaterial = new THREE.MeshPhongMaterial({ vertexColors: true, flatShading: true, shininess: 8, specular: new THREE.Color('#2a2118') });
+const wind = { value: 0 };
+export const setWind = (seconds: number): void => { wind.value = seconds; };
+/** 树冠与花草：越高摆得越明显，根部不动，相邻的植物错开节奏 */
+export const foliageMaterial = flatMaterial.clone();
+foliageMaterial.onBeforeCompile = (shader) => {
+  shader.uniforms.wind = wind;
+  shader.vertexShader = shader.vertexShader
+    .replace('#include <common>', '#include <common>\nuniform float wind;')
+    .replace('#include <begin_vertex>', `#include <begin_vertex>
+      vec3 rooted = (modelMatrix * vec4(position, 1.0)).xyz;
+      float sway = smoothstep(0.1, 4.0, rooted.y) * 0.09 + min(rooted.y, 0.5) * 0.03;
+      transformed.x += sin(wind * 1.3 + rooted.x * 0.35 + rooted.z * 0.2) * sway;
+      transformed.z += cos(wind * 1.0 + rooted.z * 0.35) * sway * 0.6;`);
+};
 /** 夜间发光的窗户与灯罩，强度由昼夜系统统一驱动 */
 export const glowMaterial = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
