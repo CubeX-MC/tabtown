@@ -17,6 +17,8 @@ const MAX_VIOLATIONS = 50;
 const ROOM_ID = 'town';
 /** 同一身份最多几台设备同时在场 */
 const MAX_DEVICES = 3;
+/** 单条连接上额外挂载的独立主权 AI 公民上限 */
+const MAX_SOVEREIGN_PEERS = 4;
 /** 打洞失败的提示保留多久；对方可能早已离开 */
 const FAILURE_TTL_MS = 60_000;
 /** 多久没再听到宣告，就当对方已经离开（正常每 25 秒宣告一次） */
@@ -34,6 +36,8 @@ export interface Link {
   device: string;
   /** 每条连接各自防重放：同一身份的两台设备时钟不同步，序号不能混在一起比较 */
   gate: ReturnType<typeof createEnvelopeGate>;
+  /** 在同一连接上已通过 citizen_hello 验签的独立主权 AI PeerId → 各自独立的防重放闸门 */
+  sovereignGates?: Map<PeerId, ReturnType<typeof createEnvelopeGate>>;
   chunk: ChunkKey;
   interest: ChunkKey[];
   lastSeen: number;
@@ -76,6 +80,7 @@ const rateRuleFor = (type: LinkPayload['type']) => {
   if (type === 'proxy_chat_request') return RATE_RULES.proxy;
   if (type === 'gesture_beckon' || type === 'bell_broadcast' || type === 'chat_echo' || type === 'melody_play') return RATE_RULES.gesture;
   if (type === 'strike') return RATE_RULES.strike;
+  if (type === 'agent_card' || type === 'thought_trace') return RATE_RULES.meta;
   if (type.startsWith('claim_')) return RATE_RULES.claim;
   return type.startsWith('crdt_') || type === 'self_sync' ? RATE_RULES.crdt : RATE_RULES.control;
 };
@@ -129,8 +134,8 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
   const isAuthed = (link: Link): link is AuthedLink => link.peerId !== null;
   const authed = (): AuthedLink[] => [...links.values()].filter(isAuthed);
 
-  const sendTo = (link: Link, payload: LinkPayload | SignedEnvelope<LinkPayload>) => {
-    const env = 'signature' in payload ? payload : signer.sign(payload);
+  const sendTo = (link: Link, payload: LinkPayload | SignedEnvelope<LinkPayload>, asSigner: EnvelopeSigner = signer) => {
+    const env = 'signature' in payload ? payload : asSigner.sign(payload);
     reliable.send(env as unknown as JsonValue, { target: link.tid }).catch((err: unknown) => {
       if (links.has(link.tid)) console.warn('[net] 可靠消息发送失败', err);
     });
@@ -159,8 +164,9 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
     } catch {
       return reject(link, 'transform');
     }
-    const packet = parseTransform(raw, link.peerId);
-    if (!packet || !isActorOn(packet.actorId, link)) return reject(link, 'transform');
+    const packet = parseTransform(raw, typeof (raw as { ownerPeerId?: unknown })?.ownerPeerId === 'string' ? (raw as { ownerPeerId: PeerId }).ownerPeerId : link.peerId);
+    const isKnownOwner = !!packet && (packet.ownerPeerId === link.peerId ? isActorOn(packet.actorId, link) : !!link.sovereignGates?.has(packet.ownerPeerId));
+    if (!packet || !isKnownOwner) return reject(link, 'transform');
     link.lastSeen = Date.now();
     handlers.onTransform(packet, link);
   };
@@ -200,27 +206,50 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
   const sendHello = (link: Link) =>
     sendTo(link, { type: 'hello', from: selfTid, to: link.tid, chunk: current, interest, ...(device && { device }) });
 
+  const handleCitizenHello = (link: AuthedLink, raw: unknown) => {
+    const candidateId = (raw as { senderPeerId?: unknown } | null)?.senderPeerId;
+    if (typeof candidateId !== 'string' || candidateId === link.peerId) return reject(link, 'sender');
+    link.sovereignGates ??= new Map();
+    if (!link.sovereignGates.has(candidateId) && link.sovereignGates.size >= MAX_SOVEREIGN_PEERS) return reject(link, 'rate');
+    const gate = link.sovereignGates.get(candidateId) ?? createEnvelopeGate();
+    const verdict = gate(raw, candidateId);
+    if (!verdict.ok) return reject(link, verdict.reason);
+    const { payload } = verdict.env;
+    if (payload.type !== 'citizen_hello' || payload.from !== link.tid || payload.to !== selfTid || payload.hostPeerId !== link.peerId) {
+      return reject(link, 'sender');
+    }
+    link.sovereignGates.set(candidateId, gate);
+    link.lastSeen = Date.now();
+  };
+
   reliable.onMessage((raw, { peerId: tid }) => {
     const link = links.get(tid);
     if (!link) return;
-    // 限速先于验签，避免被签名计算量拖垮
-    const type = (raw as { payload?: { type?: LinkPayload['type'] } } | null)?.payload?.type;
+    // 连接级粗粒度防洪 + 按发送者独立限频，避免主权 AI 与主机互相挤占配额
+    const envelope = raw as { senderPeerId?: unknown; payload?: { type?: LinkPayload['type'] } } | null;
+    const type = envelope?.payload?.type;
     if (typeof type !== 'string') return reject(link, 'shape');
+    if (!limiter.allow(`${tid}|flood`, RATE_RULES.linkFlood)) return reject(link, 'rate');
+    const senderKey = typeof envelope?.senderPeerId === 'string' && /^[0-9a-f]{64}$/.test(envelope.senderPeerId) ? envelope.senderPeerId : tid;
     const rule = rateRuleFor(type);
-    if (!limiter.allow(`${tid}|${rule.limit}/${rule.windowMs}`, rule)) return reject(link, 'rate');
-    const verdict = link.gate(raw, link.peerId);
+    if (!limiter.allow(`${tid}|${senderKey}|${rule.limit}/${rule.windowMs}`, rule)) return reject(link, 'rate');
+    if (isAuthed(link) && type === 'citizen_hello') return handleCitizenHello(link, raw);
+    const isSovereign = isAuthed(link) && typeof envelope?.senderPeerId === 'string' && !!link.sovereignGates?.has(envelope.senderPeerId);
+    const gate = isSovereign ? link.sovereignGates!.get(envelope!.senderPeerId as PeerId)! : link.gate;
+    const expected = isSovereign ? (envelope!.senderPeerId as PeerId) : link.peerId;
+    const verdict = gate(raw, expected);
     if (!verdict.ok) return reject(link, verdict.reason);
     const { env } = verdict;
     if (!isAuthed(link)) return handleHello(link, env);
     link.lastSeen = Date.now();
-    if (env.payload.type === 'interest') {
+    if (!isSovereign && env.payload.type === 'interest') {
       link.chunk = env.payload.chunk;
       link.interest = env.payload.interest;
       handlers.onInterest(link);
       return;
     }
     // 对方仍在重发 hello，说明它漏收了我方的，补发一次
-    if (env.payload.type === 'hello') return sendHello(link);
+    if (!isSovereign && env.payload.type === 'hello') return sendHello(link);
     handlers.onEvent(env, link);
   });
 
@@ -280,8 +309,9 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
   return {
     links: authed,
     linkOf: (peerId: PeerId) => authed().find((l) => l.peerId === peerId),
-    /** 托管着这个角色的那条连接 */
-    linkOfActor: (actorId: string) => authed().find((l) => isActorOn(actorId, l)),
+    /** 托管着这个角色的那条连接（包含挂载的主权 AI 公民） */
+    linkOfActor: (actorId: string) =>
+      authed().find((l) => isActorOn(actorId, l) || [...(l.sovereignGates?.keys() ?? [])].some((pid) => actorId.startsWith(`${pid.slice(0, 24)}:`))),
     /** 开启后，自己的设备之间不受距离限制，始终保持连接 */
     setPrivateTopic: (topic: (() => string | null) | null) => {
       keepsOwnDevices = topic !== null;
@@ -294,10 +324,13 @@ export const createTransport = (config: RelayConfig, signer: EnvelopeSigner, han
       authed().forEach((link) => sendTo(link, { type: 'interest', chunk: current, interest }));
     },
     send: sendTo,
+    sendAs: (link: Link, asSigner: EnvelopeSigner, payload: LinkPayload) => sendTo(link, payload, asSigner),
+    announceCitizen: (asSigner: EnvelopeSigner, link: AuthedLink) =>
+      sendTo(link, { type: 'citizen_hello', from: selfTid, to: link.tid, hostPeerId: signer.peerId, chunk: current }, asSigner),
     reportViolation: reject,
     /** 只签名一次再群发 */
-    broadcast: (payload: LinkPayload, filter: (link: AuthedLink) => boolean = () => true): SignedEnvelope<LinkPayload> => {
-      const env = signer.sign(payload);
+    broadcast: (payload: LinkPayload, filter: (link: AuthedLink) => boolean = () => true, asSigner: EnvelopeSigner = signer): SignedEnvelope<LinkPayload> => {
+      const env = asSigner.sign(payload);
       authed().filter(filter).forEach((link) => sendTo(link, env));
       return env;
     },

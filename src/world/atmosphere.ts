@@ -51,9 +51,9 @@ vec3 grassColor(vec2 w, vec3 low, vec3 high){
   float gust = smoothstep(0.52, 0.86, airNoise(vec2(w.x * 0.075 + w.y * 0.03 - airTime * 0.24, w.y * 0.05 - airTime * 0.07)));
   return c * (0.95 + 0.1 * airNoise(w * 0.4)) * (1.0 + gust * vec3(0.36, 0.33, 0.22));
 }`;
-/** 全场景统一的低饱和配色：压一点鲜艳度，暗处抬起来带一点天色 */
+/** 全场景统一的绘本温润配色：保留自然饱和度与层次，暗部微染天色不发灰 */
 const PASTEL = `
-vec3 pastel(vec3 c){ return mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.80) * 0.94 + vec3(0.026, 0.030, 0.042); }`;
+vec3 pastel(vec3 c){ return mix(vec3(dot(c, vec3(0.3, 0.59, 0.11))), c, 0.94) * 0.98 + vec3(0.008, 0.010, 0.016); }`;
 
 const LIGHT = `
 uniform float airTime; uniform float lampPower; uniform vec4 lamps[${MAX_LAMPS}]; uniform int lampCount; uniform float cloudAmount;

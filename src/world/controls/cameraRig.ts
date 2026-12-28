@@ -15,7 +15,7 @@ export interface ViewMode {
   isLocked: boolean;
 }
 export const DIST_MIN = 3;
-export const DIST_MAX = 32;
+export const DIST_MAX = 52;
 const EYE_Y = 1.58;
 const CROUCH_DROP = 0.32;
 const LOW_POSE_EYE: Partial<Record<ActorRuntime['pose'], number>> = { sit: 1.52, lounge: 1.15, lie: 0.5, belly: 0.55, down: 0.4 };

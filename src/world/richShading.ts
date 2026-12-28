@@ -78,7 +78,7 @@ export const TRANSLUCENT = (strength: string): string => `
 export const RICH_FOG = `
 #ifdef USE_FOG
   { vec3 gap = vAir - cameraPosition; float away = length(gap); vec3 way = gap / max(away, 0.01);
-    float amount = 1.0 - exp(-pow(max(away - 14.0, 0.0) * 0.0150, 1.4)); amount = max(amount, smoothstep(fogNear + 20.0, fogFar, vFogDepth));
+    float amount = 1.0 - exp(-pow(max(away - 24.0, 0.0) * 0.0115, 1.45)); amount = max(amount, smoothstep(fogNear + 22.0, fogFar, vFogDepth));
     vec3 haze = mix(mix(fogColor, skyTop, 0.36), fogColor, smoothstep(0.15, 0.85, amount)) + orbTint * orbGlow(way) * smoothstep(0.0, 0.6, amount);
     gl_FragColor.rgb = mix(gl_FragColor.rgb, haze, amount); if (gl_FragColor.a < 0.0) gl_FragColor.a *= 1.0 - amount; }
 #endif`;

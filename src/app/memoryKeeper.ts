@@ -1,4 +1,5 @@
 import { kvGet, kvSet } from '../crypto/idb';
+import { computeSelfRestoreTimestamp } from '../../packages/core/src/protocol/v2_1';
 import { witnessIdOf } from '../net/validator';
 import type { ActorRuntime } from '../state/actors';
 import { canWitness, stageOf } from '../state/decay';
@@ -54,7 +55,11 @@ export const createMemoryKeeper = ({ world, peerId, self, broadcast, onKept }: K
     if (!prop || !isRestorable(prop) || !canWitness(prop)) return null;
     if (Math.hypot(prop.pos.x - actor.pos.x, prop.pos.z - actor.pos.z) > REMEMBER_REACH_M + 1) return null;
     const chunk = chunkAt(prop.pos);
-    const isWritten = world.witness(chunk, { id: witnessIdOf(id, peerId), targetId: id, targetKind: 'prop', witnessPeerId: peerId, createdAt: Date.now() });
+    const isCreator = prop.creatorPeerId === peerId;
+    const prevWitnessTs = Math.max(prop.createdAt, prop.lastWitnessedAt ?? 0);
+    // v2.1 禁止自铭记永生：创建者自己最多将状态维持在 48 小时风化期下限，无法独自重置为鲜活态（0h）
+    const createdAt = computeSelfRestoreTimestamp(prevWitnessTs, Date.now(), isCreator);
+    const isWritten = world.witness(chunk, { id: witnessIdOf(id, peerId), targetId: id, targetKind: 'prop', witnessPeerId: peerId, createdAt });
     if (!isWritten) return null;
     broadcast({ type: 'restore_memory', targetKind: 'prop', targetId: id, chunk });
     pushRestoration(id, prop.pos.x, prop.pos.z);

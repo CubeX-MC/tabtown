@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import { AmbientMotes } from './AmbientMotes';
+import { ArtifactsLayer } from './ArtifactsLayer';
 import { setFinish } from './atmosphere';
 import { ActorsLayer } from './ActorMesh';
 import { CreaturesLayer } from './CreaturesLayer';
@@ -10,6 +11,7 @@ import { FootDust } from './FootDust';
 import { GrassLayer } from './GrassLayer';
 import { LampLight } from './LampLight';
 import { LeadTrail } from './LeadTrail';
+import { loadMbtiTemplates } from './mbtiAvatars';
 import { MemoryRipple } from './MemoryRipple';
 import { MeshOverlay } from './MeshOverlay';
 import { Photographer } from './Photographer';
@@ -34,6 +36,7 @@ export const TownCanvas = () => {
   useMemo(() => setFinish(profile.hasPost), [profile]);
   const [scale, setScale] = useState(1);
   useEffect(() => setScale(1), [level]);
+  useEffect(() => { loadMbtiTemplates().catch(() => {}); }, []);
   const dpr = Math.max(MIN_DPR, Math.min(window.devicePixelRatio, profile.maxDpr) * scale);
   const onSlow = useCallback((step: number) => {
     // 自动画质：分辨率降过一次仍跟不上，就整档降到低
@@ -52,7 +55,7 @@ export const TownCanvas = () => {
       dpr={dpr}
       camera={{ fov: 50, near: 0.15, far: 220 }}
       gl={{ antialias: !isMobile, powerPreference: 'high-performance' }}
-      onCreated={({ gl }) => Object.assign(gl, { toneMapping: THREE.NeutralToneMapping, toneMappingExposure: 0.95 })}
+      onCreated={({ gl }) => Object.assign(gl, { toneMapping: THREE.NeutralToneMapping, toneMappingExposure: 1.08 })}
     >
       <GpuGuard onUnrecoverable={remount} />
       {isInferring ? <FrameGovernor /> : <AdaptiveResolution onSlow={onSlow} />}
@@ -64,6 +67,7 @@ export const TownCanvas = () => {
       {profile.hasPost && <PostPipeline />}
       <LampLight />
       <PlacedPropsLayer />
+      <ArtifactsLayer />
       <PlotsLayer />
       <ActorsLayer />
       <FootDust />

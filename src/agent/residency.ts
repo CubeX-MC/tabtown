@@ -26,13 +26,16 @@ const arrivalNear = (near: { x: number; z: number }, index: number) => {
 
 export interface ResidencyDeps {
   peerId: PeerId;
+  /** 独立主权 AI 公民自己的 Ed25519 PeerId；缺省则按补位居民处理 */
+  sovereignPeerId?: PeerId;
+  citizenKind?: 'ephemeral_filler' | 'sovereign_citizen';
   device?: string;
   zone: Zone;
   chunk: () => ChunkKey;
   broadcast: (payload: LinkPayload) => void;
   syncActorIds: () => void;
   /** 角色登场后交给控制器驱动 */
-  onArrive: (actor: ActorRuntime, persona: string) => void;
+  onArrive: (actor: ActorRuntime, persona: string, citizenKind: 'ephemeral_filler' | 'sovereign_citizen') => void;
   /** 道别并走开；返回后角色仍在场，稍后才移除 */
   onRetire: (actor: ActorRuntime) => void;
   onGone: (actorId: string) => void;
@@ -41,13 +44,16 @@ export interface ResidencyDeps {
 interface Guest {
   id: string;
   chunk: ChunkKey;
+  citizenKind: 'ephemeral_filler' | 'sovereign_citizen';
   retireAt: number | null;
 }
 
-/** 弹性居民与临时帮手的登场、改名与退场 */
+/** 弹性居民、独立主权 AI 公民与临时帮手的登场、改名与退场 */
 export const createResidency = (deps: ResidencyDeps) => {
   const { peerId, zone } = deps;
-  const residentId = actorIdFor(peerId, 'resident', deps.device);
+  const residentKind: 'ephemeral_filler' | 'sovereign_citizen' = deps.citizenKind ?? (deps.sovereignPeerId ? 'sovereign_citizen' : 'ephemeral_filler');
+  const residentOwner = residentKind === 'sovereign_citizen' && deps.sovereignPeerId ? deps.sovereignPeerId : peerId;
+  const residentId = actorIdFor(residentOwner, residentKind === 'sovereign_citizen' ? 'self' : 'resident', residentKind === 'sovereign_citizen' ? '' : deps.device);
   const guests = new Map<string, Guest>();
   const enteredAt = Date.now();
 
@@ -55,16 +61,16 @@ export const createResidency = (deps: ResidencyDeps) => {
   /** 只有居民用主人定的名字与形象，临时帮手始终用镇上现成的 */
   const pickProfile = (id: string) => {
     const taken = new Set([...actors.values()].filter((a) => a.id !== id && a.kind !== 'sprite').map((a) => a.name));
-    return residentProfile(peerId, taken, id === residentId ? useTownStore.getState().casting : undefined);
+    return residentProfile(id === residentId ? residentOwner : peerId, taken, id === residentId ? useTownStore.getState().casting : undefined);
   };
 
-  const spawn = (id: string, at: { x: number; z: number }) => {
+  const spawn = (id: string, at: { x: number; z: number }, kind: 'ephemeral_filler' | 'sovereign_citizen' = 'ephemeral_filler', ownerPeerId: PeerId = peerId) => {
     const { name, persona, avatarSeed } = pickProfile(id);
     const seed = avatarSeed + guests.size * 7;
-    const actor = createActor({ id, ownerPeerId: peerId, kind: 'agent', name, avatarSeed: seed, pos: { x: at.x, y: 0, z: at.z } }, true);
+    const actor = createActor({ id, ownerPeerId, kind: 'agent', name, avatarSeed: seed, pos: { x: at.x, y: 0, z: at.z } }, true);
     actors.set(id, actor);
-    guests.set(id, { id, chunk: deps.chunk(), retireAt: null });
-    deps.onArrive(actor, persona);
+    guests.set(id, { id, chunk: deps.chunk(), citizenKind: kind, retireAt: null });
+    deps.onArrive(actor, persona, kind);
     deps.syncActorIds();
   };
 
@@ -101,15 +107,17 @@ export const createResidency = (deps: ResidencyDeps) => {
     manage: (): string | null => {
       const hadResident = guests.has(residentId);
       for (const guest of [...guests.values()]) {
-        // 居民留在原区块，由那里的人接手
-        if (guest.retireAt ? Date.now() >= guest.retireAt : guest.chunk !== deps.chunk()) remove(guest.id);
+        // 补位居民留在原区块；主权 AI 公民（sovereign_citizen）允许自由跨区探索
+        if (guest.retireAt ? Date.now() >= guest.retireAt : guest.citizenKind !== 'sovereign_citizen' && guest.chunk !== deps.chunk()) {
+          remove(guest.id);
+        }
       }
       if (guests.get(residentId)?.retireAt || (hadResident && !guests.has(residentId))) return null; // 刚离场，下一轮再决定是否补位
-      const plan = planResident(zone.online(), castsResident(useTownStore.getState().casting), guests.has(residentId), hasLiveModel());
+      const plan = planResident(zone.online(), castsResident(useTownStore.getState().casting), guests.has(residentId), hasLiveModel(), residentKind);
       if (plan === 'spawn' && Date.now() - enteredAt >= SETTLE_MS) {
         const center = chunkCenter(deps.chunk());
         const angle = Math.random() * Math.PI * 2;
-        spawn(residentId, { x: center.x + Math.cos(angle) * 6, z: center.z + Math.sin(angle) * 6 });
+        spawn(residentId, { x: center.x + Math.cos(angle) * 6, z: center.z + Math.sin(angle) * 6 }, residentKind, residentOwner);
       }
       if (plan === 'retire') retire(residentId);
       const resident = actors.get(residentId);

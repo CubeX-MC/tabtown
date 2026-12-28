@@ -8,8 +8,8 @@ import { BLEND_FRAGMENT, DOWN_FRAGMENT, FINAL_FRAGMENT, NOOK_FRAGMENT, SCREEN_VE
 
 const BLOOM_LEVELS = 6;
 const SAMPLES = 4;
-const BLOOM_KEEP = 0.72;
-const BLOOM_POWER = 0.34;
+const BLOOM_KEEP = 0.88;
+const BLOOM_POWER = 0.2;
 /** 光束的浓度：太阳越低越明显 */
 const MIST_LOW = 1.7;
 const MIST_HIGH = 0.42;

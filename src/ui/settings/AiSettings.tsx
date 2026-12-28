@@ -76,10 +76,11 @@ export const AiSettings = () => {
       <p className="hint">{t('模型在你的设备上运行，对话内容不会上传。生成文字时画面会降到 30 帧。')}</p>
       {report && advice && <ModelPicker report={report} advice={advice} isLoading={isLoading} refreshKey={engine.state} />}
 
-      <h3>{t('本机模型服务（Tier 3）')}</h3>
-      <p className="hint">{t('连接这台电脑上的 Ollama、LM Studio 等 OpenAI 兼容接口。只接受本机地址。')}</p>
+      <h3>{t('外部大脑桥接（Tier 3）')}</h3>
+      <p className="hint">{t('连接本机 Ollama / LM Studio，或任意兼容 OpenAI 接口的局域网或云端网关。密钥仅保存在这台设备。')}</p>
       <label>{t('地址')}<input value={bridge.baseUrl} onChange={(e) => setBridge({ ...bridge, baseUrl: e.target.value })} /></label>
       <label>{t('模型名')}<input value={bridge.model} onChange={(e) => setBridge({ ...bridge, model: e.target.value })} /></label>
+      <label>{t('API 密钥（可选）')}<input type="password" value={bridge.apiKey ?? ''} placeholder={t('本机服务通常留空')} onChange={(e) => setBridge({ ...bridge, apiKey: e.target.value })} /></label>
       <button type="button" disabled={isLoading || !bridge.model.trim()} onClick={connectBridge}>{t('连接')}</button>
 
       <h3>{t('公益托管')}</h3>

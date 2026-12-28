@@ -16,6 +16,7 @@ import { resolveTurn } from './net/turn';
 import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { AmbientSound } from './ui/AmbientSound';
 import { HudOverlay } from './ui/HudOverlay';
+import { PixelTownCanvas } from './world/PixelTownCanvas';
 import { TownCanvas } from './world/TownCanvas';
 import { t } from './i18n';
 
@@ -55,6 +56,7 @@ export const App = () => {
   const [town, setTown] = useState<TownClient | null>(null);
   const status = useTownStore((s) => s.status);
   const error = useTownStore((s) => s.error);
+  const renderMode = useTownStore((s) => s.renderMode);
 
   useEffect(() => {
     let client: TownClient | null = null;
@@ -96,7 +98,7 @@ export const App = () => {
   if (!town) return <main className="splash"><h1>TabTown</h1><p>{t('正在点亮路灯…')}</p></main>;
   return (
     <TownContext.Provider value={town}>
-      <TownCanvas />
+      {renderMode === 'pixel2d' ? <PixelTownCanvas /> : <TownCanvas />}
       <HudOverlay />
       <AmbientSound />
     </TownContext.Provider>

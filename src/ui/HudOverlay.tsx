@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
+import { t } from '../i18n';
 import { useTown } from '../app/context';
 import { interact } from '../app/interact';
-import { useTownStore } from '../state/useTownStore';
+import { patchTown, useTownStore, type MeshLayers } from '../state/useTownStore';
 import { ActorCard } from './ActorCard';
 import { BellModal } from './BellModal';
 import { BuildToolbar } from './BuildToolbar';
@@ -52,6 +53,26 @@ const Toast = () => {
   return <div className="toast-area" role="status">{toast && <p className="toast">{toast}</p>}</div>;
 };
 
+const LayerBar = () => {
+  const isMeshVisible = useTownStore((s) => s.isMeshVisible);
+  const layers = useTownStore((s) => s.meshLayers);
+  if (!isMeshVisible) return null;
+  const toggle = (key: keyof MeshLayers) => patchTown((s) => ({ meshLayers: { ...s.meshLayers, [key]: !s.meshLayers[key] } }));
+  const items: [keyof MeshLayers, string][] = [
+    ['network', t('算力网络')],
+    ['economy', t('承诺函经济')],
+    ['trust', t('信用派系')],
+    ['entropy', t('存在熵增')],
+  ];
+  return (
+    <div className="card layer-bar" role="group" aria-label={t('态势图层')}>
+      {items.map(([key, label]) => (
+        <button key={key} type="button" aria-pressed={layers[key]} onClick={() => toggle(key)}>{label}</button>
+      ))}
+    </div>
+  );
+};
+
 export const HudOverlay = () => {
   const panel = useTownStore((s) => s.panel);
   const isBuilding = useTownStore((s) => s.isBuilding);
@@ -74,6 +95,7 @@ export const HudOverlay = () => {
       <RegionTitle />
       {isBuilding && !isLocked && <BuildToolbar />}
       <RitualHud />
+      <LayerBar />
       <ActorCard />
       <Banner />
       <Toast />
