@@ -77,6 +77,8 @@ export const openTown = async (browser, url, { context, name, relays, viewport =
     window.RTCPeerConnection = class extends Native { constructor(...args) { super(...args); all.push(new WeakRef(this)); } };
     window.__openPcs = () => all.map((x) => x.deref()).filter((pc) => pc && pc.connectionState === 'connected').length;
   });
+  // 既有验收按“拖动视角 + 中文”编写；要测锁定鼠标或别的语言时由 init 覆盖
+  await page.addInitScript(() => { localStorage.setItem('tabtown-controls', 'drag'); localStorage.setItem('tabtown-lang', 'zh'); });
   if (init) await page.addInitScript(init);
   if (relays) {
     await page.addInitScript((value) => {

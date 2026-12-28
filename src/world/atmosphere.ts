@@ -73,6 +73,8 @@ const SEE_THROUGH = `
 export interface AirOptions {
   isSeeThrough?: boolean;
   isSwaying?: boolean;
+  /** 自己发光的东西不再叠加灯光与云影 */
+  isGlowing?: boolean;
 }
 
 const SWAY = `
@@ -86,7 +88,7 @@ export const airUniforms = {
 };
 
 /** 让一种受光材质接上共用的空气 */
-export const breathe = <T extends THREE.Material>(material: T, { isSeeThrough = false, isSwaying = false }: AirOptions = {}): T => {
+export const breathe = <T extends THREE.Material>(material: T, { isSeeThrough = false, isSwaying = false, isGlowing = false }: AirOptions = {}): T => {
   const before = material.onBeforeCompile;
   material.onBeforeCompile = (shader, renderer) => {
     before.call(material, shader, renderer);
@@ -103,11 +105,11 @@ export const breathe = <T extends THREE.Material>(material: T, { isSeeThrough = 
     shader.fragmentShader = shader.fragmentShader
       .replace('#include <common>', `#include <common>${NOISE}${GRASS_COLOR}${LIGHT}`)
       .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>${isSeeThrough ? SEE_THROUGH : ''}`)
-      .replace('#include <opaque_fragment>', `
+      .replace('#include <opaque_fragment>', isGlowing ? '#include <opaque_fragment>' : `
         vec3 airNormal = normalize(cross(dFdx(vAir), dFdy(vAir)));
         outgoingLight = outgoingLight * cloudShade(vAir.xz) + diffuseColor.rgb * lampLight(vAir, airNormal);
         #include <opaque_fragment>`);
   };
-  material.customProgramCacheKey = () => `air:${isSeeThrough}:${isSwaying}:${before.toString().length}`;
+  material.customProgramCacheKey = () => `air:${isSeeThrough}:${isSwaying}:${isGlowing}:${before.toString().length}`;
   return material;
 };

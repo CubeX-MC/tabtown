@@ -29,6 +29,10 @@ export interface EphemeralTransformPacket {
   /** 无模型托管时开始休息的时刻 */
   restingSince?: number;
   emote?: Emote;
+  /** 姿势编号，见 state/pose.ts；站着时不带 */
+  pose?: number;
+  /** 切磋中的剩余体力；带着它就表示愿意被打 */
+  hearts?: number;
 }
 
 /** 签名信封：所有可靠业务事件必须封装签名 */
@@ -121,7 +125,9 @@ export type TownEventPayloadV1_3 =
   /** 向签发人兑付；推理类附上问题 */
   | { type: 'claim_redeem_request'; claim: SignedClaim; requestId: string; promptText?: string }
   /** 签发人的答复；声称已兑付时必须拿出当时收回的函 */
-  | { type: 'claim_redeem_ack'; claimId: string; requestId: string; accepted: boolean; rejectReason?: ClaimRejectReason; counter?: SignedClaim };
+  | { type: 'claim_redeem_ack'; claimId: string; requestId: string; accepted: boolean; rejectReason?: ClaimRejectReason; counter?: SignedClaim }
+  /** 切磋中的一击，只发给被打的人，由对方核对距离与节奏 */
+  | { type: 'strike'; actorId: string; targetActorId: string };
 
 export type ClaimKind = 'proxy_inference' | 'materials' | 'custom_pact';
 export type ClaimRejectReason = 'already_burned' | 'expired' | 'invalid_chain' | 'insufficient' | 'unavailable' | 'declined';
@@ -225,6 +231,8 @@ export interface PlacedProp {
   rotY: number;
   colorHex: string;
   label?: string;
+  /** 告示牌上的正文 */
+  text?: string;
   creatorPeerId: PeerId;
   createdAt: number;
   /** 大型设施落成前为 blueprint；缺省视为 active */

@@ -1,7 +1,8 @@
 import type { ChunkKey, Vec3 } from '../types/protocol';
-import { CHUNK_SIZE, chunkAt, chunkCenter, parseChunkKey, TOWN_SEED, WORLD_LIMIT } from '../types/world';
+import { CHUNK_SIZE, chunkAt, chunkCenter, parseChunkKey, PLOT_SIZE, TOWN_SEED, WORLD_LIMIT } from '../types/world';
 import { regionOf, type Biome, type RoofStyle, type Wonder } from './biomes';
 import { furnitureSlabs, roomSeats, turnSeat, turnSlab, wallSlabs, type RoomSeat, type Slab } from './rooms';
+import { wallsNear } from './blockWalls';
 import { between, choose, hashSeed, mulberry32, type Rng } from './random';
 
 export type LayoutKind =
@@ -51,7 +52,7 @@ export interface PlotCorner {
   x: number;
   z: number;
 }
-export const PLOT_SIZE = 16;
+export { PLOT_SIZE };
 
 export const ROAD_HALF_WIDTH = 2.6;
 const TOWN_PLAZA_RADIUS = 13;
@@ -276,6 +277,8 @@ export const generateLayout = (key: ChunkKey): ChunkLayout => {
   };
 };
 
+export { setPlotWalls } from './blockWalls';
+
 const cache = new Map<ChunkKey, ChunkLayout>();
 export const layoutOf = (key: ChunkKey): ChunkLayout => {
   const cached = cache.get(key);
@@ -286,33 +289,6 @@ export const layoutOf = (key: ChunkKey): ChunkLayout => {
 };
 
 export const plotOf = (key: ChunkKey): PlotCorner => layoutOf(key).plot;
-
-// ---------- 方块碰撞 ----------
-/** 每块地 16×16 个柱位里，哪些在人的高度上有方块；由方块系统随世界变化更新 */
-const walls = new Map<ChunkKey, Uint8Array>();
-export const setPlotWalls = (key: ChunkKey, columns: Uint8Array | null): void => {
-  if (columns) walls.set(key, columns);
-  else walls.delete(key);
-};
-const isWall = (columns: Uint8Array, gx: number, gz: number): boolean =>
-  gx >= 0 && gx < PLOT_SIZE && gz >= 0 && gz < PLOT_SIZE && columns[gz * PLOT_SIZE + gx] === 1;
-/** 陷得比这更深说明方块是后来盖到身上的，而不是走进去的 */
-const MAX_SINK_M = 0.3;
-/** 身边的方块柱（局部坐标）。人被方块盖住时不阻拦，让他能走出来 */
-const wallsNear = (key: ChunkKey, x: number, z: number): Collider[] => {
-  const columns = walls.get(key);
-  if (!columns) return [];
-  const plot = plotOf(key);
-  const [gx, gz] = [Math.floor(x - plot.x), Math.floor(z - plot.z)];
-  if (gx < -1 || gx > PLOT_SIZE || gz < -1 || gz > PLOT_SIZE) return [];
-  const depth = Math.min(x - plot.x - gx, plot.x + gx + 1 - x, z - plot.z - gz, plot.z + gz + 1 - z);
-  if (isWall(columns, gx, gz) && depth > MAX_SINK_M) return [];
-  // 先挡脚下与正对的四面，再挡四角，贴墙走时不会被墙缝勾住
-  return [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [-1, 1], [-1, -1]]
-    .map(([dx, dz]) => [gx + dx!, gz + dz!] as const)
-    .filter(([cx, cz]) => isWall(columns, cx, cz))
-    .map(([cx, cz]) => ({ type: 'box', x: plot.x + cx + 0.5, z: plot.z + cz + 0.5, hx: 0.5, hz: 0.5 }));
-};
 
 const pushOut = (x: number, z: number, c: Collider, radius: number): [number, number] => {
   if (c.type === 'circle') {
@@ -332,10 +308,10 @@ const pushOut = (x: number, z: number, c: Collider, radius: number): [number, nu
 const clampWorld = (v: number) => Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, v));
 
 /** 把目标位置推出障碍物并夹在世界边界内；沿墙滑动自然成立 */
-export const resolveCollisions = (x: number, z: number, radius = PLAYER_RADIUS): { x: number; z: number } => {
+export const resolveCollisions = (x: number, z: number, radius = PLAYER_RADIUS, feet = 0): { x: number; z: number } => {
   const key = chunkAt({ x, z });
   const center = chunkCenter(key);
-  const colliders = [...layoutOf(key).colliders, ...wallsNear(key, x - center.x, z - center.z)];
+  const colliders = [...layoutOf(key).colliders, ...wallsNear(key, x - center.x, z - center.z, feet)];
   const [lx, lz] = colliders.reduce<[number, number]>(([px, pz], c) => pushOut(px, pz, c, radius), [x - center.x, z - center.z]);
   return { x: clampWorld(lx + center.x), z: clampWorld(lz + center.z) };
 };

@@ -12,14 +12,15 @@ import { pixelBoardChanges, type PixelBoard } from '../world/pixelBoard';
 import { VOXEL_CELLS, VOXEL_SIZE, VoxelDelta, voxelIndex, type VoxelEntry } from '../world/voxel';
 import { addCells, cellOnFace, floodPlane, isInPlot, type GridCell, type VoxelHit } from '../world/voxelPick';
 import type { Materials } from './materials';
+import { playEffect } from './sounds';
 
 const REACH_M = 24;
 /** 连续点击与拖动合并成一条记录再提交，省下频率额度 */
 const COMMIT_MS = 1_200;
 /** 给手动搭建留余量，画板不能一次用光额度 */
 const PIXELS_PER_MINUTE = 6;
-/** 墙与人等高的两层：高于此处的方块可以从下面走过 */
-const WALL_LAYERS = 2;
+/** 人的身高：脚下与头顶以上可以放方块 */
+const BODY_HEIGHT_M = 1.7;
 const BODY_M = 0.8;
 
 export const EMPTY_PLOT: PlotView = { cells: new Uint8Array(VOXEL_CELLS), owners: [], tags: [] };
@@ -36,15 +37,11 @@ interface Composed { voxels: VoxelEditRecord[]; tags: VoxelTagRecord[]; view: Pl
 /** 还没写进世界的改动，先画在自己眼前 */
 interface Pending { chunk: ChunkKey; cells: Map<number, VoxelEntry> }
 /** 一次按下到松开；拖动只在起手那一面上延伸，不会越叠越高 */
-interface Gesture { chunk: ChunkKey; face: VoxelHit; isMoved: boolean }
+interface Gesture { chunk: ChunkKey; face: VoxelHit; isMoved: boolean; material: number }
 
 const isSame = <T>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((v, i) => v === b[i]);
 const opposite = ({ x, y, z }: GridCell): GridCell => ({ x: -x, y: -y, z: -z });
-const wallsOf = (cells: Uint8Array): Uint8Array | null => {
-  const columns = new Uint8Array(PLOT_SIZE * PLOT_SIZE);
-  for (let i = 0; i < WALL_LAYERS * columns.length; i += 1) if (cells[i]) columns[i % columns.length] = 1;
-  return columns.some(Boolean) ? columns : null;
-};
+const wallsOf = (cells: Uint8Array): Uint8Array | null => (cells.some(Boolean) ? cells : null);
 
 /** 方块地块：把签名记录合成为眼前的样子，并把搭建动作写回去 */
 export const createMason = ({ world, peerId, self, isHidden, materials }: MasonDeps) => {
@@ -118,7 +115,7 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
   /** 摆件或自己站着的地方不能塞方块 */
   const isOccupied = (chunk: ChunkKey, { x, y, z }: GridCell): boolean => {
     const at = spotCenter({ chunk, x, z });
-    if (y < WALL_LAYERS && Math.hypot(at.x - self.pos.x, at.z - self.pos.z) < BODY_M) return true;
+    if (y + 1 > self.pos.y + 0.05 && y < self.pos.y + BODY_HEIGHT_M && Math.hypot(at.x - self.pos.x, at.z - self.pos.z) < BODY_M) return true;
     return world.view(chunk).props.some((p) => Math.hypot(p.pos.x - at.x, p.pos.z - at.z) < PREFABS[p.prefabId].radius + 0.5);
   };
   const costOf = (chunk: ChunkKey, entries: readonly VoxelEntry[]): number => {
@@ -211,9 +208,10 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
   return {
     sync,
     plotAt,
-    /** 按下：按当前画笔搭、拆、铺或写标签 */
-    begin: (chunk: ChunkKey, hit: VoxelHit) => {
-      const { buildMaterial: material, buildBrush: brush, buildTag } = useTownStore.getState();
+    /** 按下：按当前画笔搭、拆、铺或写标签；override 指定材质，0 为拆 */
+    begin: (chunk: ChunkKey, hit: VoxelHit, override?: number) => {
+      const { buildMaterial, buildBrush: brush, buildTag } = useTownStore.getState();
+      const material = override ?? buildMaterial;
       gesture = null;
       if (brush === 'tag') {
         const problem = hit.solid ? tag(chunk, hit.solid, buildTag) : '先点一块方块';
@@ -224,13 +222,13 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
       const problem = brush === 'fill' ? fill(chunk, hit, from, material) : dab(chunk, from, material);
       show(chunk);
       if (problem) return showToast(problem);
-      if (brush === 'single') gesture = { chunk, face: hit, isMoved: false };
+      playEffect(material ? 'place' : 'break');
+      if (brush === 'single') gesture = { chunk, face: hit, isMoved: false, material };
     },
     /** 拖动：视线（相对地块原点）扫过的格子，都在起手的那一面上 */
     drag: (origin: GridCell, dir: GridCell) => {
       if (!gesture) return;
-      const { chunk, face } = gesture;
-      const material = useTownStore.getState().buildMaterial;
+      const { chunk, face, material } = gesture;
       const cell = cellOnFace(face, material !== 0, origin, dir);
       if (!cell || isSolidAt(chunk, cell) === (material !== 0)) return;
       gesture = { ...gesture, isMoved: true };
@@ -240,12 +238,12 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
     /** 按住不动：沿着点中的那一面继续往外搭，或往里拆 */
     hold: () => {
       if (!gesture || gesture.isMoved) return;
-      const { chunk, face } = gesture;
-      const isPlacing = useTownStore.getState().buildMaterial !== 0;
+      const { chunk, face, material } = gesture;
+      const isPlacing = material !== 0;
       const from = isPlacing ? face.empty : face.solid;
       const next = from && addCells(from, isPlacing ? face.normal : opposite(face.normal));
       if (!next || !isInPlot(next) || isSolidAt(chunk, next) === isPlacing) return;
-      if (dab(chunk, next, useTownStore.getState().buildMaterial)) return;
+      if (dab(chunk, next, material)) return;
       gesture = { ...gesture, face: { ...face, ...(isPlacing ? { empty: next } : { solid: next }) } };
       show(chunk);
     },

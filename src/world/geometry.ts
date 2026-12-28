@@ -106,4 +106,4 @@ export const structureMaterial = breathe(surface(), { isSeeThrough: true });
 export const foliageMaterial = breathe(surface(), { isSeeThrough: true, isSwaying: true });
 export const setWind = (seconds: number): void => { air.time.value = seconds; };
 /** 夜间发光的窗户与灯罩，强度由昼夜系统统一驱动 */
-export const glowMaterial = new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false });
+export const glowMaterial = breathe(new THREE.MeshBasicMaterial({ vertexColors: true, toneMapped: false }), { isSeeThrough: true, isGlowing: true });

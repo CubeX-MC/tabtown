@@ -30,7 +30,6 @@ import {
   MAX_CHAT_LENGTH,
   PROXIMITY_RADIUS,
   TRANSFORM_HZ,
-  WALK_SPEED,
 } from '../types/world';
 import { LANDMARKS, portalArrival } from '../world/layout';
 import { createArchaeology } from './archaeology';
@@ -41,8 +40,11 @@ import { createExchange } from './exchange';
 import { createMaterials } from './materials';
 import { createDelegation, type StoredDelegation } from './delegation';
 import { createMemoryKeeper } from './memoryKeeper';
-import { moveByDirection, type MoveTarget } from './movement';
-import { advance, type Walker } from './navigate';
+import { createBody } from './body';
+import type { MoveTarget } from './movement';
+import { seatNear } from './seats';
+import { playEffect } from './sounds';
+import { createSpar } from './spar';
 import { createMutualAid } from './mutualAid';
 import { createOwnDevices, type StoredDevices } from './ownDevices';
 import { arrivalOf, effectivePortals, gateNear, isTownAnchor } from './portals';
@@ -100,10 +102,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   const movement = createMovementValidator();
   const chatLimiter = createRateLimiter();
   const timers: ReturnType<typeof setInterval>[] = [];
-  const input = { x: 0, z: 0 };
   const joystick = { x: 0, y: 0 };
   let nextPortalAt = 0;
-  let target: MoveTarget | null = null;
   let beckonUntil = 0;
   let leadUntil = 0;
   let isTyping = false;
@@ -190,6 +190,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     true,
   );
   actors.set(self.id, self);
+  const body = createBody(self);
+  const spar = createSpar({ self, body, links: () => transport.links(), send: (link, payload) => transport.send(link, payload), isHidden: (id) => social.isHidden(id) });
   const materials = createMaterials(stored.materials);
   const exchange = createExchange(stored.claims, {
     signer, materials, transport: () => transport, displayName: () => identity.displayName, isHidden: social.isHidden,
@@ -379,6 +381,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'proxy_decline':
         if (aid.onDecline(senderPeerId, payload.requestId)) showToast(payload.reason === 'failed' ? '对方的模型没能答出来，换个问法再试' : '对方现在只替自己信任的人推理');
         return undefined;
+      case 'strike': return void spar.onStrike(payload, senderPeerId);
       case 'claim_transfer':
       case 'claim_redeem_request':
       case 'claim_redeem_ack': return exchange.onEvent(payload, link);
@@ -491,17 +494,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   });
 
   // ---------- 模拟主循环 ----------
-  const walker: Walker = { actor: self, route: [] };
   const stepSelf = (dt: number, now: number) => {
-    const before = { x: self.pos.x, z: self.pos.z };
-    if (input.x || input.z) {
-      target = null;
-      moveByDirection(self, input.x, input.z, WALK_SPEED, dt);
-    } else if (target && !advance(walker, target, WALK_SPEED, dt)) {
-      target = null;
-    }
-    const isMoving = Math.hypot(self.pos.x - before.x, self.pos.z - before.z) > 0.002;
-    if (isMoving) self.anim = 'walk';
+    if (body.step(dt)) self.anim = 'walk';
     else if (now < beckonUntil) self.anim = 'beckon';
     else self.anim = isTyping ? 'think' : now < self.bubbleUntil ? 'talk' : 'idle';
   };
@@ -540,6 +534,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     patchIfChanged('isArbiter', zone.isLeading());
     if (!agents.isAfk()) keeper.tick(now);
     turing.watch();
+    spar.tick();
+    patchIfChanged('challenger', spar.challenger());
     const { lead, isTuring } = useTownStore.getState();
     if (lead && (now > leadUntil || Math.hypot(lead.x - self.pos.x, lead.z - self.pos.z) < LEAD_REACHED_M)) patchTown({ lead: null });
     const { nearby, nearbyId } = findNearby(self, aoi.current(), keeper);
@@ -562,7 +558,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     setTimeout(() => {
       self.pos.x = dest.x;
       self.pos.z = dest.z;
-      target = null;
+      body.reset();
     }, PORTAL_LEAD_MS);
     return true;
   };
@@ -611,7 +607,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   return {
     peerId,
     self,
-    input,
+    input: body.input,
+    body,
+    spar,
     joystick,
     clock: zone.clock,
     builder,
@@ -673,15 +671,22 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     tick,
     transport,
     moveTo: (next: MoveTarget) => {
-      target = next;
-      walker.route = [];
+      body.moveTo(next);
     },
     setAfk: (isAfk: boolean) => {
-      target = null;
+      body.reset();
+      spar.stop();
       agents.setAfk(isAfk);
     },
     setEngine,
     beckon,
+    /** 在身边的长椅、凳子或床沿坐下 */
+    sit: () => {
+      const seat = seatNear(self);
+      if (!seat) return showToast('旁边没有空座位');
+      body.sitOn(seat);
+      playEffect('sit');
+    },
     /** 铭记身边正在褪色的东西 */
     remember: () => {
       const prop = keeper.decayingNear(self.pos);
@@ -738,7 +743,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       openDocs: world.openChunks(),
       carried: backpack.carriedChunks(),
       links: transport.links().map((l) => ({ peerId: l.peerId, device: l.device, chunk: l.chunk, fast: l.fast?.readyState })),
-      actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pos: { ...a.pos }, bubble: a.bubble, emote: Date.now() < a.emoteUntil ? a.emote : null, restingSince: a.restingSince })),
+      actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pose: a.pose, hearts: a.hearts, pos: { ...a.pos }, bubble: a.bubble, emote: Date.now() < a.emoteUntil ? a.emote : null, restingSince: a.restingSince })),
       state: useTownStore.getState(),
     }),
   };

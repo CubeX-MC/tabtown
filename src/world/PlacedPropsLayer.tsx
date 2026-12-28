@@ -12,6 +12,7 @@ import { blob, flatMaterial, glowMaterial, mergeParts } from './geometry';
 import { pointer } from './pointer';
 import { buildPrefab, BULBS } from './prefabs';
 import { createStager, isSolid, MORPH_MS, type ChunkStage, type StagedProp } from './propStages';
+import { SIGN_H, SIGN_W, signTexture } from './signTexture';
 import { createTextSprite, NAME_STYLE } from './textSprite';
 import { heightAt } from './relief';
 
@@ -29,6 +30,23 @@ const PropLabel = ({ staged: { prop, look } }: { staged: StagedProp }) => {
   label.set(look === 'blueprint' ? `${prop.label || PREFABS[prop.prefabId].name}（待共鸣）` : prop.label ?? '');
   label.setOpacity(look === 'phantom' ? 0.45 : 1);
   return <primitive object={label.sprite} position={[prop.pos.x, (LABEL_Y[prop.prefabId] ?? 1.6) + heightAt(prop.pos.x, prop.pos.z), prop.pos.z]} />;
+};
+
+/** 告示牌正文直接画在牌面上，两面都能读 */
+const SignText = ({ prop }: { prop: PlacedProp }) => {
+  const texture = useMemo(() => signTexture(prop.text ?? '', prop.colorHex), [prop.text, prop.colorHex]);
+  useEffect(() => () => texture.dispose(), [texture]);
+  const { x, z } = prop.pos;
+  return (
+    <group position={[x, heightAt(x, z), z]} rotation-y={prop.rotY}>
+      {[[0.112, 0], [0.008, Math.PI]].map(([depth, turn]) => (
+        <mesh key={turn} position={[0, 1.5, depth!]} rotation-y={turn!}>
+          <planeGeometry args={[SIGN_W, SIGN_H]} />
+          <meshLambertMaterial map={texture} />
+        </mesh>
+      ))}
+    </group>
+  );
 };
 
 /** 实体与虚影之间的过渡：单独一份半透明网格渐显或渐隐 */
@@ -78,6 +96,7 @@ const ChunkProps = memo(({ stage: { props } }: { stage: ChunkStage }) => {
       {has(layers.residue) && <mesh geometry={layers.residue} material={residueMaterial} />}
       {has(layers.blueprint) && <mesh geometry={layers.blueprint} material={blueprintMaterial} />}
       {props.filter((s) => s.morph).map((s) => <Morph key={s.prop.id} staged={s} />)}
+      {props.filter((s) => s.prop.text && isSolid(s.look)).map((s) => <SignText key={s.prop.id} prop={s.prop} />)}
       {props.filter((s) => (s.prop.label && s.look !== 'forgotten') || s.look === 'blueprint').map((s) => <PropLabel key={s.prop.id} staged={s} />)}
     </>
   );

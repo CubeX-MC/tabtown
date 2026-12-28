@@ -5,9 +5,11 @@ import type { ChunkKey, PeerId } from '../types/protocol';
 import { LANDMARKS, portalPosition } from '../world/layout';
 import type { MemoryKeeper } from './memoryKeeper';
 import { gateNear } from './portals';
+import { seatNear } from './seats';
 import { BELL_REACH_M } from './voice';
 
 const INTERACT_RADIUS = 4;
+const SIGN_RADIUS = 2.6;
 
 export type NearbyState = Pick<ReturnType<typeof useTownStore.getState>, 'nearby' | 'nearbyId'>;
 
@@ -26,7 +28,10 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
   if (near(LANDMARKS.stall)) return { nearby: 'turing', nearbyId: null };
   if (near(LANDMARKS.noteBox)) return { nearby: 'notebox', nearbyId: null };
   const landmark = props.find((p) => (p.prefabId === 'lighthouse' || p.prefabId === 'knowledge_pavilion') && p.activationState !== 'blueprint' && stageOf(p) !== 'forgotten' && near(p.pos));
-  return { nearby: landmark ? 'landmark' : null, nearbyId: landmark?.id ?? null };
+  if (landmark) return { nearby: 'landmark', nearbyId: landmark.id };
+  const sign = props.find((p) => p.prefabId === 'signpost' && p.creatorPeerId === self.ownerPeerId && stageOf(p) !== 'forgotten' && near(p.pos, SIGN_RADIUS));
+  if (sign) return { nearby: 'sign', nearbyId: sign.id };
+  return { nearby: self.pose !== 'sit' && seatNear(self) ? 'seat' : null, nearbyId: null };
 };
 
 export interface Neighbor {
