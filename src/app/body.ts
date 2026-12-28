@@ -17,6 +17,15 @@ const KNOCK_LIFT = 4;
 const KNOCK_DECAY = 6;
 const STAND_UP_M = 0.7;
 const MOVED_M = 0.002;
+/** 起步有一瞬的加速，松手后滑出小半步，不再一格一格地启停 */
+const START_PACE = 0.3;
+const SPEED_UP_S = 0.12;
+const SLOW_DOWN_S = 0.1;
+/** 落地前一点点按下的跳也算数 */
+const JUMP_BUFFER_S = 0.13;
+/** 空中按住跳：披风兜住风，慢慢飘下来 */
+const GLIDE_FALL = 2.1;
+const GLIDE_MIN_M = 0.35;
 
 export interface SeatSpot {
   x: number;
@@ -29,12 +38,16 @@ export interface BodyControls {
   isCrouching: boolean;
   /** 第一人称、搭建或切磋时身体始终朝向镜头方向；null 表示朝着走的方向 */
   facing: number | null;
+  /** 空中按住跳就滑翔 */
+  isGliding: boolean;
 }
 
 /** 主控角色的身体：走跑蹲跳、摆姿势、坐下、挨打后踉跄。不碰网络 */
 export const createBody = (self: ActorRuntime, now: () => number = Date.now) => {
   const input = { x: 0, z: 0 };
-  const controls: BodyControls = { isRunning: false, isCrouching: false, facing: null };
+  const controls: BodyControls = { isRunning: false, isCrouching: false, facing: null, isGliding: false };
+  /** 上一次的方向与此刻的步速，松手后用来滑停 */
+  const drift = { x: 0, z: 0, pace: 0 };
   const walker: Walker = { actor: self, route: [] };
   const knock = { x: 0, z: 0 };
   let target: MoveTarget | null = null;
@@ -44,6 +57,8 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now) => 
   let isAirborne = false;
   let swingUntil = 0;
   let downUntil = 0;
+  let jumpWanted = 0;
+  let landedAt = 0;
 
   const halt = () => {
     target = null;
@@ -60,17 +75,25 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now) => 
     held = 'none';
     isSeated = false;
   };
+  const leap = () => {
+    vy = JUMP_SPEED;
+    jumpWanted = 0;
+  };
 
   const fall = (dt: number) => {
     const floor = floorAt(self.pos.x, self.pos.z, self.pos.y);
     if (vy <= 0 && self.pos.y <= floor + 1e-3) {
       Object.assign(self.pos, { y: floor });
+      if (isAirborne) landedAt = -vy;
       vy = 0;
       isAirborne = false;
+      if (jumpWanted > 0) leap();
       return;
     }
     isAirborne = true;
+    jumpWanted = Math.max(0, jumpWanted - dt);
     vy -= GRAVITY * dt;
+    if (controls.isGliding && self.pos.y - floor > GLIDE_MIN_M) vy = Math.max(vy, -GLIDE_FALL);
     const next = self.pos.y + vy * dt;
     if (vy > 0 && isHeadBlocked(self.pos.x, self.pos.z, next)) vy = 0;
     else self.pos.y = Math.max(floor, next);
@@ -86,14 +109,24 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now) => 
     Object.assign(knock, { x: knock.x * keep, z: knock.z * keep });
   };
 
+  const coast = (speed: number, dt: number) => {
+    drift.pace = held === 'none' ? Math.max(0, drift.pace - dt / SLOW_DOWN_S) : 0;
+    if (drift.pace > 0) moveByDirection(self, drift.x, drift.z, speed * drift.pace, dt);
+  };
   const travel = (dt: number) => {
     const isSteering = Math.hypot(input.x, input.z) > 0.05;
     if (isSteering) halt();
-    if (!isSteering && !target) return;
-    if (held !== 'none') rise();
     const speed = controls.isCrouching ? CROUCH_SPEED : controls.isRunning ? RUN_SPEED : WALK_SPEED;
-    if (isSteering) moveByDirection(self, input.x, input.z, speed, dt);
-    else if (target && !advance(walker, target, speed, dt)) halt();
+    if (!isSteering && !target) return coast(speed, dt);
+    if (held !== 'none') rise();
+    drift.pace = Math.min(1, Math.max(START_PACE, drift.pace) + dt / SPEED_UP_S);
+    if (isSteering) {
+      Object.assign(drift, { x: input.x, z: input.z });
+      moveByDirection(self, input.x, input.z, speed * drift.pace, dt);
+      return;
+    }
+    Object.assign(drift, { x: 0, z: 0 });
+    if (target && !advance(walker, target, speed * drift.pace, dt)) halt();
   };
 
   const poseNow = (isMoving: boolean): Pose => {
@@ -110,6 +143,8 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now) => 
     halt,
     isDown,
     isAirborne: () => isAirborne,
+    /** 上一次落地有多重（米/秒），供镜头、尘土与声音取用 */
+    landingSpeed: () => landedAt,
     moveTo: (next: MoveTarget) => {
       halt();
       target = next;
@@ -128,7 +163,8 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now) => 
     jump: () => {
       if (isDown()) return;
       if (held !== 'none') rise();
-      if (!isAirborne) vy = JUMP_SPEED;
+      if (isAirborne) jumpWanted = JUMP_BUFFER_S;
+      else leap();
     },
     /** 摆姿势；再选一次同样的就站起来 */
     strike: (pose: Pose) => {
@@ -144,6 +180,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now) => 
       Object.assign(self.pos, { x: seat.x, y: 0, z: seat.z });
       self.rotY = seat.rotY;
       held = 'sit';
+      drift.pace = 0;
       isSeated = true;
       vy = 0;
     },
@@ -171,6 +208,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now) => 
       isSeated = false;
       vy = 0;
       Object.assign(knock, { x: 0, z: 0 });
+      drift.pace = 0;
       self.pos.y = 0;
       self.pose = 'none';
     },

@@ -1,5 +1,7 @@
 import type * as THREE from 'three';
 import type { ActorRuntime } from '../state/actors';
+import { FRAME_SCALE, HIP_Y } from './avatar';
+import { wrapAngle } from './interpolation';
 
 /** 角色的骨架动作：每帧由状态直接算出目标姿态，再平滑过渡过去。 */
 export interface Limbs {
@@ -9,13 +11,29 @@ export interface Limbs {
   legR: THREE.Object3D | null;
   shinL: THREE.Object3D | null;
   shinR: THREE.Object3D | null;
+  foreL: THREE.Object3D | null;
+  foreR: THREE.Object3D | null;
+  cape: THREE.Object3D | null;
 }
+/** 只影响观感的惯性：转弯时身体内倾，落地时微微一压 */
+export interface Gait { heading: number; lean: number; squash: number; isAirborne: boolean }
+export const createGait = (): Gait => ({ heading: 0, lean: 0, squash: 0, isAirborne: false });
 type Rig = { [K in keyof Limbs]: THREE.Object3D } & { torso: THREE.Object3D };
 
 const STRIDE_RATE = 9;
 const RUN_RATE = 13;
 const POSE_RATE = 14;
+/** 布料比身体慢半拍 */
+const CAPE_RATE = 5;
 const QUARTER = Math.PI / 2;
+/** 椅面与地面的动作按胯高 0.56 米定的，腿更长的身形要多沉下去一些 */
+const SINK_M = HIP_Y * FRAME_SCALE - 0.56;
+
+/** 两肘的弯曲，负数为向前 */
+const elbows = ({ foreL, foreR }: Rig, left: number, right: number) => {
+  foreL.rotation.x = left;
+  foreR.rotation.x = right;
+};
 
 const legs = ({ legL, legR, shinL, shinR }: Rig, [hipL, hipR, kneeL, kneeR]: readonly [number, number, number, number], spread = 0) => {
   legL.rotation.set(hipL, 0, -spread);
@@ -26,8 +44,9 @@ const legs = ({ legL, legR, shinL, shinR }: Rig, [hipL, hipR, kneeL, kneeR]: rea
 const stride = (rig: Rig, t: number, rate: number, reach: number) => {
   const swing = Math.sin(t * rate);
   legs(rig, [swing * reach, -swing * reach, Math.max(0, -Math.cos(t * rate)) * reach * 1.1, Math.max(0, Math.cos(t * rate)) * reach * 1.1]);
-  rig.armL.rotation.set(-swing * reach * 0.85, 0, -0.18);
-  rig.armR.rotation.set(swing * reach * 0.85, 0, 0.18);
+  rig.armL.rotation.set(-swing * reach * 0.7, 0, -0.14);
+  rig.armR.rotation.set(swing * reach * 0.7, 0, 0.14);
+  elbows(rig, -0.25 - reach * 0.5 + swing * 0.2, -0.25 - reach * 0.5 - swing * 0.2);
   rig.torso.position.y = Math.abs(Math.cos(t * rate)) * 0.07;
 };
 
@@ -35,20 +54,29 @@ const stride = (rig: Rig, t: number, rate: number, reach: number) => {
 const gesture = (actor: ActorRuntime, rig: Rig, t: number) => {
   const { armL, armR, torso } = rig;
   switch (actor.anim) {
-    case 'wave': return void armR.rotation.set(0, 0, 2.6 + Math.sin(t * 11) * 0.35);
-    case 'talk': return void armR.rotation.set(-0.7 + Math.sin(t * 6) * 0.25, 0, 0.25);
+    case 'wave':
+      armR.rotation.set(0, 0, 2.5 + Math.sin(t * 9) * 0.3);
+      return elbows(rig, -0.15, -0.3);
+    case 'talk':
+      armL.rotation.set(-0.3 + Math.sin(t * 3.1) * 0.12, 0, -0.2);
+      armR.rotation.set(-0.5 + Math.sin(t * 4.3) * 0.18, 0, 0.22);
+      return elbows(rig, -0.9 + Math.sin(t * 3.1) * 0.2, -1.2 + Math.sin(t * 4.3) * 0.3);
     case 'think':
-      armR.rotation.set(-2.1, 0, -0.35);
+      armL.rotation.set(-0.55, 0, 0.35);
+      armR.rotation.set(-0.9, 0, -0.3);
+      elbows(rig, -1.5, -2.1);
       torso.rotation.z = Math.sin(t * 1.4) * 0.03;
       return;
     case 'beckon':
-      armR.rotation.set(-2.3 + Math.sin(t * 7) * 0.5, 0, 0.2);
+      armR.rotation.set(-1.3, 0, 0.2);
+      elbows(rig, -0.15, -0.7 + Math.sin(t * 7) * 0.6);
       torso.rotation.z = Math.sin(t * 3.5) * 0.04;
       return;
     case 'clap': {
       const gap = Math.abs(Math.sin(t * 9)) * 0.45;
-      armL.rotation.set(-1.35, 0, 0.42 - gap);
-      armR.rotation.set(-1.35, 0, -0.42 + gap);
+      armL.rotation.set(-1.0, 0, 0.3 - gap);
+      armR.rotation.set(-1.0, 0, -0.3 + gap);
+      elbows(rig, -0.8, -0.8);
       torso.position.y = Math.abs(Math.sin(t * 4.5)) * 0.08;
       return;
     }
@@ -56,7 +84,7 @@ const gesture = (actor: ActorRuntime, rig: Rig, t: number) => {
     case 'inspect':
       legs(rig, [-1.2, 0.5, 1.1, 0.9]);
       armR.rotation.set(-1.2 + Math.sin(t * 3) * 0.15, 0, -0.1);
-      torso.position.y = -0.24;
+      torso.position.y = -0.24 - SINK_M * 0.4;
       torso.rotation.x = 0.3;
       return;
     default:
@@ -67,7 +95,8 @@ const seat = (rig: Rig, y: number) => {
   legs(rig, [-1.5, -1.5, 1.5, 1.5], 0.05);
   rig.armL.rotation.set(-0.55, 0, -0.08);
   rig.armR.rotation.set(-0.55, 0, 0.08);
-  rig.torso.position.y = y;
+  elbows(rig, -0.75, -0.75);
+  rig.torso.position.y = y - SINK_M;
 };
 
 const strikePose = (actor: ActorRuntime, rig: Rig, t: number) => {
@@ -83,22 +112,25 @@ const strikePose = (actor: ActorRuntime, rig: Rig, t: number) => {
       legs(rig, [-1.35, -1.35, 0.5, 0.5], 0.16);
       armL.rotation.set(0.65, 0, -0.35);
       armR.rotation.set(0.65, 0, 0.35);
-      torso.position.y = -0.4;
+      elbows(rig, -0.1, -0.1);
+      torso.position.y = -0.4 - SINK_M;
       torso.rotation.x = -0.16;
       return;
     case 'lie':
       legs(rig, [0, -0.5, 0, 0.9]);
       armL.rotation.set(-2.7, 0, -0.55);
       armR.rotation.set(-2.7, 0, 0.55);
+      elbows(rig, -1.4, -1.4);
       torso.rotation.x = -QUARTER;
-      torso.position.y = 0.3 + Math.sin(t * 1.6) * 0.012;
+      torso.position.y = 0.24 + Math.sin(t * 1.6) * 0.012;
       return;
     case 'belly':
       legs(rig, [0, 0, 0.7 + Math.sin(t * 2.2) * 0.5, 0.7 - Math.sin(t * 2.2) * 0.5]);
       armL.rotation.set(-2.5, 0, 0.35);
       armR.rotation.set(-2.5, 0, -0.35);
+      elbows(rig, -1, -1);
       torso.rotation.x = QUARTER;
-      torso.position.y = 0.3;
+      torso.position.y = 0.24;
       return;
     case 'spin':
       armL.rotation.set(0, 0, -1.5);
@@ -119,7 +151,8 @@ const strikePose = (actor: ActorRuntime, rig: Rig, t: number) => {
       torso.position.y = -0.02;
       legs(rig, [-0.75, -0.75, 0, 0]);
       armL.rotation.set(0.5, 0, -0.3);
-      armR.rotation.set(-1, 0, -0.7);
+      armR.rotation.set(-0.8, 0, -0.5);
+      elbows(rig, 0, -1.5);
       return;
     case 'cheer':
       armL.rotation.set(0, 0, -2.5 - Math.sin(t * 10) * 0.25);
@@ -128,6 +161,7 @@ const strikePose = (actor: ActorRuntime, rig: Rig, t: number) => {
       return;
     case 'swing':
       armR.rotation.set(-1.75, 0, -0.25);
+      elbows(rig, -1.6, -0.1);
       torso.rotation.y = 0.35;
       return;
     case 'down':
@@ -149,44 +183,72 @@ const pose = (actor: ActorRuntime, rig: Rig, t: number, isAirborne: boolean) => 
   if (actor.anim === 'walk') stride(rig, t, actor.pose === 'run' ? RUN_RATE : STRIDE_RATE, actor.pose === 'run' ? 1.05 : actor.pose === 'crouch' ? 0.5 : 0.75);
   else {
     legs(rig, [0, 0, 0, 0]);
-    armL.rotation.set(0, 0, -0.18);
-    armR.rotation.set(0, 0, 0.18);
+    armL.rotation.set(0, 0, -0.25);
+    armR.rotation.set(0, 0, 0.25);
+    elbows(rig, -0.2 + Math.sin(t * 1.3) * 0.03, -0.34 + Math.sin(t * 1.3 + 1) * 0.03);
     torso.position.y = Math.sin(t * 2) * 0.012;
   }
   if (actor.pose === 'run') torso.rotation.x = 0.16;
   if (actor.pose === 'none') gesture(actor, rig, t);
   if (isAirborne && isStanding(actor)) {
     legs(rig, [-0.7, 0.25, 0.9, 0.7]);
-    armL.rotation.set(-0.5, 0, -0.75);
-    armR.rotation.set(-0.5, 0, 0.75);
+    armL.rotation.set(-0.35, 0, -1.15);
+    armR.rotation.set(-0.35, 0, 1.15);
   } else if (actor.hearts !== null && isStanding(actor)) {
     // 架势：双拳护在胸前
-    armL.rotation.set(-1.7, 0, 0.45);
-    armR.rotation.set(-1.45, 0, -0.45);
+    armL.rotation.set(-1.0, 0, 0.3);
+    armR.rotation.set(-0.8, 0, -0.25);
+    elbows(rig, -1.7, -1.7);
   }
   strikePose(actor, rig, t);
 };
 
+/** 披风跟着动作扬起：跑得越快越平，腾空时展开 */
+const billow = (actor: ActorRuntime, isAirborne: boolean, t: number): number => {
+  if (isAirborne) return 1.05 + Math.sin(t * 7) * 0.08;
+  if (actor.anim === 'walk') return actor.pose === 'run' ? 0.78 + Math.sin(t * 9) * 0.07 : 0.34 + Math.sin(t * 6) * 0.04;
+  return actor.pose === 'none' || actor.pose === 'cheer' ? 0.07 + Math.sin(t * 1.1) * 0.025 : 0.02;
+};
+
+const joints = (rig: Rig) => [rig.torso, rig.armL, rig.armR, rig.legL, rig.legR, rig.shinL, rig.shinR, rig.foreL, rig.foreR];
 const flatten = (rig: Rig): number[] =>
-  [rig.torso, rig.armL, rig.armR, rig.legL, rig.legR, rig.shinL, rig.shinR].flatMap((o) => [o.rotation.x, o.rotation.y, o.rotation.z]).concat(rig.torso.position.y);
+  joints(rig).flatMap((o) => [o.rotation.x, o.rotation.y, o.rotation.z]).concat(rig.torso.position.y);
 /** 换动作时不再瞬间跳变 */
 const ease = (rig: Rig, before: readonly number[], dt: number) => {
   const k = 1 - Math.exp(-dt * POSE_RATE);
   const mix = (from: number, to: number) => from + (to - from) * k;
-  [rig.torso, rig.armL, rig.armR, rig.legL, rig.legR, rig.shinL, rig.shinR].forEach((o, i) => {
+  joints(rig).forEach((o, i) => {
     o.rotation.set(mix(before[i * 3]!, o.rotation.x), mix(before[i * 3 + 1]!, o.rotation.y), mix(before[i * 3 + 2]!, o.rotation.z));
   });
-  rig.torso.position.y = mix(before[21]!, rig.torso.position.y);
+  rig.torso.position.y = mix(before.at(-1)!, rig.torso.position.y);
+};
+
+const LEAN_PER_TURN = 0.045;
+const MAX_LEAN = 0.2;
+const LEAN_RATE = 9;
+const SQUASH_RATE = 9;
+const SQUASH_DEPTH = 0.13;
+const sway = (actor: ActorRuntime, gait: Gait, isAirborne: boolean, dt: number) => {
+  const turn = wrapAngle(actor.rotY - gait.heading) / Math.max(dt, 1e-3);
+  const wanted = actor.anim === 'walk' ? Math.max(-MAX_LEAN, Math.min(MAX_LEAN, -turn * LEAN_PER_TURN)) : 0;
+  gait.lean += (wanted - gait.lean) * (1 - Math.exp(-dt * LEAN_RATE));
+  gait.squash = gait.isAirborne && !isAirborne ? 1 : gait.squash * Math.exp(-dt * SQUASH_RATE);
+  Object.assign(gait, { heading: actor.rotY, isAirborne });
 };
 
 /** support 为脚下能站的高度，用来判断是不是腾空 */
-export const animateActor = (actor: ActorRuntime, torso: THREE.Object3D, limbs: Limbs, t: number, dt: number, support: number): void => {
-  const { armL, armR, legL, legR, shinL, shinR } = limbs;
-  if (!armL || !armR || !legL || !legR || !shinL || !shinR) return;
-  const rig: Rig = { torso, armL, armR, legL, legR, shinL, shinR };
+export const animateActor = (actor: ActorRuntime, torso: THREE.Object3D, limbs: Limbs, gait: Gait, { t, dt, support }: { t: number; dt: number; support: number }): void => {
+  const { armL, armR, legL, legR, shinL, shinR, foreL, foreR, cape } = limbs;
+  if (!armL || !armR || !legL || !legR || !shinL || !shinR || !foreL || !foreR || !cape) return;
+  const rig: Rig = { torso, armL, armR, legL, legR, shinL, shinR, foreL, foreR, cape };
+  const isAirborne = actor.pos.y - support > AIRBORNE_M;
   const before = flatten(rig);
-  pose(actor, rig, t, actor.pos.y - support > AIRBORNE_M);
+  pose(actor, rig, t, isAirborne);
+  sway(actor, gait, isAirborne, dt);
+  torso.rotation.z += gait.lean;
   ease(rig, before, dt);
+  torso.scale.set(FRAME_SCALE * (1 + gait.squash * SQUASH_DEPTH * 0.5), FRAME_SCALE * (1 - gait.squash * SQUASH_DEPTH), FRAME_SCALE * (1 + gait.squash * SQUASH_DEPTH * 0.5));
+  cape.rotation.x += (billow(actor, isAirborne, t) - cape.rotation.x) * (1 - Math.exp(-dt * CAPE_RATE));
 };
 
 const SPIN_RATE = 9;

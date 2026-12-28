@@ -1,6 +1,6 @@
 import { useState } from 'react';
-import { isSoundOn, setSoundOn } from '../../app/sounds';
-import { chooseControls, chooseQuality, showToast, useTownStore } from '../../state/useTownStore';
+import { isAmbienceOn, isSoundOn, setAmbienceOn, setSoundOn } from '../../app/sounds';
+import { chooseControls, chooseFog, chooseQuality, showToast, useTownStore } from '../../state/useTownStore';
 import type { QualityChoice } from '../../world/quality';
 import { LANGS, lang, saveLang, t, type Lang } from '../../i18n';
 
@@ -29,7 +29,9 @@ const switchTo = (next: Lang) => {
 export const ViewSettings = () => {
   const quality = useTownStore((s) => s.quality);
   const controls = useTownStore((s) => s.controls);
+  const isTuring = useTownStore((s) => s.isTuring);
   const [hasSound, setHasSound] = useState(isSoundOn);
+  const [hasAmbience, setHasAmbience] = useState(isAmbienceOn);
   return (
     <div className="stack">
       <h3>{t('语言')}</h3>
@@ -51,10 +53,20 @@ export const ViewSettings = () => {
           <button key={id} type="button" role="radio" aria-checked={controls === id} onClick={() => chooseControls(id)}><b>{name}</b><small>{detail}</small></button>
         ))}
       </div>
+      <h3>{t('身份标签')}</h3>
+      <label className="check">
+        <input type="checkbox" checked={!isTuring} onChange={(e) => chooseFog(!e.target.checked)} />
+        {t('在名字后标明“临时居民”和“模型代玩”')}
+      </label>
+      <p className="hint">{t('默认不标，留给你自己猜。猜过并揭晓的人，名片上会写明是谁在操作。')}</p>
       <h3>{t('声音')}</h3>
       <label className="check">
         <input type="checkbox" checked={hasSound} onChange={(e) => { setSoundOn(e.target.checked); setHasSound(e.target.checked); }} />
         {t('脚步、搭建与切磋的音效')}
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={hasAmbience} onChange={(e) => { setAmbienceOn(e.target.checked); setHasAmbience(e.target.checked); }} />
+        {t('风声、雨声、水声与虫鸟')}
       </label>
     </div>
   );

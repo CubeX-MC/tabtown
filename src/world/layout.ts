@@ -157,7 +157,7 @@ const townItems = (rng: Rng): LayoutItem[] => [
   item('bell', LANDMARKS.bell.x, LANDMARKS.bell.z, [1, 1, 1], '#9a6a43', '#c8553d'),
   item('stall', LANDMARKS.stall.x, LANDMARKS.stall.z, [1, 1, 1], '#a8683f', '#5b7a8c', Math.atan2(-LANDMARKS.stall.x, -LANDMARKS.stall.z)),
   item('notebox', LANDMARKS.noteBox.x, LANDMARKS.noteBox.z, [1, 1, 1], '#8a5f3e', '#c8553d', Math.atan2(-LANDMARKS.noteBox.x, -LANDMARKS.noteBox.z)),
-  item('portal', LANDMARKS.portal.x, LANDMARKS.portal.z, [1, 1, 1], '#8f8577', '#6fb7b0'),
+  item('portal', LANDMARKS.portal.x, LANDMARKS.portal.z, [1, 1, 1], '#d2cabd', '#ffcf8a'),
   house(rng, 14, -24), house(rng, 25, -15), house(rng, -14, 20), house(rng, -24.5, 12), house(rng, -25, 24),
   ...lampRing(TOWN_PLAZA_RADIUS - 0.6, 8, Math.PI / 8),
   ...[-1, 1].flatMap((s) => [
@@ -174,7 +174,7 @@ const HOUSE_SLOTS: readonly (readonly [number, number])[] = [
 const countrysideItems = (rng: Rng): LayoutItem[] => {
   const density = between(rng, 0.15, 0.7);
   return [
-    item('portal', 0, -3.5, [1, 1, 1], '#8f8577', '#6fb7b0'),
+    item('portal', 0, -3.5, [1, 1, 1], '#d2cabd', '#ffcf8a'),
     ...lampRing(SMALL_PLAZA_RADIUS - 0.4, 4, Math.PI / 4),
     ...HOUSE_SLOTS.filter(() => rng() < density).map(([x, z]) =>
       house(rng, x + between(rng, -1, 1), z + between(rng, -1, 1))),

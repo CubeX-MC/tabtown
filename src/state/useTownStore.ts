@@ -1,3 +1,5 @@
+import { loadFog, saveFog } from './fog';
+import { loadCasting, type Casting } from './cast';
 import { create } from 'zustand';
 import type { PlotView } from './voxelSync';
 import type { Identity } from '../crypto/identity';
@@ -154,6 +156,8 @@ export interface TownState {
   buildLocked: boolean;
   useConsensus: boolean;
   isHosting: boolean;
+  /** 接上的模型来扮演谁 */
+  casting: Casting;
   /** 自愿为荒野区块保存备份 */
   isSeeding: boolean;
   /** 此刻同时在线的、使用同一身份的其他设备数 */
@@ -224,7 +228,7 @@ export const useTownStore = create<TownState>(() => ({
   nearby: null,
   nearbyId: null,
   panel: 'none',
-  isTuring: true,
+  isTuring: loadFog(),
   turing: EMPTY_TURING,
   inspectedId: null,
   guardCount: 0,
@@ -244,6 +248,7 @@ export const useTownStore = create<TownState>(() => ({
   buildLocked: false,
   useConsensus: true,
   isHosting: true,
+  casting: loadCasting('resident'),
   isSeeding: false,
   ownDevices: 0,
   isSelfSync: false,
@@ -285,6 +290,11 @@ export const showToast = (toast: string): void => {
 export const hasLiveModel = (): boolean => {
   const { engine } = useTownStore.getState();
   return engine.tier > 0 && engine.state === 'ready';
+};
+
+export const chooseFog = (isTuring: boolean): void => {
+  saveFog(isTuring);
+  patchTown({ isTuring });
 };
 
 export const chooseQuality = (choice: QualityChoice): void => {

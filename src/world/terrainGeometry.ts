@@ -5,13 +5,13 @@ import { CHUNK_SIZE, chunkCenter } from '../types/world';
 import { blend, blendRgb, sharesAt } from './biomes';
 import { house, library, type Parts } from './buildings';
 import { FLORA } from './flora';
-import { blob, box, cone, cylinder, gable, ground, mergeParts, paint } from './geometry';
+import { blob, box, cone, cylinder, gable, ground, halo, mergeParts, paint } from './geometry';
 import { layoutOf, PLOT_SIZE, type LayoutItem, type PlotCorner } from './layout';
 import { BULBS, buildPrefab } from './prefabs';
 import { heightAt, RELIEF_CELLS, reliefOf } from './relief';
 import { wonder } from './wonders';
 
-const GLASS = '#ffd98a';
+const GLASS = '#ffe2ab';
 const STONE = '#cfc3ad';
 const STONE_DARK = '#b5a890';
 const PLOT_FRAME = '#a8683f';
@@ -47,7 +47,7 @@ const board = ({ color, accent }: LayoutItem): Parts => ({
     box(0.18, 2.6, 0.18, color, { at: [-1.4, 1.3, 0] }),
     box(0.18, 2.6, 0.18, color, { at: [1.4, 1.3, 0] }),
     box(2.7, 1.5, 0.12, accent, { at: [0, 1.65, 0] }),
-    gable(3.4, 0.5, 0.9, '#c8553d', { at: [0, 2.55, 0] }),
+    gable(3.4, 0.5, 0.9, '#d98f7c', { at: [0, 2.55, 0] }),
     box(3.32, 0.12, 0.84, color, { at: [0, 2.49, 0] }),
     box(2.96, 0.13, 0.32, color, { at: [0, 0.91, 0.05] }),
     ...[-1.4, 1.4].map((x) => box(0.32, 0.38, 0.32, STONE, { at: [x, 0.19, 0] })),
@@ -115,8 +115,8 @@ const noteBox = ({ color, accent }: LayoutItem): Parts => ({
       at: [-0.8 + i * 0.23, 1.52 + i * 0.035, 0.05], rot: [-0.18, 0, 0],
     })),
     // 摇柄：轴 + 曲臂 + 木把手
-    cylinder(0.05, 0.05, 0.35, 6, '#3f4a4a', { at: [1.08, 0.72, 0], rot: [0, 0, Math.PI / 2] }),
-    box(0.07, 0.42, 0.07, '#3f4a4a', { at: [1.24, 0.55, 0] }),
+    cylinder(0.05, 0.05, 0.35, 6, '#6d7683', { at: [1.08, 0.72, 0], rot: [0, 0, Math.PI / 2] }),
+    box(0.07, 0.42, 0.07, '#6d7683', { at: [1.24, 0.55, 0] }),
     cylinder(0.06, 0.06, 0.3, 6, accent, { at: [1.38, 0.36, 0], rot: [0, 0, Math.PI / 2] }),
     ...[-0.7, 0.7].map((x) => cylinder(0.3, 0.34, 0.5, 8, STONE, { at: [x, 0.25, 1.15] })),
   ],
@@ -128,7 +128,7 @@ const noteBox = ({ color, accent }: LayoutItem): Parts => ({
 const portal = ({ color, accent }: LayoutItem): Parts => {
   const stones = Array.from({ length: 9 }, (_, i) => {
     const a = (i / 8) * Math.PI;
-    return box(0.75, 0.6, 0.7, i % 2 ? color : '#a39b8f', {
+    return box(0.75, 0.6, 0.7, i % 2 ? color : '#cdc6ba', {
       at: [Math.cos(a) * 1.7, 1.5 + Math.sin(a) * 1.7, 0],
       rot: [0, 0, a + Math.PI / 2],
     });
@@ -149,8 +149,8 @@ const portal = ({ color, accent }: LayoutItem): Parts => {
       box(4.6, 0.2, 1.6, STONE_DARK, { at: [0, 0.1, 0] }),
     ],
     glow: [
-      paint(new THREE.CircleGeometry(1.4, 14), accent, { at: [0, 1.5, 0] }),
-      paint(new THREE.CircleGeometry(1.4, 14), accent, { at: [0, 1.5, 0], rot: [0, Math.PI, 0] }),
+      halo(1.4, accent, { at: [0, 1.5, 0] }),
+      halo(1.4, accent, { at: [0, 1.5, 0], rot: [0, Math.PI, 0] }),
     ],
   };
 };
@@ -164,7 +164,7 @@ const fence = ({ size: [length], color }: LayoutItem): Parts => ({
   glow: [],
 });
 
-const lamp = (): Parts => ({ solid: [buildPrefab('lamp', '#3f4a4a')], glow: [blob(BULBS.lamp!.radius, GLASS, { at: [0, BULBS.lamp!.y, 0] })] });
+const lamp = (): Parts => ({ solid: [buildPrefab('lamp', '#6d7683')], glow: [blob(BULBS.lamp!.radius, GLASS, { at: [0, BULBS.lamp!.y, 0] })] });
 const BUILDERS: Partial<Record<LayoutItem['kind'], (item: LayoutItem) => Parts>> = {
   ...FLORA, house, library, fountain, board, bell: bellTower, stall, notebox: noteBox, portal, fence, lamp, wonder,
 };
