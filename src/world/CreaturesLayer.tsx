@@ -10,6 +10,7 @@ import { chunkCenter } from '../types/world';
 import { BIRD_COUNT, catSeat, chatCircle, createBird, flockSpot, isStartled, poseBird, rngFor, takeOff, type Bird, type CatSeat } from './creatures';
 import { skyAt } from './dayCycle';
 import { blob, box, cone, cylinder, flatMaterial, glowMaterial, mergeParts } from './geometry';
+import { heightAt } from './relief';
 import { between } from './random';
 import { lerpAngle } from './interpolation';
 
@@ -75,7 +76,7 @@ const Cat = ({ chunk }: { chunk: ChunkKey }) => {
     if (!isWalking) actor.rotY = lerpAngle(actor.rotY, Math.atan2(cat.seat.look.x - actor.pos.x, cat.seat.look.z - actor.pos.z), Math.min(1, dt * 4));
     // 坐下时前身抬起、后腿收拢
     cat.lift += ((isWalking ? 0 : 1) - cat.lift) * Math.min(1, dt * 5);
-    root.current?.position.set(actor.pos.x, 0, actor.pos.z);
+    root.current?.position.set(actor.pos.x, heightAt(actor.pos.x, actor.pos.z), actor.pos.z);
     root.current?.rotation.set(0, actor.rotY, 0);
     body.current?.rotation.set(-0.42 * cat.lift, 0, 0);
     body.current?.position.set(0, Math.abs(Math.sin(t * 11)) * 0.02 * (1 - cat.lift) - 0.01 * cat.lift, 0);
@@ -137,12 +138,13 @@ const Birds = ({ chunk }: { chunk: ChunkKey }) => {
     state.birds = state.birds.map((b, i) => poseBird(b, i, t));
     state.birds.forEach((b, i) => {
       const peck = b.flight ? 0 : Math.max(0, Math.sin(t * 3 + i * 2.1) - 0.55) * 1.3;
-      scratch.position.set(b.x, b.y, b.z);
+      const lift = heightAt(b.x, b.z);
+      scratch.position.set(b.x, b.y + lift, b.z);
       scratch.rotation.set(peck, b.rotY, 0);
       scratch.updateMatrix();
       bodies.current!.setMatrixAt(i, scratch.matrix);
       for (const side of [0, 1]) {
-        wingFrame.position.set(b.x, b.y + 0.18, b.z);
+        wingFrame.position.set(b.x, b.y + 0.18 + lift, b.z);
         // 收拢时贴着身体，飞起来才展开
         wingFrame.rotation.set(0, b.rotY + side * Math.PI, b.flight ? b.wing : -1.35);
         wingFrame.scale.setScalar(b.flight ? 1 : 0.55);
@@ -173,7 +175,7 @@ const NightLights = ({ chunk }: { chunk: ChunkKey }) => {
       lantern: mergeParts([
         cylinder(0.24, 0.19, 0.42, 8, '#ffb45e'), cylinder(0.2, 0.24, 0.05, 8, '#ffd9a0', { at: [0, 0.23, 0] }), box(0.02, 0.2, 0.02, '#c8553d', { at: [0, -0.3, 0] }),
       ]),
-      seeds: Array.from({ length: FIREFLIES }, () => ({ x: between(rng, -26, 26), z: between(rng, -26, 26), phase: rng() * 20, y: between(rng, 0.5, 1.8) })),
+      seeds: Array.from({ length: FIREFLIES }, () => ({ x: between(rng, -26, 26), z: between(rng, -26, 26), phase: rng() * 20, y: between(rng, 0.5, 1.8) })).map((s) => ({ ...s, lift: heightAt(chunkCenter(chunk).x + s.x, chunkCenter(chunk).z + s.z) })),
       floats: Array.from({ length: LANTERNS }, () => ({ x: between(rng, -24, 24), phase: rng() * 60, y: between(rng, 6, 10) })),
     };
   }, [chunk]);
@@ -190,7 +192,7 @@ const NightLights = ({ chunk }: { chunk: ChunkKey }) => {
     scratch.rotation.set(0, 0, 0);
     seeds.forEach((s, i) => {
       const p = t * 0.35 + s.phase;
-      scratch.position.set(cx + s.x + Math.sin(p) * 1.6, s.y + Math.sin(p * 2.3) * 0.35, cz + s.z + Math.cos(p * 0.8) * 1.6);
+      scratch.position.set(cx + s.x + Math.sin(p) * 1.6, s.lift + s.y + Math.sin(p * 2.3) * 0.35, cz + s.z + Math.cos(p * 0.8) * 1.6);
       scratch.scale.setScalar(night * Math.max(0, Math.sin(t * 1.7 + s.phase * 3)));
       scratch.updateMatrix();
       flies.current!.setMatrixAt(i, scratch.matrix);

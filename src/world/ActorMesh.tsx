@@ -9,6 +9,7 @@ import { useTownStore } from '../state/useTownStore';
 import type { ActorKind } from '../types/protocol';
 import { blob, box, cone, cylinder, flatMaterial, mergeParts } from './geometry';
 import { choose, mulberry32 } from './random';
+import { heightAt } from './relief';
 import { SpriteMesh } from './SpriteMesh';
 import { BUBBLE_STYLE, createTextSprite, NAME_STYLE } from './textSprite';
 
@@ -149,7 +150,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     const { isTuring, isMeshVisible } = useTownStore.getState();
     group.visible = !town.isHidden(actor.ownerPeerId);
     if (!group.visible) return;
-    group.position.set(actor.pos.x, actor.pos.y, actor.pos.z);
+    group.position.set(actor.pos.x, actor.pos.y + heightAt(actor.pos.x, actor.pos.z), actor.pos.z);
     group.rotation.y = actor.rotY;
     const before = poseOf(torso.current, limbs.current);
     animate(actor, torso.current, limbs.current, clock.elapsedTime + phase);

@@ -7,6 +7,7 @@ import { EMPTY_TURING, type TuringState } from './turingScore';
 import { EMPTY_EXCHANGE, type ExchangeView } from '../app/exchangeView';
 import type { PostcardDelivery } from '../app/postcards';
 import type { ActorKind, BulletinNote, ChunkKey, CreditTag, PeerId, PlacedProp, PortalAnchor, PrefabId, Vec3, Weather, WorldLogEntry } from '../types/protocol';
+import { levelFor, loadQuality, saveQuality, type QualityChoice, type QualityLevel } from '../world/quality';
 import { BUILD_QUOTA } from '../types/world';
 
 export type AgentTier = 0 | 1 | 2 | 3;
@@ -165,13 +166,21 @@ export interface TownState {
   exchange: ExchangeView;
   /** 本次会话可用的 TURN 服务器数 */
   turnServers: number;
+  /** 用户选的画质；level 是当前实际使用的一档 */
+  quality: { choice: QualityChoice; level: QualityLevel };
   toast: string | null;
 }
 
+const isCoarse = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+const initialQuality = () => {
+  const choice = loadQuality();
+  return { choice, level: levelFor(choice, isCoarse()) };
+};
 const CHAT_HISTORY = 80;
 const TOAST_MS = 3_200;
 
 export const useTownStore = create<TownState>(() => ({
+  quality: initialQuality(),
   status: 'loading',
   error: null,
   identity: null,
@@ -259,4 +268,9 @@ export const showToast = (toast: string): void => {
 export const hasLiveModel = (): boolean => {
   const { engine } = useTownStore.getState();
   return engine.tier > 0 && engine.state === 'ready';
+};
+
+export const chooseQuality = (choice: QualityChoice): void => {
+  saveQuality(choice);
+  patchTown({ quality: { choice, level: levelFor(choice, isCoarse()) } });
 };

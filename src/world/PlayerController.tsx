@@ -5,8 +5,10 @@ import { useTown } from '../app/context';
 import { actors } from '../state/actors';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { ChunkKey } from '../types/protocol';
+import { air } from './atmosphere';
 import { pickPlot, rayInPlot } from './plotPick';
 import { pointer } from './pointer';
+import { groundHit, heightAt } from './relief';
 
 const KEYS: Record<string, readonly [number, number]> = {
   KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1],
@@ -22,7 +24,6 @@ const DIST_MIN = 4;
 const DIST_MAX = 32;
 const ACTOR_HEIGHT = 1.9;
 const ACTOR_PICK_RADIUS = 0.5;
-const GROUND = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
 
 const isTypingTarget = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
@@ -31,7 +32,7 @@ export const PlayerController = () => {
   const town = useTown();
   const camera = useThree((s) => s.camera);
   const canvas = useThree((s) => s.gl.domElement);
-  const rig = useRef({ yaw: 0, pitch: 0.48, dist: 13 });
+  const rig = useRef({ yaw: 0, pitch: 0.34, dist: 11 });
   const pressed = useRef(new Set<string>());
   const focus = useMemo(() => new THREE.Vector3(town.self.pos.x, 1.4, town.self.pos.z), [town]);
   const marker = useRef<THREE.Mesh>(null);
@@ -75,7 +76,7 @@ export const PlayerController = () => {
       const rect = canvas.getBoundingClientRect();
       ndc.set(((e.clientX - rect.left) / rect.width) * 2 - 1, 1 - ((e.clientY - rect.top) / rect.height) * 2);
       raycaster.setFromCamera(ndc, camera);
-      return raycaster.ray.intersectPlane(GROUND, hit);
+      return groundHit(raycaster.ray.origin, raycaster.ray.direction, hit);
     };
     /** 点中的角色：视线与身体中轴的最近距离；近者优先 */
     const actorAt = (): string | null => {
@@ -83,8 +84,9 @@ export const PlayerController = () => {
       let best: { id: string; depth: number } | null = null;
       for (const actor of actors.values()) {
         if (actor.id === town.self.id || actor.kind === 'sprite' || town.isHidden(actor.ownerPeerId)) continue;
-        foot.set(actor.pos.x, 0.2, actor.pos.z);
-        head.set(actor.pos.x, ACTOR_HEIGHT, actor.pos.z);
+        const ground = heightAt(actor.pos.x, actor.pos.z) + actor.pos.y;
+        foot.set(actor.pos.x, ground + 0.2, actor.pos.z);
+        head.set(actor.pos.x, ground + ACTOR_HEIGHT, actor.pos.z);
         const gap = raycaster.ray.distanceSqToSegment(foot, head, onRay, onBody);
         const depth = onRay.distanceTo(raycaster.ray.origin);
         if (gap < ACTOR_PICK_RADIUS ** 2 && (!best || depth < best.depth)) best = { id: actor.id, depth };
@@ -171,7 +173,7 @@ export const PlayerController = () => {
         return;
       }
       town.moveTo({ x: ground.x, z: ground.z });
-      marker.current?.position.set(ground.x, 0.12, ground.z);
+      marker.current?.position.set(ground.x, ground.y + 0.12, ground.z);
       markerUntil.current = performance.now() + 500;
     };
     const onWheel = (e: WheelEvent) => {
@@ -211,12 +213,14 @@ export const PlayerController = () => {
     const follow = isFar ? 1 : 1 - Math.exp(-dt * 9);
     focus.x += (pos.x - focus.x) * follow;
     focus.z += (pos.z - focus.z) * follow;
+    focus.y += (1.4 + pos.y + heightAt(pos.x, pos.z) - focus.y) * follow;
     camera.position.set(
       focus.x + Math.sin(yaw) * Math.cos(pitch) * dist,
       focus.y + Math.sin(pitch) * dist,
       focus.z + Math.cos(yaw) * Math.cos(pitch) * dist,
     );
     camera.lookAt(focus);
+    air.focus.value.set(focus.x, focus.y, focus.z, 1);
     if (marker.current) marker.current.visible = performance.now() < markerUntil.current;
   });
 

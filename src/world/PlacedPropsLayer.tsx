@@ -13,13 +13,14 @@ import { pointer } from './pointer';
 import { buildPrefab, BULBS } from './prefabs';
 import { createStager, isSolid, MORPH_MS, type ChunkStage, type StagedProp } from './propStages';
 import { createTextSprite, NAME_STYLE } from './textSprite';
+import { heightAt } from './relief';
 
 /** 衰变是时间的函数，需要定时重新取样；多数时候外观没有变化，不会触发渲染 */
 const SAMPLE_MS = 400;
 const LABEL_Y: Partial<Record<PlacedProp['prefabId'], number>> = { signpost: 1.95, stall: 3.1, lighthouse: 6.4, knowledge_pavilion: 3.95, portal_gate: 3.05, sculpture: 3.8 };
 
 const place = (geometry: THREE.BufferGeometry, { rotY, pos }: PlacedProp) =>
-  geometry.rotateY(rotY).translate(pos.x, pos.y, pos.z);
+  geometry.rotateY(rotY).translate(pos.x, pos.y + heightAt(pos.x, pos.z), pos.z);
 const shapeOf = (p: PlacedProp) => place(buildPrefab(p.prefabId, p.colorHex), p);
 
 const PropLabel = ({ staged: { prop, look } }: { staged: StagedProp }) => {
@@ -27,7 +28,7 @@ const PropLabel = ({ staged: { prop, look } }: { staged: StagedProp }) => {
   useEffect(() => () => label.dispose(), [label]);
   label.set(look === 'blueprint' ? `${prop.label || PREFABS[prop.prefabId].name}（待共鸣）` : prop.label ?? '');
   label.setOpacity(look === 'phantom' ? 0.45 : 1);
-  return <primitive object={label.sprite} position={[prop.pos.x, LABEL_Y[prop.prefabId] ?? 1.6, prop.pos.z]} />;
+  return <primitive object={label.sprite} position={[prop.pos.x, (LABEL_Y[prop.prefabId] ?? 1.6) + heightAt(prop.pos.x, prop.pos.z), prop.pos.z]} />;
 };
 
 /** 实体与虚影之间的过渡：单独一份半透明网格渐显或渐隐 */
@@ -101,7 +102,7 @@ const BuildGhost = () => {
   useFrame(({ camera }) => {
     if (!mesh.current) return;
     mesh.current.visible = pointer.isValid;
-    mesh.current.position.set(pointer.x, 0, pointer.z);
+    mesh.current.position.set(pointer.x, heightAt(pointer.x, pointer.z), pointer.z);
     mesh.current.rotation.y = Math.atan2(camera.position.x - town.self.pos.x, camera.position.z - town.self.pos.z);
     if (tool === 'voxel') {
       // 搭建时停在点中那一面的外侧，拆除与写标签时罩住点中的方块
