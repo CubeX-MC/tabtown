@@ -20,10 +20,12 @@ export interface KeeperDeps {
   peerId: PeerId;
   self: ActorRuntime;
   broadcast: (payload: LinkPayload) => void;
+  /** 自己亲手照看了一件东西 */
+  onKept?: () => void;
 }
 
 /** 铭记与修缮：只在玩家或智能体主动触发时写入一条时间戳，且同一目标 10 分钟内不重复写。 */
-export const createMemoryKeeper = ({ world, peerId, self, broadcast }: KeeperDeps) => {
+export const createMemoryKeeper = ({ world, peerId, self, broadcast, onKept }: KeeperDeps) => {
   let dwell: { id: string; since: number; x: number; z: number } | null = null;
   let guarded = 0;
   kvGet<number>(GUARD_KEY).then((stored) => {
@@ -33,6 +35,7 @@ export const createMemoryKeeper = ({ world, peerId, self, broadcast }: KeeperDep
 
   const countGuard = () => {
     guarded += 1;
+    onKept?.();
     patchTown({ guardCount: guarded });
     kvSet(GUARD_KEY, guarded).catch((err: unknown) => console.warn('[memory] 守护计数保存失败', err));
   };

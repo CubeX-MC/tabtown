@@ -4,7 +4,8 @@ import * as THREE from 'three';
 import { useTownStore } from '../state/useTownStore';
 import type { ChunkKey } from '../types/protocol';
 import { chunkCenter } from '../types/world';
-import { flatMaterial, glowMaterial } from './geometry';
+import { FountainWater } from './FountainWater';
+import { flatMaterial, foliageMaterial, glowMaterial, setWind } from './geometry';
 import { ResonanceBell } from './ResonanceBell';
 import { buildChunkGeometry } from './terrainGeometry';
 
@@ -13,11 +14,13 @@ const Chunk = memo(({ chunk }: { chunk: ChunkKey }) => {
   useEffect(() => () => {
     geometry.solid.dispose();
     geometry.glow.dispose();
+    geometry.foliage.dispose();
   }, [geometry]);
   const { x, z } = chunkCenter(chunk);
   return (
     <group position={[x, 0, z]}>
       <mesh geometry={geometry.solid} material={flatMaterial} castShadow receiveShadow />
+      <mesh geometry={geometry.foliage} material={foliageMaterial} castShadow receiveShadow />
       <mesh geometry={geometry.glow} material={glowMaterial} />
     </group>
   );
@@ -67,10 +70,15 @@ const FountainLife = () => {
 
 export const ProceduralTerrain = () => {
   const chunks = useTownStore((s) => s.window);
+  const isStill = useMemo(() => window.matchMedia('(prefers-reduced-motion: reduce)').matches, []);
+  useFrame(({ clock }) => {
+    if (!isStill) setWind(clock.elapsedTime);
+  });
   return (
     <>
       {chunks.map((chunk) => <Chunk key={chunk} chunk={chunk} />)}
       {chunks.includes('0_0') && <FountainLife />}
+      {chunks.includes('0_0') && <FountainWater />}
       {chunks.includes('0_0') && <ResonanceBell />}
     </>
   );

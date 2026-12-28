@@ -5,6 +5,8 @@ import { createTownClient, SEEDING_KEY, type TownClient } from './app/townClient
 import { kvGet } from './crypto/idb';
 import { loadDelegation } from './app/delegation';
 import { enableSelfSync, loadOwnDevices } from './app/ownDevices';
+import { loadExchange } from './app/exchange';
+import { loadMaterials } from './app/materials';
 import { loadMutes } from './app/social';
 import { sessionDeviceId } from './crypto/device';
 import { decodeDeviceCode, takeDeviceCode } from './crypto/deviceCode';
@@ -61,12 +63,12 @@ export const App = () => {
         showToast(err instanceof Error ? err.message : '没能读取身份密钥串');
         return stored;
       });
-      const [relays, mutes, reputation, isSeeding, delegation, devices] = await Promise.all([
-        loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(),
+      const [relays, mutes, reputation, isSeeding, delegation, devices, materials, claims] = await Promise.all([
+        loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(), loadMaterials(), loadExchange(),
       ]);
       const turn = await resolveTurn(relays);
       if (isDisposed) return;
-      client = createTownClient(identity, relays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn });
+      client = createTownClient(identity, relays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn, materials, claims });
       window.__town = client;
       setTown(client);
     };

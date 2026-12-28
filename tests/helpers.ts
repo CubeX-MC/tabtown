@@ -18,7 +18,7 @@ export const makeNote = (authorPeerId: string, patch: Partial<BulletinNote> = {}
 export const perception = (patch: Partial<Perception> = {}): Perception => ({
   agentId: 'me', name: '阿灯', kind: 'agent', persona: '点灯人', pos: { x: 0, y: 0, z: 6 }, home: { x: 0, z: 0 },
   isMoving: false, isTownSquare: true, nearby: [], heard: [], notes: [], questions: [], knowledge: [],
-  chunk: '0_0', quirk: null, furniture: [], ruins: [], isHushed: false, activity: '',
+  chunk: '0_0', furniture: [], ruins: [], isHushed: false, activity: '',
   timeLabel: '08:00', weatherLabel: '晴', ...patch,
 });
 

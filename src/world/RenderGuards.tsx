@@ -1,5 +1,5 @@
-import { useThree } from '@react-three/fiber';
-import { useEffect } from 'react';
+import { useFrame, useThree } from '@react-three/fiber';
+import { useEffect, useRef } from 'react';
 import { useTown } from '../app/context';
 import { showToast } from '../state/useTownStore';
 
@@ -23,6 +23,42 @@ export const FrameGovernor = () => {
     handle = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(handle);
   }, [invalidate]);
+  return null;
+};
+
+const SAMPLE_MS = 2_000;
+const SLOW_FPS = 48;
+const DPR_STEP = 0.8;
+export const MIN_DPR = 0.7;
+/** 采样被拉长说明页面在后台或刚卡顿过，这一段不作数 */
+const MAX_SAMPLE_MS = SAMPLE_MS * 1.5;
+
+/** 连续两个采样窗口都跟不上时调低渲染分辨率。只降不升，避免来回切换造成闪烁；重新载入后从头评估 */
+export const AdaptiveResolution = ({ onSlow }: { onSlow: (step: number) => void }) => {
+  const frames = useRef(0);
+  useFrame(() => {
+    frames.current += 1;
+  });
+  useEffect(() => {
+    let since = performance.now();
+    let slow = 0;
+    const timer = setInterval(() => {
+      const now = performance.now();
+      const elapsed = now - since;
+      const fps = (frames.current * 1000) / elapsed;
+      since = now;
+      frames.current = 0;
+      if (document.hidden || elapsed > MAX_SAMPLE_MS || fps === 0) {
+        slow = 0;
+        return;
+      }
+      slow = fps < SLOW_FPS ? slow + 1 : 0;
+      if (slow < 2) return;
+      slow = 0;
+      onSlow(DPR_STEP);
+    }, SAMPLE_MS);
+    return () => clearInterval(timer);
+  }, [onSlow]);
   return null;
 };
 

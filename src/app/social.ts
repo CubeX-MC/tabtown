@@ -50,6 +50,7 @@ export const createSocial = (stored: StoredMutes, { peerId, transport, currentCh
   };
 
   return {
+    nameOf,
     isMuted: trust.isMuted,
     mutedList: trust.mutedList,
     isHidden,

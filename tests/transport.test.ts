@@ -75,8 +75,10 @@ describe('传输层', () => {
   test('发现节点但 10 秒打洞不成时报告网络受限', async () => {
     const x = await setup(); h.leave({ peerId: 't1' });
     h.strategy.subscribeTopic(relay, 'self-topic', () => {}, { peerId: 'me', kind: 'self' });
-    relay.subs.get('self-topic')(JSON.stringify({ peerId: 'ghost' })); expect(x.t.stats().natBlocked).toBe(false);
-    await vi.advanceTimersByTimeAsync(10_500); expect(x.t.stats().natBlocked).toBe(true);
+    relay.subs.get('self-topic')(JSON.stringify({ peerId: 'ghost' })); expect(x.t.stats().trouble).toBe('none');
+    await vi.advanceTimersByTimeAsync(10_500); expect(x.t.stats().trouble).toBe('none'); // 只听到过一次，对方多半已经离开
+    relay.subs.get('self-topic')(JSON.stringify({ peerId: 'ghost' })); expect(x.t.stats().trouble).toBe('peer');
+    await vi.advanceTimersByTimeAsync(50_000); expect(x.t.stats().trouble).toBe('none');
     h.error({ code: 'peer-connect-failed' }); h.error({ code: 'x', message: 'y' }); await x.t.close();
   });
 });

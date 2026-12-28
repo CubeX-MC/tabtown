@@ -2,7 +2,9 @@
 
 export type PeerId = string; // Hex 编码的 Ed25519 公钥
 export type ChunkKey = `${number}_${number}`;
-export type ActorKind = 'human' | 'agent' | 'hybrid_afk';
+/** sprite 是不会说话的小机关，只用动作和符号表达，不算居民 */
+export type ActorKind = 'human' | 'agent' | 'hybrid_afk' | 'sprite';
+export type Emote = '？' | '！' | '♪';
 export type ActorAnim = 'idle' | 'walk' | 'wave' | 'think' | 'talk' | 'beckon' | 'clap' | 'sit' | 'inspect';
 export type Weather = 'sunny' | 'dusk' | 'night' | 'rain';
 
@@ -24,6 +26,9 @@ export interface EphemeralTransformPacket {
   rotY: number;
   anim: ActorAnim;
   ts: number;
+  /** 无模型托管时开始休息的时刻 */
+  restingSince?: number;
+  emote?: Emote;
 }
 
 /** 签名信封：所有可靠业务事件必须封装签名 */
@@ -42,6 +47,8 @@ export interface ChatPayload {
   text: string;
   pos: Vec3;
   replyToEventId?: string;
+  /** 说话者同意把这句话匿名用作图灵摊位的题目 */
+  isQuizzable?: true;
 }
 
 export interface ThoughtArcPayload {
@@ -105,13 +112,78 @@ export type TownEventPayloadV1_2 =
 export type TownEventPayloadV1_3 =
   /** 公开自己的信任与拉黑名单，供他人自愿订阅；空名单表示收回 */
   | { type: 'trust_list'; name: string; entries: TrustListEntry[] }
-  /** 按本机的调度策略谢绝了一次代理推理 */
-  | { type: 'proxy_decline'; requestId: string };
+  /** 谢绝了一次代理推理；failed 为模型没答出来，缺省为按主人的策略不帮 */
+  | { type: 'proxy_decline'; requestId: string; reason?: 'failed' }
+  /** 在广场奏响音符盒；只传分享码，听到的人各自在本机合成 */
+  | { type: 'melody_play'; actorId: string; code: string }
+  /** 签发或背书转让承诺函，点对点交给新的持有人 */
+  | { type: 'claim_transfer'; claim: SignedClaim }
+  /** 向签发人兑付；推理类附上问题 */
+  | { type: 'claim_redeem_request'; claim: SignedClaim; requestId: string; promptText?: string }
+  /** 签发人的答复；声称已兑付时必须拿出当时收回的函 */
+  | { type: 'claim_redeem_ack'; claimId: string; requestId: string; accepted: boolean; rejectReason?: ClaimRejectReason; counter?: SignedClaim };
+
+export type ClaimKind = 'proxy_inference' | 'materials' | 'custom_pact';
+export type ClaimRejectReason = 'already_burned' | 'expired' | 'invalid_chain' | 'insufficient' | 'unavailable' | 'declined';
+
+export interface ClaimTerms {
+  claimId: string;
+  issuerPeerId: PeerId;
+  issuerName: string;
+  /** 初始受益人 */
+  beneficiaryPeerId: PeerId;
+  kind: ClaimKind;
+  /** 建材的数量；其余种类恒为 1 */
+  amount: number;
+  /** 人类可读的条款 */
+  description: string;
+  transferable: boolean;
+  /** 一次性：兑付即作废 */
+  burnOnRedeem: boolean;
+  issuedAt: number;
+  expiresAt?: number;
+}
+
+export interface ClaimEndorsement {
+  from: PeerId;
+  to: PeerId;
+  at: number;
+  /** from 对“本函 + 上一环签名 + 去向 + 时间”的签名 */
+  signature: string;
+}
+
+export interface SignedClaim {
+  terms: ClaimTerms;
+  signature: string;
+  endorsements: ClaimEndorsement[];
+}
+
+export type DisputeReason = 'double_spend' | 'refused_redeem' | 'breach_of_pact';
+
+/** 举证：贴在小镇公告处，任何人都能在本机重新验签 */
+export interface DisputeRecord {
+  id: string;
+  complainantPeerId: PeerId;
+  complainantName: string;
+  accusedPeerId: PeerId;
+  reason: DisputeReason;
+  claim: SignedClaim;
+  /** 与 claim 互相矛盾的另一份 */
+  counter?: SignedClaim;
+  note: string;
+  createdAt: number;
+}
+
+export type CreditTag = 'reliable' | 'defaulted';
 
 export interface TrustListEntry {
   target: PeerId;
   /** 1 信任，-1 拉黑 */
   stance: 1 | -1;
+  /** 对履约的评价；没有标签的 -1 是拉黑，会隐藏对方，有标签的只影响要不要帮忙和要不要收他的函 */
+  tag?: CreditTag;
+  /** 依据的举证 */
+  refDisputeId?: string;
 }
 
 export type WitnessTarget = 'prop' | 'note';
@@ -199,6 +271,23 @@ export interface PoseRecord {
   createdAt: number;
 }
 
+/** 体素编辑：一条签名差分记录，delta 为 RLE 编码的 base64（见 world/voxel.ts） */
+export interface VoxelEditRecord {
+  id: string;
+  delta: string;
+  authorPeerId: PeerId;
+  createdAt: number;
+}
+
+/** 方块标签：写明用途，路人与接了模型的居民都能读到。cell 为格索引，空文本表示撤下 */
+export interface VoxelTagRecord {
+  id: string;
+  cell: number;
+  text: string;
+  authorPeerId: PeerId;
+  createdAt: number;
+}
+
 export interface BulletinNote {
   id: string;
   title: string;
@@ -208,7 +297,7 @@ export interface BulletinNote {
   authorKind: ActorKind;
   createdAt: number;
   tags: string[];
-  /** 供 poet_graffiti 怪癖关联原留言 */
+  /** 旧版诗人批注所对应的原留言；不再产生新的 */
   isPoeticReplyTo?: string;
   /** 读取时由铭记记录合并得出 */
   lastWitnessedAt?: number;
@@ -236,7 +325,8 @@ export interface WorldLogEntry {
   createdAt: number;
 }
 
-export type AgentQuirk = 'symmetrist' | 'poet_graffiti' | 'cartographer' | 'archivist';
+/** 小精灵的本分：整理机扶正长椅，记忆灯照看旧物 */
+export type AgentQuirk = 'symmetrist' | 'archivist';
 
 export interface EpisodicHighlight {
   id: string;

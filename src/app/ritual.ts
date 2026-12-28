@@ -76,7 +76,7 @@ export const createRitual = ({ world, peerId, broadcast, isHidden, onLit }: Ritu
 
   const step = (prop: PlacedProp, now: number): RitualView => {
     for (const actor of actors.values()) {
-      if (!actor.isLocal) continue;
+      if (!actor.isLocal || actor.kind === 'sprite') continue;
       if (distance(actor.pos, prop.pos) > RITUAL_RADIUS) {
         tracker.leave(prop.id, actor.id);
         continue;
@@ -109,7 +109,7 @@ export const createRitual = ({ world, peerId, broadcast, isHidden, onLit }: Ritu
     onPulse: ({ blueprintPropId, actorId }: Extract<LinkPayload, { type: 'ritual_pulse' }>) => {
       const prop = blueprints().find((p) => p.id === blueprintPropId);
       const actor = actors.get(actorId);
-      if (!prop || !actor || isHidden(actor.ownerPeerId)) return;
+      if (!prop || !actor || actor.kind === 'sprite' || isHidden(actor.ownerPeerId)) return;
       if (distance(actor.pos, prop.pos) <= RITUAL_RADIUS + POSITION_SLACK_M) tracker.pulse(prop.id, actorId, Date.now() + REMOTE_TTL_MS);
     },
     /** 离某处最近的蓝图 */

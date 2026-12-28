@@ -1,21 +1,17 @@
 // Phase 3 验收：居民自动活跃并对话、AFK 托管与摘要、Mesh 透视、Tier 3 本机桥接、Tier 1 优雅降级。
-import { createServer } from 'node:http';
-import { createReport, debug, frameStats, launch, openTown, OUTPUT, serveDist, sleep, until, untilKv } from './harness.mjs';
+import { connectModel, createReport, debug, frameStats, launch, mockLlm, openTown, OUTPUT, serveDist, sleep, until, untilKv } from './harness.mjs';
 const r = createReport('Phase 3：共生智能体');
-// 模拟本机 OpenAI 兼容服务
-const llm = createServer((req, res) => {
-  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'content-type': 'application/json' };
-  if (req.method === 'OPTIONS') return res.writeHead(204, cors).end();
-  req.resume().on('end', () => res.writeHead(200, cors).end(JSON.stringify(req.url.endsWith('/models') ? { data: [] } : { choices: [{ message: { content: '<think>略</think>“桥接模型在此。”' } }] })));
-});
-await new Promise((ok) => llm.listen(0, '127.0.0.1', ok));
+const llm = await mockLlm('<think>略</think>“桥接模型在此。”');
 const [server, chrome, edge] = await Promise.all([serveDist(), launch(), launch('edge')]);
 try {
   const downloads = [];
   const a = await openTown(chrome, server.url, { name: '甲' });
   a.page.on('request', (q) => { if (/huggingface|raw\.github|\.wasm/.test(q.url())) downloads.push(q.url()); });
+  await sleep(5000);
+  r.check('没有真模型时不出现假居民', !(await debug(a)).actors.some((x) => x.kind === 'agent'));
+  await connectModel(a, llm);
   await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 5000);
-  r.check('单人打开即有本地智能体居民', true, (await debug(a)).actors.find((x) => x.kind === 'agent').name);
+  r.check('接上模型后居民到来', true, (await debug(a)).actors.find((x) => x.kind === 'agent').name);
   await until(a, () => window.__town.debug().state.chat.some((c) => c.kind === 'agent'), null, 50_000); // 搭话时机带随机性，实测偶尔要三十多秒
   r.check('居民主动与玩家打招呼', true);
   await sleep(2600);
@@ -33,6 +29,8 @@ try {
   await b.page.evaluate(() => { const t = window.__town; t.self.pos.x = 5; t.self.pos.z = 7; });
   const from = (await debug(b)).actors.find((x) => x.name === '乙').pos;
   await b.page.getByRole('button', { name: '托管给分身' }).click();
+  await until(a, () => { const x = window.__town.debug().actors.find((n) => n.name === '乙'); return x?.anim === 'sit' && x.restingSince > 0; }, null, 25_000); r.check('没有模型时走去坐下休息，邻居看得到', true); await a.page.screenshot({ path: `${OUTPUT}/phase3-rest.png` });
+  await connectModel(b, llm);
   await until(a, () => window.__town.debug().actors.some((x) => x.name === '乙' && x.kind === 'hybrid_afk'));
   await until(a, () => window.__town.debug().state.chat.some((c) => c.kind === 'hybrid_afk'), null, 50_000); // 噪音预算可能让它先安静观察一阵
   r.check('分身主动与其他窗口的角色对话', true, (await debug(a)).state.chat.find((c) => c.kind === 'hybrid_afk').text);
@@ -53,8 +51,6 @@ try {
   r.check('摘要准确列出对话与阅读', lines.some((l) => l.includes('甲')) && lines.some((l) => l.includes('周末市集')), lines.join(' / '));
   await b.page.screenshot({ path: `${OUTPUT}/phase3-summary.png` });
 
-  await a.page.evaluate((port) => window.__town.setEngine({ tier: 3, backend: 'bridge', baseUrl: `http://127.0.0.1:${port}/v1`, model: 'mock' }), llm.address().port);
-  await until(a, () => { const e = window.__town.debug().state.engine; return e.tier === 3 && e.state === 'ready'; });
   await sleep(2600);
   await a.page.evaluate(() => { const t = window.__town; const n = t.debug().actors.find((x) => x.kind === 'agent' && x.id.startsWith(t.peerId.slice(0, 24))); t.self.pos.x = n.pos.x + 1; t.self.pos.z = n.pos.z; t.say(`${n.name}，聊聊天气`, 'proximity'); });
   await until(a, () => window.__town.debug().state.chat.some((c) => c.text === '桥接模型在此。'), null, 15_000);

@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useTown } from '../app/context';
 import type { TownClient } from '../app/townClient';
+import type { Trouble } from '../net/reach';
 import { patchTown, useTownStore, type Panel } from '../state/useTownStore';
 import { PREFABS } from '../types/world';
 import { STAGE_LABEL, stageOf } from '../state/decay';
@@ -10,16 +11,38 @@ import { BellModal } from './BellModal';
 import { BuildToolbar } from './BuildToolbar';
 import { BulletinModal } from './BulletinModal';
 import { ChatPanel } from './ChatPanel';
+import { ClaimsModal } from './ClaimsModal';
 import { DebugPanel } from './DebugPanel';
 import { Joystick } from './Joystick';
 import { LandmarkModal } from './LandmarkModal';
+import { NoteBoxModal } from './NoteBoxModal';
 import { LibraryModal } from './LibraryModal';
+import { PixelBoardModal } from './PixelBoardModal';
 import { PortalModal } from './PortalModal';
 import { PostcardModal } from './PostcardModal';
 import { Banner, RitualHud } from './RitualHud';
 import { SettingsModal } from './SettingsModal';
+import { TuringStallModal } from './TuringStallModal';
 
-const TIER_LABEL = ['Tier 0 规则', 'Tier 1 轻量', 'Tier 2 主力', 'Tier 3 旗舰'] as const;
+const TIER_LABEL = ['未接模型', 'Tier 1 轻量', 'Tier 2 主力', 'Tier 3 旗舰'] as const;
+
+const openNetworkHelp = () => patchTown({ panel: 'settings', settingsTab: 'network' });
+
+/** 先说清楚问题在哪一边，再给办法：对方受限时，换自己的网络没有用 */
+const NetworkNotice = ({ trouble }: { trouble: Trouble }) => {
+  if (trouble === 'none') return null;
+  if (trouble === 'peer') {
+    return <p className="hint" role="status">附近有人，但暂时连不上。多半是对方开了 IP 防泄露，或对方的网络不允许直连；你这边没有发现问题。</p>;
+  }
+  return (
+    <p className="warn" role="status">
+      {trouble === 'hidden'
+        ? '你的浏览器或扩展开着严格的 WebRTC 防泄露，没法和别人直连，现在只能一个人逛。'
+        : '网络受限：你的网络拦截了直连所需的 UDP，常见于公司、校园网或 VPN。'}
+      <button type="button" className="link" onClick={openNetworkHelp}>怎么解决</button>
+    </p>
+  );
+};
 
 const StatusCard = () => {
   const network = useTownStore((s) => s.network);
@@ -50,14 +73,12 @@ const StatusCard = () => {
         </p>
       )}
       {alive === 0 && <p className="warn">正在寻找公开信令源…</p>}
-      {network.natBlocked && (
-        <p className="warn" role="status">网络受限：发现了附近的人，但防火墙或对称 NAT 阻止了直连。可换用其他网络再试。</p>
-      )}
+      <NetworkNotice trouble={network.trouble} />
     </section>
   );
 };
 
-const NEARBY_LABEL = { bulletin: '看公告板', library: '进图书馆', portal: '用传送门', gate: '穿过传送门', landmark: '看看里面', bell: '敲响钟楼', ruin: '铭记' } as const;
+const NEARBY_LABEL = { bulletin: '看公告板', library: '进图书馆', portal: '用传送门', gate: '穿过传送门', landmark: '看看里面', bell: '敲响钟楼', ruin: '铭记', turing: '玩图灵摊位', notebox: '玩音符盒' } as const;
 
 const interact = (town: TownClient) => {
   const { nearby } = useTownStore.getState();
@@ -94,6 +115,7 @@ const Toolbar = () => {
   const isBuilding = useTownStore((s) => s.isBuilding);
   const isAfk = useTownStore((s) => s.isAfk);
   const isMeshVisible = useTownStore((s) => s.isMeshVisible);
+  const pending = useTownStore((s) => s.exchange.requests.length);
   const isDebugging = useTownStore((s) => s.panel === 'debug');
   return (
     <nav className="toolbar" aria-label="工具">
@@ -103,8 +125,9 @@ const Toolbar = () => {
       <button type="button" aria-pressed={isBuilding} title="快捷键 B" onClick={toggleBuild}>建造</button>
       <button type="button" aria-pressed={isMeshVisible} title="快捷键 Tab：显示节点之间的真实连接" onClick={toggleMesh}>连接透视</button>
       <button type="button" title="快捷键 G：招呼附近的人过来" onClick={town.beckon}>招手</button>
+      <button type="button" title="签发、兑付与转让承诺" onClick={() => togglePanel('claims')}>承诺函{pending > 0 && `（${pending}）`}</button>
       <button type="button" onClick={() => togglePanel('settings')}>设置</button>
-      <button type="button" aria-pressed={isDebugging} title="身份标识、时间快进与居民怪癖" onClick={() => togglePanel('debug')}>调试</button>
+      <button type="button" aria-pressed={isDebugging} title="身份标识与时间快进" onClick={() => togglePanel('debug')}>调试</button>
     </nav>
   );
 };
@@ -129,6 +152,26 @@ const NearbyPrompt = () => {
   );
 };
 
+const ONBOARD_KEY = 'tabtown-onboarded-v1';
+const Onboarding = () => {
+  const identity = useTownStore((s) => s.identity);
+  const [isOpen, setOpen] = useState(() => { try { return !localStorage.getItem(ONBOARD_KEY); } catch { return true; } });
+  if (!isOpen) return null;
+  const close = () => { try { localStorage.setItem(ONBOARD_KEY, '1'); } catch { /* 隐私模式下不强求 */ } setOpen(false); };
+  return (
+    <section className="card onboarding" aria-label="新手引导">
+      <header><strong>欢迎来到 TabTown{identity ? `，${identity.displayName}` : ''}</strong>
+      <button type="button" className="link" onClick={close}>知道了</button></header>
+      <p>脚下有橙色光圈的就是你。没有后端：小镇由在场访客的浏览器共同运行。</p>
+      <ul>
+        <li><kbd>W A S D</kbd> 按住移动，或点击地面走过去；拖动旋转视角</li>
+        <li><kbd>E</kbd> 使用附近设施，<kbd>B</kbd> 建造，<kbd>G</kbd> 招手，回车聊天</li>
+        <li>点击别人看名片；触屏用右下角摇杆</li>
+      </ul>
+    </section>
+  );
+};
+
 const Toast = () => {
   const toast = useTownStore((s) => s.toast);
   return <div className="toast-area" role="status">{toast && <p className="toast">{toast}</p>}</div>;
@@ -142,6 +185,7 @@ export const HudOverlay = () => {
   return (
     <div className="hud">
       <StatusCard />
+      <Onboarding />
       <Toolbar />
       <NearbyPrompt />
       <ChatPanel />
@@ -157,7 +201,11 @@ export const HudOverlay = () => {
       {panel === 'landmark' && <LandmarkModal />}
       {panel === 'settings' && <SettingsModal />}
       {panel === 'bell' && <BellModal />}
+      {panel === 'claims' && <ClaimsModal />}
       {panel === 'debug' && <DebugPanel />}
+      {panel === 'pixel' && <PixelBoardModal />}
+      {panel === 'turing' && <TuringStallModal />}
+      {panel === 'notebox' && <NoteBoxModal />}
       {postcard && <PostcardModal key={postcard.postcard.id} delivery={postcard} />}
     </div>
   );

@@ -1,8 +1,9 @@
 import * as THREE from 'three';
+import { NOTE_SCALE } from '../app/noteBox';
 import type { ChunkKey } from '../types/protocol';
 import { CHUNK_SIZE, parseChunkKey, TOWN_SEED } from '../types/world';
 import { blob, box, cone, cylinder, disc, gable, mergeParts, paint } from './geometry';
-import { layoutOf, ROAD_HALF_WIDTH, type LayoutItem } from './layout';
+import { layoutOf, PLOT_SIZE, ROAD_HALF_WIDTH, type LayoutItem, type PlotCorner } from './layout';
 import { BULBS, buildPrefab } from './prefabs';
 import { hashSeed, mulberry32 } from './random';
 
@@ -12,12 +13,15 @@ const GLASS = '#ffd98a';
 const ROAD = '#dcc9a3';
 const STONE = '#cfc3ad';
 const STONE_DARK = '#b5a890';
+const PLOT_FRAME = '#a8683f';
 const GRASS = ['#8fb36a', '#96b86c', '#88ab66'] as const;
 const GROUND_TILES = 16;
 
 interface Parts {
   solid: THREE.BufferGeometry[];
   glow: THREE.BufferGeometry[];
+  /** 会随风摆动的部分 */
+  foliage?: THREE.BufferGeometry[];
 }
 
 const house = ({ size: [w, h, d], color, accent }: LayoutItem): Parts => {
@@ -93,6 +97,48 @@ const bellTower = ({ color, accent }: LayoutItem): Parts => ({
   glow: [],
 });
 
+/** 图灵摊位：条纹棚、柜台，台面上两张牌——一张真人、一张 AI，猜哪张是哪张 */
+const stall = ({ color, accent }: LayoutItem): Parts => ({
+  solid: [
+    box(2.6, 0.12, 1.4, STONE_DARK, { at: [0, 0.06, 0.2] }),
+    box(2.2, 0.95, 0.8, color, { at: [0, 0.48, 0] }),
+    box(2.4, 0.09, 1, '#f0dfc0', { at: [0, 1, 0] }),
+    ...[-1, 1].flatMap((x) => [-1, 1].map((z) => box(0.14, 2.5, 0.14, color, { at: [x * 1.25, 1.25, z * 0.55] }))),
+    // 条纹棚顶：五条斜板交替两色，朝广场一侧（+z）倾斜
+    ...[-2, -1, 0, 1, 2].map((i) => box(0.62, 0.07, 1.9, i % 2 ? '#f0dfc0' : accent, {
+      at: [i * 0.62, 2.62, 0], rot: [0.32, 0, 0],
+    })),
+    box(1.7, 0.42, 0.08, '#f7f0e2', { at: [0, 2.18, 0.62] }),
+    // 台面两张立牌：暖白与青绿，分别对应真人与 AI（不写字，靠猜）
+    box(0.44, 0.58, 0.04, '#ffffff', { at: [-0.5, 1.34, 0.18], rot: [-0.12, 0.15, 0] }),
+    box(0.44, 0.58, 0.04, '#a9cfc4', { at: [0.5, 1.34, 0.18], rot: [-0.12, -0.15, 0] }),
+    ...[-0.7, 0.7].map((x) => cylinder(0.3, 0.34, 0.5, 8, STONE, { at: [x, 0.25, 1.15] })),
+  ],
+  glow: [blob(0.13, GLASS, { at: [0, 2.05, 0.3] })],
+});
+
+/** 音符盒：木箱共鸣腔上斜排八根彩色音条（低音长、高音短，颜色与界面音垫一致），侧面一只摇柄 */
+const noteBox = ({ color, accent }: LayoutItem): Parts => ({
+  solid: [
+    cylinder(1.15, 1.3, 0.28, 10, STONE_DARK, { at: [0, 0.14, 0] }),
+    box(1.9, 0.85, 1.15, color, { at: [0, 0.72, 0] }),
+    box(2.05, 0.1, 1.3, '#6b4630', { at: [0, 1.18, 0] }),
+    // 两根斜撑托起音条排，朝广场一侧（+z）倾斜
+    ...[-0.85, 0.85].map((x) => box(0.1, 0.55, 0.1, '#6b4630', { at: [x, 1.42, -0.32], rot: [0.5, 0, 0] })),
+    ...NOTE_SCALE.map((note, i) => box(0.19, 0.06, 0.95 - i * 0.07, note.color, {
+      at: [-0.8 + i * 0.23, 1.52 + i * 0.035, 0.05], rot: [-0.18, 0, 0],
+    })),
+    // 摇柄：轴 + 曲臂 + 木把手
+    cylinder(0.05, 0.05, 0.35, 6, '#3f4a4a', { at: [1.08, 0.72, 0], rot: [0, 0, Math.PI / 2] }),
+    box(0.07, 0.42, 0.07, '#3f4a4a', { at: [1.24, 0.55, 0] }),
+    cylinder(0.06, 0.06, 0.3, 6, accent, { at: [1.38, 0.36, 0], rot: [0, 0, Math.PI / 2] }),
+    ...[-0.7, 0.7].map((x) => cylinder(0.3, 0.34, 0.5, 8, STONE, { at: [x, 0.25, 1.15] })),
+  ],
+  glow: NOTE_SCALE.map((note, i) => blob(0.055, note.color, {
+    at: [-0.8 + i * 0.23, 1.62 + i * 0.035, 0.42 - i * 0.03],
+  })),
+});
+
 const portal = ({ color, accent }: LayoutItem): Parts => {
   const stones = Array.from({ length: 9 }, (_, i) => {
     const a = (i / 8) * Math.PI;
@@ -117,6 +163,8 @@ const portal = ({ color, accent }: LayoutItem): Parts => {
 const tree = ({ size: [s], color }: LayoutItem): Parts => ({
   solid: [
     cylinder(0.16 * s, 0.28 * s, 1.7 * s, 5, TRUNK, { at: [0, 0.85 * s, 0] }),
+  ],
+  foliage: [
     blob(1.35 * s, color, { at: [0, 2.6 * s, 0], scale: [1, 1.1, 1] }),
     blob(0.9 * s, color, { at: [0.75 * s, 3.2 * s, 0.25 * s] }),
     blob(0.8 * s, color, { at: [-0.65 * s, 2.3 * s, -0.4 * s] }),
@@ -127,6 +175,8 @@ const tree = ({ size: [s], color }: LayoutItem): Parts => ({
 const pine = ({ size: [s], color }: LayoutItem): Parts => ({
   solid: [
     cylinder(0.14 * s, 0.22 * s, 1 * s, 5, TRUNK, { at: [0, 0.5 * s, 0] }),
+  ],
+  foliage: [
     ...[[1.4, 1.7, 1.6], [1.1, 1.5, 2.6], [0.75, 1.3, 3.5]].map(([r, h, y]) =>
       cone(r! * s, h! * s, 7, color, { at: [0, y! * s, 0] })),
   ],
@@ -134,7 +184,8 @@ const pine = ({ size: [s], color }: LayoutItem): Parts => ({
 });
 
 const flowers = ({ size: [s], color }: LayoutItem): Parts => ({
-  solid: Array.from({ length: 5 }, (_, i) => {
+  solid: [],
+  foliage: Array.from({ length: 5 }, (_, i) => {
     const a = i * 2.4;
     const r = 0.16 + i * 0.09;
     return [
@@ -162,12 +213,14 @@ const buildItem = (item: LayoutItem): Parts => {
     case 'fountain': return fountain();
     case 'board': return board(item);
     case 'bell': return bellTower(item);
+    case 'stall': return stall(item);
+    case 'notebox': return noteBox(item);
     case 'portal': return portal(item);
     case 'tree': return tree(item);
     case 'pine': return pine(item);
     case 'flowers': return flowers(item);
     case 'fence': return fence(item);
-    case 'bush': return { solid: [blob(0.7 * s, item.color, { at: [0, 0.4 * s, 0], scale: [1.2, 0.85, 1] })], glow: [] };
+    case 'bush': return { solid: [], foliage: [blob(0.7 * s, item.color, { at: [0, 0.4 * s, 0], scale: [1.2, 0.85, 1] })], glow: [] };
     case 'rock': return { solid: [blob(0.8 * s, item.color, { at: [0, 0.3 * s, 0], scale: [1.1, 0.7, 0.9] })], glow: [] };
     case 'lamp': return {
       solid: [buildPrefab('lamp', '#3f4a4a')],
@@ -201,16 +254,27 @@ const paving = (plazaRadius: number): THREE.BufferGeometry[] => [
   disc(plazaRadius * 0.62, 24, '#d8cdb8', 0.06),
 ];
 
+/** 方块地块四周的矮木框 */
+const plotFrame = ({ x, z }: PlotCorner): THREE.BufferGeometry[] => {
+  const half = PLOT_SIZE / 2;
+  return [
+    ...[z, z + PLOT_SIZE].map((edge) => box(PLOT_SIZE + 0.18, 0.14, 0.18, PLOT_FRAME, { at: [x + half, 0.07, edge] })),
+    ...[x, x + PLOT_SIZE].map((edge) => box(0.18, 0.14, PLOT_SIZE + 0.18, PLOT_FRAME, { at: [edge, 0.07, z + half] })),
+  ];
+};
+
 /** 某区块的全部静态几何：solid 走光照材质，glow 走夜间发光材质 */
 export const buildChunkGeometry = (key: ChunkKey) => {
-  const { items, plazaRadius } = layoutOf(key);
+  const { items, plazaRadius, plot } = layoutOf(key);
   const built = items.map((item) => ({ item, parts: buildItem(item) }));
   return {
     solid: mergeParts([
       ground(key),
       ...paving(plazaRadius),
+      ...plotFrame(plot),
       ...built.flatMap(({ item, parts }) => parts.solid.map((g) => place(g, item))),
     ]),
+    foliage: mergeParts(built.flatMap(({ item, parts }) => (parts.foliage ?? []).map((g) => place(g, item)))),
     glow: mergeParts(built.flatMap(({ item, parts }) => parts.glow.map((g) => place(g, item)))),
   };
 };

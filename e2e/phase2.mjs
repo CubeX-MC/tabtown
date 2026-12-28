@@ -65,7 +65,7 @@ try {
   r.check('没有残留的 RTCPeerConnection', pcs === 0);
   await sleep(5200);
   await a.page.evaluate(() => window.__town.teleport('0_0'));
-  await until(a, () => window.__town.debug().links.length === 1 && window.__town.debug().actors.some((x) => !x.id.startsWith(window.__town.peerId.slice(0, 24))), null, 15_000).catch(async (err) => { const [x, y] = await Promise.all([debug(a), debug(c)]); r.info(`重连现场 ${JSON.stringify([x, y].map((s) => ({ chunk: s.chunk, links: s.links, near: s.actors.length, natBlocked: s.state.network.natBlocked, rejected: s.state.network.rejected, relays: s.state.network.relays.filter((z) => z.alive).length })))}`); throw err; });
+  await until(a, () => window.__town.debug().links.length === 1 && window.__town.debug().actors.some((x) => !x.id.startsWith(window.__town.peerId.slice(0, 24))), null, 15_000).catch(async (err) => { const [x, y] = await Promise.all([debug(a), debug(c)]); r.info(`重连现场 ${JSON.stringify([x, y].map((s) => ({ chunk: s.chunk, links: s.links, near: s.actors.length, trouble: s.state.network.trouble, rejected: s.state.network.rejected, relays: s.state.network.relays.filter((z) => z.alive).length })))}`); throw err; });
   r.check('传回广场后重新直连并互见', true);
   const bad = [...a.logs, ...b.logs, ...c.logs].filter((l) => /^(pageerror|error)/.test(l) && !/WebSocket|ERR_/.test(l));
   r.check('无运行时错误', bad.length === 0, bad.slice(0, 3).join(' | '));

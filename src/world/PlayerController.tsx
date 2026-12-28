@@ -3,7 +3,9 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useTown } from '../app/context';
 import { actors } from '../state/actors';
-import { patchTown, useTownStore } from '../state/useTownStore';
+import { patchTown, showToast, useTownStore } from '../state/useTownStore';
+import type { ChunkKey } from '../types/protocol';
+import { pickPlot, rayInPlot } from './plotPick';
 import { pointer } from './pointer';
 
 const KEYS: Record<string, readonly [number, number]> = {
@@ -11,6 +13,9 @@ const KEYS: Record<string, readonly [number, number]> = {
   KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0],
 };
 const DRAG_THRESHOLD_PX = 6;
+/** 按住方块不动多久后开始连续搭建，以及之后的间隔 */
+const HOLD_DELAY_MS = 420;
+const HOLD_REPEAT_MS = 160;
 const PITCH_MIN = 0.12;
 const PITCH_MAX = 1.35;
 const DIST_MIN = 4;
@@ -61,6 +66,10 @@ export const PlayerController = () => {
     const active = new Map<number, { x: number; y: number }>();
     let dragged = 0;
     let pinch = 0;
+    /** 正在搭方块的那根手指；此时拖动不转视角 */
+    let mason: number | null = null;
+    let masonChunk: ChunkKey | null = null;
+    let holdTimer: ReturnType<typeof setTimeout> | undefined;
 
     const groundAt = (e: PointerEvent): THREE.Vector3 | null => {
       const rect = canvas.getBoundingClientRect();
@@ -73,7 +82,7 @@ export const PlayerController = () => {
       const [foot, head, onRay, onBody] = picks;
       let best: { id: string; depth: number } | null = null;
       for (const actor of actors.values()) {
-        if (actor.id === town.self.id || town.isHidden(actor.ownerPeerId)) continue;
+        if (actor.id === town.self.id || actor.kind === 'sprite' || town.isHidden(actor.ownerPeerId)) continue;
         foot.set(actor.pos.x, 0.2, actor.pos.z);
         head.set(actor.pos.x, ACTOR_HEIGHT, actor.pos.z);
         const gap = raycaster.ray.distanceSqToSegment(foot, head, onRay, onBody);
@@ -81,6 +90,29 @@ export const PlayerController = () => {
         if (gap < ACTOR_PICK_RADIUS ** 2 && (!best || depth < best.depth)) best = { id: actor.id, depth };
       }
       return best?.id ?? null;
+    };
+    const isMasonry = () => {
+      const { isBuilding, buildPrefab } = useTownStore.getState();
+      return isBuilding && buildPrefab === 'voxel';
+    };
+    const stopMasonry = () => {
+      clearTimeout(holdTimer);
+      mason = null;
+      town.mason.end();
+    };
+    const repeatHold = () => {
+      town.mason.hold();
+      holdTimer = setTimeout(repeatHold, HOLD_REPEAT_MS);
+    };
+    /** 按在地块上就开始搭；按在别处仍是转视角 */
+    const startMasonry = (e: PointerEvent) => {
+      groundAt(e);
+      pointer.plot = pickPlot(raycaster.ray);
+      if (!pointer.plot) return;
+      mason = e.pointerId;
+      masonChunk = pointer.plot.chunk;
+      town.mason.begin(pointer.plot.chunk, pointer.plot.hit);
+      holdTimer = setTimeout(repeatHold, HOLD_DELAY_MS);
     };
     const pinchDistance = () => {
       const [a, b] = [...active.values()];
@@ -96,10 +128,13 @@ export const PlayerController = () => {
       active.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (active.size === 1) dragged = 0;
       pinch = pinchDistance();
+      if (active.size > 1) stopMasonry();
+      else if (e.button === 0 && isMasonry()) startMasonry(e);
     };
     const onMove = (e: PointerEvent) => {
       const ground = groundAt(e);
       if (ground) Object.assign(pointer, { x: ground.x, z: ground.z, isValid: true });
+      pointer.plot = isMasonry() ? pickPlot(raycaster.ray) : null;
       const prev = active.get(e.pointerId);
       if (!prev) return;
       const [dx, dy] = [e.clientX - prev.x, e.clientY - prev.y];
@@ -109,6 +144,10 @@ export const PlayerController = () => {
         const next = pinchDistance();
         if (pinch && next) zoom(pinch / next);
         pinch = next;
+      } else if (mason === e.pointerId) {
+        if (dragged <= DRAG_THRESHOLD_PX || !masonChunk) return;
+        clearTimeout(holdTimer);
+        town.mason.drag(...rayInPlot(masonChunk, raycaster.ray));
       } else if (dragged > DRAG_THRESHOLD_PX) {
         rig.current.yaw -= dx * 0.006;
         rig.current.pitch = THREE.MathUtils.clamp(rig.current.pitch + dy * 0.004, PITCH_MIN, PITCH_MAX);
@@ -116,13 +155,17 @@ export const PlayerController = () => {
     };
     const onUp = (e: PointerEvent) => {
       const wasSingle = active.size === 1;
+      const wasMasonry = mason === e.pointerId;
+      if (wasMasonry) stopMasonry();
       if (!active.delete(e.pointerId) || !wasSingle || dragged > DRAG_THRESHOLD_PX || e.type === 'pointercancel') return;
+      if (wasMasonry || e.button !== 0) return;
       const ground = groundAt(e);
       const picked = useTownStore.getState().isBuilding ? null : actorAt();
       if (picked) return patchTown({ inspectedId: picked });
       if (!ground) return;
       patchTown({ inspectedId: null });
       Object.assign(pointer, { x: ground.x, z: ground.z, isValid: true });
+      if (isMasonry()) return showToast('方块只能搭在木框围出的地块里');
       if (useTownStore.getState().isBuilding) {
         town.buildAt(ground.x, ground.z, rig.current.yaw);
         return;
@@ -144,6 +187,7 @@ export const PlayerController = () => {
     canvas.addEventListener('wheel', onWheel, { passive: false });
     canvas.addEventListener('contextmenu', onContext);
     return () => {
+      stopMasonry();
       canvas.removeEventListener('pointerdown', onDown);
       canvas.removeEventListener('pointermove', onMove);
       canvas.removeEventListener('pointerup', onUp);

@@ -1,7 +1,7 @@
 import type { Zone } from '../app/zone';
 import { actorIdFor } from '../net/validator';
 import { actors, createActor, type ActorRuntime } from '../state/actors';
-import { useTownStore } from '../state/useTownStore';
+import { hasLiveModel, useTownStore } from '../state/useTownStore';
 import type { ChunkKey, LinkPayload, PeerId } from '../types/protocol';
 import { chunkCenter } from '../types/world';
 import { findRoute, isClear } from '../world/route';
@@ -29,7 +29,7 @@ export interface ResidencyDeps {
   broadcast: (payload: LinkPayload) => void;
   syncActorIds: () => void;
   /** 角色登场后交给控制器驱动 */
-  onArrive: (actor: ActorRuntime, persona: string, seed: number) => void;
+  onArrive: (actor: ActorRuntime, persona: string) => void;
   /** 道别并走开；返回后角色仍在场，稍后才移除 */
   onRetire: (actor: ActorRuntime) => void;
   onGone: (actorId: string) => void;
@@ -56,7 +56,7 @@ export const createResidency = (deps: ResidencyDeps) => {
     const actor = createActor({ id, ownerPeerId: peerId, kind: 'agent', name, avatarSeed: seed, pos: { x: at.x, y: 0, z: at.z } }, true);
     actors.set(id, actor);
     guests.set(id, { id, chunk: deps.chunk(), retireAt: null });
-    deps.onArrive(actor, persona, seed);
+    deps.onArrive(actor, persona);
     deps.syncActorIds();
   };
 
@@ -97,7 +97,8 @@ export const createResidency = (deps: ResidencyDeps) => {
         if (guest.retireAt ? Date.now() >= guest.retireAt : guest.chunk !== deps.chunk()) remove(guest.id);
       }
       if (guests.get(residentId)?.retireAt || (hadResident && !guests.has(residentId))) return null; // 刚离场，下一轮再决定是否补位
-      const plan = planResident(zone.online(), useTownStore.getState().isHosting, guests.has(residentId));
+      const { isHosting } = useTownStore.getState();
+      const plan = planResident(zone.online(), isHosting, guests.has(residentId), hasLiveModel());
       if (plan === 'spawn') {
         const center = chunkCenter(deps.chunk());
         const angle = Math.random() * Math.PI * 2;
@@ -109,7 +110,7 @@ export const createResidency = (deps: ResidencyDeps) => {
     },
     /** 从附近请来至多 count 位临时帮手，返回他们的 ID */
     callHelpers: (count: number, near: { x: number; z: number }): string[] => {
-      if (!useTownStore.getState().isHosting) return [];
+      if (!useTownStore.getState().isHosting || !hasLiveModel()) return []; // 无真模型不召唤人形帮手
       const free = HELPER_SUFFIXES.map((s) => actorIdFor(peerId, s, deps.device)).filter((id) => !guests.has(id)).slice(0, Math.max(0, count));
       free.forEach((id, i) => {
         spawn(id, arrivalNear(near, i));
