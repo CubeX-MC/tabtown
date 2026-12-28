@@ -1,6 +1,6 @@
 import type { ChunkKey, PrefabId, Vec3 } from './protocol';
 
-export const APP_ID = 'symbiotic-town-v1';
+export const APP_ID = 'symbiotic-town-v2';
 export const TOWN_SEED = 20260101;
 
 // 区块：0_0 以世界原点为中心，覆盖 [-32, 32)

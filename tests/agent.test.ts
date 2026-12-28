@@ -1,13 +1,12 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
 import { createBridgeEngine, normalizeBridgeUrl } from '../src/agent/engines/bridgeEngine';
 import { createMind, decide, shouldAttend, type Mind } from '../src/agent/engines/fsmEngine';
-import { answerFor, replyTo, smallTalk } from '../src/agent/engines/phrases';
 import { createWebllmEngine, detectGpu, resolveModelId } from '../src/agent/engines/webllmEngine';
 import { loadMemory, MEMORY_CAPACITY, recall, remember, saveMemory, summarizeEpisodes } from '../src/agent/memory';
 import { buildPrompt, cleanOutput } from '../src/agent/prompt';
 import { planResident, residentProfile } from '../src/agent/residents';
 import type { Episode, HeardLine, NoteBrief } from '../src/agent/types';
-import { perception, seq } from './helpers';
+import { perception } from './helpers';
 
 afterEach(() => vi.unstubAllGlobals());
 const rng = () => 0;
@@ -18,7 +17,7 @@ const near = { id: 'p', name: '甲', kind: 'human', dist: 2, pos: { x: 1, y: 0, 
 
 describe('规则引擎', () => {
   test('回应人类提问并附带可交给模型的上下文', () => {
-    const d = decide(perception({ heard: [line()] }), mind(), 10_000, rng); expect(d.actions[0]).toMatchObject({ type: 'say', toId: 'p' }); expect((d.actions[0] as { text: string }).text).toContain('阿灯'); expect(d.speech).toMatchObject({ kind: 'reply', prompt: '你是谁？' });
+    const d = decide(perception({ heard: [line()] }), mind(), 10_000, rng); expect(d.actions[0]).toMatchObject({ type: 'say', toId: 'p' }); expect((d.actions[0] as { text: string }).text).toBe(''); expect(d.speech).toMatchObject({ kind: 'reply', prompt: '你是谁？' });
     expect(decide(perception({ heard: [line()] }), d.mind, 11_000, rng).speech).toBeNull();
   });
   test('智能体之间每 2 分钟最多两轮且间隔至少 6 秒', () => {
@@ -27,36 +26,34 @@ describe('规则引擎', () => {
     for (let t = 10_000; t < 50_000; t += 3000) { const d = decide(perception({ heard: [line()], isMoving: true }), m, t + 100_000, rng); m = d.mind; if (d.speech) replies += 1; } expect(replies).toBeGreaterThan(10);
   });
   test('问候附近的人，五分钟内不重复', () => {
-    const d = decide(perception({ nearby: [near] }), mind(), 10_000, rng); expect(d.actions.map((a) => a.type)).toEqual(['wave', 'say']);
+    const d = decide(perception({ nearby: [near] }), mind(), 10_000, rng); expect(d.actions.map((a) => a.type)).toEqual(['wave', 'say']); expect(d.speech).toMatchObject({ kind: 'greet', actionIndex: 1 });
     expect(decide(perception({ nearby: [near] }), d.mind, 60_000, rng).actions.some((a) => a.type === 'say')).toBe(false);
     expect(decide(perception({ nearby: [{ ...near, dist: 6 }] }), mind(), 10_000, rng).actions[0]!.type).toBe('goto');
   });
   test('走到公告板阅读，读过的不再复述', () => {
     const start = decide(perception({ notes: [note()] }), mind(), 20_000, rng); expect(start.mind.errand?.kind).toBe('read'); const goal = start.actions[0] as { x: number; z: number };
     expect(decide(perception({ isMoving: true }), start.mind, 21_000, rng).actions).toEqual([]); expect(decide(perception(), start.mind, 21_000, rng).actions[0]!.type).toBe('goto');
-    const read = decide(perception({ pos: { x: goal.x, y: 0, z: goal.z } }), start.mind, 25_000, rng); expect((read.actions[0] as { text: string }).text).toContain('周末市集');
+    const read = decide(perception({ pos: { x: goal.x, y: 0, z: goal.z } }), start.mind, 25_000, rng); expect(read.speech).toMatchObject({ kind: 'comment', prompt: expect.stringContaining('周末市集') });
     expect(decide(perception({ notes: [note()] }), read.mind, 200_000, rng).mind.errand).toBeNull();
   });
   test('去图书馆回答问题', () => {
     const q = note({ id: 'q', title: '市集在哪' }); const go = decide(perception({ questions: [q] }), mind(), 20_000, rng); expect(go.mind.errand?.kind).toBe('answer');
     const done = decide(perception({ pos: { x: -17, y: 0, z: -10 }, knowledge: [note()] }), go.mind, 30_000, rng); expect(done.actions[0]).toMatchObject({ type: 'answer', questionId: 'q' }); expect(done.speech?.kind).toBe('answer');
   });
-  test('闲谈纪要、建造与漫步', () => {
-    const talk = (name: string) => ({ name, turns: 2, at: 0, topic: name }); const later = 20 * 60_000;
-    expect(decide(perception(), mind({ talks: { a: talk('甲'), b: talk('乙') } }), later, rng).actions[0]!.type).toBe('post');
+  test('建造与漫步', () => {
+    const later = 20 * 60_000;
     expect(decide(perception(), mind(), later, rng).actions[0]).toMatchObject({ type: 'build', prefabId: 'tree' });
     expect(decide(perception({ isTownSquare: false }), mind(), later, rng).actions[0]!.type).toBe('goto'); expect(decide(perception(), mind({ restUntil: later + 1 }), later, rng).actions).toEqual([]);
+  });
+  test('静默观察时只回答真人的点名，也不和小精灵打招呼', () => {
+    const hush = (patch: Partial<Parameters<typeof perception>[0]>) => decide(perception({ isHushed: true, ...patch }), mind(), 10_000, rng);
+    expect(hush({ heard: [line()] })).toMatchObject({ actions: [{ type: 'say', replyTo: '1' }], speech: { kind: 'reply' } }); expect(hush({ nearby: [near] })).toMatchObject({ actions: [{ type: 'wave' }], speech: null });
+    expect(decide(perception({ nearby: [{ ...near, kind: 'sprite' }] }), mind(), 10_000, rng).actions.some((x) => x.type === 'wave')).toBe(false);
   });
   test('未被点名时只偶尔插话', () => { expect(shouldAttend(line(), () => 0.9)).toBe(true); expect(shouldAttend(line({ isAddressed: false }), () => 0.9)).toBe(false); });
 });
 
 describe('语言与记忆', () => {
-  test('每种意图都有得体回应，未知内容不装懂', () => {
-    const me = perception({ notes: [note()] });
-    for (const t of ['再见', '谢谢', '名字', '你是机器人吗', '几点', '天气', '怎么玩', '搭什么', '公告', '图书馆', '传送', '喷泉', '草坪', '出来走走', '你好', '喜欢什么', '量子色动力学']) for (const r of [0, 0.99]) expect(replyTo(() => r, me, '甲', t).length).toBeGreaterThan(1);
-    expect(replyTo(rng, perception({ kind: 'hybrid_afk' }), '甲', '你是机器人吗')).toContain('分身'); expect(smallTalk(seq(0.99), me).topic).toBe('周末市集');
-  });
-  test('只引用相关卡片', () => { expect(answerFor(note({ title: '喷泉摆摊怎么报名' }), [note()])).toContain('周末市集'); expect(answerFor(note({ title: '宇宙多大', body: '' }), [note()])).toBeNull(); });
   test('记忆压缩不丢失总体脉络', async () => {
     let m: Episode[] = []; for (let i = 0; i < 200; i += 1) m = remember(m, { at: i, kind: 'heard', who: '甲', text: `话${i}` }); expect(m.length).toBeLessThanOrEqual(MEMORY_CAPACITY); expect(m[0]!.kind).toBe('summary');
     await saveMemory('a', m); expect(await loadMemory('a')).toEqual(m); expect(await loadMemory('none')).toEqual([]);
@@ -74,7 +71,7 @@ describe('语言与记忆', () => {
 });
 
 test('居民弹性：少于 3 人补位，多于 8 人退场，中间保持', () => {
-  expect(planResident(1, true, false)).toBe('spawn'); expect(planResident(1, false, true)).toBe('retire'); expect(planResident(9, true, true)).toBe('retire'); expect(planResident(5, true, false)).toBe('keep'); expect(planResident(5, true, true)).toBe('keep');
+  expect(planResident(1, true, false)).toBe('keep'); expect(planResident(1, true, false, true)).toBe('spawn'); expect(planResident(1, true, true)).toBe('retire'); expect(planResident(1, false, true, true)).toBe('retire'); expect(planResident(9, true, true, true)).toBe('retire'); expect(planResident(5, true, false, true)).toBe('keep'); expect(planResident(5, true, true, true)).toBe('keep');
   const first = residentProfile('0'.repeat(64)); expect(residentProfile('0'.repeat(64), new Set([first.name])).name).not.toBe(first.name);
 });
 

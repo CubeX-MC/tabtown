@@ -1,23 +1,26 @@
 import type { Builder } from '../app/builder';
 import type { MemoryKeeper } from '../app/memoryKeeper';
-import { moveToward, type MoveTarget } from '../app/movement';
+import type { MoveTarget } from '../app/movement';
+import { advance, type Walker } from '../app/navigate';
 import type { Zone } from '../app/zone';
-import { actors, type ActorRuntime } from '../state/actors';
+import { actors, showEmote, type ActorRuntime } from '../state/actors';
 import { pushArc, SUPPORT_TOPIC } from '../state/arcs';
 import { stageOf } from '../state/decay';
 import { clampBubble } from '../state/hearing';
+import { voxelAtWorld } from '../state/voxelSync';
 import { requiredOf } from '../state/overlays';
-import { patchIfChanged, patchTown, useTownStore } from '../state/useTownStore';
-import type { AgentQuirk, BeckonIntent, ChatPayload, ChunkKey, EpisodicHighlight, LinkPayload, PeerId, PlacedProp, PrefabId } from '../types/protocol';
+import { hasLiveModel, patchIfChanged, patchTown, useTownStore } from '../state/useTownStore';
+import type { BeckonIntent, ChatPayload, ChunkKey, EpisodicHighlight, LinkPayload, PeerId, PlacedProp, PrefabId } from '../types/protocol';
 import { AGENT_SPEED, chunkAt, chunkCenter, PREFABS, PROXIMITY_RADIUS, RITUAL_RADIUS } from '../types/world';
 import { answerTag } from '../types/tags';
 import type { PostcardDelivery } from '../app/postcards';
-import { findRoute, isClear, type Waypoint } from '../world/route';
+import { findRoute, isClear } from '../world/route';
 import { createNoiseBudget } from './noiseBudget';
-import { quirkOf } from './quirkProfile';
 import { createResidency } from './residency';
 import { isCapableHost } from './residents';
+import { seatFor, type Seat } from './rest';
 import { createSenses } from './senses';
+import { createSprites } from './sprites';
 import type { AgentAction, EngineConfig, FromWorker, Gesture, HeardLine, HighlightEvent, ProxyRequest, ToWorker } from './types';
 
 const PERCEIVE_MS = 1_000;
@@ -34,6 +37,7 @@ const ASSIST_MS = 40_000;
 const CHEER_MS = 3_000;
 const ACTIVITY_MS = 12_000;
 const PORTAL_SIGHT_M = 10;
+const HELPER_LINGER_MS = 6_000;
 const CIRCLE_SLOTS = 9;
 const SLOT_GAP_M = 1.2;
 
@@ -43,14 +47,11 @@ interface Assist {
   until: number;
 }
 
-interface Puppet {
+interface Puppet extends Walker {
   actor: ActorRuntime;
   persona: string;
-  quirk: AgentQuirk;
   home: { x: number; z: number };
   target: MoveTarget | null;
-  /** 受阻后算出的绕行路线，最后一站就是原目标 */
-  route: Waypoint[];
   isSlow: boolean;
   heard: HeardLine[];
   waveUntil: number;
@@ -74,6 +75,7 @@ export interface AgentDeps {
   speakAs: (actor: ActorRuntime, text: string, replyToEventId?: string) => void;
   /** 一次代理推理完成 */
   onProxyReply: (request: ProxyRequest) => void;
+  onProxyFailed: (request: ProxyRequest) => void;
   /** 托管期间的高光时刻与回归明信片 */
   onSnapshot: (highlight: EpisodicHighlight) => void;
   onPostcard: (delivery: PostcardDelivery) => void;
@@ -96,13 +98,19 @@ export const createAgentController = (deps: AgentDeps) => {
   const budget = createNoiseBudget();
   const send = (message: ToWorker) => worker.postMessage(message);
   const senses = createSenses({ peerId, zone, chunk: deps.chunk, isHidden: deps.isHidden, isHushed: () => budget.isSpent(Date.now()) });
+  const sprites = createSprites({
+    peerId, device: deps.device, zone, builder, keeper: deps.keeper, senses, chunk: deps.chunk, broadcast: deps.broadcast, syncActorIds: deps.syncActorIds,
+  });
   let afkSince: number | null = null;
+  /** 这次托管期间模型是否真的替我活动过；没有就没有见闻可写 */
+  let hasActed = false;
+  let resting: (Walker & { seat: Seat; isSeated: boolean }) | null = null;
   let knownPortals = new Set<string>();
 
-  const addPuppet = (actor: ActorRuntime, persona: string, seed: number) => {
+  const addPuppet = (actor: ActorRuntime, persona: string) => {
     const { x, z } = chunkCenter(deps.chunk());
     puppets.set(actor.id, {
-      actor, persona, quirk: quirkOf(seed), home: { x, z }, target: null, route: [], isSlow: false, heard: [], waveUntil: 0, thinkUntil: 0,
+      actor, persona, home: { x, z }, target: null, route: [], isSlow: false, heard: [], waveUntil: 0, thinkUntil: 0,
       gesture: null, assist: null, activity: { text: '', until: 0 },
     });
   };
@@ -124,7 +132,7 @@ export const createAgentController = (deps: AgentDeps) => {
     onGone: dropPuppet,
     onRetire: (actor) => {
       const puppet = puppets.get(actor.id);
-      speak(actor, actor.id === residency.residentId ? '人多热闹，我先回家啦。' : '忙完了，我先走一步。');
+      showEmote(actor, '♪'); // 退场只留符号，不说告别的套话
       send({ type: 'retire', agentId: actor.id });
       const { x, z } = chunkCenter(deps.chunk());
       if (puppet) Object.assign(puppet, { assist: null, gesture: null, target: { x: x + (actor.pos.x - x) * 2 + 4, z: z + (actor.pos.z - z) * 2 + 4 } });
@@ -133,7 +141,7 @@ export const createAgentController = (deps: AgentDeps) => {
 
   // ---------- 感知 ----------
   const sensed = (p: Puppet) => ({
-    actor: p.actor, persona: p.persona, home: p.home, quirk: p.quirk, isMoving: p.target !== null,
+    actor: p.actor, persona: p.persona, home: p.home, isMoving: p.target !== null,
     activity: Date.now() < p.activity.until ? p.activity.text : '',
   });
   const drainHeard = (puppet: Puppet): HeardLine[] => {
@@ -146,7 +154,7 @@ export const createAgentController = (deps: AgentDeps) => {
   const isAddressed = (listener: ActorRuntime, speaker: ActorRuntime | undefined, text: string): boolean => {
     if (text.includes(listener.name)) return true;
     if (!speaker) return false;
-    const candidates = [...actors.values()].filter((a) => a.id !== speaker.id && a.kind !== 'human');
+    const candidates = [...actors.values()].filter((a) => a.id !== speaker.id && a.kind !== 'human' && a.kind !== 'sprite');
     return candidates.every((a) => distance(a.pos, speaker.pos) >= distance(listener.pos, speaker.pos));
   };
 
@@ -192,15 +200,8 @@ export const createAgentController = (deps: AgentDeps) => {
     if (builder.usedQuota(deps.chunk()) >= AGENT_BUILD_SHARE) return;
     const x = actor.pos.x + Math.cos(angle) * BUILD_DISTANCE;
     const z = actor.pos.z + Math.sin(angle) * BUILD_DISTANCE;
+    if (voxelAtWorld(x, z)) return; // 方块地块留给人搭
     builder.place(actor, { prefabId: id, colorHex: PREFABS[id].defaultColor, rotY: angle }, x, z);
-  };
-
-  const restore = ({ actor }: Puppet, propId: string) => {
-    const saved = deps.keeper.restoreProp(actor, propId);
-    if (!saved) return;
-    // saved 是修缮之前的样子
-    const kind = stageOf(saved) === 'weathered' ? 'encounter' : 'rescue_ruin';
-    witness(actor.id, { kind, rawSummary: saved.label || PREFABS[saved.prefabId].name });
   };
 
   const gesture = (puppet: Puppet, anim: Gesture, ms: number) => {
@@ -237,17 +238,11 @@ export const createAgentController = (deps: AgentDeps) => {
         return;
       case 'gesture':
         return gesture(puppet, action.anim, action.ms);
-      case 'arrange':
+      case 'emote':
         puppet.thinkUntil = 0;
-        face(actor, action);
-        busyWith(puppet, '把长椅和路灯摆整齐');
-        return void builder.nudge(actor, action.propId, { x: action.x, z: action.z }, action.rotY);
-      case 'remember':
-        busyWith(puppet, '照看快被忘掉的旧物');
-        return restore(puppet, action.propId);
+        return showEmote(actor, action.symbol);
       case 'post':
-        if (action.isPoeticReplyTo) busyWith(puppet, '给留言配一句诗');
-        return void builder.post(actor, 'notes', { title: action.title, body: action.body, tags: action.tags ?? [], ...(action.isPoeticReplyTo && { isPoeticReplyTo: action.isPoeticReplyTo }) });
+        return void builder.post(actor, 'notes', { title: action.title, body: action.body, tags: action.tags ?? [] });
       case 'answer':
         puppet.thinkUntil = 0;
         return void builder.post(actor, 'knowledge', { title: `答：${action.title}`, body: action.body, tags: [answerTag(action.questionId)] });
@@ -261,6 +256,14 @@ export const createAgentController = (deps: AgentDeps) => {
     deps.broadcast({ type: 'agent_thought_arc', fromActorId: from.id, toActorId: toId, topic: SUPPORT_TOPIC });
   };
 
+  /** 临时请来作答的帮手，说完话停一会儿再走 */
+  const dismissStandIn = ({ actor }: Puppet) => {
+    if (actor === self || actor.id === residency.residentId) return;
+    setTimeout(() => {
+      const current = puppets.get(actor.id);
+      if (current && !current.assist && Date.now() >= current.thinkUntil) residency.retire(actor.id);
+    }, HELPER_LINGER_MS);
+  };
   const finishProxy = (puppet: Puppet, request: ProxyRequest, text: string) => {
     const { actor } = puppet;
     puppet.thinkUntil = 0;
@@ -269,6 +272,16 @@ export const createAgentController = (deps: AgentDeps) => {
     speak(actor, text, request.requestId);
     supportArc(actor, request.fromId);
     deps.onProxyReply(request);
+    dismissStandIn(puppet);
+  };
+  /** 模型没答出来：只露出一个问号，绝不编一句 */
+  const failProxy = (request: ProxyRequest, puppet: Puppet | undefined) => {
+    if (puppet) {
+      puppet.thinkUntil = 0;
+      showEmote(puppet.actor, '？');
+      dismissStandIn(puppet);
+    }
+    deps.onProxyFailed(request);
   };
 
   const animate = (puppet: Puppet, isMoving: boolean, now: number) => {
@@ -283,17 +296,6 @@ export const createAgentController = (deps: AgentDeps) => {
     else if (now < puppet.thinkUntil) actor.anim = 'think';
     else if (puppet.gesture) actor.anim = puppet.gesture.anim;
     else actor.anim = now < actor.bubbleUntil ? 'talk' : 'idle';
-  };
-
-  /** 朝目标走一步；受阻时绕行一次，绕不过去才放弃 */
-  const advance = (puppet: Puppet, target: MoveTarget, speed: number, dt: number): boolean => {
-    const goal = puppet.route.at(-1);
-    if (goal && (goal.x !== target.x || goal.z !== target.z)) puppet.route = []; // 中途换了目标
-    const result = moveToward(puppet.actor, puppet.route[0] ?? target, speed, dt);
-    if (result === 'arrived' && puppet.route.length > 1) puppet.route = puppet.route.slice(1);
-    else if (result === 'stuck' && !puppet.route.length) puppet.route = findRoute(puppet.actor.pos, target) ?? [];
-    else return result === 'moving';
-    return puppet.route.length > 0;
   };
 
   // ---------- 共鸣凑数 ----------
@@ -342,7 +344,7 @@ export const createAgentController = (deps: AgentDeps) => {
     const willing = from === self ? idle : idle.filter(() => Math.random() < ASSIST_CHANCE);
     willing.forEach((p) => join(p, prop));
     if (from !== self) return willing.length;
-    const present = [...actors.values()].filter((a) => distance(a.pos, prop.pos) <= RITUAL_RADIUS && !willing.some((p) => p.actor === a)).length;
+    const present = [...actors.values()].filter((a) => a.kind !== 'sprite' && distance(a.pos, prop.pos) <= RITUAL_RADIUS && !willing.some((p) => p.actor === a)).length;
     const helpers = residency.callHelpers(requiredOf(prop) - present - willing.length, prop.pos);
     helpers.forEach((id) => join(puppets.get(id)!, prop));
     return willing.length + helpers.length;
@@ -359,11 +361,48 @@ export const createAgentController = (deps: AgentDeps) => {
     }
   };
 
+  /** 走去坐下；坐定之后不再动，也不出声 */
+  const beginRest = () => {
+    const benches = useTownStore.getState().props.filter((p) => p.prefabId === 'bench' && stageOf(p) !== 'forgotten');
+    const taken = [...actors.values()].filter((a) => a !== self).map((a) => a.pos);
+    resting = { actor: self, route: [], isSeated: false, seat: seatFor({ ...self.pos, rotY: self.rotY }, benches, taken, chunkAt(self.pos)) };
+    Object.assign(self, { bubble: null, restingSince: afkSince });
+  };
+  const endRest = () => {
+    resting = null;
+    Object.assign(self, { restingSince: null, anim: 'idle' });
+  };
+  const stepRest = (dt: number) => {
+    if (!resting || resting.isSeated) return;
+    if (advance(resting, resting.seat, AGENT_SPEED, dt)) {
+      self.anim = 'walk';
+      return;
+    }
+    resting.isSeated = true;
+    Object.assign(self, { anim: 'sit', rotY: resting.seat.rotY });
+  };
+
+  /** 托管期间由模型扮演自己；没有模型就找地方坐下休息。模型中途就绪或停用时随之切换 */
+  const castSelf = () => {
+    if (afkSince === null) return;
+    if (hasLiveModel()) {
+      if (puppets.has(self.id)) return;
+      endRest();
+      hasActed = true;
+      addPuppet(self, deps.persona());
+    } else if (!resting) {
+      if (puppets.has(self.id)) dropPuppet(self.id);
+      beginRest();
+    }
+  };
+
   // ---------- Worker 消息 ----------
   worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
     switch (data.type) {
       case 'beat': return deps.onBeat();
-      case 'engine': return patchTown({ engine: data.report });
+      case 'engine':
+        patchTown({ engine: data.report });
+        return castSelf();
       case 'actions': {
         const puppet = puppets.get(data.agentId);
         if (puppet) data.actions.forEach((a) => perform(puppet, a));
@@ -375,6 +414,7 @@ export const createAgentController = (deps: AgentDeps) => {
         if (puppet) finishProxy(puppet, data.request, data.text);
         return;
       }
+      case 'proxy_failed': return failProxy(data.request, puppets.get(data.agentId));
       case 'snapshot':
         if (data.agentId === self.id) deps.onSnapshot(data.highlight);
         return;
@@ -397,6 +437,7 @@ export const createAgentController = (deps: AgentDeps) => {
     setInterval(() => {
       patchIfChanged('isHushed', budget.isSpent(Date.now()));
       noticePortals();
+      sprites.think(Date.now());
       const active = [...puppets.values()].filter((p) => !residency.isRetiring(p.actor.id));
       if (!active.length) return;
       const around = senses.survey();
@@ -413,11 +454,11 @@ export const createAgentController = (deps: AgentDeps) => {
     celebrate,
     /** 我托管的智能体是否存在 */
     hosts: (actorId: string) => puppets.has(actorId),
-    /** 调试：查看与改换本机居民的怪癖 */
-    quirks: () => [...puppets.values()].map((p) => ({ id: p.actor.id, name: p.actor.name, quirk: p.quirk })),
-    setQuirk: (quirk: AgentQuirk) => {
-      const resident = puppets.get(residency.residentId);
-      if (resident) resident.quirk = quirk;
+    /** 能替我开口的居民；一个都没有时临时请一位。没有模型则为 null */
+    speaker: (): string | null => {
+      if (!hasLiveModel()) return null;
+      const present = [...puppets.keys()].find((id) => id !== self.id && !residency.isRetiring(id)) ?? (puppets.has(self.id) ? self.id : null);
+      return present ?? residency.callHelpers(1, self.pos)[0] ?? null;
     },
     /** 替他人推理；返回 false 表示该智能体不由我托管 */
     serve: (actorId: string, request: ProxyRequest): boolean => {
@@ -435,6 +476,8 @@ export const createAgentController = (deps: AgentDeps) => {
       if (puppet && to) Object.assign(puppet, { target: { x: to.pos.x + 1.4, z: to.pos.z + 0.6 }, isSlow: false });
     },
     step: (dt: number, now: number) => {
+      sprites.step(dt, now);
+      stepRest(dt);
       for (const puppet of puppets.values()) {
         const speed = AGENT_SPEED * (puppet.isSlow ? SLOW_RATIO : 1);
         const isMoving = puppet.target !== null && advance(puppet, puppet.target, speed, dt);
@@ -448,13 +491,16 @@ export const createAgentController = (deps: AgentDeps) => {
       if (isAfk) {
         afkSince = Date.now();
         knownPortals = new Set(useTownStore.getState().portals.filter((p) => p.activationState === 'active').map((p) => p.id));
+        hasActed = false;
         self.kind = 'hybrid_afk';
-        addPuppet(self, deps.persona(), self.avatarSeed);
+        castSelf();
       } else {
-        send({ type: 'summarize', agentId: self.id, since: afkSince! });
+        if (hasActed) send({ type: 'summarize', agentId: self.id, since: afkSince! });
+        endRest();
         afkSince = null;
         self.kind = 'human';
-        dropPuppet(self.id);
+        self.bubble = null;
+        if (puppets.has(self.id)) dropPuppet(self.id);
       }
       patchTown({ isAfk });
     },

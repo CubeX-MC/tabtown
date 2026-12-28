@@ -1,15 +1,9 @@
 // v1.1 验收（联机部分）：硬件体检与下载前告知、代理推理与回执、灯塔、配额、共识传送门、见闻做种、记忆光波与切片。
-import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
-import { createReport, debug, launch, openTown, OUTPUT, serveDist, sleep, until } from './harness.mjs';
+import { connectModel, createReport, debug, launch, mockLlm, openTown, OUTPUT, serveDist, sleep, until } from './harness.mjs';
 const r = createReport('v1.1：算力互助、信誉、传送门与记忆');
 const ANSWER = '先修桥，过河才方便。';
-const llm = createServer((req, res) => {
-  const cors = { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'content-type': 'application/json' };
-  if (req.method === 'OPTIONS') return res.writeHead(204, cors).end();
-  req.resume().on('end', () => res.writeHead(200, cors).end(JSON.stringify(req.url.endsWith('/models') ? { data: [] } : { choices: [{ message: { content: ANSWER } }] })));
-});
-await new Promise((ok) => llm.listen(0, '127.0.0.1', ok));
+const llm = await mockLlm(ANSWER);
 const [server, chrome, edge] = await Promise.all([serveDist(), launch(), launch('edge')]);
 const state = async (w) => (await debug(w)).state;
 const residentOf = (d, peerId) => d.actors.find((x) => x.kind === 'agent' && x.id.startsWith(peerId.slice(0, 24)));
@@ -43,6 +37,7 @@ try {
   const b = await openTown(edge, server.url, { name: '乙' });
   b.page.on('request', (q) => { if (/huggingface|jsdelivr|githubusercontent/.test(q.url())) remote.push(q.url()); });
   const A = await debug(a);
+  await connectModel(a, llm);
   await until(b, (p) => window.__town.debug().actors.some((x) => x.kind === 'agent' && x.id.startsWith(p.slice(0, 24))), A.peerId, 25_000);
 
   // ---- 补丁 1：体检与下载前告知 ----
@@ -60,8 +55,6 @@ try {
   await b.page.getByRole('button', { name: '关闭' }).click();
 
   // ---- 低配节点借用高配节点推理 ----
-  await a.page.evaluate((port) => window.__town.setEngine({ tier: 3, backend: 'bridge', baseUrl: `http://127.0.0.1:${port}/v1`, model: 'mock' }), llm.address().port);
-  await until(a, () => window.__town.debug().state.engine.tier === 3 && window.__town.debug().state.engine.state === 'ready');
   await a.page.keyboard.press('Tab'); await b.page.keyboard.press('Tab');
   await ask(b, A, '先修桥还是先种树？');
   await until(b, (t) => window.__town.debug().state.chat.some((c) => c.kind === 'agent' && c.text === t), ANSWER, 15_000);
@@ -73,6 +66,7 @@ try {
   r.check('乙的本地信任网络记下甲', true);
 
   // ---- 群议 ----
+  await connectModel(b, llm);
   const B = await debug(b);
   let isSwarmReady = false;
   for (let i = 0; i < 20 && !isSwarmReady; i += 1) {
@@ -166,9 +160,11 @@ try {
   await d.page.close();
   // relays 选项的初始化脚本仅在数据库不存在时写入，因此重开后使用默认信令
   await b.page.evaluate(() => { window.__town.self.pos.x = 2; window.__town.self.pos.z = 9; });
+  // 提示只停留几秒，新窗口还没打开完可能就过去了：先开始记录
+  await b.page.evaluate(() => { window.__toasts = []; setInterval(() => { const { toast } = window.__town.debug().state; if (toast && toast !== window.__toasts.at(-1)) window.__toasts.push(toast); }, 100); });
   d = await openTown(chrome, server.url, { context: d.ctx });
-  await until(b, () => /旅人 丁 带回了 \d+ 条遗失的街区记忆/.test(window.__town.debug().state.toast ?? ''), null, 30_000);
-  r.check('旅人归来触发记忆重现', true, (await state(b)).toast); await sleep(500); await b.page.screenshot({ path: `${OUTPUT}/v11-ripple.png` });
+  const recalled = await until(b, () => window.__toasts.some((t) => /旅人 丁 带回了 \d+ 条遗失的街区记忆/.test(t)), null, 30_000).then(() => b.page.evaluate(() => window.__toasts.find((t) => t.startsWith('旅人'))));
+  r.check('旅人归来触发记忆重现', true, recalled); await sleep(500); await b.page.screenshot({ path: `${OUTPUT}/v11-ripple.png` });
   const bad = [a, b, c, d, e].flatMap((w) => w.logs).filter((l) => /^pageerror/.test(l));
   r.check('无未捕获异常', bad.length === 0, bad.slice(0, 3).join(' | '));
 } catch (e) { r.check('流程异常', false, e.stack.split('\n').filter((l) => /Error|v11\.mjs/.test(l)).slice(0, 3).join(' ')); } finally {

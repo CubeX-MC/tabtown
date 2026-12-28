@@ -1,10 +1,8 @@
 import { createBridgeEngine } from './engines/bridgeEngine';
 import { createMind, decide, shouldAttend, type Decision, type Mind } from './engines/fsmEngine';
-import { replyTo, swarmView } from './engines/phrases';
 import { createTransformersEngine } from './engines/transformersEngine';
 import { createWebllmEngine } from './engines/webllmEngine';
 import { buildMinutesPrompt, isWorthMinutes, MINUTES_TOKENS, parseMinutes } from './minutes';
-import { clampBubble } from '../state/hearing';
 import { loadMemory, remember, saveMemory, summarizeEpisodes } from './memory';
 import { buildPostcardPrompt, composeNarrative, fitNarrative, keepHighlight, makePostcard, pickHighlights, POSTCARD_TOKENS, quoteOf, SNAPSHOT_SALIENCE, strollHighlight, toHighlight } from './postcard';
 import { buildPrompt, cleanOutput, MAX_TOKENS } from './prompt';
@@ -128,10 +126,19 @@ const noticeChats = (me: Perception, agent: Agent) => {
   }
 };
 
-const episodeOf = (action: AgentAction, me: Perception, errand: Mind['errand']): Omit<Episode, 'at'> | null => {
+/** 刚读完的公告。静默观察时不会开口评论，但读过就是读过，记忆不能跟着台词一起丢 */
+const justRead = (before: Mind['errand'], after: Mind): string | null =>
+  before?.kind === 'read' && !after.errand ? before.note.title : null;
+
+const noteReading = (me: Perception, agent: Agent, title: string) => {
+  record(me.agentId, agent, { kind: 'read', text: title });
+  addHighlight(me.agentId, agent, { kind: 'encounter', chunk: me.chunk, pos: { ...me.pos }, rawSummary: title });
+};
+
+const episodeOf = (action: AgentAction, me: Perception, hasRead: boolean): Omit<Episode, 'at'> | null => {
   switch (action.type) {
     case 'say': {
-      if (errand?.kind === 'read' && !action.toId) return { kind: 'read', text: errand.note.title };
+      if (hasRead && !action.toId) return null; // 读后感，已由 noteReading 记下
       return { kind: 'said', who: me.nearby.find((n) => n.id === action.toId)?.name, text: action.text };
     }
     case 'answer': return { kind: 'answered', text: action.title };
@@ -141,23 +148,30 @@ const episodeOf = (action: AgentAction, me: Perception, errand: Mind['errand']):
   }
 };
 
-/** 有大模型时改写台词；任何失败都静默回落到规则文本 */
-const refineSpeech = async (me: Perception, agent: Agent, decision: Decision): Promise<AgentAction[]> => {
+/** 没说出来的话就不说；只有真人当面问起时，用一个问号表示“没听懂”，绝不拿套话顶替 */
+const withoutSpeech = ({ actions, speech }: Decision): AgentAction[] =>
+  actions.flatMap((action, i): AgentAction[] => {
+    if (i !== speech?.actionIndex) return [action];
+    return action.type === 'say' && action.replyTo ? [{ type: 'emote', symbol: '？' }] : [];
+  });
+
+/** 台词全部由模型写 */
+const writeSpeech = async (me: Perception, agent: Agent, decision: Decision): Promise<AgentAction[]> => {
   const { speech, actions } = decision;
-  if (!engine || !speech) return actions;
+  if (!speech) return actions;
+  if (!engine) return withoutSpeech(decision);
   try {
     post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'think' }] });
-    const raw = await generate(engine, buildPrompt(me, agent.memory, speech), MAX_TOKENS[speech.kind]);
-    const text = cleanOutput(raw, speech.kind);
-    if (!text) return actions;
+    const text = cleanOutput(await generate(engine, buildPrompt(me, agent.memory, speech), MAX_TOKENS[speech.kind]), speech.kind);
+    if (!text) return withoutSpeech(decision);
     return actions.map((action, i) => {
       if (i !== speech.actionIndex) return action;
       if (action.type === 'say') return { ...action, text };
       return action.type === 'answer' ? { ...action, body: text } : action;
     });
   } catch (err) {
-    console.warn('[agent] 模型生成失败，使用规则回复', err);
-    return actions;
+    console.warn('[agent] 模型生成失败，这次不说话', err);
+    return withoutSpeech(decision);
   }
 };
 
@@ -175,17 +189,18 @@ const think = async (me: Perception) => {
   const errand = agent.mind.errand;
   const decision = decide({ ...me, heard: agent.inbox.map((m) => m.line) }, agent.mind, now);
   agent.mind = decision.mind;
-  if (decision.clash) addHighlight(me.agentId, agent, { kind: 'quirk_clash', chunk: me.chunk, pos: { ...me.pos }, otherActorName: decision.clash.otherName, rawSummary: '摆好的长椅被挪动' });
+  const readTitle = justRead(errand, decision.mind);
+  if (readTitle) noteReading(me, agent, readTitle);
   if (decision.speech?.kind === 'reply') agent.inbox = [];
   if (!decision.actions.length) return void writeMinutes(me, agent, now);
   agent.isBusy = true;
   try {
-    const actions = await refineSpeech(me, agent, decision);
+    const actions = await writeSpeech(me, agent, decision);
     if (!agents.has(me.agentId)) return; // 生成期间已退场
     actions.forEach((action) => {
-      const episode = episodeOf(action, me, errand);
+      const episode = episodeOf(action, me, !!readTitle);
       if (episode) record(me.agentId, agent, episode);
-      if (episode && (episode.kind === 'said' || episode.kind === 'read')) {
+      if (episode?.kind === 'said') {
         addHighlight(me.agentId, agent, { kind: 'encounter', chunk: me.chunk, pos: { ...me.pos }, ...(episode.who && { otherActorName: episode.who }), rawSummary: episode.text });
       }
     });
@@ -251,17 +266,16 @@ let isServing = false;
 const answerProxy = async ({ request, perception: me }: { request: ProxyRequest; perception: Perception }) => {
   const agent = agentOf(me.agentId);
   record(me.agentId, agent, { kind: 'heard', who: request.fromName, text: request.prompt });
-  const fallback = clampBubble(request.isSwarm ? swarmView(Math.random, me, request.prompt) : replyTo(Math.random, me, request.fromName, request.prompt));
-  let text = fallback;
+  let text = '';
   if (engine) {
     try {
       const messages = buildPrompt(me, agent.memory, { kind: 'reply', toName: request.fromName, prompt: request.prompt, actionIndex: 0, isSwarm: request.isSwarm });
-      text = cleanOutput(await generate(engine, messages, MAX_TOKENS.reply), 'reply') || fallback;
+      text = cleanOutput(await generate(engine, messages, MAX_TOKENS.reply), 'reply');
     } catch (err) {
-      console.warn('[agent] 代理推理失败，使用规则回复', err);
+      console.warn('[agent] 代理推理失败', err);
     }
   }
-  if (!agents.has(me.agentId)) return;
+  if (!text || !agents.has(me.agentId)) return post({ type: 'proxy_failed', agentId: me.agentId, request });
   record(me.agentId, agent, { kind: 'said', who: request.fromName, text });
   post({ type: 'proxy_reply', agentId: me.agentId, request, text });
 };

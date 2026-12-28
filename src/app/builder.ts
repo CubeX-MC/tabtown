@@ -36,6 +36,8 @@ const newId = () => crypto.randomUUID();
 
 export interface BuilderPrivileges {
   isLighthouse: () => boolean;
+  /** 这里是否已经搭了方块 */
+  isBuiltOver?: (x: number, z: number, radius: number) => boolean;
 }
 
 /** 对共享世界的所有写操作：建造、拆除、公告与日志 */
@@ -56,7 +58,7 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     if (props.length >= MAX_PROPS_PER_CHUNK) return 'full';
     if (usedQuota(chunkAt({ x, z })) >= quota()) return 'quota';
     const isOnGate = effectivePortals(world.portals()).some((a) => Math.hypot(a.targetPos.x - x, a.targetPos.z - z) < PREFABS.portal_gate.radius + radius);
-    const isOverlapping = isOnGate || props.some((p) => Math.hypot(p.pos.x - x, p.pos.z - z) < (PREFABS[p.prefabId].radius + radius) * 0.8);
+    const isOverlapping = isOnGate || privileges.isBuiltOver?.(x, z, radius) || props.some((p) => Math.hypot(p.pos.x - x, p.pos.z - z) < (PREFABS[p.prefabId].radius + radius) * 0.8);
     return isOverlapping ? 'overlap' : 'ok';
   };
 
@@ -143,6 +145,7 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     click: (actor: ActorRuntime, x: number, z: number, rotY: number) => {
       const { buildPrefab, buildColor, buildLabel, buildLocked } = useTownStore.getState();
       const notify = (problem: string | null) => void (problem && showToast(problem));
+      if (buildPrefab === 'voxel') return undefined; // 方块由 mason 处理
       if (buildPrefab === 'remove') return notify(removeNear(x, z));
       if (buildPrefab === 'nudge') return notify(pushNear(actor, x, z));
       const spec = { prefabId: buildPrefab, colorHex: buildColor, label: buildLabel, rotY, ...(buildLocked && { isLocked: true }) };

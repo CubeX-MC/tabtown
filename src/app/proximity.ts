@@ -23,6 +23,8 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
   if (near(LANDMARKS.board)) return { nearby: 'bulletin', nearbyId: null };
   if (near(LANDMARKS.libraryDoor)) return { nearby: 'library', nearbyId: null };
   if (near(LANDMARKS.bell, BELL_REACH_M)) return { nearby: 'bell', nearbyId: null };
+  if (near(LANDMARKS.stall)) return { nearby: 'turing', nearbyId: null };
+  if (near(LANDMARKS.noteBox)) return { nearby: 'notebox', nearbyId: null };
   const landmark = props.find((p) => (p.prefabId === 'lighthouse' || p.prefabId === 'knowledge_pavilion') && p.activationState !== 'blueprint' && stageOf(p) !== 'forgotten' && near(p.pos));
   return { nearby: landmark ? 'landmark' : null, nearbyId: landmark?.id ?? null };
 };
@@ -35,7 +37,7 @@ export interface Neighbor {
 /** 某半径内的角色，由近及远。迷雾模式下连同真人一起列出，否则名单本身就会泄露身份 */
 export const charactersWithin = (self: ActorRuntime, radius: number, isHidden: (id: PeerId) => boolean, includesHumans: boolean): Neighbor[] =>
   [...actors.values()]
-    .filter((a) => a.id !== self.id && (includesHumans || a.kind !== 'human') && !isHidden(a.ownerPeerId))
+    .filter((a) => a.id !== self.id && a.kind !== 'sprite' && (includesHumans || a.kind !== 'human') && !isHidden(a.ownerPeerId))
     .map((a) => ({ id: a.id, name: a.name, dist: Math.hypot(a.pos.x - self.pos.x, a.pos.z - self.pos.z) }))
     .filter((a) => a.dist <= radius)
     .sort((a, b) => a.dist - b.dist)

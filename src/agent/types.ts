@@ -1,4 +1,4 @@
-import type { ActorAnim, ActorKind, AgentQuirk, ChunkKey, EpisodicHighlight, EpisodicPostcard, PrefabId, Vec3 } from '../types/protocol';
+import type { ActorAnim, ActorKind, ChunkKey, Emote, EpisodicHighlight, EpisodicPostcard, PrefabId, Vec3 } from '../types/protocol';
 
 /** 主线程每秒送给 Worker 的感知快照（纯数据，可结构化克隆） */
 export interface NearbyActor {
@@ -26,10 +26,6 @@ export interface NoteBrief {
   body: string;
   author: string;
   isMine: boolean;
-  /** 由真人写下，值得和一首 */
-  isHuman?: boolean;
-  /** 已经有诗批注过 */
-  hasPoem?: boolean;
 }
 
 /** 可以挪动的小摆件；坐标为当前位置，origin 为作者最初的摆放处 */
@@ -70,11 +66,12 @@ export interface Perception {
   questions: NoteBrief[];
   knowledge: NoteBrief[];
   chunk: ChunkKey;
-  quirk: AgentQuirk | null;
   furniture: FurnitureBrief[];
   ruins: RuinBrief[];
   /** AI 噪音预算已用完：只做动作，除非真人直接点名 */
   isHushed: boolean;
+  /** 附近方块作品的用料与标签，内容由访客书写 */
+  blocks?: string;
   /** 此刻手上的动作，发言时优先提到 */
   activity: string;
   timeLabel: string;
@@ -87,11 +84,10 @@ export type AgentAction =
   /** replyTo：正在回答真人的哪一句；没有即为自主发言，受噪音预算约束 */
   | { type: 'say'; text: string; toId?: string; topic?: string; replyTo?: string }
   | { type: 'gesture'; anim: Gesture; ms: number }
-  | { type: 'arrange'; propId: string; x: number; z: number; rotY: number }
-  | { type: 'remember'; propId: string }
+  | { type: 'emote'; symbol: Emote }
   | { type: 'wave' }
   | { type: 'think' }
-  | { type: 'post'; title: string; body: string; tags?: string[]; isPoeticReplyTo?: string }
+  | { type: 'post'; title: string; body: string; tags?: string[] }
   | { type: 'answer'; questionId: string; title: string; body: string }
   | { type: 'build'; prefabId: PrefabId };
 
@@ -156,6 +152,8 @@ export type FromWorker =
   | { type: 'engine'; report: EngineReport }
   | { type: 'inferring'; isActive: boolean }
   | { type: 'proxy_reply'; agentId: string; request: ProxyRequest; text: string }
+  /** 模型没有给出回答 */
+  | { type: 'proxy_failed'; agentId: string; request: ProxyRequest }
   /** 高显著性事件刚刚发生，可以拍照 */
   | { type: 'snapshot'; agentId: string; highlight: EpisodicHighlight }
   | { type: 'postcard'; agentId: string; postcard: EpisodicPostcard; friends: string[]; lines: string[] };

@@ -1,4 +1,4 @@
-import type { ActorAnim, ActorKind, EphemeralTransformPacket, PeerId, Vec3 } from '../types/protocol';
+import type { ActorAnim, ActorKind, Emote, EphemeralTransformPacket, PeerId, Vec3 } from '../types/protocol';
 import { createInterpolator, type Interpolator } from '../world/interpolation';
 
 /**
@@ -18,6 +18,11 @@ export interface ActorRuntime {
   lastSeen: number;
   bubble: string | null;
   bubbleUntil: number;
+  /** 一个符号的表情，几秒后消失 */
+  emote: Emote | null;
+  emoteUntil: number;
+  /** 无模型托管：从何时起坐着休息 */
+  restingSince: number | null;
   interpolator: Interpolator | null;
 }
 
@@ -38,8 +43,16 @@ export const createActor = (init: ActorInit, isLocal: boolean): ActorRuntime => 
   lastSeen: Date.now(),
   bubble: null,
   bubbleUntil: 0,
+  emote: null,
+  emoteUntil: 0,
+  restingSince: null,
   interpolator: isLocal ? null : createInterpolator(),
 });
+
+const EMOTE_MS = 2_200;
+/** 远端的符号随每个状态包续期，停发后很快消失 */
+const EMOTE_LINGER_MS = 400;
+export const showEmote = (actor: ActorRuntime, symbol: Emote): void => void Object.assign(actor, { emote: symbol, emoteUntil: Date.now() + EMOTE_MS });
 
 export const applyTransform = (actor: ActorRuntime, packet: EphemeralTransformPacket, now: number): void => {
   actor.kind = packet.kind;
@@ -47,6 +60,8 @@ export const applyTransform = (actor: ActorRuntime, packet: EphemeralTransformPa
   actor.avatarSeed = packet.avatarSeed;
   actor.anim = packet.anim;
   actor.lastSeen = now;
+  actor.restingSince = packet.kind === 'hybrid_afk' ? packet.restingSince ?? null : null;
+  if (packet.emote) Object.assign(actor, { emote: packet.emote, emoteUntil: now + EMOTE_LINGER_MS });
   actor.interpolator?.push(packet.pos, packet.rotY, packet.ts, now);
 };
 
@@ -73,6 +88,8 @@ export const toPacket = (actor: ActorRuntime, ts: number): EphemeralTransformPac
   rotY: round(actor.rotY),
   anim: actor.anim,
   ts,
+  ...(actor.restingSince && { restingSince: actor.restingSince }),
+  ...(actor.emote && ts < actor.emoteUntil && { emote: actor.emote }),
 });
 
 const round = (n: number): number => Math.round(n * 1000) / 1000;

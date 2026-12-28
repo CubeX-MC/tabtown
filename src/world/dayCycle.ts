@@ -12,9 +12,9 @@ export interface SkyKey {
   glow: number;
 }
 
-const DAY: Omit<SkyKey, 'at'> = { top: '#6fb1d6', horizon: '#dcebe6', sun: '#fff3d9', sunIntensity: 2.4, ambient: 1.35, glow: 0.45 };
-const DUSK: Omit<SkyKey, 'at'> = { top: '#5a6796', horizon: '#f2a97a', sun: '#ffb070', sunIntensity: 1.8, ambient: 1.25, glow: 0.9 };
-const NIGHT: Omit<SkyKey, 'at'> = { top: '#141d38', horizon: '#33446b', sun: '#9db7ea', sunIntensity: 0.65, ambient: 0.72, glow: 1 };
+const DAY: Omit<SkyKey, 'at'> = { top: '#4f9fd8', horizon: '#e8f0dc', sun: '#fff1cf', sunIntensity: 2.7, ambient: 1.15, glow: 0.35 };
+const DUSK: Omit<SkyKey, 'at'> = { top: '#46548c', horizon: '#ffb37c', sun: '#ff9a55', sunIntensity: 2.0, ambient: 1.0, glow: 1 };
+const NIGHT: Omit<SkyKey, 'at'> = { top: '#0d152e', horizon: '#2b3d63', sun: '#a9c2f2', sunIntensity: 0.55, ambient: 0.62, glow: 1 };
 
 export const SKY_KEYS: readonly SkyKey[] = [
   { at: 0, ...DAY },

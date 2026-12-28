@@ -3,6 +3,7 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useTown } from '../app/context';
 import { useTownStore } from '../state/useTownStore';
+import { plotOriginOf } from '../state/voxelSync';
 import type { PlacedProp, PortalAnchor } from '../types/protocol';
 import { PREFABS } from '../types/world';
 import { motes, residue, seedOf, weather } from './decayGeometry';
@@ -89,7 +90,11 @@ const BuildGhost = () => {
   const tool = useTownStore((s) => s.buildPrefab);
   const mesh = useRef<THREE.Mesh>(null);
   const geometry = useMemo(
-    () => (tool === 'remove' || tool === 'nudge' ? new THREE.TorusGeometry(0.9, 0.06, 6, 24).rotateX(Math.PI / 2).translate(0, 0.15, 0) : buildPrefab(tool, PREFABS[tool].defaultColor)),
+    () => (tool === 'remove' || tool === 'nudge'
+      ? new THREE.TorusGeometry(0.9, 0.06, 6, 24).rotateX(Math.PI / 2).translate(0, 0.15, 0)
+      : tool === 'voxel'
+        ? new THREE.BoxGeometry(1.02, 1.02, 1.02)
+        : buildPrefab(tool, PREFABS[tool].defaultColor)),
     [tool],
   );
   useEffect(() => () => geometry.dispose(), [geometry]);
@@ -98,6 +103,21 @@ const BuildGhost = () => {
     mesh.current.visible = pointer.isValid;
     mesh.current.position.set(pointer.x, 0, pointer.z);
     mesh.current.rotation.y = Math.atan2(camera.position.x - town.self.pos.x, camera.position.z - town.self.pos.z);
+    if (tool === 'voxel') {
+      // 搭建时停在点中那一面的外侧，拆除与写标签时罩住点中的方块
+      const { buildMaterial, buildBrush } = useTownStore.getState();
+      const isPlacing = buildMaterial !== 0 && buildBrush !== 'tag';
+      const { plot } = pointer;
+      const cell = plot && (isPlacing ? plot.hit.empty : plot.hit.solid);
+      mesh.current.visible = !!cell;
+      if (plot && cell) {
+        const corner = plotOriginOf(plot.chunk);
+        mesh.current.position.set(corner.x + cell.x + 0.5, cell.y + 0.5, corner.z + cell.z + 0.5);
+      }
+      mesh.current.rotation.y = 0;
+      ghostMaterial.color.set(isPlacing ? '#7fd0a0' : buildBrush === 'tag' ? '#ffd98a' : '#e0705a');
+      return;
+    }
     const isOk = tool === 'nudge' || (tool !== 'remove' && town.builder.check(town.self, tool, pointer.x, pointer.z) === 'ok');
     ghostMaterial.color.set(isOk ? '#7fd0a0' : '#e0705a');
   });
