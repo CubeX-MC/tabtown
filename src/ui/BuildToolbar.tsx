@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { useTown } from '../app/context';
-import { patchTown, useTownStore } from '../state/useTownStore';
-import type { PrefabId } from '../types/protocol';
+import { patchTown, showToast, useTownStore } from '../state/useTownStore';
+import type { ArtifactAccessRule, PrefabId } from '../types/protocol';
 import { MAX_PROP_LABEL, MOVABLE_PREFABS, PREFABS, RITUAL_PREFABS } from '../types/world';
 import { VOXEL_PALETTE } from '../world/voxel';
 import { t } from '../i18n';
@@ -30,6 +31,11 @@ export const BuildToolbar = () => {
   const brush = useTownStore((s) => s.buildBrush);
   const tag = useTownStore((s) => s.buildTag);
   const blocks = useTownStore((s) => s.blocks);
+  const [isArtifactOpen, setArtifactOpen] = useState(false);
+  const [artName, setArtName] = useState('');
+  const [artState, setArtState] = useState('');
+  const [artRule, setArtRule] = useState<ArtifactAccessRule>('public');
+  const [artPortable, setArtPortable] = useState(false);
   const isVoxel = prefab === 'voxel';
   const isTool = prefab === 'remove' || prefab === 'nudge' || isVoxel;
   const isRitual = !isTool && (RITUAL_PREFABS as readonly string[]).includes(prefab);
@@ -45,7 +51,27 @@ export const BuildToolbar = () => {
         <button type="button" aria-pressed={prefab === 'remove'} onClick={() => patchTown({ buildPrefab: 'remove' })}>{t('拆除')}</button>
         <button type="button" aria-pressed={prefab === 'nudge'} title={t('把长椅或路灯推开一点')} onClick={() => patchTown({ buildPrefab: 'nudge' })}>{t('推一推')}</button>
         <button type="button" aria-pressed={isVoxel} title={t('在木框围出的地块里搭方块，每片街区都有一块')} onClick={() => patchTown({ buildPrefab: 'voxel' })}>{t('搭方块')}</button>
+        <button type="button" aria-pressed={isArtifactOpen} title={t('在脚边放一个可变语义物件')} onClick={() => setArtifactOpen(!isArtifactOpen)}>{t('放语义物件')}</button>
       </div>
+      {isArtifactOpen && (
+        <form className="row wrap" onSubmit={(e) => {
+          e.preventDefault();
+          const err = town.createArtifact({ name: artName, stateText: artState, accessRule: artRule, portable: artPortable, ...(artRule === 'claim_gated' ? { gateIssuerPeerId: town.peerId } : {}) });
+          if (err) showToast(err);
+          else { setArtName(''); setArtState(''); setArtifactOpen(false); }
+        }}>
+          <input value={artName} maxLength={32} placeholder={t('物件名（如：咖啡摊）')} aria-label={t('物件名')} onChange={(e) => setArtName(e.target.value)} />
+          <input value={artState} maxLength={120} placeholder={t('初始状态')} aria-label={t('初始状态')} onChange={(e) => setArtState(e.target.value)} />
+          <select value={artRule} aria-label={t('访问权限')} onChange={(e) => setArtRule(e.target.value as ArtifactAccessRule)}>
+            <option value="public">{t('公开')}</option>
+            <option value="holder_only">{t('仅自己')}</option>
+            <option value="claim_gated">{t('持券')}</option>
+            <option value="trust_gated">{t('仅信任者')}</option>
+          </select>
+          <label className="check"><input type="checkbox" checked={artPortable} onChange={(e) => setArtPortable(e.target.checked)} />{t('可携带')}</label>
+          <button type="submit" disabled={!artName.trim()}>{t('放置')}</button>
+        </form>
+      )}
       {isVoxel && (
         <div className="row wrap" aria-label={t('方块')}>
           {BRUSHES.map(({ id, name }) => (

@@ -11,7 +11,7 @@ import { chromium } from 'playwright';
 const ROOT = resolve(import.meta.dirname, '../dist');
 export const OUTPUT = resolve(import.meta.dirname, 'output');
 mkdirSync(OUTPUT, { recursive: true });
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json' };
+const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.wasm': 'application/wasm', '.json': 'application/json', '.glb': 'model/gltf-binary', '.png': 'image/png', '.svg': 'image/svg+xml' };
 
 /** 每次运行使用独立的联机房间：脚本可并行，也不会闯进真实小镇 */
 const PUBLIC_APP_ID = 'symbiotic-town-v2';

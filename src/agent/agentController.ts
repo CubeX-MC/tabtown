@@ -11,7 +11,7 @@ import { clampBubble } from '../state/hearing';
 import { voxelAtWorld } from '../state/voxelSync';
 import { requiredOf } from '../state/overlays';
 import { hasLiveModel, patchIfChanged, patchTown, useTownStore } from '../state/useTownStore';
-import type { BeckonIntent, ChatPayload, ChunkKey, EpisodicHighlight, LinkPayload, PeerId, PlacedProp, PrefabId } from '../types/protocol';
+import type { BeckonIntent, ChatPayload, ChunkKey, CitizenKind, EpisodicHighlight, LinkPayload, PeerId, PlacedProp, PrefabId } from '../types/protocol';
 import { AGENT_SPEED, chunkAt, chunkCenter, PREFABS, PROXIMITY_RADIUS, RITUAL_RADIUS } from '../types/world';
 import { answerTag } from '../types/tags';
 import type { PostcardDelivery } from '../app/postcards';
@@ -53,11 +53,13 @@ interface Assist {
 
 interface Puppet extends Walker {
   actor: ActorRuntime;
+  citizenKind: CitizenKind;
   persona: string;
   home: { x: number; z: number };
   target: MoveTarget | null;
   isSlow: boolean;
   heard: HeardLine[];
+  lastPartnerAt: Record<string, number>;
   waveUntil: number;
   thinkUntil: number;
   /** 手势在停下脚步后才开始计时 */
@@ -68,6 +70,8 @@ interface Puppet extends Walker {
 
 export interface AgentDeps {
   peerId: PeerId;
+  sovereignPeerId?: PeerId;
+  citizenKind?: 'ephemeral_filler' | 'sovereign_citizen';
   /** 本次会话的设备标识，用于区分同一身份的多台设备 */
   device?: string;
   self: ActorRuntime;
@@ -77,6 +81,10 @@ export interface AgentDeps {
   chunk: () => ChunkKey;
   persona: () => string;
   speakAs: (actor: ActorRuntime, text: string, replyToEventId?: string) => void;
+  echoAs?: (actor: ActorRuntime, targetPeerId: PeerId, targetSeq: number) => void;
+  travelAs?: (actor: ActorRuntime, cx: number, cz: number) => void;
+  mutateArtifactAs?: (actor: ActorRuntime, artifactId: string, actionVerb: string, newStateText: string) => void;
+  onThoughtTrace?: (actor: ActorRuntime, trace: Extract<AgentAction, { type: 'thought_trace' }>) => void;
   /** 一次代理推理完成 */
   onProxyReply: (request: ProxyRequest) => void;
   onProxyFailed: (request: ProxyRequest) => void;
@@ -111,10 +119,10 @@ export const createAgentController = (deps: AgentDeps) => {
   let resting: (Walker & { seat: Seat; isSeated: boolean }) | null = null;
   let knownPortals = new Set<string>();
 
-  const addPuppet = (actor: ActorRuntime, persona: string) => {
+  const addPuppet = (actor: ActorRuntime, persona: string, citizenKind: CitizenKind = 'ephemeral_filler') => {
     const { x, z } = chunkCenter(deps.chunk());
     puppets.set(actor.id, {
-      actor, persona, home: { x, z }, target: null, route: [], isSlow: false, heard: [], waveUntil: 0, thinkUntil: 0,
+      actor, citizenKind, persona, home: { x, z }, target: null, route: [], isSlow: false, heard: [], lastPartnerAt: {}, waveUntil: 0, thinkUntil: 0,
       gesture: null, assist: null, activity: { text: '', until: 0 },
     });
   };
@@ -123,15 +131,14 @@ export const createAgentController = (deps: AgentDeps) => {
     send({ type: 'retire', agentId: id });
   };
 
-  /** 自主闲聊计入噪音预算；直接回答真人的提问不受限 */
+  /** 自主发言不再被全区硬禁言阻断；防刷屏交由本机算力冷却与前端折叠处理 */
   const speak = (actor: ActorRuntime, text: string, replyTo?: string): boolean => {
-    if (!replyTo && budget.isSpent(Date.now())) return false;
     deps.speakAs(actor, clampBubble(text), replyTo);
     return true;
   };
 
   const residency = createResidency({
-    peerId, device: deps.device, zone, chunk: deps.chunk, broadcast: deps.broadcast, syncActorIds: deps.syncActorIds,
+    peerId, sovereignPeerId: deps.sovereignPeerId, citizenKind: deps.citizenKind, device: deps.device, zone, chunk: deps.chunk, broadcast: deps.broadcast, syncActorIds: deps.syncActorIds,
     onArrive: addPuppet,
     onGone: dropPuppet,
     onRetire: (actor) => {
@@ -145,7 +152,7 @@ export const createAgentController = (deps: AgentDeps) => {
 
   // ---------- 感知 ----------
   const sensed = (p: Puppet) => ({
-    actor: p.actor, persona: p.persona, home: p.home, isMoving: p.target !== null,
+    actor: p.actor, citizenKind: p.citizenKind, persona: p.persona, home: p.home, isMoving: p.target !== null,
     activity: Date.now() < p.activity.until ? p.activity.text : '',
   });
   const drainHeard = (puppet: Puppet): HeardLine[] => {
@@ -154,23 +161,40 @@ export const createAgentController = (deps: AgentDeps) => {
     return heard;
   };
 
-  /** 说话者附近最近的非人类角色负责接话，其余只偶尔插嘴 */
-  const isAddressed = (listener: ActorRuntime, speaker: ActorRuntime | undefined, text: string): boolean => {
-    if (text.includes(listener.name)) return true;
+  /**
+   * 话轮判定（v2.0）：@昵称 / 显式点名 > 30 秒内对话伙伴 > 面对面朝向与距离加权；
+   * 允许多名邻近 AI 按轻量退避自然接话，不再只认距离最近的那一个。
+   */
+  const PARTNER_WINDOW_MS = 30_000;
+  const isAddressed = (listener: Puppet, speaker: ActorRuntime | undefined, text: string, now: number): boolean => {
+    const { actor } = listener;
+    if (text.includes(`@${actor.name}`) || text.includes(actor.name)) return true;
     if (!speaker) return false;
+    if (now - (listener.lastPartnerAt[speaker.id] ?? -Infinity) < PARTNER_WINDOW_MS) return true;
+    const dx = actor.pos.x - speaker.pos.x;
+    const dz = actor.pos.z - speaker.pos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist < 4.5) return true;
+    const facingDot = dist > 0.01 ? (Math.sin(speaker.rotY) * dx + Math.cos(speaker.rotY) * dz) / dist : 1;
+    if (facingDot > 0.55 && dist < 10) return true;
     const candidates = [...actors.values()].filter((a) => a.id !== speaker.id && a.kind !== 'human' && a.kind !== 'sprite');
-    return candidates.every((a) => distance(a.pos, speaker.pos) >= distance(listener.pos, speaker.pos));
+    return candidates.every((a) => distance(a.pos, speaker.pos) >= dist);
   };
 
-  const hear = (chat: ChatPayload, eventId: string) => {
+  const hear = (chat: ChatPayload, eventId: string, senderPeerId?: PeerId, seq?: number) => {
+    const now = Date.now();
     const speaker = actors.get(chat.actorId);
     const isChatter = !!speaker && speaker.kind !== 'human' && !chat.replyToEventId;
-    if (isChatter && chunkAt(chat.pos) === deps.chunk()) budget.note(Date.now());
-    for (const { actor, heard } of puppets.values()) {
+    if (isChatter && chunkAt(chat.pos) === deps.chunk()) budget.note(now);
+    for (const puppet of puppets.values()) {
+      const { actor, heard } = puppet;
       if (actor.id === chat.actorId || distance(chat.pos, actor.pos) > PROXIMITY_RADIUS) continue;
+      const addressed = isAddressed(puppet, speaker, chat.text, now);
+      if (addressed && speaker) puppet.lastPartnerAt[speaker.id] = now;
       heard.push({
-        id: eventId, fromId: chat.actorId, fromName: speaker?.name ?? t('有人'), fromKind: speaker?.kind ?? 'human',
-        text: chat.text, isAddressed: isAddressed(actor, speaker, chat.text),
+        id: eventId, fromId: chat.actorId, ...(senderPeerId && { fromPeerId: senderPeerId }), ...(seq !== undefined && { seq }),
+        fromName: speaker?.name ?? t('有人'), fromKind: speaker?.kind ?? 'human',
+        text: chat.text, isAddressed: addressed,
       });
     }
   };
@@ -229,6 +253,7 @@ export const createAgentController = (deps: AgentDeps) => {
         return;
       case 'say': {
         puppet.thinkUntil = 0;
+        if (action.toId) puppet.lastPartnerAt[action.toId] = now;
         if (!speak(actor, action.text, action.replyTo)) return;
         const listener = action.toId ? actors.get(action.toId) : undefined;
         if (listener) face(actor, listener.pos);
@@ -252,6 +277,35 @@ export const createAgentController = (deps: AgentDeps) => {
         return void builder.post(actor, 'knowledge', { title: t('答：{0}', action.title), body: action.body, tags: [answerTag(action.questionId)] });
       case 'build':
         return buildNearby(actor, action.prefabId);
+      case 'restore_ruin': {
+        busyWith(puppet, t('铭记濒危遗迹'));
+        if (Math.hypot(actor.pos.x - action.x, actor.pos.z - action.z) > 3.5) {
+          Object.assign(puppet, { target: { x: action.x, z: action.z }, isSlow: false, gesture: null });
+          return;
+        }
+        deps.keeper.restoreProp(actor, action.propId);
+        return gesture(puppet, 'inspect', 2_400);
+      }
+      case 'echo_chat':
+        busyWith(puppet, t('附议广场发言'));
+        return void deps.echoAs?.(actor, action.targetPeerId, action.targetSeq);
+      case 'join_ritual': {
+        const prop = useTownStore.getState().props.find((p) => p.id === action.blueprintPropId);
+        if (prop) join(puppet, prop);
+        return;
+      }
+      case 'travel_chunk': {
+        const center = chunkCenter(`${action.cx}_${action.cz}`);
+        busyWith(puppet, t('探索新街区'));
+        if (deps.travelAs) deps.travelAs(actor, action.cx, action.cz);
+        else Object.assign(puppet, { target: { x: center.x, z: center.z }, home: { x: center.x, z: center.z }, isSlow: false, gesture: null });
+        return;
+      }
+      case 'mutate_artifact':
+        busyWith(puppet, t('操作语义物件'));
+        return void deps.mutateArtifactAs?.(actor, action.artifactId, action.actionVerb, action.newStateText);
+      case 'thought_trace':
+        return void deps.onThoughtTrace?.(actor, action);
     }
   };
 
@@ -393,7 +447,7 @@ export const createAgentController = (deps: AgentDeps) => {
       if (puppets.has(self.id)) return;
       endRest();
       hasActed = true;
-      addPuppet(self, deps.persona());
+      addPuppet(self, deps.persona(), 'sovereign_citizen');
     } else if (!resting) {
       if (puppets.has(self.id)) dropPuppet(self.id);
       beginRest();
@@ -459,8 +513,9 @@ export const createAgentController = (deps: AgentDeps) => {
     hear,
     onBeckon,
     celebrate,
-    /** 我托管的智能体是否存在 */
+    /** 切换为独立主权身份时立即更新，不依赖重启 */
     hosts: (actorId: string) => puppets.has(actorId),
+    residentId: () => residency.residentId,
     /** 能替我开口的居民；一个都没有时临时请一位。没有模型则为 null */
     speaker: (): string | null => {
       if (!hasLiveModel()) return null;

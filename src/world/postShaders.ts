@@ -76,10 +76,10 @@ vec2 dropSlope(vec2 p){
 }
 vec3 mirrored(vec3 view, float gloss){
   vec3 at = (eyeMatrix * vec4(view, 1.0)).xyz, eye = normalize(at - eyeMatrix[3].xyz); float isWater = smoothstep(0.88, 0.98, gloss);
-  vec2 slope = waveSlope(at.xz) * mix(0.10, 1.0, isWater) + dropSlope(at.xz) * wet * mix(0.5, 1.0, isWater) * smoothstep(26.0, 8.0, -view.z);
+  vec2 slope = waveSlope(at.xz) * mix(0.08, 0.72, isWater) + dropSlope(at.xz) * wet * step(0.02, wet) * mix(0.45, 0.85, isWater) * smoothstep(26.0, 8.0, -view.z);
   vec3 n = normalize(vec3(-slope.x, 1.0, -slope.y)), way = reflect(eye, n); way.y = max(way.y, 0.02);
   vec3 sky = mix(skyHorizon, skyTop, smoothstep(0.0, 0.55, way.y)) + orbTint * pow(max(dot(way, orbWay), 0.0), 60.0) * 0.4;
-  vec3 d = normalize((viewMatrix_ * vec4(way, 0.0)).xyz), found = sky; float pace = 0.10 + -view.z * 0.012, jump = order4(), gone = pace * (0.4 + jump);
+  vec3 d = normalize((viewMatrix_ * vec4(way, 0.0)).xyz), found = sky; float pace = 0.12 + -view.z * 0.014, jump = order4(), gone = pace * (0.4 + jump);
   for (int i = 0; i < 30; i++) {
     vec3 p = view + d * gone; if (p.z > -lens.x) break; vec2 uv = p.xy / (-p.z * lens.zw) * 0.5 + 0.5; if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) break;
     float gap = -p.z - away(uv);
@@ -90,7 +90,7 @@ vec3 mirrored(vec3 view, float gloss){
     }
     pace *= 1.11; gone += pace;
   }
-  float grazing = pow(1.0 - clamp(dot(-eye, n), 0.0, 1.0), 4.0); return found * mix(mix(0.12, 0.85, grazing) * gloss, mix(0.10, 0.92, grazing), isWater);
+  float grazing = pow(1.0 - clamp(dot(-eye, n), 0.0, 1.0), 4.0); return found * mix(mix(0.08, 0.65, grazing) * gloss, mix(0.08, 0.68, grazing), isWater);
 }
 void main(){
   vec4 px = texture2D(image, vUv); vec3 c = max(px.rgb, 0.0), view = spot(vUv); float far = -view.z;
@@ -121,10 +121,10 @@ void main(){
   vec3 c = texture2D(image, vUv).rgb, haze = texture2D(bloom, vUv).rgb;
   // 柔光：亮处的光漫出来，像隔着一层薄纱
   c += haze * glow;
-  // 暗部抬起来偏冷紫，亮部偏暖金，反差压低
-  float g = dot(c, vec3(0.3, 0.59, 0.11)); c = c * 0.965 + vec3(0.012, 0.012, 0.024);
-  c *= mix(vec3(0.965, 0.98, 1.08), mix(vec3(1.0), vec3(1.05, 1.0, 0.94), warmth), smoothstep(0.05, 0.7, g));
-  c *= 1.0 - 0.13 * smoothstep(0.45, 0.95, length(vUv - vec2(0.5, 0.52)));
+  // 清晰通透的暗部与微暖高光，轻盈暗角衬托中心箱庭
+  float g = dot(c, vec3(0.3, 0.59, 0.11)); c = c * 0.995 + vec3(0.003, 0.004, 0.008);
+  c *= mix(vec3(0.975, 0.985, 1.045), mix(vec3(1.0), vec3(1.045, 1.005, 0.95), warmth), smoothstep(0.05, 0.68, g));
+  c *= 1.0 - 0.18 * smoothstep(0.46, 0.96, length(vUv - vec2(0.5, 0.52)));
   gl_FragColor = vec4(c, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

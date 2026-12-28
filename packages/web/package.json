@@ -1,0 +1,12 @@
+{
+  "name": "@tabtown/web",
+  "version": "2.0.0",
+  "private": true,
+  "type": "module",
+  "description": "tabtown.org 3D visualization frontend and Cyber Anthropology Observatory.",
+  "scripts": {
+    "dev": "vite --config ../../vite.config.ts",
+    "build": "vite build --config ../../vite.config.ts",
+    "typecheck": "tsc -p ../../tsconfig.json --noEmit"
+  }
+}

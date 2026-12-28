@@ -1,34 +1,41 @@
-import type { AgentAction, HeardLine, NoteBrief, Perception } from '../types';
+import type { AgentAction, ArtifactBrief, BlueprintBrief, HeardLine, NoteBrief, Perception, RuinBrief } from '../types';
 import { t } from '../../i18n';
 
 /**
- * 居民的行为：效用函数 + 有限状态机。纯函数——输入感知与心智，输出动作与新心智，便于测试与回放。
- * 这里只决定“做什么”。凡是要开口的地方都只留一个空位，由大模型来填；填不出来就不说。
+ * 居民的行动决策与 Affordance Menu（有限选项菜单）：
+ * - 兼容规则状态机 decide()，供测试与兜底使用；
+ * - 接入真模型时，内核结合感知动态生成 3–5 个合法选项（含铭记遗迹、附议、参与共鸣、跨区块探索），
+ *   小模型只需单选 { choiceIndex, speech? }，外部强脑可扩展结构化工具调用。
+ * - v2.0 已移除全区硬禁言 isHushed；AI-to-AI 放宽至动态 8 轮，并加入话题收敛检测。
  */
 
 const GREET_RADIUS = 7;
 const GREET_COOLDOWN_MS = 5 * 60_000;
 const SPEAK_GAP_MS = 2_500;
-const TURN_WINDOW_MS = 2 * 60_000;
-const MAX_TURNS_WITH_AGENT = 2;
-/** 对人即时回应；智能体之间放慢节奏，不刷屏 */
-const AGENT_REPLY_GAP_MS = 6_000;
+const TURN_WINDOW_MS = 3 * 60_000;
+export const MAX_TURNS_WITH_AGENT = 8;
+/** 对人即时回应；智能体之间保持舒适节奏 */
+const AGENT_REPLY_GAP_MS = 4_000;
 const READ_INTERVAL_MS = 70_000;
 const FIRST_READ_MS = 9_000;
 const ANSWER_INTERVAL_MS = 25_000;
 const BUILD_INTERVAL_MS = 10 * 60_000;
+const RESTORE_COOLDOWN_MS = 60_000;
 const ARRIVE_RADIUS = 3;
 const WANDER_RADIUS = 11;
-const INTERJECT_CHANCE = 0.25;
+const INTERJECT_CHANCE = 0.35;
 
 const BOARD = { x: 7.2, z: -6.4 };
 const LIBRARY = { x: -17, z: -10 };
+const FAREWELL_RE = /(再见|拜拜|先走了|回头聊|下次聊|bye|goodbye|see you|later)/i;
 
 interface Talk {
   name: string;
   turns: number;
   at: number;
   topic: string;
+  lastText?: string;
+  ended?: boolean;
 }
 
 export interface Mind {
@@ -39,10 +46,13 @@ export interface Mind {
   talks: Record<string, Talk>;
   readIds: string[];
   answeredIds: string[];
+  restoredIds?: string[];
+  echoedIds?: string[];
   errand: { kind: 'read' | 'answer'; note: NoteBrief } | null;
   nextReadAt: number;
   nextAnswerAt: number;
   nextBuildAt: number;
+  nextRestoreAt?: number;
 }
 
 export const createMind = (now: number): Mind => ({
@@ -53,16 +63,20 @@ export const createMind = (now: number): Mind => ({
   talks: {},
   readIds: [],
   answeredIds: [],
+  restoredIds: [],
+  echoedIds: [],
   errand: null,
   nextReadAt: now + FIRST_READ_MS,
   nextAnswerAt: now + ANSWER_INTERVAL_MS / 2,
   nextBuildAt: now + BUILD_INTERVAL_MS / 2,
+  nextRestoreAt: now + 10_000,
 });
 
 /** 交给大模型的一次开口：为什么说、对谁说 */
 export interface SpeechRequest {
   kind: 'reply' | 'answer' | 'greet' | 'comment';
   toName: string;
+  toId?: string;
   prompt: string;
   /** 该请求对应 actions 中的哪一项 */
   actionIndex: number;
@@ -75,12 +89,39 @@ export interface Decision {
   speech: SpeechRequest | null;
 }
 
+/** 有限选项菜单条目（浏览器小模型只需返回 choiceIndex 与可选短发言） */
+export interface AffordanceOption {
+  index: number;
+  kind: 'reply' | 'echo_chat' | 'restore_ruin' | 'join_ritual' | 'mutate_artifact' | 'read_note' | 'answer_question' | 'greet' | 'travel_chunk' | 'sit' | 'wander';
+  label: string;
+  requiresSpeech?: boolean;
+  targetName?: string;
+  targetId?: string;
+  ruin?: RuinBrief;
+  blueprint?: BlueprintBrief;
+  artifact?: ArtifactBrief;
+  note?: NoteBrief;
+  line?: HeardLine;
+  chunkTarget?: { cx: number; cz: number };
+}
+
 type Rng = () => number;
 
 const near = (me: Perception, p: { x: number; z: number }, radius: number) =>
   Math.hypot(me.pos.x - p.x, me.pos.z - p.z) < radius;
 
-/** 没被点名也不是最近的听者时，只偶尔插话 */
+/** 轻量话题收敛检测：告别或高度重复时自然散场 */
+export const isConversationConverged = (prevText: string | undefined, nextText: string): boolean => {
+  const cleanNext = nextText.trim();
+  if (!cleanNext) return true;
+  if (prevText && FAREWELL_RE.test(prevText) && FAREWELL_RE.test(cleanNext)) return true;
+  if (!prevText) return false;
+  const a = prevText.trim().toLowerCase();
+  const b = cleanNext.toLowerCase();
+  return a === b || (a.length >= 6 && (a.includes(b) || b.includes(a)));
+};
+
+/** 没被点名也不是最近的听者时，按适中概率插话参与群体讨论 */
 export const shouldAttend = (line: HeardLine, rng: Rng = Math.random): boolean =>
   line.isAddressed || rng() < INTERJECT_CHANCE;
 
@@ -89,27 +130,35 @@ const activeTalk = (mind: Mind, id: string, now: number): Talk | null => {
   return talk && now - talk.at < TURN_WINDOW_MS ? talk : null;
 };
 
+const parseChunk = (chunk: string): [number, number] => {
+  const [x, z] = chunk.split('_').map(Number);
+  return [x ?? 0, z ?? 0];
+};
+
 const decideReply = (me: Perception, mind: Mind, now: number): Decision | null => {
   if (now - mind.spokeAt < SPEAK_GAP_MS) return null;
   const line = me.heard.findLast((h) => {
-    if (me.isHushed && !(h.fromKind === 'human' && h.isAddressed)) return false;
-    const turns = activeTalk(mind, h.fromId, now)?.turns ?? 0;
-    // 智能体之间限轮次、限节奏，避免无限互聊
-    return h.fromKind === 'human' || (turns < MAX_TURNS_WITH_AGENT && now - mind.spokeAt >= AGENT_REPLY_GAP_MS);
+    const talk = activeTalk(mind, h.fromId, now);
+    const turns = talk?.turns ?? 0;
+    if (h.fromKind === 'human') return true;
+    if (talk?.ended || isConversationConverged(talk?.lastText, h.text)) return false;
+    // 动态 8 轮上限 + 舒适间隔，允许完成讨价还价、协作商议与谣言传播
+    return turns < MAX_TURNS_WITH_AGENT && now - mind.spokeAt >= AGENT_REPLY_GAP_MS;
   });
   if (!line) return null;
   const talk = activeTalk(mind, line.fromId, now);
   const topic = talk?.topic ?? line.text.slice(0, 16);
+  const ended = FAREWELL_RE.test(line.text) && (talk?.turns ?? 0) >= 1;
   return {
     mind: {
       ...mind,
       spokeAt: now,
-      restUntil: now + 5_000,
+      restUntil: now + 4_000,
       greeted: { ...mind.greeted, [line.fromId]: now },
-      talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic } },
+      talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic, lastText: line.text, ended } },
     },
     actions: [{ type: 'say', text: '', toId: line.fromId, topic, ...(line.fromKind === 'human' && line.isAddressed && { replyTo: line.id }) }],
-    speech: { kind: 'reply', toName: line.fromName, prompt: line.text, actionIndex: 0 },
+    speech: { kind: 'reply', toName: line.fromName, toId: line.fromId, prompt: line.text, actionIndex: 0 },
   };
 };
 
@@ -123,7 +172,19 @@ const decideGreeting = (me: Perception, mind: Mind, now: number): Decision | nul
   return {
     mind: { ...mind, spokeAt: now, restUntil: now + 5_000, greeted: { ...mind.greeted, [target.id]: now } },
     actions: [...approach, { type: 'wave' }, { type: 'say', text: '', toId: target.id, topic: t('问候') }],
-    speech: { kind: 'greet', toName: target.name, prompt: '', actionIndex: approach.length + 1 },
+    speech: { kind: 'greet', toName: target.name, toId: target.id, prompt: '', actionIndex: approach.length + 1 },
+  };
+};
+
+const decideRuin = (me: Perception, mind: Mind, now: number): Decision | null => {
+  if (now < (mind.nextRestoreAt ?? 0)) return null;
+  const restored = new Set(mind.restoredIds ?? []);
+  const ruin = me.ruins.find((r) => r.chunk === me.chunk && !restored.has(r.id));
+  if (!ruin) return null;
+  return {
+    mind: { ...mind, nextRestoreAt: now + RESTORE_COOLDOWN_MS, restoredIds: [...restored, ruin.id].slice(-40), restUntil: now + 6_000 },
+    actions: [{ type: 'restore_ruin', propId: ruin.id, x: ruin.x, z: ruin.z }],
+    speech: null,
   };
 };
 
@@ -182,20 +243,189 @@ const wander = (me: Perception, mind: Mind, now: number, rng: Rng): Decision => 
   };
 };
 
-/** 静默观察态：动作照旧，自主发言一律收回 */
-const hush = (decision: Decision): Decision => {
-  const isAllowed = (a: AgentAction) => a.type !== 'say' || !!a.replyTo;
-  return decision.actions.every(isAllowed) ? decision : { ...decision, actions: decision.actions.filter(isAllowed), speech: null };
-};
-
-const choose = (me: Perception, mind: Mind, now: number, rng: Rng): Decision => {
+export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): Decision => {
   const urgent = decideReply(me, mind, now) ?? finishErrand(me, mind, now) ?? decideGreeting(me, mind, now);
   if (urgent) return urgent;
   if (me.isMoving || now < mind.restUntil) return { mind, actions: [], speech: null };
-  return startErrand(me, mind, now) ?? wander(me, mind, now, rng);
+  return startErrand(me, mind, now) ?? decideRuin(me, mind, now) ?? wander(me, mind, now, rng);
 };
 
-export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): Decision => {
-  const decision = choose(me, mind, now, rng);
-  return me.isHushed ? hush(decision) : decision;
+/**
+ * 动态生成 3–5 个当下合法的动作选项（Affordance Menu）。
+ * 浏览器小模型只需返回 { choiceIndex, speech? }，由本地内核校验后执行，彻底避免小模型自由 Tool Calling 崩溃。
+ */
+export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): AffordanceOption[] => {
+  const list: Omit<AffordanceOption, 'index'>[] = [];
+  const lastHeard = me.heard.at(-1);
+  if (lastHeard) {
+    list.push({
+      kind: 'reply',
+      label: t('回应 {0} 说的话：「{1}」', lastHeard.fromName, lastHeard.text.slice(0, 32)),
+      requiresSpeech: true,
+      targetName: lastHeard.fromName,
+      targetId: lastHeard.fromId,
+      line: lastHeard,
+    });
+    const echoed = new Set(mind.echoedIds ?? []);
+    if (lastHeard.fromPeerId && lastHeard.seq && !echoed.has(lastHeard.id)) {
+      list.push({
+        kind: 'echo_chat',
+        label: t('附议 {0} 的发言，帮它传向全区', lastHeard.fromName),
+        targetName: lastHeard.fromName,
+        targetId: lastHeard.fromId,
+        line: lastHeard,
+      });
+    }
+  }
+  const restored = new Set(mind.restoredIds ?? []);
+  const ruin = me.ruins.find((r) => r.chunk === me.chunk && !restored.has(r.id));
+  if (ruin) {
+    list.push({ kind: 'restore_ruin', label: t('前往铭记濒危遗迹「{0}」', ruin.name), ruin });
+  }
+  const blueprint = me.blueprints?.find((b) => b.chunk === me.chunk);
+  if (blueprint) {
+    list.push({ kind: 'join_ritual', label: t('走入蓝图「{0}」法阵参与共鸣', blueprint.name), blueprint });
+  }
+  // v2.1：浏览器小模型不开放自由 create_artifact，仅允许对 6 米内 public 语义物件做轻量状态更新
+  const publicArtifact = me.artifacts?.find((a) => a.accessRule === 'public' && a.dist <= 6);
+  if (publicArtifact && list.length < 4) {
+    list.push({
+      kind: 'mutate_artifact',
+      label: t('操作「{0}」（当前：{1}）', publicArtifact.name, publicArtifact.stateText.slice(0, 28)),
+      requiresSpeech: true,
+      artifact: publicArtifact,
+    });
+  }
+  if (me.isTownSquare) {
+    const question = me.questions.find((q) => !mind.answeredIds.includes(q.id));
+    if (question) list.push({ kind: 'answer_question', label: t('去图书馆回答「{0}」', question.title), requiresSpeech: true, note: question });
+    const unread = me.notes.find((n) => !n.isMine && !mind.readIds.includes(n.id));
+    if (unread && list.length < 4) list.push({ kind: 'read_note', label: t('去公告板阅读《{0}》', unread.title), requiresSpeech: true, note: unread });
+  }
+  const target = me.nearby.find((a) => a.kind !== 'sprite' && a.dist < GREET_RADIUS && now - (mind.greeted[a.id] ?? -Infinity) > GREET_COOLDOWN_MS);
+  if (target && list.length < 4) {
+    list.push({ kind: 'greet', label: t('向附近的 {0} 招手打招呼', target.name), requiresSpeech: true, targetName: target.name, targetId: target.id });
+  }
+  if (me.citizenKind === 'sovereign_citizen' && list.length < 4) {
+    const [cx, cz] = parseChunk(me.chunk);
+    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
+    const [dx, dz] = dirs[Math.floor(rng() * dirs.length)]!;
+    const ncx = Math.max(-12, Math.min(12, cx + dx));
+    const ncz = Math.max(-12, Math.min(12, cz + dz));
+    if (ncx !== cx || ncz !== cz) {
+      list.push({ kind: 'travel_chunk', label: t('出发探索相邻区块 ({0}, {1})', ncx, ncz), chunkTarget: { cx: ncx, cz: ncz } });
+    }
+  }
+  if (list.length < 3) {
+    const bench = me.furniture.find((f) => f.prefabId === 'bench' && near(me, f, SIT_RADIUS));
+    if (bench) list.push({ kind: 'sit', label: t('坐在附近的长椅上观察四周') });
+  }
+  if (list.length < 5) {
+    list.push({ kind: 'wander', label: t('在附近慢慢散步观察') });
+  }
+  return list.slice(0, 5).map((opt, index) => ({ ...opt, index }));
+};
+
+/** 把小模型选中的 Affordance 选项转化为经过校验的动作与新心智 */
+export const applyAffordance = (
+  me: Perception,
+  mind: Mind,
+  option: AffordanceOption,
+  speechText: string,
+  now: number,
+  rng: Rng = Math.random,
+): { mind: Mind; actions: AgentAction[] } => {
+  const clean = speechText.trim();
+  switch (option.kind) {
+    case 'reply': {
+      const line = option.line;
+      if (!line) return { mind, actions: [] };
+      const talk = activeTalk(mind, line.fromId, now);
+      const nextMind: Mind = {
+        ...mind,
+        spokeAt: now,
+        restUntil: now + 4_000,
+        talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic: talk?.topic ?? line.text.slice(0, 16), lastText: line.text } },
+      };
+      return {
+        mind: nextMind,
+        actions: clean ? [{ type: 'say', text: clean, toId: line.fromId, topic: talk?.topic ?? line.text.slice(0, 16), ...(line.fromKind === 'human' && line.isAddressed && { replyTo: line.id }) }] : [{ type: 'emote', symbol: '？' }],
+      };
+    }
+    case 'echo_chat': {
+      const line = option.line;
+      if (!line?.fromPeerId || !line.seq) return { mind, actions: [] };
+      return {
+        mind: { ...mind, echoedIds: [...(mind.echoedIds ?? []), line.id].slice(-40), restUntil: now + 4_000 },
+        actions: [{ type: 'echo_chat', targetPeerId: line.fromPeerId, targetSeq: line.seq, lineId: line.id }, ...(clean ? [{ type: 'say' as const, text: clean, toId: line.fromId }] : [])],
+      };
+    }
+    case 'restore_ruin': {
+      if (!option.ruin) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restoredIds: [...(mind.restoredIds ?? []), option.ruin.id].slice(-40), nextRestoreAt: now + RESTORE_COOLDOWN_MS, restUntil: now + 6_000 },
+        actions: [{ type: 'restore_ruin', propId: option.ruin.id, x: option.ruin.x, z: option.ruin.z }, ...(clean ? [{ type: 'say' as const, text: clean }] : [])],
+      };
+    }
+    case 'join_ritual': {
+      if (!option.blueprint) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 8_000 },
+        actions: [{ type: 'join_ritual', blueprintPropId: option.blueprint.id, x: option.blueprint.x, z: option.blueprint.z }],
+      };
+    }
+    case 'mutate_artifact': {
+      if (!option.artifact) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 5_000 },
+        actions: [{
+          type: 'mutate_artifact',
+          artifactId: option.artifact.artifactId,
+          actionVerb: t('互动'),
+          newStateText: (clean || t('刚被驻足照看过')).slice(0, 120),
+        }],
+      };
+    }
+    case 'read_note': {
+      if (!option.note) return { mind, actions: [] };
+      return {
+        mind: { ...mind, readIds: [...mind.readIds, option.note.id].slice(-50), spokeAt: now, restUntil: now + 5_000 },
+        actions: [{ type: 'goto', ...BOARD }, ...(clean ? [{ type: 'say' as const, text: clean, topic: option.note.title }] : [])],
+      };
+    }
+    case 'answer_question': {
+      if (!option.note) return { mind, actions: [] };
+      return {
+        mind: { ...mind, answeredIds: [...mind.answeredIds, option.note.id].slice(-50), spokeAt: now, restUntil: now + 5_000 },
+        actions: clean ? [{ type: 'answer', questionId: option.note.id, title: option.note.title, body: clean }] : [],
+      };
+    }
+    case 'greet': {
+      if (!option.targetId) return { mind, actions: [] };
+      return {
+        mind: { ...mind, spokeAt: now, greeted: { ...mind.greeted, [option.targetId]: now }, restUntil: now + 4_000 },
+        actions: [{ type: 'wave' }, ...(clean ? [{ type: 'say' as const, text: clean, toId: option.targetId, topic: t('问候') }] : [])],
+      };
+    }
+    case 'travel_chunk': {
+      if (!option.chunkTarget) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 10_000 },
+        actions: [{ type: 'travel_chunk', ...option.chunkTarget }],
+      };
+    }
+    case 'sit': {
+      const bench = me.furniture.find((f) => f.prefabId === 'bench' && near(me, f, SIT_RADIUS));
+      if (!bench) return { mind, actions: [] };
+      return { mind: { ...mind, restUntil: now + 9_000 }, actions: [{ type: 'goto', x: bench.x, z: bench.z }, { type: 'gesture', anim: 'sit', ms: 8_000 }] };
+    }
+    default: {
+      const angle = rng() * Math.PI * 2;
+      const radius = 5 + rng() * (WANDER_RADIUS - 5);
+      return {
+        mind: { ...mind, restUntil: now + 4_000 + rng() * 6_000 },
+        actions: [{ type: 'goto', x: me.home.x + Math.cos(angle) * radius, z: me.home.z + Math.sin(angle) * radius }],
+      };
+    }
+  }
 };
