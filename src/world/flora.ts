@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 import type { Parts } from './buildings';
-import { blob, box, cone, cylinder, leaf, paint, shade } from './geometry';
+import { blob, box, cone, cylinder, leaf, paint, shade, speck } from './geometry';
 import type { LayoutItem } from './layout';
 
-const TRUNK = '#8a5f3e';
+const TRUNK = '#a08472';
 const BIRCH = '#e4ddd0';
 const DEADWOOD = '#7d6f66';
 
@@ -129,8 +129,8 @@ const flowers = ({ size: [s], color }: LayoutItem): Parts => ({
     const at = (dx: number, dz: number, y: number): [number, number, number] => [Math.cos(a) * r + dx, y, Math.sin(a) * r + dz];
     return [
       cylinder(0.012, 0.016, h, 3, '#5f8f46', { at: at(0, 0, h / 2) }),
-      ...[0, 1, 2, 3, 4].map((k) => blob(0.05 * s, color, { at: at(Math.cos(k * 1.257) * 0.055 * s, Math.sin(k * 1.257) * 0.055 * s, h), scale: [1, 0.45, 1] })),
-      blob(0.035 * s, '#f2cc5f', { at: at(0, 0, h + 0.02) }),
+      ...[0, 1, 2, 3, 4].map((k) => speck(0.05 * s, color, { at: at(Math.cos(k * 1.257) * 0.055 * s, Math.sin(k * 1.257) * 0.055 * s, h), scale: [1, 0.45, 1] })),
+      speck(0.035 * s, '#f2cc5f', { at: at(0, 0, h + 0.02) }),
     ];
   }).flat(),
   glow: [],

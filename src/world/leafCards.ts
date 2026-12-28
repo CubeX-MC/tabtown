@@ -17,7 +17,7 @@ const drawSheet = (): THREE.CanvasTexture => {
   for (let i = 0; i < LEAVES; i += 1) {
     const angle = i * 2.4;
     const r = 9 + Math.sqrt(i / LEAVES) * 36;
-    const light = 165 + Math.floor(rng() * 90);
+    const light = 218 + Math.floor(rng() * 37);
     pen.save();
     pen.translate(SHEET / 2 + Math.cos(angle) * r, SHEET / 2 + Math.sin(angle) * r);
     pen.rotate(angle + (rng() - 0.5));
@@ -40,7 +40,7 @@ export const leafCardMaterial = (): THREE.MeshLambertMaterial => {
     // 法线取自树冠的走向而不是面片本身，整棵树受光才柔和；背面不翻转
     shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', '#include <normal_fragment_begin>\nnormal = normalize(vNormal);');
   };
-  shared = breathe(material, { isSeeThrough: true, isSwaying: true });
+  shared = breathe(material, { isSeeThrough: true, isSwaying: true, look: 'leaf' });
   return shared;
 };
 
@@ -73,7 +73,7 @@ export const leafCards = (foliage: THREE.BufferGeometry): THREE.BufferGeometry =
       right.set(rng() - 0.5, rng() - 0.5, rng() - 0.5).cross(out).normalize();
       up.copy(out).cross(right).addScaledVector(out, (rng() - 0.35) * 1.1).normalize();
       middle.addScaledVector(out, size * 0.12);
-      const light = 0.92 + rng() * 0.42;
+      const light = 1.0 + rng() * 0.16;
       for (const [u, v] of CORNERS) {
         const [du, dv] = [(u - 0.5) * 2 * size, (v - 0.5) * 2 * size];
         positions.push(middle.x + right.x * du + up.x * dv, middle.y + right.y * du + up.y * dv, middle.z + right.z * du + up.z * dv);

@@ -1,10 +1,12 @@
 import { Canvas } from '@react-three/fiber';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import { AmbientMotes } from './AmbientMotes';
+import { setFinish } from './atmosphere';
 import { ActorsLayer } from './ActorMesh';
 import { CreaturesLayer } from './CreaturesLayer';
+import { FootDust } from './FootDust';
 import { GrassLayer } from './GrassLayer';
 import { LampLight } from './LampLight';
 import { LeadTrail } from './LeadTrail';
@@ -28,6 +30,8 @@ export const TownCanvas = () => {
   const isMobile = isCoarsePointer();
   const { choice, level } = useTownStore((s) => s.quality);
   const profile = PROFILES[level];
+  // 着色器在画布重建后的第一帧编译，须赶在那之前定好
+  useMemo(() => setFinish(profile.hasPost), [profile]);
   const [scale, setScale] = useState(1);
   useEffect(() => setScale(1), [level]);
   const dpr = Math.max(MIN_DPR, Math.min(window.devicePixelRatio, profile.maxDpr) * scale);
@@ -62,6 +66,7 @@ export const TownCanvas = () => {
       <PlacedPropsLayer />
       <PlotsLayer />
       <ActorsLayer />
+      <FootDust />
       <CreaturesLayer />
       <MemoryRipple />
       <RestoreFx />

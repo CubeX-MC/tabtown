@@ -6,6 +6,7 @@ import { DRAFT_TAG } from '../src/types/tags';
 import { actorIdFor } from '../src/net/validator';
 import { actors, createActor } from '../src/state/actors';
 import { SUPPORT_TOPIC, thoughtArcs } from '../src/state/arcs';
+import type { Casting } from '../src/state/cast';
 import { useTownStore } from '../src/state/useTownStore';
 import { perception, wait } from './helpers';
 
@@ -94,6 +95,21 @@ describe('智能体控制器', () => {
   });
   test('独处时居民出现，人多后告辞离场', async () => {
     const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); const r = x.resident()!; expect(r).toBeDefined(); online = 9; vi.advanceTimersByTime(3000); expect(x.deps.speakAs).not.toHaveBeenCalled(); /* 退场不模板告别 */ vi.advanceTimersByTime(6000); expect(x.resident()).toBeUndefined(); expect(x.deps.broadcast).toHaveBeenCalledWith({ type: 'actor_leave', actorId: r.id }); x.c.close(); expect(x.worker.terminate).toHaveBeenCalled();
+  });
+  const cast = (patch: Partial<Casting>) => useTownStore.setState({ casting: { role: 'resident', name: '', persona: '', look: null, ...patch } });
+  test('主人改了居民就当场换上，新人设随下一次感知送出；改成只演自己时居民退场', async () => {
+    const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); const r = x.resident()!; const before = r.avatarSeed;
+    cast({ name: '阿星', persona: '修表匠', look: 'ISTP' }); x.c.recast(); expect(r.name).toBe('阿星'); expect(r.avatarSeed).not.toBe(before);
+    x.worker.posted.length = 0; vi.advanceTimersByTime(1000); expect(x.worker.posted.flatMap((m) => (m.type === 'perceive' ? m.perceptions : [])).find((p) => p.agentId === r.id)).toMatchObject({ persona: '修表匠' });
+    cast({ role: 'self' }); vi.advanceTimersByTime(9000); expect(x.resident()).toBeUndefined(); x.c.recast(); x.c.close();
+  });
+  test('选了都不扮演，接着模型也没有居民和帮手露面', async () => {
+    const x = await setup(); cast({ role: 'none' }); vi.advanceTimersByTime(20_000); expect(x.resident()).toBeUndefined(); x.c.close();
+  });
+  test('模型代玩的时间太短不写明信片，手动托管照旧', async () => {
+    const x = await setup(); const summaries = () => x.worker.posted.filter((m) => m.type === 'summarize').length;
+    const play = (isPilot: boolean, ms: number) => { x.c.setAfk(true, isPilot); vi.advanceTimersByTime(1000); x.act(x.self.id, { type: 'wave' }); vi.advanceTimersByTime(ms); x.c.setAfk(false, isPilot); };
+    play(true, 30_000); expect(summaries()).toBe(0); play(true, 5 * 60_000); expect(summaries()).toBe(1); play(false, 30_000); expect(summaries()).toBe(2); x.c.close();
   });
   test('换区后居民留在原地退场；同名时公钥大者改名', async () => {
     const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); const { name } = x.resident()!; actors.set('o', createActor({ id: x.resident()!.id < actorIdFor(B, 'resident') ? '0' : actorIdFor(B, 'resident'), ownerPeerId: B, kind: 'agent', name, avatarSeed: 1, pos: { x: 0, y: 0, z: 0 } }, false)); vi.advanceTimersByTime(3000); expect(x.resident()!.name).not.toBe(name);

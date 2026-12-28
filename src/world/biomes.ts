@@ -48,13 +48,13 @@ export interface Biome {
   spire: string;
 }
 
-const HOME_WALLS = ['#f0dfc0', '#e8cfa4', '#eadfcf', '#d9b38c', '#e3d3bd'] as const;
-const HOME_ROOFS = ['#c8553d', '#b5653f', '#5b7a8c', '#7a5c61', '#cf9240'] as const;
+const HOME_WALLS = ['#f6ecdc', '#f2e4cd', '#f1eae0', '#ead6c1', '#efe6d8'] as const;
+const HOME_ROOFS = ['#d18d7b', '#c99c80', '#8aa6ba', '#a190a0', '#d9b680'] as const;
 const FLOWERS = ['#e07a5f', '#f2cc8f', '#d96c8a', '#f7f3e9'] as const;
 
 export const BIOMES: Record<BiomeId, Biome> = {
   meadow: {
-    low: [0.165, 0.335, 0.085], high: [0.36, 0.5, 0.135], stone: [0.6, 0.5, 0.33], sand: 0, snow: 0, grass: 1, grassHeight: 1, relief: 1.5, shape: 'soft',
+    low: [0.19, 0.35, 0.14], high: [0.45, 0.55, 0.23], stone: [0.68, 0.6, 0.47], sand: 0, snow: 0, grass: 1, grassHeight: 1, relief: 1.5, shape: 'soft',
     broad: 'oak', needle: 'pine', leaves: ['#6d9a4f', '#7fa855', '#5c8a52', '#94ad4e', '#c99a45'], needles: ['#4f7a5a'], density: 1, flowers: FLOWERS, rock: '#a39b8f',
     walls: HOME_WALLS, roofs: HOME_ROOFS, roof: 'gable', sky: '#cfe6ea', skyMix: 0, mote: 'pollen', wonders: ['pond', 'windmill', 'elder'], spire: '#8fd8f0',
   },

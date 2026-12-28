@@ -5,6 +5,7 @@ import { advance, type Walker } from '../app/navigate';
 import type { Zone } from '../app/zone';
 import { actors, showEmote, type ActorRuntime } from '../state/actors';
 import { pushArc, SUPPORT_TOPIC } from '../state/arcs';
+import { loadCasting } from '../state/cast';
 import { stageOf } from '../state/decay';
 import { clampBubble } from '../state/hearing';
 import { voxelAtWorld } from '../state/voxelSync';
@@ -39,6 +40,8 @@ const CHEER_MS = 3_000;
 const ACTIVITY_MS = 12_000;
 const PORTAL_SIGHT_M = 10;
 const HELPER_LINGER_MS = 6_000;
+/** 模型只代玩了一小会儿就不写明信片 */
+const POSTCARD_MIN_MS = 5 * 60_000;
 const CIRCLE_SLOTS = 9;
 const SLOT_GAP_M = 1.2;
 
@@ -428,11 +431,13 @@ export const createAgentController = (deps: AgentDeps) => {
     patchTown({ engine: { tier: 0, state: 'error', progress: 0, message: t('智能体线程启动失败') } });
   };
 
-  const manageResidents = () => {
-    reviewAssists();
-    const persona = residency.manage();
+  const setPersona = (persona: string | null) => {
     const resident = puppets.get(residency.residentId);
     if (persona && resident) resident.persona = persona;
+  };
+  const manageResidents = () => {
+    reviewAssists();
+    setPersona(residency.manage());
   };
   const timers = [
     setInterval(() => {
@@ -446,7 +451,8 @@ export const createAgentController = (deps: AgentDeps) => {
     }, PERCEIVE_MS),
     setInterval(manageResidents, RESIDENT_CHECK_MS),
   ];
-  patchTown({ isHosting: isCapableHost() });
+  // 手机和老电脑默认不带居民；主人自己选过就听主人的
+  patchTown({ isHosting: isCapableHost(), casting: loadCasting(isCapableHost() ? 'resident' : 'none') });
   const firstSpawn = setTimeout(manageResidents, 800);
 
   return {
@@ -459,7 +465,7 @@ export const createAgentController = (deps: AgentDeps) => {
     speaker: (): string | null => {
       if (!hasLiveModel()) return null;
       const present = [...puppets.keys()].find((id) => id !== self.id && !residency.isRetiring(id)) ?? (puppets.has(self.id) ? self.id : null);
-      return present ?? residency.callHelpers(1, self.pos)[0] ?? null;
+      return present ?? residency.callHelpers(1, self.pos, useTownStore.getState().isHosting)[0] ?? null;
     },
     /** 替他人推理；返回 false 表示该智能体不由我托管 */
     serve: (actorId: string, request: ProxyRequest): boolean => {
@@ -487,7 +493,10 @@ export const createAgentController = (deps: AgentDeps) => {
       }
     },
     isAfk: () => afkSince !== null,
-    setAfk: (isAfk: boolean) => {
+    /** 主人改了“模型来扮演谁”：居民当场换装，人设随之更新 */
+    recast: () => setPersona(residency.restyle()),
+    /** isPilot 表示模型代玩：随时来回切换，短时间的不写明信片 */
+    setAfk: (isAfk: boolean, isPilot = false) => {
       if (isAfk === (afkSince !== null)) return;
       if (isAfk) {
         afkSince = Date.now();
@@ -496,7 +505,7 @@ export const createAgentController = (deps: AgentDeps) => {
         self.kind = 'hybrid_afk';
         castSelf();
       } else {
-        if (hasActed) send({ type: 'summarize', agentId: self.id, since: afkSince! });
+        if (hasActed && (!isPilot || Date.now() - afkSince! >= POSTCARD_MIN_MS)) send({ type: 'summarize', agentId: self.id, since: afkSince! });
         endRest();
         afkSince = null;
         self.kind = 'human';

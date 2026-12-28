@@ -4,13 +4,14 @@ import * as THREE from 'three';
 import { useTownStore } from '../state/useTownStore';
 import type { ChunkKey } from '../types/protocol';
 import { chunkCenter } from '../types/world';
-import { FountainWater } from './FountainWater';
-import { air } from './atmosphere';
+import { FountainWater, PondWater } from './FountainWater';
+import { air, isRichFinish } from './atmosphere';
 import { layoutOf } from './layout';
 import { leafCardMaterial, leafCards } from './leafCards';
 import { MILL_HUB, millSails } from './wonders';
 import { foliageMaterial, glowMaterial, mergeParts, setWind, structureMaterial } from './geometry';
 import { groundMaterial } from './groundMaterial';
+import { POND_DEPTH } from './relief';
 import { ResonanceBell } from './ResonanceBell';
 import { buildChunkGeometry } from './terrainGeometry';
 
@@ -31,6 +32,7 @@ const Chunk = memo(({ chunk, hasLeafCards }: { chunk: ChunkKey; hasLeafCards: bo
       <mesh geometry={geometry.foliage} material={foliageMaterial} castShadow receiveShadow />
       {geometry.leaves && <mesh geometry={geometry.leaves} material={leafCardMaterial()} castShadow receiveShadow />}
       <mesh geometry={geometry.glow} material={glowMaterial} />
+      {wonder?.kind === 'pond' && isRichFinish() && <PondWater x={wonder.x} y={-POND_DEPTH * 0.32 + 0.012} z={wonder.z} />}
       {wonder?.kind === 'windmill' && <MillSails x={wonder.x} z={wonder.z} />}
     </group>
   );

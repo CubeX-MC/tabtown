@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "e2e": "node e2e/phase1.mjs && node e2e/phase2.mjs && node e2e/phase3.mjs && node e2e/phase4.mjs && node e2e/v11.mjs && node e2e/v11-render.mjs && node e2e/v12.mjs && node e2e/v13.mjs && node e2e/v14.mjs && node e2e/v15.mjs && node e2e/v16.mjs && node e2e/v17.mjs && node e2e/extra.mjs",
+    "e2e": "node e2e/phase1.mjs && node e2e/phase2.mjs && node e2e/phase3.mjs && node e2e/phase4.mjs && node e2e/v11.mjs && node e2e/v11-render.mjs && node e2e/v12.mjs && node e2e/v13.mjs && node e2e/v14.mjs && node e2e/v15.mjs && node e2e/v16.mjs && node e2e/v17.mjs && node e2e/v18.mjs && node e2e/extra.mjs",
     "probe": "node scripts/probe-relays.mjs"
   },
   "dependencies": {

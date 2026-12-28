@@ -12,6 +12,7 @@ export const PoseMenu = () => {
   const isOpen = useTownStore((s) => s.isPoseMenuOpen);
   if (!isOpen) return null;
   const strike = (pose: MenuPose) => {
+    town.touch();
     town.body.strike(pose);
     playEffect('sit');
     patchTown({ isPoseMenuOpen: false });

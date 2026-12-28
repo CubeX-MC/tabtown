@@ -20,10 +20,9 @@ export interface Pose {
   rotY: number;
 }
 
-export const lerpAngle = (a: number, b: number, k: number): number => {
-  const delta = Math.atan2(Math.sin(b - a), Math.cos(b - a));
-  return a + delta * k;
-};
+/** 折回 (-π, π]，两个朝向相减后取最近的一边 */
+export const wrapAngle = (angle: number): number => Math.atan2(Math.sin(angle), Math.cos(angle));
+export const lerpAngle = (a: number, b: number, k: number): number => a + wrapAngle(b - a) * k;
 
 /** 快照插值 + 死区推算：略微延迟渲染以换取平滑，丢包时短暂外推。 */
 export const createInterpolator = () => {
