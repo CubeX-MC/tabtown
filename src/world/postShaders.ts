@@ -10,6 +10,23 @@ float order4(){ vec2 q = mod(floor(gl_FragCoord.xy), 4.0); return mod((q.x + q.y
 
 /** 只凭深度估算角落的暗部，顺便收集四周亮面反弹过来的颜色；每 4×4 像素转一个方向，合成时恰好抹平 */
 export const NOOK_FRAGMENT = `varying vec2 vUv; uniform sampler2D image; ${DEPTH}
+uniform vec4 lightRay;
+// 短射线只补阴影贴图漏掉的接触处；深度差过大通常是无关的前景。
+float contact(vec3 p, vec3 n){
+  float strength = lightRay.w * smoothstep(0.05, 0.45, dot(n, lightRay.xyz)) * (1.0 - smoothstep(12.0, 24.0, -p.z));
+  if (strength <= 0.0) return 0.0;
+  float bias = 0.006 - p.z * 0.0015;
+  for (int i = 1; i <= 8; ++i) {
+    float t = float(i) / 8.0;
+    vec3 point = p + n * bias + lightRay.xyz * (0.45 * t * t + 0.025);
+    if (-point.z <= lens.x) break;
+    vec2 uv = 0.5 - point.xy / (2.0 * point.z * lens.zw);
+    if (any(greaterThan(abs(uv - 0.5), vec2(0.5)))) break;
+    float gap = -point.z - away(uv);
+    if (gap > bias && gap < 0.16) return strength * (1.0 - 0.85 * t) * (1.0 - smoothstep(0.09, 0.16, gap));
+  }
+  return 0.0;
+}
 void main(){
   vec3 p = spot(vUv); float far = -p.z;
   if (far > 60.0) { gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0); return; }
@@ -23,7 +40,7 @@ void main(){
     dark += up * 0.42; bounce += min(max(textureLod(image, at, 0.0).rgb, 0.0), vec3(2.0)) * min(up, 1.5);
   }
   float fade = 1.0 - smoothstep(30.0, 60.0, far);
-  gl_FragColor = vec4(bounce / 14.0 * fade, mix(1.0, clamp(1.0 - dark / 14.0 * 1.9, 0.0, 1.0), fade));
+  gl_FragColor = vec4(bounce / 14.0 * fade, mix(1.0, clamp(1.0 - dark / 14.0 * 1.9, 0.0, 1.0), fade) * (1.0 - 0.42 * contact(p, n)));
 }`;
 
 /**
