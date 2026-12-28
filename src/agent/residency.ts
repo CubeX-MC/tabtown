@@ -10,6 +10,8 @@ import { planResident, residentProfile } from './residents';
 const RETIRE_WALK_MS = 4_000;
 /** 每位访客最多同时托管：一位居民 + 两位临时帮手，加上本人正好是单人角色上限 */
 const HELPER_SUFFIXES = ['helper1', 'helper2'] as const;
+/** 刚进镇时还没连上邻居，先看清有没有人，免得每来一位就多一位居民 */
+const SETTLE_MS = 6_000;
 const HELPER_ARRIVE_M = 11;
 const ARRIVE_TRIES = 12;
 
@@ -46,6 +48,7 @@ export const createResidency = (deps: ResidencyDeps) => {
   const { peerId, zone } = deps;
   const residentId = actorIdFor(peerId, 'resident', deps.device);
   const guests = new Map<string, Guest>();
+  const enteredAt = Date.now();
 
   const others = () => [...actors.values()].filter((a) => a.kind === 'agent' && !a.isLocal);
   const pickProfile = () => residentProfile(peerId, new Set([...actors.values()].filter((a) => a.kind === 'agent' && a.id !== residentId).map((a) => a.name)));
@@ -99,7 +102,7 @@ export const createResidency = (deps: ResidencyDeps) => {
       if (guests.get(residentId)?.retireAt || (hadResident && !guests.has(residentId))) return null; // 刚离场，下一轮再决定是否补位
       const { isHosting } = useTownStore.getState();
       const plan = planResident(zone.online(), isHosting, guests.has(residentId), hasLiveModel());
-      if (plan === 'spawn') {
+      if (plan === 'spawn' && Date.now() - enteredAt >= SETTLE_MS) {
         const center = chunkCenter(deps.chunk());
         const angle = Math.random() * Math.PI * 2;
         spawn(residentId, { x: center.x + Math.cos(angle) * 6, z: center.z + Math.sin(angle) * 6 });
