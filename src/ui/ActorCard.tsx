@@ -17,7 +17,6 @@ const TIER_BADGE = {
   vivid: t('鲜活'),
   resonant: t('共鸣'),
 } as const;
-type InspectorTab = 'card' | 'mind' | 'relations' | 'claims';
 
 const originOf = ({ kind, ownerPeerId, restingSince }: ActorRuntime): string => {
   const owner = [...actors.values()].find((a) => a.ownerPeerId === ownerPeerId && a.kind !== 'agent' && a.kind !== 'sprite');
@@ -41,7 +40,8 @@ export const ActorCard = () => {
   const exchange = useTownStore((s) => s.exchange);
   const artifacts = useTownStore((s) => s.artifacts);
   const inspectedArtifactId = useTownStore((s) => s.inspectedArtifactId);
-  const [tab, setTab] = useState<InspectorTab>('card');
+  const tab = useTownStore((s) => s.inspectorTab);
+  const engine = useTownStore((s) => s.engine);
   const [verb, setVerb] = useState('');
   const [nextState, setNextState] = useState('');
   const native = useTownStore((s) => s.natives.find((n) => n.nativeId === s.inspectedId));
@@ -124,6 +124,8 @@ export const ActorCard = () => {
   const actor = id ? actors.get(id) : undefined;
   if (!id || !isPresent || !actor) return null;
   const record = guesses[id];
+  // 自己的角色不用猜：迷雾模式下也直接给出档案与心智流
+  const isGuessing = isTuring && id !== town.self.id;
   const card = agentCards[id];
   const ownerPeerId = actor.ownerPeerId ?? '';
   const peer = peers.find((p) => p.peerId === ownerPeerId);
@@ -151,7 +153,7 @@ export const ActorCard = () => {
         <button type="button" className="link" onClick={() => patchTown({ inspectedId: null })}>{t('收起')}</button>
       </header>
 
-      {isTuring && (
+      {isGuessing && (
         record?.isSettled ? (
           <p>{t('你猜是')}{GUESS_LABEL[record.guess]}{t('，')}{record.guess === record.truth ? t('猜对了') : t('其实是{0}', GUESS_LABEL[record.truth])}{t('。')}</p>
         ) : (
@@ -165,7 +167,7 @@ export const ActorCard = () => {
         )
       )}
 
-      {(!isTuring || record?.isSettled) && (
+      {(!isGuessing || record?.isSettled) && (
         <>
           <nav className="tabs inspector-tabs">
             {([
@@ -174,7 +176,7 @@ export const ActorCard = () => {
               ['relations', t('信用')],
               ['claims', t('账本')],
             ] as const).map(([key, label]) => (
-              <button key={key} type="button" aria-pressed={tab === key} onClick={() => setTab(key)}>{label}</button>
+              <button key={key} type="button" aria-pressed={tab === key} onClick={() => patchTown({ inspectorTab: key })}>{label}</button>
             ))}
           </nav>
 
@@ -196,13 +198,13 @@ export const ActorCard = () => {
               {!isOpenMind ? (
                 <p className="hint">{t('黑盒公民（仅外部行为可见）')}</p>
               ) : traces.length === 0 ? (
-                <p className="hint">{t('暂无公开的心智轨迹。')}</p>
+                <p className="hint">{id === town.self.id && engine.tier === 0 ? t('没有接上模型，分身只是原地休息，不会产生思考。') : t('暂无公开的心智轨迹。')}</p>
               ) : (
                 <ul className="mind-stream">
                   {[...traces].reverse().map((tr, idx) => (
                     <li key={`${tr.ts}-${idx}`}>
                       <b>{tr.activeGoal}</b>
-                      <p>{tr.summary}</p>
+                      {tr.summary !== tr.activeGoal && <p>{tr.summary}</p>}
                     </li>
                   ))}
                 </ul>
@@ -232,7 +234,7 @@ export const ActorCard = () => {
         </>
       )}
 
-      {isTuring && (
+      {isGuessing && (
         <p className="hint">{total ? t('图灵直觉 {0}%（{1}/{2}）', Math.round((correct / total) * 100), correct, total) : t('猜测只存在这台设备上，对方不会知道。')}</p>
       )}
     </section>

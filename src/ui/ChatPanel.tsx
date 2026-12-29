@@ -6,6 +6,7 @@ import { patchTown, useTownStore, type ChatEntry } from '../state/useTownStore';
 import { MAX_CHAT_LENGTH, PROXIMITY_RADIUS } from '../types/world';
 import { KIND_LABEL } from '../world/ActorMesh';
 import { t } from '../i18n';
+import { HostedBar } from './HostedBar';
 
 type Mode = 'proximity' | 'agent' | 'swarm';
 
@@ -38,6 +39,7 @@ export const ChatPanel = () => {
   const isTuring = useTownStore((s) => s.isTuring);
   const artifacts = useTownStore((s) => s.artifacts);
   const isSheetOpen = useTownStore((s) => s.isChatSheetOpen);
+  const isAfk = useTownStore((s) => s.isAfk);
   const [text, setText] = useState('');
   const [chosen, setMode] = useState<Mode>('proximity');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -49,7 +51,7 @@ export const ChatPanel = () => {
   const mode = modes.includes(chosen) ? chosen : 'proximity';
   const now = useRecentClock(chat.at(-1)?.at ?? 0);
   const scope = chatScopeAt(town.self.pos, artifacts, now);
-  const canEcho = (m: ChatEntry) => !m.isSelf && m.peerId !== town.peerId && m.channel === 'proximity' && !m.isAmplified && now - m.at < ECHO_WINDOW_MS;
+  const canEcho = (m: ChatEntry) => !m.isSelf && m.peerId !== town.peerId && m.channel === 'proximity' && !m.isAmplified && !isAfk && now - m.at < ECHO_WINDOW_MS;
   const label = mode === 'proximity'
     ? (scope.isMic ? `🎙 ${t('全区')}` : t('附近 15m'))
     : { agent: t('问{0}', nearest?.name ?? ''), swarm: t('群议') }[mode];
@@ -92,6 +94,12 @@ export const ChatPanel = () => {
   useEffect(() => {
     if (isSheetOpen) setTimeout(() => input.current?.focus(), 60);
   }, [isSheetOpen]);
+
+  useEffect(() => {
+    if (!isAfk) return;
+    setFocused(false);
+    town.setTyping(false);
+  }, [isAfk, town]);
 
   // Enter or / anywhere (when not inside input/modal) focuses Quick Chat instantly.
   useEffect(() => {
@@ -152,7 +160,7 @@ export const ChatPanel = () => {
     );
   };
 
-  const showChips = isFocused || isSheetOpen || isHovered;
+  const showChips = !isAfk && (isFocused || isSheetOpen || isHovered);
   return (
     <section
       className={`card chat ${isFocused || isHovered || isSheetOpen ? 'active' : 'calm'} ${isSheetOpen ? 'sheet-open' : ''}`}
@@ -195,6 +203,7 @@ export const ChatPanel = () => {
           ))}
         </div>
       )}
+      {isAfk ? <HostedBar /> : (
       <form onSubmit={submit}>
         <button
           type="button"
@@ -223,6 +232,7 @@ export const ChatPanel = () => {
         />
         <button type="submit">{t('发送')}</button>
       </form>
+      )}
     </section>
   );
 };
