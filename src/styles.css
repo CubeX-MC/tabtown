@@ -742,3 +742,59 @@ button:active { transform: translateY(0) scale(.98); }
   }
   .layer-bar { top: calc(max(10px, env(safe-area-inset-top)) + 56px); right: 10px; left: 10px; justify-content: center; flex-wrap: wrap; }
 }
+
+/* v3.2 Protocol Hardening: Multi-Tab Lease Modal, Read-Only Chronicle Drawer & Commit-Reveal Ballot Box */
+.lease-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(32 24 18 / 0.42);
+  backdrop-filter: blur(6px);
+}
+.lease-card {
+  width: min(410px, calc(100vw - 32px));
+  padding: 20px;
+  display: grid;
+  gap: 12px;
+  background: linear-gradient(145deg, rgb(255 253 248 / 0.96), rgb(249 242 228 / 0.94));
+}
+.lease-card h2 { font-size: 18px; }
+.lease-actions button { min-height: 42px; text-align: center; }
+
+.chronicle-drawer {
+  position: fixed;
+  top: max(62px, calc(env(safe-area-inset-top) + 52px));
+  right: max(14px, env(safe-area-inset-right));
+  width: min(368px, calc(100vw - 28px));
+  max-height: calc(100dvh - 150px);
+  padding: 12px 14px;
+  display: grid;
+  gap: 10px;
+  z-index: 38;
+  overflow: hidden;
+  background: linear-gradient(145deg, rgb(255 253 248 / 0.95), rgb(248 240 226 / 0.92));
+}
+.chronicle-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.chronicle-filters button { font-size: 11.5px; padding: 3px 8px; }
+.chronicle-list { display: grid; gap: 7px; overflow-y: auto; max-height: 52dvh; padding-right: 2px; }
+.chronicle-item { background: rgb(255 255 255 / 0.8); border: 1px solid var(--line); border-radius: 10px; padding: 7px 10px; display: grid; gap: 3px; font-size: 12.5px; }
+.chronicle-meta { display: flex; align-items: center; gap: 6px; font-size: 11px; color: var(--ink-soft); }
+.chronicle-meta time { margin-left: auto; font-variant-numeric: tabular-nums; }
+
+.ballot-section { margin-top: 8px; padding-top: 8px; border-top: 1px solid rgb(58 43 34 / 0.14); }
+.ballot-card { padding: 9px 10px; display: grid; gap: 6px; background: rgb(255 255 255 / 0.82); }
+
+@media (max-width: 768px) {
+  .chronicle-drawer {
+    inset: auto 0 0 0;
+    top: auto;
+    right: 0;
+    width: 100%;
+    max-height: 76dvh;
+    border-radius: 20px 20px 0 0;
+    padding: 14px 16px calc(18px + env(safe-area-inset-bottom));
+  }
+}

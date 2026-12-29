@@ -7,6 +7,35 @@ import {
   isNearActiveMic,
   isNearCampfire,
 } from '../../packages/core/src/protocol/smallvilleCatalog';
+import {
+  computeCommitHash,
+  generateSaltHex,
+  tallyBallot,
+  type BallotCommit,
+  type BallotPoll,
+  type BallotReveal,
+} from '../../packages/core/src/protocol/commitReveal';
+import {
+  computeChunkMerkleRoot,
+  signCheckpoint,
+  verifyCheckpoint,
+  type ChunkCheckpoint,
+} from '../../packages/core/src/protocol/checkpoint';
+import {
+  createDeviceCert,
+  createKeyRotation,
+  verifyDeviceCert,
+  verifyKeyRotation,
+  type DeviceCert,
+} from '../../packages/core/src/protocol/identityCert';
+import {
+  powChallengeForBallot,
+  powChallengeForVote,
+  resolvePowBits,
+  solvePow,
+} from '../../packages/core/src/protocol/pow';
+import { buildChronicleEntries } from '../state/chronicle';
+import { kvGet } from '../crypto/idb';
 import { mountedMicroGroups } from '../world/microTransforms';
 import { heightAt } from '../world/relief';
 import { createAgentController } from '../agent/agentController';
@@ -693,6 +722,43 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'chat_echo':
         recordWitnessLink(senderPeerId, payload.targetPeerId);
         return voice.onEcho(payload, senderPeerId);
+      case 'device_cert': {
+        const res = verifyDeviceCert(payload.cert);
+        if (!res.ok) return undefined;
+        return undefined;
+      }
+      case 'key_rotation': {
+        if (!verifyKeyRotation(payload.rotation).ok) return undefined;
+        return undefined;
+      }
+      case 'ballot_create':
+        return patchTown((s) => ({
+          ballots: [...s.ballots.filter((b) => b.pollId !== payload.poll.pollId), payload.poll],
+        }));
+      case 'ballot_commit':
+        return patchTown((s) => ({
+          ballotCommits: [
+            ...s.ballotCommits.filter((c) => !(c.pollId === payload.commit.pollId && c.masterId === payload.commit.masterId)),
+            payload.commit,
+          ],
+        }));
+      case 'ballot_reveal':
+        return patchTown((s) => ({
+          ballotReveals: [
+            ...s.ballotReveals.filter((r) => !(r.pollId === payload.reveal.pollId && r.masterId === payload.reveal.masterId)),
+            payload.reveal,
+          ],
+        }));
+      case 'checkpoint_publish': {
+        const check = verifyCheckpoint(payload.checkpoint);
+        if (!check.ok) return undefined;
+        return patchTown((s) => ({
+          checkpoints: [
+            ...s.checkpoints.filter((cp) => !(cp.chunkKey === payload.checkpoint.chunkKey && cp.epoch === payload.checkpoint.epoch)),
+            payload.checkpoint,
+          ].slice(-12),
+        }));
+      }
       case 'artifact_create': {
         const created = validateAndCreateArtifact({ ...payload.artifact, now: Date.now() }, useTownStore.getState().artifacts);
         if (!created.ok) return undefined;
@@ -1714,6 +1780,105 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       world.close();
       await transport.close();
       actors.clear();
+    },
+    /** v3.2 Protocol Hardening: Cross-signed device cert, Commit-Reveal ballots, PoW, Merkle checkpoint, Chronicle */
+    getDeviceCert: (): DeviceCert => createDeviceCert(signer, signer.peerId, `web:${device}`),
+    rotateMasterKey: async () => {
+      const nextSecret = (await import('../crypto/signing')).generateSecretKeyHex();
+      const nextSigner = createSigner(nextSecret);
+      const rotation = createKeyRotation(signer, nextSigner);
+      broadcast({ type: 'key_rotation', rotation });
+      const nextIdentity: Identity = {
+        ...identity,
+        secretKeyHex: nextSecret,
+        peerId: nextSigner.peerId,
+      };
+      await saveIdentity(nextIdentity);
+      return { rotation, nextPeerId: nextIdentity.peerId };
+    },
+    createBallotPoll: async (draft: { question: string; options: string[]; commitDurationMs?: number; revealDurationMs?: number }): Promise<BallotPoll> => {
+      const now = Date.now();
+      const pollId = `poll-${crypto.randomUUID().slice(0, 12)}`;
+      const powBits = resolvePowBits();
+      const pow = await solvePow(powChallengeForBallot(pollId, peerId), powBits);
+      const commitMs = Math.max(15_000, draft.commitDurationMs ?? 2 * 60_000);
+      const revealMs = Math.max(15_000, draft.revealDurationMs ?? 2 * 60_000);
+      const poll: BallotPoll = {
+        pollId,
+        question: draft.question.trim().slice(0, 120),
+        options: draft.options.map((o) => o.trim().slice(0, 48)).filter(Boolean).slice(0, 5),
+        creatorMasterId: peerId,
+        createdAt: now,
+        commitDeadline: now + commitMs,
+        revealDeadline: now + commitMs + revealMs,
+        pow,
+      };
+      patchTown((s) => ({ ballots: [...s.ballots.filter((b) => b.pollId !== poll.pollId), poll] }));
+      broadcast({ type: 'ballot_create', poll, chunk: aoi.current() });
+      return poll;
+    },
+    commitBallotVote: async (pollId: string, choice: number): Promise<BallotCommit> => {
+      const salt = generateSaltHex(16);
+      const commitHash = await computeCommitHash(pollId, peerId, choice, salt);
+      const pow = await solvePow(powChallengeForVote(pollId, peerId), resolvePowBits());
+      const commit: BallotCommit = { pollId, masterId: peerId, commitHash, ts: Date.now(), pow };
+      const secrets = (await kvGet<Record<string, { choice: number; salt: string }>>('tabtown-ballot-secrets')) ?? {};
+      secrets[pollId] = { choice, salt };
+      await kvSet('tabtown-ballot-secrets', secrets);
+      patchTown((s) => ({
+        ballotCommits: [...s.ballotCommits.filter((c) => !(c.pollId === pollId && c.masterId === peerId)), commit],
+      }));
+      broadcast({ type: 'ballot_commit', commit, chunk: aoi.current() });
+      return commit;
+    },
+    revealBallotVote: async (pollId: string, override?: { choice: number; salt: string }): Promise<BallotReveal | null> => {
+      const secrets = (await kvGet<Record<string, { choice: number; salt: string }>>('tabtown-ballot-secrets')) ?? {};
+      const saved = override ?? secrets[pollId];
+      if (!saved) return null;
+      const reveal: BallotReveal = { pollId, masterId: peerId, choice: saved.choice, salt: saved.salt, ts: Date.now() };
+      patchTown((s) => ({
+        ballotReveals: [...s.ballotReveals.filter((r) => !(r.pollId === pollId && r.masterId === peerId)), reveal],
+      }));
+      broadcast({ type: 'ballot_reveal', reveal, chunk: aoi.current() });
+      return reveal;
+    },
+    publishCheckpoint: async (): Promise<ChunkCheckpoint> => {
+      const s = useTownStore.getState();
+      const chunkKey = aoi.current();
+      const tallies = await Promise.all(
+        s.ballots.map((poll) => tallyBallot(poll, s.ballotCommits, s.ballotReveals)),
+      );
+      const { merkleRoot, itemCount } = await computeChunkMerkleRoot({
+        chunkKey,
+        artifacts: s.artifacts,
+        props: s.props,
+        containers: s.containers,
+        ballotTallies: tallies,
+      });
+      const prevEpoch = s.checkpoints.filter((c) => c.chunkKey === chunkKey).reduce((m, c) => Math.max(m, c.epoch), 0);
+      const unsigned: ChunkCheckpoint = {
+        chunkKey,
+        epoch: prevEpoch + 1,
+        timestamp: Date.now(),
+        merkleRoot,
+        itemCount,
+        signatures: {},
+      };
+      const signed = signCheckpoint(signer, unsigned);
+      patchTown((st) => ({ checkpoints: [...st.checkpoints, signed].slice(-12) }));
+      broadcast({ type: 'checkpoint_publish', checkpoint: signed, chunk: chunkKey });
+      return signed;
+    },
+    getChronicle: () => {
+      const s = useTownStore.getState();
+      return buildChronicleEntries({
+        artifacts: s.artifacts,
+        props: s.props,
+        worldLog: s.worldLog,
+        incidents: s.incidents,
+        ballots: s.ballots.map((poll) => ({ poll })),
+        checkpoints: s.checkpoints,
+      });
     },
     debug: () => ({
       peerId,
