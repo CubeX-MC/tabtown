@@ -46,6 +46,12 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
   if (near(LANDMARKS.board)) return { nearby: 'bulletin', nearbyId: null };
   if (near(LANDMARKS.libraryDoor)) return { nearby: 'library', nearbyId: null };
   if (near(LANDMARKS.bell, BELL_REACH_M)) return { nearby: 'bell', nearbyId: null };
+  // Unified v3.6 media stations (Gramophone, Lectern, Bookshelf, Archive Desk) & loose relics take priority over broad 4m landmarks
+  const mediaArt = artifacts
+    .filter((a) => (a.station?.kind === 'gramophone' || a.station?.kind === 'lectern' || a.station?.kind === 'bookshelf' || a.station?.kind === 'archive_desk' || a.relic) && a.pos && near(a.pos, ARTIFACT_RADIUS))
+    .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) }))
+    .sort((x, y) => x.d - y.d)[0]?.a;
+  if (mediaArt) return { nearby: 'artifact', nearbyId: mediaArt.artifactId };
   if (near(LANDMARKS.stall)) return { nearby: 'turing', nearbyId: null };
   if (near(LANDMARKS.noteBox)) return { nearby: 'notebox', nearbyId: null };
   const nearestArt = artifacts

@@ -168,7 +168,21 @@ import {
   type Vec3,
   type WitnessKind,
   type WitnessReceipt,
+  computeCid,
+  computeFadeForProfile,
+  inferRelicForm,
+  inferRelicKind,
+  isCidHex,
+  isMediaRelicMeta,
+  MEDIA_CHUNK_SLICE_BYTES,
+  normalizeExt,
+  parseSmfMidi,
+  validatePointerUri,
+  validateRelicPayload,
+  wrapUntrustedRelicText,
+  type MediaRelicMeta,
 } from 'tabtown-core';
+import { createDaemonArchiveStore } from './archiveStore.js';
 import type { ExtendedTransportAdapter } from './adapters/webrtc.js';
 import { createNativeHost } from './native.js';
 import { createBudgetGate, type BudgetConfig, type BudgetGate, type BudgetUsage } from './sandbox/budgetGate.js';
@@ -199,6 +213,8 @@ export interface DaemonOptions {
   nativeStepMs?: number;
   /** Optional clock override for deterministic decay / metabolism tests */
   now?: () => number;
+  /** Optional filesystem directory for persistent Lost Media Archivist Mode */
+  archiveDir?: string;
 }
 
 interface ChatRecord {
@@ -335,6 +351,26 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const containers = new Map<string, PhysicalContainer>();
   const crops = new Map<string, CropPlotRecord>();
   const animals = new Map<string, AnimalRecord>();
+  const archiveStore = createDaemonArchiveStore(opts.archiveDir ?? null);
+  const relics = new Map<string, MediaRelicMeta>();
+  const pendingMedia = new Map<string, { cid: string; total: number; slices: Map<number, Uint8Array> }>();
+  const syncRelicsFromDoc = (doc: Y.Doc) => {
+    const map = doc.getMap<unknown>('relics');
+    for (const [, raw] of map.entries()) {
+      const env = raw as SignedEnvelope<unknown> | undefined;
+      const candidate = (env && typeof env === 'object' && 'payload' in env ? env.payload : raw);
+      if (!isMediaRelicMeta(candidate)) continue;
+      const prev = relics.get(candidate.id);
+      if (!prev || candidate.lastTouchedAt >= prev.lastTouchedAt) {
+        relics.set(candidate.id, candidate);
+      }
+      if (candidate.cid && !archiveStore.has(candidate.cid)) {
+        for (const p of opts.transport.peers()) {
+          opts.transport.send(p, signer.sign({ type: 'media_probe', cid: candidate.cid }));
+        }
+      }
+    }
+  };
   const animalWaypoints = new Map<string, { x: number; z: number }>();
   let lastEmptyAt = 0;
   let shepherdTimer: ReturnType<typeof setInterval> | undefined;
@@ -1033,7 +1069,112 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const doc = ensureChunkDoc(chunk);
         try {
           Y.applyUpdate(doc, base64ToBytes(update), `remote:${fromPeerId}`);
+          syncRelicsFromDoc(doc);
         } catch { /* drop malformed CRDT update */ }
+        return;
+      }
+      case 'media_probe': {
+        const cid = payload.cid;
+        if (!isCidHex(cid)) return;
+        const bytes = archiveStore.get(cid);
+        if (!bytes) return;
+        opts.transport.send(fromPeerId, signer.sign({ type: 'media_have', cid, byteLength: bytes.byteLength }));
+        return;
+      }
+      case 'media_have': {
+        const cid = payload.cid;
+        if (!isCidHex(cid)) return;
+        if (!archiveStore.has(cid)) {
+          const requestId = `arch_${randomUUID().slice(0, 8)}`;
+          opts.transport.send(fromPeerId, signer.sign({ type: 'media_want', cid, requestId }));
+        }
+        return;
+      }
+      case 'media_want': {
+        const cid = payload.cid;
+        const requestId = payload.requestId;
+        if (!isCidHex(cid) || typeof requestId !== 'string') return;
+        const bytes = archiveStore.get(cid);
+        if (!bytes) return;
+        const total = Math.max(1, Math.ceil(bytes.byteLength / MEDIA_CHUNK_SLICE_BYTES));
+        for (let index = 0; index < total; index += 1) {
+          const start = index * MEDIA_CHUNK_SLICE_BYTES;
+          const slice = bytes.subarray(start, Math.min(bytes.byteLength, start + MEDIA_CHUNK_SLICE_BYTES));
+          opts.transport.send(fromPeerId, signer.sign({
+            type: 'media_chunk',
+            cid,
+            requestId,
+            index,
+            total,
+            dataBase64: bytesToBase64(slice),
+          }));
+        }
+        return;
+      }
+      case 'media_chunk': {
+        const cid = payload.cid;
+        const requestId = payload.requestId;
+        const index = payload.index;
+        const total = payload.total;
+        const dataBase64 = payload.dataBase64;
+        if (!isCidHex(cid) || typeof requestId !== 'string' || typeof index !== 'number' || typeof total !== 'number' || typeof dataBase64 !== 'string') return;
+        let tx = pendingMedia.get(requestId);
+        if (!tx) {
+          tx = { cid, total, slices: new Map() };
+          pendingMedia.set(requestId, tx);
+        }
+        try {
+          tx.slices.set(index, base64ToBytes(dataBase64));
+        } catch {
+          pendingMedia.delete(requestId);
+          return;
+        }
+        if (tx.slices.size < tx.total) return;
+        pendingMedia.delete(requestId);
+        let len = 0;
+        const parts: Uint8Array[] = [];
+        for (let i = 0; i < tx.total; i += 1) {
+          const p = tx.slices.get(i);
+          if (!p) return;
+          parts.push(p);
+          len += p.byteLength;
+        }
+        const joined = new Uint8Array(len);
+        let off = 0;
+        for (const p of parts) { joined.set(p, off); off += p.byteLength; }
+        const rel = [...relics.values()].find((r) => r.cid === cid);
+        void archiveStore.put(cid, joined, { ext: rel?.ext, title: rel?.title });
+        return;
+      }
+      case 'mint_relic': {
+        const relic = payload.relic;
+        if (!isMediaRelicMeta(relic)) return;
+        relics.set(relic.id, relic);
+        // Never overwrite the author's signed Yjs CRDT entry with a daemon-signed envelope!
+        if (relic.cid && !archiveStore.has(relic.cid)) {
+          opts.transport.send(fromPeerId, signer.sign({ type: 'media_probe', cid: relic.cid }));
+        }
+        return;
+      }
+      case 'restore_relic': {
+        const relicId = payload.relicId;
+        if (typeof relicId !== 'string') return;
+        const prev = relics.get(relicId);
+        if (prev) {
+          const tnow = now();
+          const updated: MediaRelicMeta = {
+            ...prev,
+            lastTouchedAt: tnow,
+            ...(payload.verifyPointer && prev.pointerUri ? { pointerVerifiedAt: tnow } : {}),
+          };
+          relics.set(relicId, updated);
+        }
+        return;
+      }
+      case 'copy_relic': {
+        const next = payload.newRelic;
+        if (!isMediaRelicMeta(next)) return;
+        relics.set(next.id, next);
         return;
       }
       case 'chat_echo': {
@@ -1613,6 +1754,23 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             yieldReady: yieldReady(a, tnow),
             waypoint: animalWaypoints.get(a.id) ?? { x: a.x, z: a.z },
           })),
+        };
+      }
+      case 'town://archive': {
+        const tnow = now();
+        return {
+          chunk: currentChunk,
+          archivistDir: archiveStore.dir,
+          storedBlobCount: archiveStore.list().length,
+          relics: [...relics.values()].map((r) => {
+            const fade = computeFadeForProfile(r.lastTouchedAt, tnow, r.kind === 'midi' ? 'midi_tape' : 'text_ink');
+            return {
+              ...r,
+              fade01: fade.fade01,
+              tier: fade.tier,
+              availableLocally: r.cid ? archiveStore.has(r.cid) : false,
+            };
+          }),
         };
       }
       default:
@@ -2734,6 +2892,132 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         emit({ type: 'hunt_animal', actorId, animalId, chunk: currentChunk });
         sendTransformNow();
         return { ok: true, data: { animal: hit.animal, drop: hit.drop ?? null, retaliation: hit.retaliation, vitals } };
+      }
+      case 'mint_relic': {
+        const title = String(args.title ?? '').trim().slice(0, 80);
+        if (!title) return { ok: false, error: 'missing_title' };
+        const ext = normalizeExt(String(args.ext ?? (typeof args.dataBase64 === 'string' ? '.mid' : '.md')));
+        const pointerUri = typeof args.pointerUri === 'string' && args.pointerUri.trim() ? args.pointerUri.trim() : undefined;
+        if (pointerUri && !validatePointerUri(pointerUri).ok) return { ok: false, error: 'invalid_pointer_uri' };
+        let bytes: Uint8Array | undefined;
+        if (typeof args.dataBase64 === 'string' && args.dataBase64.length > 0) {
+          bytes = base64ToBytes(args.dataBase64);
+        } else if (typeof args.text === 'string' && args.text.length > 0) {
+          bytes = new TextEncoder().encode(args.text);
+        }
+        let cid: string | undefined;
+        let byteLength = 0;
+        if (bytes) {
+          const check = validateRelicPayload(ext, bytes);
+          if (!check.ok) return { ok: false, error: check.error ?? 'invalid_payload' };
+          cid = await computeCid(bytes);
+          byteLength = bytes.byteLength;
+          await archiveStore.put(cid, bytes, { ext, title });
+        } else if (!pointerUri) {
+          return { ok: false, error: 'missing_payload_or_pointer' };
+        }
+        const kind = inferRelicKind(ext, !!bytes, !!pointerUri);
+        const form = (args.form === 'book' || args.form === 'disc' || args.form === 'floppy') ? args.form : inferRelicForm(kind);
+        const tnow = now();
+        const relic: MediaRelicMeta = {
+          id: `rel_${tnow.toString(36)}_${randomUUID().slice(0, 6)}`,
+          chunkKey: currentChunk,
+          x: typeof args.x === 'number' ? args.x : pos.x + 1,
+          z: typeof args.z === 'number' ? args.z : pos.z + 1,
+          title,
+          kind,
+          form,
+          ext,
+          ...(cid ? { cid } : {}),
+          byteLength,
+          authorId: peerId,
+          authorName: displayName,
+          createdAt: tnow,
+          lastTouchedAt: tnow,
+          ...(pointerUri ? { pointerUri, pointerVerifiedAt: tnow } : {}),
+        };
+        if (!isMediaRelicMeta(relic)) return { ok: false, error: 'invalid_relic_meta' };
+        relics.set(relic.id, relic);
+        if (isWebRtc) writeChunkRecord(currentChunk, 'relics', relic);
+        emit({ type: 'mint_relic', relic, chunk: currentChunk });
+        return { ok: true, data: { relic } };
+      }
+      case 'read_relic': {
+        const relicId = String(args.relicId ?? '');
+        const relic = relics.get(relicId);
+        if (!relic) return { ok: false, error: 'relic_not_found' };
+        const tnow = now();
+        const fade = computeFadeForProfile(relic.lastTouchedAt, tnow, relic.kind === 'midi' ? 'midi_tape' : 'text_ink');
+        const bytes = relic.cid ? archiveStore.get(relic.cid) : null;
+        if (relic.cid && !bytes) {
+          for (const p of opts.transport.peers()) {
+            opts.transport.send(p, signer.sign({ type: 'media_probe', cid: relic.cid }));
+          }
+          return { ok: true, data: { relic, fade01: fade.fade01, tier: fade.tier, status: 'lost_or_fetching' } };
+        }
+        if (relic.kind === 'midi' && bytes) {
+          try {
+            const parsed = parseSmfMidi(bytes);
+            return {
+              ok: true,
+              data: {
+                relic,
+                fade01: fade.fade01,
+                tier: fade.tier,
+                midiSummary: { noteCount: parsed.notes.length, durationSec: parsed.totalDurationSec, tracks: parsed.trackCount },
+              },
+            };
+          } catch {
+            return { ok: false, error: 'invalid_midi' };
+          }
+        }
+        const text = bytes ? new TextDecoder('utf-8', { fatal: false }).decode(bytes) : '';
+        return {
+          ok: true,
+          data: {
+            relic,
+            fade01: fade.fade01,
+            tier: fade.tier,
+            ...(bytes ? { untrustedRelicText: wrapUntrustedRelicText(text, 600) } : {}),
+          },
+        };
+      }
+      case 'restore_relic': {
+        const relicId = String(args.relicId ?? '');
+        const relic = relics.get(relicId);
+        if (!relic) return { ok: false, error: 'relic_not_found' };
+        const tnow = now();
+        const verifyPointer = args.verifyPointer === true;
+        const updated: MediaRelicMeta = {
+          ...relic,
+          lastTouchedAt: tnow,
+          ...(verifyPointer && relic.pointerUri ? { pointerVerifiedAt: tnow } : {}),
+        };
+        relics.set(relicId, updated);
+        if (isWebRtc) writeChunkRecord(updated.chunkKey, 'relics', updated);
+        emit({ type: 'restore_relic', relicId, chunk: updated.chunkKey, verifyPointer });
+        return { ok: true, data: { relic: updated, fade01: 0 } };
+      }
+      case 'copy_relic': {
+        const sourceRelicId = String(args.sourceRelicId ?? '');
+        const src = relics.get(sourceRelicId);
+        if (!src) return { ok: false, error: 'relic_not_found' };
+        const tnow = now();
+        const copy: MediaRelicMeta = {
+          ...src,
+          id: `rel_${tnow.toString(36)}_${randomUUID().slice(0, 6)}`,
+          x: typeof args.x === 'number' ? args.x : pos.x + 1,
+          z: typeof args.z === 'number' ? args.z : pos.z + 1,
+          authorId: peerId,
+          authorName: displayName,
+          createdAt: tnow,
+          lastTouchedAt: tnow,
+          copyOfId: src.id,
+        };
+        relics.set(copy.id, copy);
+        if (isWebRtc) writeChunkRecord(copy.chunkKey, 'relics', copy);
+        emit({ type: 'copy_relic', sourceRelicId, newRelic: copy, chunk: copy.chunkKey });
+        return { ok: true, data: { relic: copy } };
       }
       default:
         return { ok: false, error: `unknown_tool:${name}` };

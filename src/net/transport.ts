@@ -42,6 +42,8 @@ const rateRuleFor = (type: string) => {
   if (type === 'proxy_chat_request') return RATE_RULES.proxy;
   if (type === 'gesture_beckon' || type === 'bell_broadcast' || type === 'chat_echo' || type === 'melody_play') return RATE_RULES.gesture;
   if (type === 'agent_card' || type === 'thought_trace') return RATE_RULES.meta;
+  if (type === 'mint_relic') return RATE_RULES.relicMint;
+  if (type.startsWith('media_')) return RATE_RULES.media;
   if (type.startsWith('claim_')) return RATE_RULES.claim;
   return type.startsWith('crdt_') || type === 'self_sync' ? RATE_RULES.crdt : RATE_RULES.control;
 };

@@ -130,6 +130,27 @@ const near = (me: Perception, p: { x: number; z: number }, radius: number) =>
   Math.hypot(me.pos.x - p.x, me.pos.z - p.z) < radius;
 
 /** 轻量话题收敛检测：告别或高度重复时自然散场 */
+export const decideRelicRestore = (me: Perception, mind: Mind, now: number): Decision | null => {
+  if (now < (mind.nextRestoreAt ?? 0)) return null;
+  const faded = (me.fadedRelics ?? [])
+    .filter((r) => (r.tier === 'faded' || r.tier === 'forgotten') && r.dist <= 12)
+    .sort((a, b) => a.dist - b.dist)[0];
+  if (!faded) return null;
+  return {
+    mind: {
+      ...mind,
+      restUntil: now + 5_000,
+      nextRestoreAt: now + RESTORE_COOLDOWN_MS,
+      restoredIds: [...(mind.restoredIds ?? []), faded.id].slice(-30),
+    },
+    actions: [
+      ...(faded.dist > 2.6 ? [{ type: 'goto' as const, x: faded.x, z: faded.z, isSlow: true }] : []),
+      { type: 'restore_relic' as const, relicId: faded.id, x: faded.x, z: faded.z },
+    ],
+    speech: null,
+  };
+};
+
 export const isConversationConverged = (prevText: string | undefined, nextText: string): boolean => {
   const cleanNext = nextText.trim();
   if (!cleanNext) return true;
@@ -392,7 +413,7 @@ export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.
   const urgent = decideReply(me, mind, now) ?? finishErrand(me, mind, now) ?? decideGreeting(me, mind, now);
   if (urgent) return urgent;
   if (me.isMoving || now < mind.restUntil) return { mind, actions: [], speech: null };
-  return startErrand(me, mind, now) ?? decideRuin(me, mind, now) ?? wander(me, mind, now, rng);
+  return startErrand(me, mind, now) ?? decideRuin(me, mind, now) ?? decideRelicRestore(me, mind, now) ?? wander(me, mind, now, rng);
 };
 
 /**

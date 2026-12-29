@@ -107,6 +107,9 @@ export const Toolbar = () => {
         <button type="button" className="tool pill-toggle" aria-label={t('小镇日报')} title={t('只读小镇日报与状态检查点')} onClick={() => patchTown((s) => ({ isChronicleOpen: !s.isChronicleOpen }))}>
           <span>{t('日报')}</span>
         </button>
+        <button type="button" className="tool pill-toggle" aria-label={t('档案')} title={t('铸造或上传失落媒体')} onClick={() => patchTown({ isArchiveMintOpen: true })}>
+          <span>📚 {t('档案')}</span>
+        </button>
         <Tool isQuiet icon="settings" name={t('设置')} hint={t('画面、操作、身份、网络')} onUse={() => togglePanel('settings')} />
       </nav>
 

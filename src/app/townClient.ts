@@ -34,6 +34,34 @@ import {
   resolvePowBits,
   solvePow,
 } from '../../packages/core/src/protocol/pow';
+import {
+  computeCid,
+  inferRelicForm,
+  isMediaRelicMeta,
+  STARTER_ARCHIVE_POS,
+  STARTER_GUIDE_MD,
+  STARTER_GUIDE_TITLE,
+  STARTER_LULLABY_TITLE,
+  STARTER_MEDIA_IDS,
+  STARTER_RELIC_IDS,
+  validatePointerUri,
+  validateRelicPayload,
+  type MediaRelicMeta,
+  type RelicForm,
+  type RelicKind,
+} from '../../packages/core/src/protocol/mediaRelic';
+import { itemIdForRelicForm } from '../../packages/core/src/protocol/items';
+import {
+  BOOKSHELF_CAPACITY,
+  emptyBookshelf,
+  emptyGramophone,
+  emptyLectern,
+  evaluateGramophoneState,
+} from '../../packages/core/src/protocol/stations';
+import { buildStarterLullabyMidi, parseSmfMidi } from '../../packages/core/src/protocol/midiParser';
+import { createSpatialGramophoneController } from '../audio/gramophoneAudio';
+import { defaultMediaBlobStore } from '../state/mediaBlobStore';
+import { createMediaTransfer, type MediaTransferMessage } from '../state/mediaTransfer';
 import { buildChronicleEntries } from '../state/chronicle';
 import { kvGet } from '../crypto/idb';
 import { mountedMicroGroups } from '../world/microTransforms';
@@ -314,6 +342,59 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   };
   const builder = createBuilder(world, peerId, { isLighthouse, isBuiltOver: (x, z, radius) => mason.isBuiltOver(x, z, radius) });
 
+  // ---------- v3.5/v3.6 Unified Lost Media Archive (strictly cold/hot separated from Yjs) ----------
+  let starterRelics: MediaRelicMeta[] = [];
+  let starterMediaArtifacts: SemanticArtifact[] = [];
+  const spatialGramophone = createSpatialGramophoneController();
+  const unlockAudioOnce = () => {
+    spatialGramophone.unlock();
+    globalThis.removeEventListener?.('pointerdown', unlockAudioOnce);
+    globalThis.removeEventListener?.('keydown', unlockAudioOnce);
+  };
+  globalThis.addEventListener?.('pointerdown', unlockAudioOnce, { once: true });
+  globalThis.addEventListener?.('keydown', unlockAudioOnce, { once: true });
+
+  const gramophoneTimer = setInterval(() => {
+    const gramophones = useTownStore.getState().artifacts
+      .filter((a) => a.station?.kind === 'gramophone' && a.pos)
+      .map((a) => ({
+        artifactId: a.artifactId,
+        x: a.pos!.x,
+        z: a.pos!.z,
+        state: a.station!.kind === 'gramophone' ? a.station!.gramophone : emptyGramophone(),
+      }));
+    spatialGramophone.sync(self.pos, gramophones, (cid) => mediaTransfer.requestBlob(cid, 1_500));
+  }, 400);
+  void gramophoneTimer;
+  const mediaTransfer = createMediaTransfer({
+    store: defaultMediaBlobStore,
+    sendToPeer: (targetPeerId, msg) => {
+      const link = transport.linkOf(targetPeerId);
+      if (link) transport.send(link, msg as LinkPayload);
+    },
+    broadcast: (msg) => {
+      for (const link of transport.links()) transport.send(link, msg as LinkPayload);
+    },
+    onSeedersChange: (cid, count) => {
+      patchTown((s) => ({
+        mediaSeedersByCid: { ...s.mediaSeedersByCid, [cid]: count },
+      }));
+    },
+    onLostRediscovered: (cid) => {
+      const found = useTownStore.getState().relics.find((r) => r.cid === cid);
+      if (found) {
+        const ts = Date.now();
+        patchTown((s) => ({
+          rediscoveredRelics: [
+            ...s.rediscoveredRelics.slice(-39),
+            { id: `${cid}:${Math.floor(ts / 60_000)}`, cid, title: found.title, ts },
+          ],
+        }));
+        showToast(t('重获失落媒体信号：{0}！', found.title));
+      }
+    },
+  });
+
   const syncWorldView = () => {
     const town = world.view(TOWN_CHUNK);
     const visible = (n: BulletinNote) => !social.isHidden(n.authorPeerId);
@@ -334,12 +415,27 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         mergedMap.set(sv.artifactId, sv);
         existingIds.add(sv.artifactId);
       }
+      if (chunkKey === '0_0') {
+        for (const sm of starterMediaArtifacts) {
+          if (!existingIds.has(sm.artifactId)) {
+            mergedMap.set(sm.artifactId, sm);
+            existingIds.add(sm.artifactId);
+          }
+        }
+      }
     }
     const nextGround = world.allGroundItems();
     const nextContainers = world.allContainers();
     const curChunk = aoi.current();
     const nextCrops = aoi.window().flatMap((key) => world.view(key).crops);
     const nextAnimals = aoi.window().flatMap((key) => world.view(key).animals);
+    const mergedRelics = new Map<string, MediaRelicMeta>();
+    for (const r of starterRelics) mergedRelics.set(r.id, r);
+    for (const r of world.allRelics()) {
+      if (social.isHidden(r.authorId)) continue;
+      const prev = mergedRelics.get(r.id);
+      if (!prev || r.lastTouchedAt >= prev.lastTouchedAt) mergedRelics.set(r.id, r);
+    }
     patchTown({
       props: world.allProps().filter((p) => !social.isHidden(p.creatorPeerId)),
       notes: town.notes.filter(visible),
@@ -352,11 +448,95 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       incidents: world.allIncidents().slice(-60),
       crops: nextCrops,
       animals: nextAnimals,
+      relics: [...mergedRelics.values()],
     });
     mason.sync();
     natives.sync();
     if (aoi.window().includes(TOWN_CHUNK)) exchange.onDisputes(town.disputes);
   };
+
+  // Deterministic starter relics placed beside the Town Archive Desk in 0_0
+  void (async () => {
+    const lullabyBytes = buildStarterLullabyMidi();
+    const guideBytes = new TextEncoder().encode(STARTER_GUIDE_MD);
+    const [lullabyCid, guideCid] = await Promise.all([computeCid(lullabyBytes), computeCid(guideBytes)]);
+    await Promise.all([
+      defaultMediaBlobStore.put(lullabyCid, lullabyBytes, { pinned: true }),
+      defaultMediaBlobStore.put(guideCid, guideBytes, { pinned: true }),
+    ]);
+    const seededAt = Date.now() - 4 * 3_600_000;
+    const lullabyMeta: MediaRelicMeta = {
+      id: STARTER_RELIC_IDS.lullaby,
+      chunkKey: '0_0',
+      x: STARTER_ARCHIVE_POS.gramophone.x,
+      z: STARTER_ARCHIVE_POS.gramophone.z,
+      title: STARTER_LULLABY_TITLE,
+      kind: 'midi',
+      form: 'disc',
+      ext: '.mid',
+      cid: lullabyCid,
+      byteLength: lullabyBytes.byteLength,
+      authorId: '0'.repeat(64),
+      authorName: 'Town Archive',
+      createdAt: seededAt,
+      lastTouchedAt: seededAt,
+    };
+    const guideMeta: MediaRelicMeta = {
+      id: STARTER_RELIC_IDS.guide,
+      chunkKey: '0_0',
+      x: STARTER_ARCHIVE_POS.lectern.x,
+      z: STARTER_ARCHIVE_POS.lectern.z,
+      title: STARTER_GUIDE_TITLE,
+      kind: 'text',
+      form: 'book',
+      ext: '.md',
+      cid: guideCid,
+      byteLength: guideBytes.byteLength,
+      authorId: '0'.repeat(64),
+      authorName: 'Town Archive',
+      createdAt: seededAt,
+      lastTouchedAt: seededAt,
+    };
+    starterRelics = [lullabyMeta, guideMeta];
+    const baseArt = (id: string, name: string, catalogId: string, pos: { x: number; z: number }, station: SemanticArtifact['station']): SemanticArtifact => ({
+      artifactId: id,
+      name,
+      catalogId,
+      arena: 'plaza',
+      activityKind: catalogId === 'gramophone' ? 'music' : 'read',
+      parentKind: 'chunk_ground',
+      parentId: '0_0',
+      pos: { x: pos.x, y: 0, z: pos.z },
+      creatorPeerId: '0'.repeat(64),
+      holderPeerId: '0'.repeat(64),
+      stateText: name,
+      accessRule: 'public',
+      portable: false,
+      createdAt: 0,
+      lastMutatedAt: 0,
+      lastWitnessedAt: 0,
+      recentWitnesses: [],
+      historyTail: [],
+      station,
+    });
+    const parsedLullaby = parseSmfMidi(lullabyBytes);
+    starterMediaArtifacts = [
+      baseArt(STARTER_MEDIA_IDS.archive_desk, 'Archive Desk', 'archive_desk', STARTER_ARCHIVE_POS.archive_desk, { kind: 'archive_desk' }),
+      baseArt(STARTER_MEDIA_IDS.gramophone, 'Gramophone', 'gramophone', STARTER_ARCHIVE_POS.gramophone, {
+        kind: 'gramophone',
+        gramophone: { ...emptyGramophone(), disc: lullabyMeta, durationSec: parsedLullaby.totalDurationSec, playing: false, startedAt: null, loop: true },
+      }),
+      baseArt(STARTER_MEDIA_IDS.lectern, 'Lectern', 'lectern', STARTER_ARCHIVE_POS.lectern, {
+        kind: 'lectern',
+        lectern: { ...emptyLectern(), relic: guideMeta },
+      }),
+      baseArt(STARTER_MEDIA_IDS.bookshelf, 'Bookshelf', 'bookshelf', STARTER_ARCHIVE_POS.bookshelf, {
+        kind: 'bookshelf',
+        bookshelf: emptyBookshelf(),
+      }),
+    ];
+    syncWorldView();
+  })();
 
   const syncActorIds = () => patchIfChanged('actorIds', [...actors.keys()]);
 
@@ -961,6 +1141,49 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         });
       case 'crdt_state_vector':
       case 'crdt_update': return world.receive(payload, link);
+      case 'media_probe':
+      case 'media_have':
+      case 'media_want':
+      case 'media_chunk':
+        return void mediaTransfer.handleMessage(senderPeerId, payload as MediaTransferMessage);
+      case 'mint_relic':
+        if (isMediaRelicMeta(payload.relic)) {
+          world.putRelic(payload.chunk, payload.relic);
+          syncWorldView();
+        }
+        return undefined;
+      case 'restore_relic': {
+        const target = useTownStore.getState().relics.find((r) => r.id === payload.relicId);
+        if (target) {
+          const now = Date.now();
+          const updated: MediaRelicMeta = {
+            ...target,
+            lastTouchedAt: now,
+            ...(payload.verifyPointer && target.pointerUri ? { pointerVerifiedAt: now } : {}),
+          };
+          world.putRelic(payload.chunk, updated);
+          patchTown((s) => ({
+            relicRestoreFlash: { ...s.relicRestoreFlash, [target.id]: now },
+          }));
+          syncWorldView();
+        }
+        return undefined;
+      }
+      case 'copy_relic':
+        if (isMediaRelicMeta(payload.newRelic)) {
+          world.putRelic(payload.chunk, payload.newRelic);
+          syncWorldView();
+        }
+        return undefined;
+      case 'gramophone_insert':
+      case 'gramophone_eject':
+      case 'gramophone_toggle':
+      case 'shelf_insert':
+      case 'shelf_take':
+      case 'place_relic_artifact':
+      case 'pickup_relic_artifact':
+        syncWorldView();
+        return undefined;
       case 'native_lease_bid':
       case 'native_tick_commit':
       case 'native_claim_redeem':
@@ -1143,6 +1366,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     onLinkDown: (link) => {
       if (!transport.linkOf(link.peerId)) backpack.forgetPeer(link.peerId);
+      mediaTransfer.forgetPeer(link.peerId);
       for (const actor of [...actors.values()]) if (!actor.isLocal && isActorOn(actor.id, link)) removeActor(actor.id);
     },
     onInterest: (link) => world.syncWith(link),
@@ -1316,6 +1540,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       else if (action.type === 'feed_animal') api.feedAnimal(action.animalId, action.itemId);
       else if (action.type === 'collect_animal') api.collectAnimal(action.animalId);
       else if (action.type === 'hunt_animal') api.huntAnimal(action.animalId);
+      else if (action.type === 'restore_relic') api.restoreRelic(action.relicId, false);
     },
     onThoughtTrace: (actor, trace) => {
       const summary = stripThinking(trace.summary).trim().slice(0, 280);
@@ -2463,6 +2688,337 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     huntNearestAnimal: (): string | null => {
       const hit = nearestAnimal(HUNT_RANGE_M);
       return hit ? huntOne(hit.id) : t('身边没有猎物');
+    },
+    fetchRelicBytes: (cid: string): Promise<Uint8Array | null> => mediaTransfer.requestBlob(cid, 1_500),
+    mintRelic: async (input: {
+      title: string;
+      kind: RelicKind;
+      form?: RelicForm;
+      ext: string;
+      bytes?: Uint8Array;
+      cid?: string;
+      pointerUri?: string;
+      x?: number;
+      z?: number;
+      intoBackpack?: boolean;
+    }): Promise<string | null> => {
+      const title = input.title.trim().slice(0, 80);
+      if (!title) return t('Title is required');
+      if (input.pointerUri) {
+        const ptrCheck = validatePointerUri(input.pointerUri);
+        if (!ptrCheck.ok) return ptrCheck.error ?? t('Invalid external pointer');
+      }
+      let cid = input.cid;
+      let byteLength = 0;
+      if (input.bytes) {
+        const check = validateRelicPayload(input.ext, input.bytes);
+        if (!check.ok) return check.error ?? t('Invalid relic payload');
+        cid = await computeCid(input.bytes);
+        byteLength = input.bytes.byteLength;
+        const storedRes = await defaultMediaBlobStore.put(cid, input.bytes, { pinned: true });
+        if (!storedRes.ok) return storedRes.error ?? t('Failed to save relic locally');
+      } else if (!input.pointerUri) {
+        return t('Provide payload bytes or a valid external pointer');
+      }
+      const chunk = aoi.current();
+      const now = Date.now();
+      const relic: MediaRelicMeta = {
+        id: `rel_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        chunkKey: chunk,
+        x: input.x ?? self.pos.x + 1.1,
+        z: input.z ?? self.pos.z + 0.6,
+        title,
+        kind: input.kind,
+        form: input.form ?? inferRelicForm(input.kind),
+        ext: input.ext,
+        ...(cid ? { cid } : {}),
+        byteLength,
+        authorId: peerId,
+        authorName: self.name.slice(0, 24),
+        createdAt: now,
+        lastTouchedAt: now,
+        ...(input.pointerUri ? { pointerUri: input.pointerUri.trim(), pointerVerifiedAt: now } : {}),
+      };
+      if (!isMediaRelicMeta(relic)) return t('Invalid relic metadata');
+      world.putRelic(chunk, relic);
+      // Grant non-stackable media item into backpack if requested or space available (unless explicit x,z passed)
+      const wantBackpack = input.intoBackpack ?? (input.x === undefined && input.z === undefined);
+      if (wantBackpack) {
+        const inv = useTownStore.getState().inventory;
+        const added = addSlotToInventory(inv, {
+          kind: 'item',
+          itemId: itemIdForRelicForm(relic.form),
+          qty: 1,
+          label: relic.title.slice(0, 32),
+          relic,
+        });
+        if (added.ok) patchTown({ inventory: added.inventory });
+      }
+      for (const link of transport.links()) {
+        transport.send(link, { type: 'mint_relic', relic, chunk });
+      }
+      syncWorldView();
+      return null;
+    },
+    restoreRelic: (relicId: string, verifyPointer = false): string | null => {
+      const target = useTownStore.getState().relics.find((r) => r.id === relicId);
+      if (!target) return t('Relic not found');
+      const now = Date.now();
+      const updated: MediaRelicMeta = {
+        ...target,
+        lastTouchedAt: now,
+        ...(verifyPointer && target.pointerUri ? { pointerVerifiedAt: now } : {}),
+      };
+      world.putRelic(target.chunkKey, updated);
+      for (const link of transport.links()) {
+        transport.send(link, { type: 'restore_relic', relicId, chunk: target.chunkKey, verifyPointer });
+      }
+      patchTown((s) => ({
+        relicRestoreFlash: { ...s.relicRestoreFlash, [relicId]: now },
+      }));
+      syncWorldView();
+      return null;
+    },
+    copyRelic: (sourceRelicId: string, x?: number, z?: number): string | null => {
+      const src = useTownStore.getState().relics.find((r) => r.id === sourceRelicId);
+      if (!src) return t('Source relic not found');
+      const now = Date.now();
+      const copy: MediaRelicMeta = {
+        ...src,
+        id: `rel_${now.toString(36)}_${Math.random().toString(36).slice(2, 8)}`,
+        x: x ?? self.pos.x + 0.9,
+        z: z ?? self.pos.z + 0.9,
+        authorId: peerId,
+        authorName: self.name.slice(0, 24),
+        createdAt: now,
+        lastTouchedAt: now,
+        copyOfId: src.id,
+      };
+      world.putRelic(copy.chunkKey, copy);
+      for (const link of transport.links()) {
+        transport.send(link, { type: 'copy_relic', sourceRelicId, newRelic: copy, chunk: copy.chunkKey });
+      }
+      syncWorldView();
+      return null;
+    },
+    mediaTransferStats: () => ({
+      seeders: mediaTransfer.seedersSnapshot(),
+    }),
+    // ---------- v3.6 Unified Physical Media Actions ----------
+    placeRelicArtifact: (slotIndex: number, x?: number, z?: number): string | null => {
+      const inv = useTownStore.getState().inventory;
+      const slot = inv.slots[slotIndex];
+      if (!slot || slot.kind !== 'item' || !slot.relic) return t('该槽位没有媒体物品');
+      const chunk = aoi.current();
+      const px = x ?? self.pos.x + 1.0;
+      const pz = z ?? self.pos.z + 0.5;
+      const now = Date.now();
+      const relic: MediaRelicMeta = { ...slot.relic, chunkKey: chunk, x: px, z: pz };
+      const art: SemanticArtifact = {
+        artifactId: `media_${relic.id}`,
+        name: relic.title.slice(0, 32),
+        catalogId: 'media_relic',
+        parentKind: 'chunk_ground',
+        parentId: chunk,
+        pos: { x: px, y: 0, z: pz },
+        creatorPeerId: peerId,
+        holderPeerId: peerId,
+        stateText: relic.title.slice(0, 120),
+        accessRule: 'public',
+        portable: true,
+        createdAt: now,
+        lastMutatedAt: now,
+        lastWitnessedAt: now,
+        recentWitnesses: [],
+        historyTail: [],
+        relic,
+      };
+      const removed = removeSlotFromInventory(inv, slotIndex, 1);
+      if (!removed.ok) return t('取出失败');
+      patchTown((s) => ({
+        inventory: removed.inventory,
+        artifacts: [...s.artifacts.filter((a) => a.artifactId !== art.artifactId), art],
+      }));
+      world.putArtifact(chunk, art);
+      world.putRelic(chunk, relic);
+      for (const link of transport.links()) {
+        transport.send(link, { type: 'place_relic_artifact', slotIndex, x: px, z: pz, chunk });
+      }
+      syncWorldView();
+      return null;
+    },
+    pickupRelicArtifact: (artifactId: string): string | null => {
+      const art = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId && a.relic);
+      if (!art || !art.relic) return t('找不到该媒体物件');
+      const inv = useTownStore.getState().inventory;
+      const added = addSlotToInventory(inv, {
+        kind: 'item',
+        itemId: itemIdForRelicForm(art.relic.form),
+        qty: 1,
+        label: art.relic.title.slice(0, 32),
+        relic: art.relic,
+      });
+      if (!added.ok) return t('背包已满');
+      patchTown({ inventory: added.inventory });
+      world.removeArtifact(art.parentId as ChunkKey, art.artifactId);
+      patchTown((s) => ({ artifacts: s.artifacts.filter((a) => a.artifactId !== artifactId) }));
+      for (const link of transport.links()) {
+        transport.send(link, { type: 'pickup_relic_artifact', artifactId, chunk: aoi.current() });
+      }
+      syncWorldView();
+      return null;
+    },
+    gramophoneInsert: async (artifactId: string, slotIndex: number): Promise<string | null> => {
+      const art = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
+      if (!art || art.station?.kind !== 'gramophone') return t('找不到留声机');
+      if (art.station.gramophone.disc) return t('留声机里已有唱片，请先取出');
+      const inv = useTownStore.getState().inventory;
+      const slot = inv.slots[slotIndex];
+      if (!slot || slot.kind !== 'item' || slot.itemId !== 'disc_relic' || !slot.relic || slot.relic.kind !== 'midi') {
+        return t('留声机只能放入黑胶唱片');
+      }
+      const disc = slot.relic;
+      let durationSec = 8.4;
+      if (disc.cid) {
+        const bytes = await mediaTransfer.requestBlob(disc.cid, 1_500);
+        if (bytes) {
+          try { durationSec = Math.max(0.5, parseSmfMidi(bytes).totalDurationSec); } catch { /* fallback */ }
+        }
+      }
+      const removed = removeSlotFromInventory(inv, slotIndex, 1);
+      if (!removed.ok) return t('取出失败');
+      patchTown({ inventory: removed.inventory });
+      const now = Date.now();
+      const updated: SemanticArtifact = {
+        ...art,
+        lastMutatedAt: now,
+        lastActorName: self.name.slice(0, 24),
+        station: {
+          kind: 'gramophone',
+          gramophone: { disc, playing: true, startedAt: now, durationSec, loop: true },
+        },
+      };
+      const chunk = aoi.current();
+      world.putArtifact(chunk, updated);
+      patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
+      for (const link of transport.links()) {
+        transport.send(link, { type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc, durationSec, chunk });
+      }
+      return null;
+    },
+    gramophoneEject: (artifactId: string): string | null => {
+      const art = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
+      if (!art || art.station?.kind !== 'gramophone' || !art.station.gramophone.disc) return t('留声机是空的');
+      const disc = art.station.gramophone.disc;
+      const inv = useTownStore.getState().inventory;
+      const added = addSlotToInventory(inv, {
+        kind: 'item',
+        itemId: 'disc_relic',
+        qty: 1,
+        label: disc.title.slice(0, 32),
+        relic: disc,
+      });
+      if (!added.ok) return t('背包已满');
+      patchTown({ inventory: added.inventory });
+      const now = Date.now();
+      const updated: SemanticArtifact = {
+        ...art,
+        lastMutatedAt: now,
+        station: { kind: 'gramophone', gramophone: emptyGramophone() },
+      };
+      world.putArtifact(aoi.current(), updated);
+      patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
+      for (const link of transport.links()) {
+        transport.send(link, { type: 'gramophone_eject', artifactId, chunk: aoi.current() });
+      }
+      return null;
+    },
+    gramophoneToggle: (artifactId: string): string | null => {
+      const art = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
+      if (!art || art.station?.kind !== 'gramophone' || !art.station.gramophone.disc) return t('尚未放入唱片');
+      const now = Date.now();
+      const g = art.station.gramophone;
+      const view = evaluateGramophoneState(g, now);
+      const nextPlaying = !view.isPlaying;
+      const nextStartedAt = nextPlaying ? now - view.offsetSec * 1000 : null;
+      const updated: SemanticArtifact = {
+        ...art,
+        lastMutatedAt: now,
+        station: {
+          kind: 'gramophone',
+          gramophone: { ...g, playing: nextPlaying, startedAt: nextStartedAt },
+        },
+      };
+      world.putArtifact(aoi.current(), updated);
+      patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
+      for (const link of transport.links()) {
+        transport.send(link, { type: 'gramophone_toggle', artifactId, chunk: aoi.current() });
+      }
+      return null;
+    },
+    shelfInsert: (artifactId: string, backpackSlotIndex: number, targetSlotIndex?: number): string | null => {
+      const art = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
+      if (!art || (art.station?.kind !== 'bookshelf' && art.station?.kind !== 'lectern')) return t('找不到书架或讲台');
+      const inv = useTownStore.getState().inventory;
+      const slot = inv.slots[backpackSlotIndex];
+      if (!slot || slot.kind !== 'item' || !slot.relic) return t('该槽位没有媒体物品');
+      const now = Date.now();
+      let updated: SemanticArtifact;
+      if (art.station.kind === 'lectern') {
+        if (slot.itemId === 'disc_relic') return t('讲台只能放置书籍或软盘');
+        if (art.station.lectern.relic) return t('讲台上已有书籍');
+        updated = { ...art, lastMutatedAt: now, station: { kind: 'lectern', lectern: { relic: slot.relic } } };
+      } else {
+        const slots = [...art.station.bookshelf.slots];
+        const idx = targetSlotIndex !== undefined && slots[targetSlotIndex] === null
+          ? targetSlotIndex
+          : slots.findIndex((s) => s === null);
+        if (idx < 0 || idx >= BOOKSHELF_CAPACITY) return t('书架已满');
+        slots[idx] = slot.relic;
+        updated = { ...art, lastMutatedAt: now, station: { kind: 'bookshelf', bookshelf: { slots } } };
+      }
+      const removed = removeSlotFromInventory(inv, backpackSlotIndex, 1);
+      if (!removed.ok) return t('取出失败');
+      patchTown({ inventory: removed.inventory });
+      world.putArtifact(aoi.current(), updated);
+      patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
+      for (const link of transport.links()) {
+        transport.send(link, { type: 'shelf_insert', artifactId, backpackSlotIndex, targetSlotIndex, relic: slot.relic, chunk: aoi.current() });
+      }
+      return null;
+    },
+    shelfTake: (artifactId: string, sourceSlotIndex: number): string | null => {
+      const art = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
+      if (!art || (art.station?.kind !== 'bookshelf' && art.station?.kind !== 'lectern')) return t('找不到书架或讲台');
+      const inv = useTownStore.getState().inventory;
+      let target: MediaRelicMeta | null = null;
+      let updated: SemanticArtifact;
+      if (art.station.kind === 'lectern') {
+        target = art.station.lectern.relic;
+        if (!target) return t('讲台是空的');
+        updated = { ...art, lastMutatedAt: Date.now(), station: { kind: 'lectern', lectern: emptyLectern() } };
+      } else {
+        const slots = [...art.station.bookshelf.slots];
+        target = slots[sourceSlotIndex] ?? null;
+        if (!target) return t('该槽位是空的');
+        slots[sourceSlotIndex] = null;
+        updated = { ...art, lastMutatedAt: Date.now(), station: { kind: 'bookshelf', bookshelf: { slots } } };
+      }
+      const added = addSlotToInventory(inv, {
+        kind: 'item',
+        itemId: itemIdForRelicForm(target.form),
+        qty: 1,
+        label: target.title.slice(0, 32),
+        relic: target,
+      });
+      if (!added.ok) return t('背包已满');
+      patchTown({ inventory: added.inventory });
+      world.putArtifact(aoi.current(), updated);
+      patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
+      for (const link of transport.links()) {
+        transport.send(link, { type: 'shelf_take', artifactId, sourceSlotIndex, chunk: aoi.current() });
+      }
+      return null;
     },
     debug: () => ({
       peerId,

@@ -121,6 +121,7 @@ export interface Perception {
   pack?: string[];
   crops?: Array<{ id: string; cropType: string; x: number; z: number; dist: number; ripe: boolean; dry: boolean; progress01: number }>;
   fauna?: Array<{ id: string; species: string; x: number; z: number; dist: number; adult: boolean; love: boolean; yieldReady: boolean }>;
+  fadedRelics?: Array<{ id: string; title: string; x: number; z: number; dist: number; tier: 'faded' | 'forgotten' }>;
 }
 
 export type AgentAction =
@@ -156,7 +157,8 @@ export type AgentAction =
   | { type: 'harvest_crop'; plotId: string }
   | { type: 'feed_animal'; animalId: string; itemId: string }
   | { type: 'collect_animal'; animalId: string }
-  | { type: 'hunt_animal'; animalId: string };
+  | { type: 'hunt_animal'; animalId: string }
+  | { type: 'restore_relic'; relicId: string; x: number; z: number };
 
 export type Gesture = Extract<ActorAnim, 'beckon' | 'clap' | 'sit' | 'inspect'>;
 

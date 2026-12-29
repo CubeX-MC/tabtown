@@ -50,4 +50,7 @@ export const ITEM_VISUALS: Record<ItemId, ItemVisualSpec> = {
   iron_ingot: { id: 'iron_ingot', label: 'Iron Ingot', primary: '#b7c0c8', secondary: '#e8eef2', outline: outline.deepNavy, silhouette: 'block', ringColor: '#c5ced6' },
   campfire_kit: { id: 'campfire_kit', label: 'Campfire Kit', primary: '#c4783a', secondary: '#f0c090', outline: outline.warmUmber, silhouette: 'log', ringColor: '#d49258' },
   stone_axe: { id: 'stone_axe', label: 'Stone Axe', primary: '#8d99a6', secondary: '#d5dde4', outline: outline.deepNavy, silhouette: 'hammer', ringColor: '#a8b4c0' },
+  book_relic: { id: 'book_relic', label: 'Book', primary: '#9b4d3f', secondary: '#f5edd9', outline: outline.warmUmber, silhouette: 'block', ringColor: '#c97b63' },
+  disc_relic: { id: 'disc_relic', label: 'Vinyl Disc', primary: '#2c2725', secondary: '#e0a43b', outline: outline.deepNavy, silhouette: 'token', ringColor: '#e0a43b' },
+  floppy_relic: { id: 'floppy_relic', label: 'Floppy Disk', primary: '#456b8c', secondary: '#d5dde4', outline: outline.deepNavy, silhouette: 'block', ringColor: '#6d94b8' },
 };
