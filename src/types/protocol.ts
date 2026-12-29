@@ -41,6 +41,7 @@ export interface EphemeralTransformPacket {
   pose?: number;
   /** v2.4: 当前手持物理物品 ID（可选，零开销缺省） */
   heldItemId?: ItemId;
+  heldArtifactId?: string;
   /** v2.4: 韧性值 0..100 与失衡倒地标记 */
   poise?: number;
   isStaggered?: boolean;
@@ -210,6 +211,7 @@ export interface WitnessReceipt {
 }
 
 export interface SemanticArtifact {
+  microGeo?: import('../../packages/core/src/protocol/microGeometry').MicroGeometrySpec;
   artifactId: string;
   name: string;
   parentKind: ArtifactParentKind;
@@ -240,7 +242,7 @@ export interface MetabolicSnapshot {
 
 export type TownEventPayloadV2_1 =
   | { type: 'artifact_create'; artifact: Omit<SemanticArtifact, 'recentWitnesses' | 'historyTail'>; chunk: ChunkKey }
-  | { type: 'artifact_mutate'; artifactId: string; actionVerb: string; newStateText: string; attachedClaim?: SignedClaim; chunk: ChunkKey }
+  | { type: 'artifact_mutate'; microGeo?: SemanticArtifact['microGeo']; artifactId: string; actionVerb: string; newStateText: string; attachedClaim?: SignedClaim; chunk: ChunkKey }
   | { type: 'artifact_transfer'; artifactId: string; targetKind: ArtifactParentKind; targetId: string; pos?: Vec3; chunk: ChunkKey };
 
 export type ClaimKind = 'proxy_inference' | 'materials' | 'custom_pact';

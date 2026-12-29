@@ -1,7 +1,7 @@
 import type { ActorRuntime } from '../state/actors';
 import type { Pose } from '../state/pose';
 import { WALK_SPEED } from '../types/world';
-import { floorAt, isHeadBlocked, isInWater, isOnLadder } from '../world/blockWalls';
+import { floorAt, isHeadBlocked } from '../world/blockWalls';
 import { moveByDirection, type MoveTarget } from './movement';
 import { advance, type Walker } from './navigate';
 
@@ -80,40 +80,8 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now) => 
     jumpWanted = 0;
   };
 
-const CLIMB_SPEED = 4.5;
-const CLIMB_DOWN_SPEED = 3.0;
-const AUTO_STEP_M = 1.05;
-
   const fall = (dt: number) => {
     const floor = floorAt(self.pos.x, self.pos.z, self.pos.y);
-    if (!isDown() && isOnLadder(self.pos.x, self.pos.z, self.pos.y)) {
-      const wantsUp = controls.isGliding || Math.hypot(input.x, input.z) > 0.05;
-      const climbVy = wantsUp ? CLIMB_SPEED : controls.isCrouching ? -CLIMB_DOWN_SPEED : 0;
-      const next = self.pos.y + climbVy * dt;
-      if (climbVy > 0 && isHeadBlocked(self.pos.x, self.pos.z, next)) vy = 0;
-      else {
-        vy = climbVy;
-        self.pos.y = Math.max(floor, next);
-      }
-      isAirborne = false;
-      jumpWanted = 0;
-      return;
-    }
-    if (!isDown() && isInWater(self.pos.x, self.pos.z, self.pos.y)) {
-      const swimVy = controls.isGliding ? 3.2 : controls.isCrouching ? -2.2 : 0.45 * Math.sin(now() * 0.004);
-      vy = vy * 0.7 + swimVy * 0.3;
-      const next = self.pos.y + vy * dt;
-      self.pos.y = Math.max(floor, next);
-      isAirborne = false;
-      return;
-    }
-    if (vy <= 0 && floor > self.pos.y && floor - self.pos.y <= AUTO_STEP_M) {
-      Object.assign(self.pos, { y: floor });
-      vy = 0;
-      isAirborne = false;
-      if (jumpWanted > 0) leap();
-      return;
-    }
     if (vy <= 0 && self.pos.y <= floor + 1e-3) {
       Object.assign(self.pos, { y: floor });
       if (isAirborne) landedAt = -vy;

@@ -55,6 +55,8 @@ export const ActorCard = () => {
         </header>
         <div className="stack">
           <p className="hint"><em className="flag good">{selectedArtifact.accessRule}</em>{selectedArtifact.portable ? ` · ${t('可携带')}` : ''}</p>
+          {selectedArtifact.portable && selectedArtifact.parentKind === 'chunk_ground' &&
+            <button onClick={() => { const err = town.pickupArtifact(selectedArtifact.artifactId); if (err) showToast(err); }}>{t('拾取')}</button>}
           <div className="note"><p>{selectedArtifact.stateText}</p></div>
           {canEdit && (
             <form className="stack" onSubmit={(e) => {

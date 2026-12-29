@@ -1,3 +1,4 @@
+import { signaling } from './local-signaling.mjs';
 // Real Browser <-> tabtown-daemon WebRTC P2P Mesh acceptance test.
 // Uses a random isolated --room so the live public town is never touched.
 import { spawn } from 'node:child_process';
@@ -64,6 +65,7 @@ const tmpDir = mkdtempSync(join(tmpdir(), 'tabtown-e2e-daemon-'));
 const identityPath = join(tmpDir, 'citizen.key.json');
 writeFileSync(identityPath, JSON.stringify({ displayName: DAEMON_NAME, bio: 'Headless WebRTC E2E citizen' }));
 
+const discovery = await signaling();
 let server;
 let browser;
 let daemon;
@@ -73,7 +75,7 @@ try {
   const port = await freePort();
   // Default --transport is webrtc (no --transport flag passed intentionally!)
   daemon = spawn(process.execPath, [
-    CLI_PATH,
+    CLI_PATH, ...discovery.args,
     '--identity', identityPath,
     '--chunks', '0_0',
     '--room', ROOM_ID,
@@ -92,13 +94,13 @@ try {
 
   server = await serveDist({ isolateAppId: false });
   browser = await launch('chromium');
-  const w = await openTown(browser, `${server.url}?room=${ROOM_ID}`, { name: BROWSER_NAME });
+  const w = await openTown(browser, `${server.url}?room=${ROOM_ID}`, { relays: discovery.relays, name: BROWSER_NAME });
   const browserDbg0 = await debug(w);
   const browserPeerId = browserDbg0.peerId;
   const daemonPeerId = selfInfo.peerId;
 
   // 1. Handshake & mutual presence in 0_0
-  report.info('waiting for WebRTC P2P handshake over public signaling...');
+  report.info(discovery.relays ? 'waiting for WebRTC P2P handshake over local signaling...' : 'waiting for WebRTC P2P handshake over public signaling...');
   await waitFor(async () => {
     const d = await debug(w);
     return d.links.some((l) => l.peerId === daemonPeerId && l.fast === 'open');
@@ -261,5 +263,6 @@ try {
   await browser?.close();
   server?.close();
   rmSync(tmpDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+  discovery.close();
   report.end();
 }

@@ -33,7 +33,6 @@ export const Toolbar = () => {
   const isDebugging = useTownStore((s) => s.panel === 'debug');
   const isObserver = useTownStore((s) => s.viewMode === 'observer');
   const isIso25d = useTownStore((s) => s.viewMode === 'iso25d');
-  const renderMode = useTownStore((s) => s.renderMode);
   const isTuring = useTownStore((s) => s.isTuring);
   return (
     <nav className="toolbar card" aria-label={t('工具')}>
@@ -44,11 +43,11 @@ export const Toolbar = () => {
       <button
         type="button"
         className="tool pill-toggle"
-        aria-pressed={renderMode === 'pixel2d' || isIso25d}
-        title={t('循环切换 2D 像素 / 2.5D 箱庭 / 3D 视角')}
+        aria-pressed={isIso25d}
+        title={t('切换 2.5D 固定视角与 3D 自由视角')}
         onClick={cycleRenderView}
       >
-        <span>{renderMode === 'pixel2d' ? '2D' : isIso25d ? '2.5D' : '3D'}</span>
+        <span>{isIso25d ? '2.5D' : '3D'}</span>
       </button>
       <Tool icon="mesh" name={isObserver ? t('回到化身') : t('上帝观测')} hint={t('自由飞翔俯瞰小镇并透视 AI 公民（V / O）')} isOn={isObserver} onUse={toggleObserver} />
       <button type="button" className="tool pill-toggle" aria-pressed={!isTuring} title={t('切换开放观测与图灵迷雾模式')} onClick={() => chooseFog(!isTuring)}>

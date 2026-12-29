@@ -1,5 +1,4 @@
 import type { ActorAnim, ActorKind, ChunkKey, CitizenKind, Emote, EpisodicHighlight, EpisodicPostcard, PrefabId, Vec3 } from '../types/protocol';
-import type { SpatialAffordanceHint } from './spatialTranslator';
 
 /** 主线程每秒送给 Worker 的感知快照（纯数据，可结构化克隆） */
 export interface NearbyActor {
@@ -69,6 +68,7 @@ export interface ArtifactBrief {
   artifactId: string;
   name: string;
   stateText: string;
+  microSummary?: string;
   lastActionVerb?: string;
   accessRule: 'public' | 'holder_only' | 'claim_gated' | 'trust_gated';
   x: number;
@@ -102,10 +102,6 @@ export interface Perception {
   isHushed: boolean;
   /** 附近方块作品的用料与标签，内容由访客书写 */
   blocks?: string;
-  /** v2.5: 经小模型空间翻译器净化后的 [Place A/B/C] 自然语言摘要（绝不含内部 clusterId） */
-  spatialSummary?: string;
-  /** v2.5b: 结合真实背包存量生成的体素宏与命名建议 */
-  spatialHints?: SpatialAffordanceHint[];
   /** 此刻手上的动作，发言时优先提到 */
   activity: string;
   timeLabel: string;
@@ -132,9 +128,6 @@ export type AgentAction =
   | { type: 'create_artifact'; name: string; stateText: string; accessRule: 'public' | 'holder_only' | 'claim_gated' | 'trust_gated'; portable?: boolean; gateIssuerPeerId?: string }
   | { type: 'build_blueprint'; blueprintId: 'hut' | 'tower' | 'pavilion' | 'plaza_arch' | 'lighthouse' | 'portal_gate' | 'signpost'; x: number; z: number; palette?: string; label?: string }
   | { type: 'place_voxel'; x: number; y: number; z: number; material: number }
-  | { type: 'build_voxel_shelter'; x: number; z: number }
-  | { type: 'patch_voxel_wall'; clusterId: string }
-  | { type: 'name_place'; clusterId: string; label: string }
   | { type: 'thought_trace'; summary: string; activeGoal: string; recalledMemoryIds?: string[]; choices?: string[] };
 
 export type Gesture = Extract<ActorAnim, 'beckon' | 'clap' | 'sit' | 'inspect'>;

@@ -9,18 +9,19 @@ import { ITEM_VISUALS } from './itemCatalog';
 import { COZY_PALETTE } from './palette';
 
 let sharedShadowTex: THREE.CanvasTexture | null = null;
-const shadowTex = () => {
+const shadowTex = (): THREE.CanvasTexture | null => {
   if (typeof document === 'undefined') return null;
   if (sharedShadowTex) return sharedShadowTex;
   const c = document.createElement('canvas');
-  c.width = 32;
-  c.height = 32;
-  const ctx = c.getContext('2d')!;
-  const g = ctx.createRadialGradient(16, 16, 2, 16, 16, 16);
-  g.addColorStop(0, 'rgba(35, 27, 20, 0.36)');
-  g.addColorStop(1, 'rgba(35, 27, 20, 0)');
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, 32, 32);
+  c.width = 64;
+  c.height = 64;
+  const ctx = c.getContext('2d');
+  if (!ctx) return null;
+  const grad = ctx.createRadialGradient(32, 32, 2, 32, 32, 32);
+  grad.addColorStop(0, COZY_PALETTE.outline.shadowRgba);
+  grad.addColorStop(1, 'rgba(42,32,24,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 64, 64);
   sharedShadowTex = new THREE.CanvasTexture(c);
   return sharedShadowTex;
 };
@@ -99,7 +100,7 @@ const ContainerMesh = ({ box }: { box: PhysicalContainer }) => {
   );
 };
 
-/** 3D/2.5D tangible layer: resource nodes, ground drops, and physical containers. */
+/** 3D/2.5D tangible layer: resource nodes, ground drops, and physical containers grounded on cozy terrain. */
 export const WorldItemsLayer = () => {
   const windowChunks = useTownStore((s) => s.window);
   const groundItems = useTownStore((s) => s.groundItems);

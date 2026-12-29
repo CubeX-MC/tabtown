@@ -102,9 +102,6 @@ export interface AffordanceOption {
     | 'create_artifact'
     | 'build_blueprint'
     | 'place_voxel'
-    | 'build_voxel_shelter'
-    | 'patch_voxel_wall'
-    | 'name_place'
     | 'read_note'
     | 'answer_question'
     | 'greet'
@@ -119,7 +116,6 @@ export interface AffordanceOption {
   blueprint?: BlueprintBrief;
   blueprintId?: 'hut' | 'tower' | 'pavilion' | 'plaza_arch' | 'lighthouse' | 'portal_gate' | 'signpost';
   voxelPos?: { x: number; y: number; z: number; material: number };
-  clusterId?: string;
   artifact?: ArtifactBrief;
   note?: NoteBrief;
   line?: HeardLine;
@@ -327,17 +323,6 @@ export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: R
   if (target && list.length < 5) {
     list.push({ kind: 'greet', label: t('向附近的 {0} 招手打招呼', target.name), requiresSpeech: true, targetName: target.name, targetId: target.id });
   }
-  // v2.5b: Surface inventory-aware Egocentric Voxel Macros & place naming hints from spatialTranslator
-  for (const hint of me.spatialHints ?? []) {
-    if (list.length >= 6) break;
-    if (hint.kind === 'build_shelter') {
-      list.push({ kind: 'build_voxel_shelter', label: hint.label });
-    } else if (hint.kind === 'patch_wall' && hint.targetClusterId) {
-      list.push({ kind: 'patch_voxel_wall', label: hint.label, clusterId: hint.targetClusterId });
-    } else if (hint.kind === 'name_place' && hint.targetClusterId) {
-      list.push({ kind: 'name_place', label: hint.label, requiresSpeech: true, clusterId: hint.targetClusterId });
-    }
-  }
   if (list.length < 5) {
     const bpOptions = ['pavilion', 'hut', 'plaza_arch', 'signpost', 'tower'] as const;
     const pickedBp = bpOptions[Math.floor(rng() * bpOptions.length)]!;
@@ -375,7 +360,6 @@ export const formatOptionForTrace = (option: AffordanceOption): string => {
   if (option.kind === 'mutate_artifact' && option.artifact) {
     return t('操作物件「{0}」', option.artifact.name.slice(0, 32));
   }
-  if (option.kind === 'name_place') return t('命名附近地点');
   return option.label.replace(/（不可信引用）/g, '').slice(0, 120);
 };
 
@@ -472,23 +456,6 @@ export const applyAffordance = (
         actions: [{ type: 'place_voxel', ...vp }],
       };
     }
-    case 'build_voxel_shelter':
-      return {
-        mind: { ...mind, restUntil: now + 8_000, nextBuildAt: now + BUILD_INTERVAL_MS },
-        actions: [{ type: 'build_voxel_shelter', x: Math.round(me.pos.x + 4), z: Math.round(me.pos.z) }],
-      };
-    case 'patch_voxel_wall':
-      if (!option.clusterId) return { mind, actions: [] };
-      return {
-        mind: { ...mind, restUntil: now + 5_000 },
-        actions: [{ type: 'patch_voxel_wall', clusterId: option.clusterId }],
-      };
-    case 'name_place':
-      if (!option.clusterId) return { mind, actions: [] };
-      return {
-        mind: { ...mind, restUntil: now + 4_000 },
-        actions: [{ type: 'name_place', clusterId: option.clusterId, label: (clean || t('路边小屋')).slice(0, 28) }],
-      };
     case 'read_note': {
       if (!option.note) return { mind, actions: [] };
       return {

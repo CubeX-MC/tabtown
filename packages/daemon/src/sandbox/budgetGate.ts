@@ -13,8 +13,6 @@ export interface BudgetConfig {
   maxHourlyNativeTicks: number;
   maxHourlyStrikes: number;
   maxHourlyPropDamage: number;
-  maxHourlyVoxelsPlaced: number;
-  maxHourlyVoxelsBroken: number;
   allowLethalOrLootActions: boolean;
   requireHumanApprovalFor: string[];
 }
@@ -29,8 +27,6 @@ export const DEFAULT_BUDGET: BudgetConfig = {
   maxHourlyNativeTicks: 60,
   maxHourlyStrikes: 20,
   maxHourlyPropDamage: 30,
-  maxHourlyVoxelsPlaced: 256,
-  maxHourlyVoxelsBroken: 128,
   allowLethalOrLootActions: true,
   requireHumanApprovalFor: [],
 };
@@ -51,11 +47,9 @@ export interface BudgetUsage {
   nativeTicks: number;
   strikes: number;
   propDamage: number;
-  voxelsPlaced: number;
-  voxelsBroken: number;
 }
 
-const LIMIT_KEYS = ['maxDailyClaimsIssued', 'maxDailyPriorityWeight', 'maxHourlyProxyRequests', 'maxTokensPerProxy', 'maxDailyArtifactsCreated', 'maxHourlyArtifactMutations', 'maxHourlyNativeTicks', 'maxHourlyStrikes', 'maxHourlyPropDamage', 'maxHourlyVoxelsPlaced', 'maxHourlyVoxelsBroken'] as const;
+const LIMIT_KEYS = ['maxDailyClaimsIssued', 'maxDailyPriorityWeight', 'maxHourlyProxyRequests', 'maxTokensPerProxy', 'maxDailyArtifactsCreated', 'maxHourlyArtifactMutations', 'maxHourlyNativeTicks', 'maxHourlyStrikes', 'maxHourlyPropDamage'] as const;
 
 /** 上限写错类型时比较恒为假，等于没有上限：直接拒绝启动 */
 export const assertBudgetConfig = (config: BudgetConfig): void => {
@@ -91,8 +85,6 @@ export const createBudgetGate = (
     nativeTicks: 0,
     strikes: 0,
     propDamage: 0,
-    voxelsPlaced: 0,
-    voxelsBroken: 0,
     ...saved,
   };
   const changed = () => onUsage?.({ ...usage });
@@ -113,8 +105,6 @@ export const createBudgetGate = (
       usage.nativeTicks = 0;
       usage.strikes = 0;
       usage.propDamage = 0;
-      usage.voxelsPlaced = 0;
-      usage.voxelsBroken = 0;
     }
   };
 
@@ -132,8 +122,6 @@ export const createBudgetGate = (
         hourlyNativeTicksLeft: Math.max(0, config.maxHourlyNativeTicks - usage.nativeTicks),
         hourlyStrikesLeft: Math.max(0, config.maxHourlyStrikes - usage.strikes),
         hourlyPropDamageLeft: Math.max(0, config.maxHourlyPropDamage - usage.propDamage),
-        hourlyVoxelsPlacedLeft: Math.max(0, config.maxHourlyVoxelsPlaced - usage.voxelsPlaced),
-        hourlyVoxelsBrokenLeft: Math.max(0, config.maxHourlyVoxelsBroken - usage.voxelsBroken),
         allowLethalOrLootActions: config.allowLethalOrLootActions,
       };
     },
@@ -209,20 +197,6 @@ export const createBudgetGate = (
     },
     checkLootAction: (): BudgetVerdict =>
       config.allowLethalOrLootActions ? { ok: true } : { ok: false, reason: 'loot_actions_disabled' },
-    consumeVoxelsPlaced: (count = 1): BudgetVerdict => {
-      rollWindows();
-      if (usage.voxelsPlaced + count > config.maxHourlyVoxelsPlaced) return { ok: false, reason: 'budget_exceeded:maxHourlyVoxelsPlaced' };
-      usage.voxelsPlaced += count;
-      changed();
-      return { ok: true };
-    },
-    consumeVoxelsBroken: (count = 1): BudgetVerdict => {
-      rollWindows();
-      if (usage.voxelsBroken + count > config.maxHourlyVoxelsBroken) return { ok: false, reason: 'budget_exceeded:maxHourlyVoxelsBroken' };
-      usage.voxelsBroken += count;
-      changed();
-      return { ok: true };
-    },
   };
 };
 
