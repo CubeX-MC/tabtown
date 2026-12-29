@@ -68,7 +68,8 @@ describe('v2.5b: Multi-Level Voxel Physics (blockWalls + PlayerController body)'
     const doorPt = chunkLocalVoxelToWorld(29, 0, 40, '0_0');
 
     // 1-high block does NOT block horizontally at feet=0 and lifts floorAt to 1
-    expect(wallsNear('0_0', stepPt.x, stepPt.z, 0)).toEqual([]);
+    // (adjacent bell tower rod at (-7.5, 8.5) is expected in wallsNear)
+    expect(wallsNear('0_0', stepPt.x, stepPt.z, 0).some((c) => Math.abs(c.x - stepPt.x) < 0.01 && Math.abs(c.z - stepPt.z) < 0.01)).toBe(false);
     expect(floorAt(stepPt.x, stepPt.z, 0)).toBe(1);
 
     // Body auto-steps smoothly up onto y=1 when walking onto the 1-high voxel

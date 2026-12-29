@@ -198,6 +198,10 @@ export interface TownState {
   buildPrefab: PrefabId | 'remove' | 'nudge' | 'voxel';
   /** 体素材质编号（0=拆除，见 VOXEL_PALETTE） */
   buildMaterial: number;
+  buildShape: number;
+  buildRot: number;
+  buildPaintColor: number;
+  buildFinish: number;
   buildBrush: BuildBrush;
   /** 方块标签的草稿 */
   buildTag: string;
@@ -314,6 +318,10 @@ export const useTownStore = create<TownState>(() => ({
   isBuilding: false,
   buildPrefab: 'bench',
   buildMaterial: 1,
+  buildShape: 1,
+  buildRot: 0,
+  buildPaintColor: 0,
+  buildFinish: 0,
   buildBrush: 'single',
   buildTag: '',
   buildColor: '#c8553d',

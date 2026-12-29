@@ -43,6 +43,20 @@ import {
   GATHER_RANGE_M,
   generateSecretKeyHex,
   generateSeedVoxels,
+  generateSeedPrimitiveGrid,
+  compilePrimitiveBlueprint,
+  decodeSubchunkPrimitives,
+  encodeSubchunkPrimitives,
+  isPrimCoordInChunk,
+  paintCost,
+  PRIMITIVE_BLUEPRINTS,
+  primitiveCraftCost,
+  resolveColorId,
+  resolveFinishId,
+  resolveShapeId,
+  subchunkFormatOf,
+  unpackVox3Key,
+  vox3Key,
   GIVE_RANGE_M,
   HEAR_COMBAT_RADIUS_M,
   HEAR_PILFER_RADIUS_M,
@@ -113,6 +127,9 @@ import {
   type LocalVoxelCoord,
   type PhysicalContainer,
   type PlaceNameEntry,
+  type PrimitiveBlueprintId,
+  type PrimitiveEntry,
+  type PrimitiveValue,
   type PromptMessage,
   type VoxelEntry,
   type VoxelMatId,
@@ -325,6 +342,41 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
   const mergedVoxelGrid = (chunk: ChunkKey): Map<number, VoxelMatId> =>
     mergeSeedAndOverrides(seedOfChunk(chunk), overridesOfChunk(chunk));
+  const primOverridesByChunk = new Map<ChunkKey, Map<number, PrimitiveValue>>();
+  const primSeedsByChunk = new Map<ChunkKey, Map<number, PrimitiveValue>>();
+  const primOverridesOf = (chunk: ChunkKey): Map<number, PrimitiveValue> => {
+    let m = primOverridesByChunk.get(chunk);
+    if (!m) { m = new Map(); primOverridesByChunk.set(chunk, m); }
+    return m;
+  };
+  const primSeedOf = (chunk: ChunkKey): Map<number, PrimitiveValue> => {
+    let s = primSeedsByChunk.get(chunk);
+    if (!s) { s = generateSeedPrimitiveGrid(chunk); primSeedsByChunk.set(chunk, s); }
+    return s;
+  };
+  const flushPrimSubchunks = (chunk: ChunkKey, dirtySubchunks: ReadonlySet<string>) => {
+    if (!dirtySubchunks.size) return;
+    const ov = primOverridesOf(chunk);
+    const doc = ensureChunkDoc(chunk);
+    const map = doc.getMap<Uint8Array>('yPrimSubchunks');
+    doc.transact(() => {
+      for (const sk of dirtySubchunks) {
+        const parsed = parseSubchunkKey(sk);
+        if (!parsed) continue;
+        const bx = parsed.sx * SUBCHUNK_SIZE;
+        const bz = parsed.sz * SUBCHUNK_SIZE;
+        const bucket: PrimitiveEntry[] = [];
+        for (const [k, val] of ov) {
+          const c = unpackVox3Key(k);
+          if (c.x >= bx && c.x < bx + SUBCHUNK_SIZE && c.z >= bz && c.z < bz + SUBCHUNK_SIZE) {
+            bucket.push({ x: c.x & 0xf, y: c.y, z: c.z & 0xf, ...val });
+          }
+        }
+        if (bucket.length) map.set(sk, encodeSubchunkPrimitives(bucket));
+        else map.delete(sk);
+      }
+    });
+  };
   const flushDirtySubchunks = (chunk: ChunkKey, dirtySubchunks: ReadonlySet<string>) => {
     if (!dirtySubchunks.size) return;
     const overrides = overridesOfChunk(chunk);
@@ -776,6 +828,25 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       for (const e of decodeSubchunkOverrides(bytes)) {
         if (overrides.size >= MAX_CHUNK_VOXEL_OVERRIDES) break;
         overrides.set(voxelIndexKey(baseX + e.lx, e.y, baseZ + e.lz), e.mat);
+      }
+    }
+    const primMap = doc.getMap<unknown>('yPrimSubchunks');
+    const primOv = primOverridesOf(chunk);
+    primOv.clear();
+    for (const [sk, raw] of primMap.entries()) {
+      const parsed = parseSubchunkKey(sk);
+      if (!parsed) continue;
+      const bytes = raw instanceof Uint8Array
+        ? raw
+        : typeof raw === 'string'
+          ? base64ToBytes(raw)
+          : null;
+      if (!bytes || subchunkFormatOf(bytes) !== 'v3-primitive') continue;
+      const baseX = parsed.sx * SUBCHUNK_SIZE;
+      const baseZ = parsed.sz * SUBCHUNK_SIZE;
+      for (const e of decodeSubchunkPrimitives(bytes)) {
+        if (primOv.size >= MAX_CHUNK_VOXEL_OVERRIDES) break;
+        primOv.set(vox3Key(baseX + e.x, e.y, baseZ + e.z), { shape: e.shape, rot: e.rot, color: e.color, finish: e.finish, flags: e.flags });
       }
     }
     const pnMap = doc.getMap<unknown>('yPlaceNames');
@@ -2307,6 +2378,70 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         for (const inc of pendingIncidents) recordIncident(inc);
         emitSound('voxel_break', `${coords[0]?.x}:${coords[0]?.y}:${coords[0]?.z}`, pos, VOXEL_HEAR_RADIUS_M);
         return { ok: true, data: { broken: existing.length, subchunks: [...dirty], dropped } };
+      }
+      case 'place_block': {
+        const x = Number(args.x);
+        const y = Number(args.y);
+        const z = Number(args.z);
+        if (!isPrimCoordInChunk(x, y, z)) return { ok: false, error: 'invalid_voxel_coord' };
+        const value: PrimitiveValue = {
+          shape: resolveShapeId(args.shape as never),
+          rot: Math.max(0, Math.min(7, Number(args.rot) || 0)),
+          color: resolveColorId(args.color as never),
+          finish: resolveFinishId(args.finish as never),
+          flags: 0,
+        };
+        const cost = primitiveCraftCost(value);
+        for (const [id, need] of Object.entries(cost)) {
+          if (countItemInInventory(inventory, id as ItemId) >= (need ?? 0)) {
+            const consumed = consumeItemCount(inventory, id as ItemId, need ?? 0);
+            if (consumed) inventory = consumed;
+          }
+        }
+        primOverridesOf(currentChunk).set(vox3Key(x, y, z), value);
+        const sk = subchunkKeyOf(x, z);
+        flushPrimSubchunks(currentChunk, new Set([sk]));
+        return { ok: true, data: { x, y, z, value, subchunk: sk } };
+      }
+      case 'paint_block': {
+        const x = Number(args.x);
+        const y = Number(args.y);
+        const z = Number(args.z);
+        if (!isPrimCoordInChunk(x, y, z)) return { ok: false, error: 'invalid_voxel_coord' };
+        const k = vox3Key(x, y, z);
+        const existing = primOverridesOf(currentChunk).get(k) ?? primSeedOf(currentChunk).get(k);
+        if (!existing || existing.shape === 0) return { ok: false, error: 'no_block' };
+        const color = resolveColorId(args.color as never);
+        const cost = paintCost(color);
+        for (const [id, need] of Object.entries(cost)) {
+          if (countItemInInventory(inventory, id as ItemId) >= (need ?? 0)) {
+            const consumed = consumeItemCount(inventory, id as ItemId, need ?? 0);
+            if (consumed) inventory = consumed;
+          }
+        }
+        const nextVal: PrimitiveValue = { ...existing, color };
+        primOverridesOf(currentChunk).set(k, nextVal);
+        const sk = subchunkKeyOf(x, z);
+        flushPrimSubchunks(currentChunk, new Set([sk]));
+        return { ok: true, data: { x, y, z, color, subchunk: sk } };
+      }
+      case 'place_blueprint': {
+        const bpId = String(args.blueprintId ?? '') as PrimitiveBlueprintId;
+        if (!(bpId in PRIMITIVE_BLUEPRINTS)) return { ok: false, error: 'invalid_blueprint_id' };
+        const x = Number(args.x);
+        const y = Number(args.y);
+        const z = Number(args.z);
+        if (!isPrimCoordInChunk(x, y, z)) return { ok: false, error: 'invalid_voxel_coord' };
+        const colorOverride = args.color !== undefined ? resolveColorId(args.color as never) : undefined;
+        const entries = compilePrimitiveBlueprint(bpId, x, y, z, colorOverride);
+        const ov = primOverridesOf(currentChunk);
+        const dirty = new Set<string>();
+        for (const e of entries) {
+          ov.set(vox3Key(e.x, e.y, e.z), { shape: e.shape, rot: e.rot, color: e.color, finish: e.finish, flags: e.flags });
+          dirty.add(subchunkKeyOf(e.x, e.z));
+        }
+        flushPrimSubchunks(currentChunk, dirty);
+        return { ok: true, data: { blueprintId: bpId, placed: entries.length, subchunks: [...dirty] } };
       }
       default:
         return { ok: false, error: `unknown_tool:${name}` };

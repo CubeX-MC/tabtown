@@ -67,8 +67,22 @@ import {
   type VoxelMatId,
 } from '../../packages/core/src/protocol/voxels';
 import { countItemInInventory, consumeItemCount } from '../../packages/core/src/protocol/items';
+import {
+  AIR_PRIMITIVE,
+  compilePrimitiveBlueprint,
+  encodeSubchunkPrimitives,
+  findDetachedFloatingCells,
+  isPrimCoordInChunk,
+  paintCost,
+  primitiveCraftCost,
+  unpackVox3Key,
+  vox3Key,
+  type PrimitiveBlueprintId,
+  type PrimitiveEntry,
+  type PrimitiveValue,
+} from '../../packages/core/src/protocol/primitives';
 import { detectVoxelClusters, upsertPlaceNameEntry } from '../../packages/core/src/world/clusters';
-import { clustersOf, mergedVoxelGridOf, placeNamesOf, seedVoxelsOf, setChunkClusters, setChunkPlaceNames, setChunkVoxelOverrides, voxelOverridesOf } from '../state/voxelWorld';
+import { clustersOf, mergedPrimitiveGridOf, mergedVoxelGridOf, placeNamesOf, primitiveOverridesOf, seedVoxelsOf, setChunkClusters, setChunkPlaceNames, setChunkPrimitiveOverrides, setChunkVoxelOverrides, setPrimitiveAtLocal, voxelOverridesOf } from '../state/voxelWorld';
 import {
   buildIncidentEvidence,
   createPoiseTracker,
@@ -278,6 +292,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     for (const ck of aoi.window()) {
       const view = world.view(ck);
       setChunkVoxelOverrides(ck, view.voxelOverrides);
+      setChunkPrimitiveOverrides(ck, view.primitiveOverrides);
       setChunkPlaceNames(ck, view.placeNames);
       const cls = detectVoxelClusters(ck, mergedVoxelGridOf(ck), {
         placeNames: view.placeNames,
@@ -426,6 +441,33 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       setChunkClusters(chunk, cls);
       world.putPlaceName(chunk, clusterId, clean);
       patchTown((s) => ({ voxelClusters: cls, voxelRev: s.voxelRev + 1 }));
+      return null;
+    };
+    const flushPrimSubchunks = (chunk: ChunkKey, dirtySubs: ReadonlySet<string>) => {
+      const ov = primitiveOverridesOf(chunk);
+      for (const sk of dirtySubs) {
+        const parsed = parseSubchunkKey(sk);
+        if (!parsed) continue;
+        const bucket: PrimitiveEntry[] = [];
+        for (const [ek, val] of ov) {
+          const c = unpackVox3Key(ek);
+          if (c.x >= parsed.sx * SUBCHUNK_SIZE && c.x < (parsed.sx + 1) * SUBCHUNK_SIZE && c.z >= parsed.sz * SUBCHUNK_SIZE && c.z < (parsed.sz + 1) * SUBCHUNK_SIZE) {
+            bucket.push({ x: c.x & 0xf, y: c.y, z: c.z & 0xf, ...val });
+          }
+        }
+        world.putPrimSubchunk(chunk, sk, bucket.length ? encodeSubchunkPrimitives(bucket) : null);
+      }
+    };
+    const placePrimitiveBatch = (chunk: ChunkKey, entries: readonly PrimitiveEntry[]): string | null => {
+      const valid = entries.filter((e) => isPrimCoordInChunk(e.x, e.y, e.z));
+      if (!valid.length) return t('体素坐标或材质无效');
+      const dirty = new Set<string>();
+      for (const e of valid) {
+        setPrimitiveAtLocal(chunk, e.x, e.y, e.z, { shape: e.shape, rot: e.rot, color: e.color, finish: e.finish, flags: e.flags });
+        dirty.add(subchunkKeyOf(e.x, e.z));
+      }
+      flushPrimSubchunks(chunk, dirty);
+      patchTown((s) => ({ voxelRev: s.voxelRev + 1 }));
       return null;
     };
     const withdrawFromContainer = (containerId: string, slotIndex: number): string | null => {
@@ -1732,6 +1774,71 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       return null;
     },
     namePlace: namePlaceLocal,
+    /** v3: 纯几何体素建造、挖掘（含承重失稳坍塌）、刷漆与组合家具蓝图 */
+    placePrimitive: (x: number, y: number, z: number, value: PrimitiveValue): string | null => {
+      if (!isPrimCoordInChunk(x, y, z) || value.shape < 1 || value.shape > 15) return t('体素坐标或材质无效');
+      const cost = primitiveCraftCost(value);
+      let nextInv = useTownStore.getState().inventory;
+      for (const [id, need] of Object.entries(cost)) {
+        if (countItemInInventory(nextInv, id as never) >= (need ?? 0)) {
+          const consumed = consumeItemCount(nextInv, id as never, need ?? 0);
+          if (consumed) nextInv = consumed;
+        }
+      }
+      const err = placePrimitiveBatch(aoi.current(), [{ x, y, z, ...value }]);
+      if (!err) {
+        patchTown({ inventory: nextInv });
+        syncSelfHeld();
+      }
+      return err;
+    },
+    breakPrimitive: (x: number, y: number, z: number): string | null => {
+      if (!isPrimCoordInChunk(x, y, z)) return t('体素坐标或材质无效');
+      const chunk = aoi.current();
+      const grid = mergedPrimitiveGridOf(chunk);
+      const old = grid.get(vox3Key(x, y, z));
+      if (!old || old.shape === 0) return t('此处没有方块');
+      const dirty = new Set<string>([subchunkKeyOf(x, z)]);
+      setPrimitiveAtLocal(chunk, x, y, z, AIR_PRIMITIVE);
+      // Deterministic structural collapse: drop detached floating pieces cleanly!
+      const detached = findDetachedFloatingCells(mergedPrimitiveGridOf(chunk), [{ x, y, z }], 24);
+      for (const d of detached) {
+        setPrimitiveAtLocal(chunk, d.x, d.y, d.z, AIR_PRIMITIVE);
+        dirty.add(subchunkKeyOf(d.x, d.z));
+      }
+      flushPrimSubchunks(chunk, dirty);
+      const worldPt = chunkLocalVoxelToWorld(x, y, z, chunk);
+      emitSound('voxel_break', `${x}:${y}:${z}`, worldPt, VOXEL_HEAR_RADIUS_M);
+      patchTown((s) => ({ voxelRev: s.voxelRev + 1 }));
+      return null;
+    },
+    paintBlock: (x: number, y: number, z: number, colorId: number): string | null => {
+      if (!isPrimCoordInChunk(x, y, z)) return t('体素坐标或材质无效');
+      const chunk = aoi.current();
+      const old = mergedPrimitiveGridOf(chunk).get(vox3Key(x, y, z));
+      if (!old || old.shape === 0) return t('此处没有方块');
+      const cleanColor = Math.max(0, Math.min(31, colorId));
+      const cost = paintCost(cleanColor);
+      let nextInv = useTownStore.getState().inventory;
+      for (const [id, need] of Object.entries(cost)) {
+        if (countItemInInventory(nextInv, id as never) >= (need ?? 0)) {
+          const consumed = consumeItemCount(nextInv, id as never, need ?? 0);
+          if (consumed) nextInv = consumed;
+        }
+      }
+      const err = placePrimitiveBatch(chunk, [{ x, y, z, ...old, color: cleanColor }]);
+      if (!err) {
+        patchTown({ inventory: nextInv });
+        syncSelfHeld();
+      }
+      return err;
+    },
+    placePrimitiveBlueprint: (blueprintId: PrimitiveBlueprintId, worldX: number, worldY: number, worldZ: number, colorOverride?: number): string | null => {
+      const chunk = aoi.current();
+      const local = worldToChunkLocalVoxel(worldX, Math.max(0, worldY), worldZ, chunk);
+      const entries = compilePrimitiveBlueprint(blueprintId, local.x, local.y, local.z, colorOverride);
+      return placePrimitiveBatch(chunk, entries);
+    },
     setVoxelElevation: (y: number) => patchTown({ voxelElevation: Math.max(0, Math.min(15, Math.floor(y))) }),
     setThoughtsPerMinute: (n: number) => agents.setThoughtsPerMinute(n),
     setSovereignEnabled,
