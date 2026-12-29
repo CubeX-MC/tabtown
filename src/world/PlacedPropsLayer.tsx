@@ -1,11 +1,16 @@
 import { useFrame } from '@react-three/fiber';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { useTown } from '../app/context';
+import { checkCatalogPlacement } from '../state/ux';
 import { useTownStore } from '../state/useTownStore';
 import { plotOriginOf } from '../state/voxelSync';
 import type { PlacedProp, PortalAnchor } from '../types/protocol';
-import { PREFABS } from '../types/world';
+import { chunkAt, chunkCenter, PREFABS } from '../types/world';
+import { layoutOf } from './layout';
+import { MicroGeometryMesh } from './MicroGeometryMesh';
+import { VOXEL_PALETTE } from './voxel';
 import { motes, residue, seedOf, weather } from './decayGeometry';
 import { blueprintMaterial, moteMaterial, phantomMaterial, residueMaterial } from './fxMaterials';
 import { blob, flatMaterial, glowMaterial, mergeParts } from './geometry';
@@ -104,45 +109,101 @@ const ChunkProps = memo(({ stage: { props } }: { stage: ChunkStage }) => {
 });
 ChunkProps.displayName = 'ChunkProps';
 
-const ghostMaterial = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.55, depthWrite: false });
+const ghostMaterial = new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.48, depthWrite: false, roughness: 0.6 });
+const ghostEdgeMat = new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.85, depthWrite: false });
+const voxelEdgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.03, 1.03, 1.03));
 
 const BuildGhost = () => {
   const town = useTown();
   const tool = useTownStore((s) => s.buildPrefab);
+  const buildCatalogId = useTownStore((s) => s.buildCatalogId);
+  const buildMicroSpec = useTownStore((s) => s.buildMicroSpec);
+  const buildRotY = useTownStore((s) => s.buildRotY);
+  const buildMaterial = useTownStore((s) => s.buildMaterial);
   const mesh = useRef<THREE.Mesh>(null);
+  const edge = useRef<THREE.LineSegments>(null);
+  const catalogGroup = useRef<THREE.Group>(null);
+  const [catalogValid, setCatalogValid] = useState(true);
+  const validRef = useRef(true);
+
+  const activeCatalogSpec = useMemo(
+    () => buildMicroSpec ?? (buildCatalogId ? getSmallvilleTemplate(buildCatalogId)?.microGeo ?? null : null),
+    [buildCatalogId, buildMicroSpec],
+  );
   const geometry = useMemo(
     () => (tool === 'remove' || tool === 'nudge'
       ? new THREE.TorusGeometry(0.9, 0.06, 6, 24).rotateX(Math.PI / 2).translate(0, 0.15, 0)
       : tool === 'voxel'
-        ? new THREE.BoxGeometry(1.02, 1.02, 1.02)
+        ? new THREE.BoxGeometry(1.01, 1.01, 1.01)
         : buildPrefab(tool, PREFABS[tool].defaultColor)),
     [tool],
   );
   useEffect(() => () => geometry.dispose(), [geometry]);
-  useFrame(({ camera }) => {
+
+  useFrame(() => {
+    const s = useTownStore.getState();
+    if (activeCatalogSpec && catalogGroup.current) {
+      if (mesh.current) mesh.current.visible = false;
+      if (edge.current) edge.current.visible = false;
+      catalogGroup.current.visible = pointer.isValid;
+      if (!pointer.isValid) return;
+      catalogGroup.current.position.set(pointer.x, heightAt(pointer.x, pointer.z), pointer.z);
+      catalogGroup.current.rotation.y = s.buildRotY;
+      const chunk = chunkAt({ x: pointer.x, z: pointer.z });
+      const ok = checkCatalogPlacement(pointer.x, pointer.z, s.props, s.artifacts, layoutOf(chunk).footprints, chunkCenter(chunk)).valid;
+      if (ok !== validRef.current) {
+        validRef.current = ok;
+        setCatalogValid(ok);
+      }
+      return;
+    }
+    if (catalogGroup.current) catalogGroup.current.visible = false;
     if (!mesh.current) return;
-    mesh.current.visible = pointer.isValid;
-    mesh.current.position.set(pointer.x, heightAt(pointer.x, pointer.z), pointer.z);
-    mesh.current.rotation.y = Math.atan2(camera.position.x - town.self.pos.x, camera.position.z - town.self.pos.z);
     if (tool === 'voxel') {
-      // 搭建时停在点中那一面的外侧，拆除与写标签时罩住点中的方块
-      const { buildMaterial, buildBrush } = useTownStore.getState();
-      const isPlacing = buildMaterial !== 0 && buildBrush !== 'tag';
+      const isPlacing = s.buildMaterial !== 0 && s.buildBrush !== 'tag';
       const { plot } = pointer;
       const cell = plot && (isPlacing ? plot.hit.empty : plot.hit.solid);
       mesh.current.visible = !!cell;
+      if (edge.current) edge.current.visible = !!cell;
       if (plot && cell) {
         const corner = plotOriginOf(plot.chunk);
-        mesh.current.position.set(corner.x + cell.x + 0.5, cell.y + 0.5, corner.z + cell.z + 0.5);
+        const px = corner.x + cell.x + 0.5;
+        const py = cell.y + 0.5;
+        const pz = corner.z + cell.z + 0.5;
+        mesh.current.position.set(px, py, pz);
+        edge.current?.position.set(px, py, pz);
       }
       mesh.current.rotation.y = 0;
-      ghostMaterial.color.set(isPlacing ? '#7fd0a0' : buildBrush === 'tag' ? '#ffd98a' : '#e0705a');
+      const tint = isPlacing ? (VOXEL_PALETTE[buildMaterial]?.color ?? '#8de0ad') : s.buildBrush === 'tag' ? '#ffd98a' : '#ef7b6c';
+      ghostMaterial.color.set(tint);
+      ghostEdgeMat.color.set(isPlacing ? '#e8fff2' : s.buildBrush === 'tag' ? '#ffd98a' : '#ff998b');
       return;
     }
+    if (edge.current) edge.current.visible = false;
+    mesh.current.visible = pointer.isValid;
+    mesh.current.position.set(pointer.x, heightAt(pointer.x, pointer.z), pointer.z);
+    mesh.current.rotation.y = s.buildRotY;
     const isOk = tool === 'nudge' || (tool !== 'remove' && town.builder.check(town.self, tool, pointer.x, pointer.z) === 'ok');
-    ghostMaterial.color.set(isOk ? '#7fd0a0' : '#e0705a');
+    ghostMaterial.color.set(isOk ? '#8de0ad' : '#ef7b6c');
   });
-  return <mesh ref={mesh} geometry={geometry} material={ghostMaterial} visible={false} />;
+
+  return (
+    <>
+      <mesh ref={mesh} geometry={geometry} material={ghostMaterial} visible={false} renderOrder={4} />
+      <lineSegments ref={edge} geometry={voxelEdgeGeo} material={ghostEdgeMat} visible={false} renderOrder={5} />
+      <group ref={catalogGroup} rotation-y={buildRotY} visible={false}>
+        {activeCatalogSpec && (
+          <>
+            <MicroGeometryMesh spec={activeCatalogSpec} ghost={catalogValid ? 'valid' : 'invalid'} />
+            <mesh position={[0, 0.02, 0]} rotation-x={-Math.PI / 2}>
+              <ringGeometry args={[0.62, 0.72, 32]} />
+              <meshBasicMaterial color={catalogValid ? '#8de0ad' : '#ef7b6c'} transparent opacity={0.78} depthWrite={false} toneMapped={false} />
+            </mesh>
+          </>
+        )}
+      </group>
+    </>
+  );
 };
 
 /** 锚点在中心广场的那一端没有摆件记录，点亮后直接由锚点渲染 */

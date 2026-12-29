@@ -104,7 +104,7 @@ export const PlayerController = () => {
         observerPos.current.y - Math.max(0.25, Math.abs(rise)) * 20,
         observerPos.current.z + fwdZ * flat * 20,
       );
-      if (isLocked) picker.current?.aimCenter();
+      if (isLocked || isFirstPerson) picker.current?.aimCenter();
       if (marker.current) marker.current.visible = false;
       return;
     }
@@ -151,7 +151,7 @@ export const PlayerController = () => {
       if (!wasAirborne.current) jolt.land(body.landingSpeed());
     }
     moveCamera(camera, rig, { isFirstPerson, isLocked }, dt, !wasAirborne.current);
-    if (isLocked) picker.current?.aimCenter();
+    if (isLocked || isFirstPerson) picker.current?.aimCenter();
     if (marker.current) marker.current.visible = performance.now() < markerUntil.current;
   });
 

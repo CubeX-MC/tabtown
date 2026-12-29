@@ -1,6 +1,8 @@
-import type { ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 import { useTown } from '../app/context';
 import { playEffect } from '../app/sounds';
+import { castsResident, castsSelf } from '../state/cast';
+import { aiStatusSummary } from '../state/ux';
 import { chooseFog, patchTown, useTownStore, type Panel } from '../state/useTownStore';
 import { cycleRenderView, toggleObserver } from '../world/controls/keyboard';
 import { Icon, type IconName } from './Icon';
@@ -10,9 +12,38 @@ const togglePanel = (panel: Panel) => patchTown((s) => ({ panel: s.panel === pan
 export const toggleMesh = () => patchTown((s) => ({ isMeshVisible: !s.isMeshVisible }));
 export const toggleBuild = () => patchTown((s) => ({ isBuilding: !s.isBuilding }));
 export const togglePoseMenu = () => patchTown((s) => ({ isPoseMenuOpen: !s.isPoseMenuOpen }));
+export const openAiSettings = () => patchTown({ panel: 'settings', settingsTab: 'ai' });
+
+const useAiSummary = () => {
+  const engine = useTownStore((s) => s.engine);
+  const engineBackend = useTownStore((s) => s.engineBackend);
+  const casting = useTownStore((s) => s.casting);
+  const sovereignPeerId = useTownStore((s) => s.sovereignPeerId);
+  const rentalEnabled = useTownStore((s) => s.rental.enabled);
+  const agentCards = useTownStore((s) => s.agentCards);
+  const mcpCount = Object.values(agentCards).filter((c) => /daemon|mcp/i.test(c.runtime ?? '')).length;
+  const summary = aiStatusSummary({
+    engineState: engine.state,
+    engineTier: engine.tier,
+    hasBridge: engineBackend === 'bridge',
+    standInOn: castsSelf(casting),
+    sovereignOn: castsResident(casting) && Boolean(sovereignPeerId),
+    rentalOn: rentalEnabled,
+    mcpConnectedCount: mcpCount,
+  });
+  const text = summary.mode === 'loading'
+    ? t('AI：载入中…')
+    : summary.mode === 'local'
+      ? t('AI：本地 WebGPU · {0} 启用', summary.activeRoles)
+      : summary.mode === 'bridge'
+        ? t('AI：桥接 · {0} 启用', summary.activeRoles)
+        : summary.mode === 'mcp'
+          ? t('AI：MCP 已连接')
+          : t('AI：关闭（观察）');
+  return { ...summary, text };
+};
 
 interface ToolProps { icon: IconName; name: string; hint: string; hotkey?: string; isOn?: boolean; isQuiet?: boolean; onUse: () => void; children?: ReactNode }
-/** 常用的带文字，少用的只留图标；悬停都能看到说明和快捷键 */
 const Tool = ({ icon, name, hint, hotkey, isOn, isQuiet = false, onUse, children }: ToolProps) => (
   <button type="button" className={isQuiet ? 'tool quiet' : 'tool'} aria-label={name} aria-pressed={isOn} title={`${isQuiet ? t('{0}：', name) : ''}${hint}`}
     onClick={() => { playEffect('tap'); onUse(); }}>
@@ -34,30 +65,93 @@ export const Toolbar = () => {
   const isObserver = useTownStore((s) => s.viewMode === 'observer');
   const isIso25d = useTownStore((s) => s.viewMode === 'iso25d');
   const isTuring = useTownStore((s) => s.isTuring);
+  const directPeers = useTownStore((s) => s.network.directPeers);
+  const aliveRelays = useTownStore((s) => s.network.relays.filter((r) => r.alive).length);
+  const ai = useAiSummary();
+  const [menuOpen, setMenuOpen] = useState(false);
+
   return (
-    <nav className="toolbar card" aria-label={t('工具')}>
-      <Tool icon="build" name={t('建造')} hint={t('摆放物件、搭方块')} hotkey="B" isOn={isBuilding} onUse={toggleBuild} />
-      <Tool icon="pose" name={t('动作')} hint={t('坐下、躺下、跳舞……')} hotkey="X" isOn={isPosing} onUse={togglePoseMenu} />
-      <Tool icon="avatar" name={isAfk ? t('收回控制') : t('托管给分身')} hint={t('离开时让分身替你逛小镇')} isOn={isAfk} onUse={() => town.setAfk(!isAfk)} />
-      <i className="divider" />
-      <button
-        type="button"
-        className="tool pill-toggle"
-        aria-pressed={isIso25d}
-        title={t('切换 2.5D 固定视角与 3D 自由视角')}
-        onClick={cycleRenderView}
-      >
-        <span>{isIso25d ? '2.5D' : '3D'}</span>
-      </button>
-      <Tool icon="mesh" name={isObserver ? t('回到化身') : t('上帝观测')} hint={t('自由飞翔俯瞰小镇并透视 AI 公民（V / O）')} isOn={isObserver} onUse={toggleObserver} />
-      <button type="button" className="tool pill-toggle" aria-pressed={!isTuring} title={t('切换开放观测与图灵迷雾模式')} onClick={() => chooseFog(!isTuring)}>
-        <span>{isTuring ? t('图灵迷雾') : t('开放观测')}</span>
-      </button>
-      <Tool isQuiet icon="beckon" name={t('招手')} hint={t('招呼附近的人过来（G）')} onUse={town.beckon} />
-      <Tool isQuiet icon="mesh" name={t('连接透视')} hint={t('显示四层宏观社会态势图（Tab）')} isOn={isMeshVisible} onUse={toggleMesh} />
-      <Tool isQuiet icon="claims" name={t('承诺函')} hint={t('签发、兑付与转让承诺')} onUse={() => togglePanel('claims')}>{pending > 0 && <b className="badge">{pending}</b>}</Tool>
-      <Tool isQuiet icon="debug" name={t('调试')} hint={t('身份标识与时间快进')} isOn={isDebugging} onUse={() => togglePanel('debug')} />
-      <Tool isQuiet icon="settings" name={t('设置')} hint={t('画面、操作、身份、网络')} onUse={() => togglePanel('settings')} />
-    </nav>
+    <>
+      {/* Desktop Top Toolbar */}
+      <nav className="toolbar card desktop-only-bar" aria-label={t('工具')}>
+        <button
+          type="button"
+          className={`tool ai-status-pill tone-${ai.tone}`}
+          data-testid="ai-status-pill"
+          title={t('打开智能体与模型设置')}
+          onClick={() => { playEffect('tap'); openAiSettings(); }}
+        >
+          <i className={`ai-dot tone-${ai.tone}`} aria-hidden="true" />
+          <span>{ai.text}</span>
+        </button>
+        <i className="divider" />
+        <Tool icon="build" name={t('建造')} hint={t('摆放物件、搭方块')} hotkey="B" isOn={isBuilding} onUse={toggleBuild} />
+        <Tool icon="pose" name={t('动作')} hint={t('坐下、躺下、跳舞……')} hotkey="X" isOn={isPosing} onUse={togglePoseMenu} />
+        <Tool icon="avatar" name={isAfk ? t('收回控制') : t('托管给分身')} hint={t('离开时让分身替你逛小镇')} isOn={isAfk} onUse={() => town.setAfk(!isAfk)} />
+        <i className="divider" />
+        <button
+          type="button"
+          className="tool pill-toggle"
+          aria-pressed={isIso25d}
+          title={t('切换 2.5D 固定视角与 3D 自由视角')}
+          onClick={cycleRenderView}
+        >
+          <span>{isIso25d ? '2.5D' : '3D'}</span>
+        </button>
+        <Tool icon="mesh" name={isObserver ? t('回到化身') : t('上帝观测')} hint={t('自由飞翔俯瞰小镇并透视 AI 公民（V / O）')} isOn={isObserver} onUse={toggleObserver} />
+        <button type="button" className="tool pill-toggle" aria-pressed={!isTuring} title={t('切换开放观测与图灵迷雾模式')} onClick={() => chooseFog(!isTuring)}>
+          <span>{isTuring ? t('图灵迷雾') : t('开放观测')}</span>
+        </button>
+        <Tool isQuiet icon="beckon" name={t('招手')} hint={t('招呼附近的人过来（G）')} onUse={town.beckon} />
+        <Tool isQuiet icon="mesh" name={t('连接透视')} hint={t('显示四层宏观社会态势图（Tab）')} isOn={isMeshVisible} onUse={toggleMesh} />
+        <Tool isQuiet icon="claims" name={t('承诺函')} hint={t('签发、兑付与转让承诺')} onUse={() => togglePanel('claims')}>{pending > 0 && <b className="badge">{pending}</b>}</Tool>
+        <Tool isQuiet icon="debug" name={t('调试')} hint={t('身份标识与时间快进')} isOn={isDebugging} onUse={() => togglePanel('debug')} />
+        <Tool isQuiet icon="settings" name={t('设置')} hint={t('画面、操作、身份、网络')} onUse={() => togglePanel('settings')} />
+      </nav>
+
+      {/* Mobile Compact Header (<= 768px) */}
+      <header className="mobile-header card" aria-label={t('工具')}>
+        <div className="mobile-header-left">
+          <i className={`dot ${aliveRelays ? 'up' : ''}`} aria-hidden="true" />
+          <strong>TabTown</strong>
+          <span className="mobile-peer-badge">{directPeers}</span>
+        </div>
+        <div className="mobile-header-right">
+          <button
+            type="button"
+            className="mobile-icon-btn"
+            aria-label={ai.text}
+            title={ai.text}
+            onClick={openAiSettings}
+          >
+            <i className={`ai-dot tone-${ai.tone}`} />
+          </button>
+          <button
+            type="button"
+            className="mobile-icon-btn"
+            aria-label={t('菜单')}
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((v) => !v)}
+          >
+            ☰
+          </button>
+        </div>
+      </header>
+
+      {menuOpen && (
+        <div className="mobile-menu-drawer card" role="menu">
+          <button type="button" onClick={() => { setMenuOpen(false); openAiSettings(); }}>{ai.text}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); toggleBuild(); }}>{t('建造')}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); togglePoseMenu(); }}>{t('动作')}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); town.setAfk(!isAfk); }}>{isAfk ? t('收回控制') : t('托管给分身')}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); cycleRenderView(); }}>{isIso25d ? '2.5D → 3D' : '3D → 2.5D'}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); toggleObserver(); }}>{isObserver ? t('回到化身') : t('上帝观测')}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); chooseFog(!isTuring); }}>{isTuring ? t('图灵迷雾') : t('开放观测')}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); toggleMesh(); }}>{t('连接透视')}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); togglePanel('claims'); }}>{t('承诺函')}{pending > 0 ? ` (${pending})` : ''}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); togglePanel('settings'); }}>{t('设置')}</button>
+        </div>
+      )}
+    </>
   );
 };

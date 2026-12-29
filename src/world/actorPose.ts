@@ -82,10 +82,12 @@ const gesture = (actor: ActorRuntime, rig: Rig, t: number) => {
     }
     case 'sit': return seat(rig, -0.02);
     case 'inspect':
-      legs(rig, [-1.2, 0.5, 1.1, 0.9]);
-      armR.rotation.set(-1.2 + Math.sin(t * 3) * 0.15, 0, -0.1);
-      torso.position.y = -0.24 - SINK_M * 0.4;
-      torso.rotation.x = 0.3;
+      legs(rig, [-0.55, 0.25, 0.72, 0.52]);
+      armL.rotation.set(-0.78 + Math.sin(t * 4.2) * 0.14, 0, -0.18);
+      armR.rotation.set(-1.12 - Math.sin(t * 4.2) * 0.18, 0, 0.16);
+      elbows(rig, -0.75 + Math.sin(t * 4.2) * 0.15, -0.82 - Math.sin(t * 4.2) * 0.18);
+      torso.position.y = -0.12 - SINK_M * 0.2 + Math.sin(t * 4.2) * 0.015;
+      torso.rotation.x = 0.22;
       return;
     default:
   }
@@ -185,8 +187,8 @@ const pose = (actor: ActorRuntime, rig: Rig, t: number, isAirborne: boolean) => 
     legs(rig, [0, 0, 0, 0]);
     armL.rotation.set(0, 0, -0.25);
     armR.rotation.set(0, 0, 0.25);
-    elbows(rig, -0.2 + Math.sin(t * 1.3) * 0.03, -0.34 + Math.sin(t * 1.3 + 1) * 0.03);
-    torso.position.y = Math.sin(t * 2) * 0.012;
+    elbows(rig, -0.2 + Math.sin(t * 1.6) * 0.04, -0.34 + Math.sin(t * 1.6 + 1) * 0.04);
+    torso.position.y = Math.sin(t * 2.2) * 0.018;
   }
   if (actor.pose === 'run') torso.rotation.x = 0.16;
   if (actor.pose === 'none') gesture(actor, rig, t);

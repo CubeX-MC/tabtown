@@ -1,8 +1,9 @@
 import type { TownClient } from '../../app/townClient';
+import { isInputFocused } from '../../state/ux';
 import { patchTown, useTownStore } from '../../state/useTownStore';
 
 export const isTypingTarget = (target: EventTarget | null): boolean =>
-  target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
+  isInputFocused(target, target, 'none');
 /** 用键盘逐个切换按钮的人按空格是想按下按钮，不是跳 */
 const isKeyboardOnButton = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && target.matches('button:focus-visible, [role="button"]:focus-visible, summary:focus-visible');
@@ -72,7 +73,8 @@ export const attachKeyboard = (town: TownClient) => {
     }
   };
   const onDown = (e: KeyboardEvent) => {
-    if (isTypingTarget(e.target)) return;
+    const { panel } = useTownStore.getState();
+    if (isInputFocused(e.target, document.activeElement, panel)) return;
     if (e.code.startsWith('Shift')) controls.isCrouching = true;
     if (e.ctrlKey || e.metaKey || e.altKey || (e.code === 'Space' && isKeyboardOnButton(e.target))) return;
     if (!(e.code in MOVES)) {

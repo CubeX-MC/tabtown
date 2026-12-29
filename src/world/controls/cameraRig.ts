@@ -29,8 +29,9 @@ const GROUND_CLEARANCE = 0.35;
 const LOOK_AHEAD = 10;
 const SWAY_M = 0.16;
 
+export const FP_PITCH_LIMIT = (82 * Math.PI) / 180;
 export const clampPitch = (pitch: number, { isFirstPerson, isLocked }: ViewMode): number =>
-  THREE.MathUtils.clamp(pitch, isFirstPerson ? -1.5 : isLocked ? -0.35 : 0.12, isFirstPerson ? 1.5 : 1.35);
+  THREE.MathUtils.clamp(pitch, isFirstPerson ? -FP_PITCH_LIMIT : isLocked ? -0.35 : 0.12, isFirstPerson ? FP_PITCH_LIMIT : 1.35);
 
 /** 角色背对镜头时的朝向 */
 export const facingOf = (yaw: number): number => yaw + Math.PI;

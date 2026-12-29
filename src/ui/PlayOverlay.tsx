@@ -1,32 +1,73 @@
-import { useEffect, useState } from 'react';
-import { gardenStateAt } from '../../packages/core/src/protocol/smallvilleCatalog';
+import { useEffect, useRef, useState } from 'react';
+import { gardenStateAt, getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { useTown } from '../app/context';
 import { interact } from '../app/interact';
 import { stageOf, STAGE_LABEL } from '../state/decay';
-import { patchTown, useTownStore } from '../state/useTownStore';
+import { useTownStore } from '../state/useTownStore';
 import { PREFABS } from '../types/world';
 import { regionName } from '../world/biomes';
+import { ITEM_VISUALS } from '../world/itemCatalog';
+import { pointer } from '../world/pointer';
 import { VOXEL_PALETTE } from '../world/voxel';
-import { t } from '../i18n';
+import { lang, t } from '../i18n';
 
-/** 鼠标锁定时的准星，以及此刻左右键各做什么 */
+const RING_CIRCUMFERENCE = 2 * Math.PI * 13;
+
+/** Centered First-Person / Pointer-Lock reticle with live target glow and hold-to-mine circular ring. */
 export const Crosshair = () => {
   const isLocked = useTownStore((s) => s.isLocked);
-  const isMasonry = useTownStore((s) => s.isBuilding && s.buildPrefab === 'voxel');
+  const isFirstPerson = useTownStore((s) => s.isFirstPerson);
+  const isMasonry = useTownStore((s) => s.isBuilding && s.buildPrefab === 'voxel' && !s.buildCatalogId && !s.buildMicroSpec);
   const isBuilding = useTownStore((s) => s.isBuilding);
-  if (!isLocked) return null;
-  const hint = isMasonry ? t('左键拆 · 右键搭 · 滚轮换材质') : isBuilding ? t('点击摆放') : '';
+  const ringRef = useRef<SVGCircleElement>(null);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let raf = 0;
+    const sync = () => {
+      if (wrapRef.current) {
+        wrapRef.current.dataset.target = pointer.isInteractable ? '1' : '0';
+        wrapRef.current.dataset.mining = pointer.mineProgress > 0.01 ? '1' : '0';
+      }
+      if (ringRef.current) {
+        ringRef.current.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - Math.min(1, pointer.mineProgress)));
+      }
+      raf = requestAnimationFrame(sync);
+    };
+    raf = requestAnimationFrame(sync);
+    return () => cancelAnimationFrame(raf);
+  }, []);
+
+  if (!isLocked && !isFirstPerson) return null;
+  const hint = isMasonry
+    ? t('左键拆 · 右键搭 · 中键吸管 · 滚轮换材质')
+    : isBuilding
+      ? t('右键摆放 · R 旋转')
+      : isLocked
+        ? t('左键按住采集 · 右键互动 · 滚轮换格')
+        : t('点击画面锁定视角 · 滚轮换格');
+
   return (
     <>
-      <i className="crosshair" aria-hidden="true" />
-      <p className="lock-hint">{hint && <b>{hint}</b>}<span>{t('Esc 松开鼠标 · V 切换视角')}</span></p>
+      <div ref={wrapRef} className="reticle" data-target="0" data-mining="0" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="32" height="32">
+          <circle className="reticle-ring" cx="16" cy="16" r="13" fill="none" strokeWidth="2.4"
+            strokeDasharray={RING_CIRCUMFERENCE} strokeDashoffset={RING_CIRCUMFERENCE} ref={ringRef} />
+          <circle className="reticle-dot" cx="16" cy="16" r="2.2" />
+        </svg>
+        <i className="reticle-cross" />
+      </div>
+      <p className="lock-hint">
+        {hint && <b>{hint}</b>}
+        <span>{isLocked ? t('Esc 松开鼠标 · V 切换视角') : t('V 切换视角')}</span>
+      </p>
     </>
   );
 };
 
-/** 锁定鼠标搭方块时显示的材质栏，数字键或滚轮选择 */
+/** Material hotbar shown when pointer-locked in plot-build mode. */
 export const Hotbar = () => {
-  const isShown = useTownStore((s) => s.isLocked && s.isBuilding && s.buildPrefab === 'voxel');
+  const isShown = useTownStore((s) => s.isLocked && s.isBuilding && s.buildPrefab === 'voxel' && !s.buildCatalogId && !s.buildMicroSpec);
   const material = useTownStore((s) => s.buildMaterial);
   const blocks = useTownStore((s) => s.blocks);
   if (!isShown) return null;
@@ -41,7 +82,6 @@ export const Hotbar = () => {
 };
 
 const REGION_MS = 3_600;
-/** 走进新的地域时，报一次地名 */
 export const RegionTitle = () => {
   const name = useTownStore((s) => regionName(s.chunk));
   const [shown, setShown] = useState('');
@@ -54,53 +94,77 @@ export const RegionTitle = () => {
 };
 
 const NEARBY_LABEL = {
-  bulletin: t('看公告板'), library: t('进图书馆'), portal: t('用传送门'), gate: t('穿过传送门'), landmark: t('看看里面'), bell: t('敲响钟楼'), turing: t('玩图灵摊位'), notebox: t('玩音符盒'),
-  seat: t('坐下'), sign: t('改写告示牌'),
+  bulletin: t('看公告板'),
+  library: t('进图书馆'),
+  portal: t('用传送门'),
+  gate: t('穿过传送门'),
+  landmark: t('看看里面'),
+  bell: t('敲响钟楼'),
+  turing: t('玩图灵摊位'),
+  notebox: t('玩音符盒'),
+  seat: t('坐下'),
+  sign: t('改写告示牌'),
 } as const;
+
+export const useNearbyPrompt = () => {
+  const nearby = useTownStore((s) => s.nearby);
+  const nearbyId = useTownStore((s) => s.nearbyId);
+  const ruin = useTownStore((s) => (s.nearby === 'ruin' ? s.props.find((p) => p.id === s.nearbyId) : undefined));
+  const artifact = useTownStore((s) => (s.nearby === 'artifact' ? s.artifacts.find((a) => a.artifactId === s.nearbyId) : undefined));
+  const groundItem = useTownStore((s) => (s.nearby === 'pickup' ? s.groundItems.find((g) => g.id === s.nearbyId) : undefined));
+  const container = useTownStore((s) => (s.nearby === 'container' ? s.containers.find((c) => c.id === s.nearbyId) : undefined));
+
+  if (!nearby) return null;
+  if (nearby === 'ruin') {
+    if (!ruin) return null;
+    const stage = stageOf(ruin);
+    return {
+      icon: '✨',
+      shortLabel: stage === 'forgotten' ? t('复原') : t('铭记'),
+      text: `${stage === 'forgotten' ? t('考古复原') : t('铭记')}${t('：')}${ruin.label || PREFABS[ruin.prefabId].name}${stage === 'phantom' ? t('，正在从集体记忆中淡出') : t('（{0}）', STAGE_LABEL[stage])}`,
+    };
+  }
+  if (nearby === 'artifact') {
+    if (!artifact) return null;
+    const tpl = getSmallvilleTemplate(artifact.catalogId);
+    const firstQa = tpl?.quickActions[0];
+    const artState = (artifact.catalogId === 'garden_bed' ? gardenStateAt(artifact.stateText, artifact.lastMutatedAt, Date.now()) : artifact.stateText) || 'idle';
+    const actionLabel = firstQa ? (lang === 'en' ? firstQa.labelEn : firstQa.labelZh) : artifact.name;
+    const emoji = tpl?.activityKind === 'brew' ? '☕' : tpl?.activityKind === 'cook' ? '🍲' : tpl?.activityKind === 'music' ? '🎹' : tpl?.activityKind === 'paint' ? '🎨' : tpl?.activityKind === 'speak' ? '🎙' : tpl?.activityKind === 'garden' ? '🌿' : '✦';
+    return {
+      icon: emoji,
+      shortLabel: tpl ? actionLabel : t('互动'),
+      text: tpl ? `${actionLabel} · ${artifact.name}` : `${artifact.name} — ${artState.slice(0, 32)}`,
+    };
+  }
+  if (nearby === 'pickup') {
+    if (!groundItem) return null;
+    const label = groundItem.slot.kind === 'item'
+      ? `${ITEM_VISUALS[groundItem.slot.itemId]?.label ?? groundItem.slot.itemId} ×${groundItem.slot.qty}`
+      : groundItem.slot.name;
+    return { icon: '✋', shortLabel: t('拾取'), text: t('拾取 {0}', label) };
+  }
+  if (nearby === 'gather') {
+    const label = nearbyId && nearbyId in ITEM_VISUALS ? ITEM_VISUALS[nearbyId as keyof typeof ITEM_VISUALS].label : t('资源');
+    return { icon: '⛏', shortLabel: t('采集'), text: t('采集 {0}', label) };
+  }
+  if (nearby === 'container') {
+    const name = container?.kind === 'lockbox' ? t('铁锁箱') : t('木箱');
+    return { icon: '📦', shortLabel: t('打开'), text: t('打开{0}', name) };
+  }
+  const label = NEARBY_LABEL[nearby as keyof typeof NEARBY_LABEL];
+  if (!label) return null;
+  const icon = nearby === 'seat' ? '🪑' : nearby === 'bell' ? '🔔' : nearby === 'bulletin' ? '📋' : nearby === 'library' ? '📚' : '✦';
+  return { icon, shortLabel: label, text: label };
+};
 
 export const NearbyPrompt = () => {
   const town = useTown();
-  const nearby = useTownStore((s) => s.nearby);
-  const ruin = useTownStore((s) => (s.nearby === 'ruin' ? s.props.find((p) => p.id === s.nearbyId) : undefined));
-  const artifact = useTownStore((s) => (s.nearby === 'artifact' ? s.artifacts.find((a) => a.artifactId === s.nearbyId) : undefined));
-  if (!nearby || (nearby === 'ruin' && !ruin) || (nearby === 'artifact' && !artifact)) return null;
-  const stage = ruin && stageOf(ruin);
-  const artState = artifact
-    ? (artifact.catalogId === 'garden_bed' ? gardenStateAt(artifact.stateText, artifact.lastMutatedAt, Date.now()) : artifact.stateText) || 'idle'
-    : '';
+  const prompt = useNearbyPrompt();
+  if (!prompt) return null;
   return (
-    <button type="button" className="nearby primary" onClick={() => interact(town)}>
-      <kbd>E</kbd> {artifact
-        ? <>{artifact.name} — {artState.slice(0, 36)}</>
-        : ruin && stage
-          ? <>{stage === 'forgotten' ? t('考古复原') : t('铭记')}{t('：')}{ruin.label || PREFABS[ruin.prefabId].name}{stage === 'phantom' ? t('，正在从集体记忆中淡出') : t('（{0}）', STAGE_LABEL[stage])}</>
-          : NEARBY_LABEL[nearby as keyof typeof NEARBY_LABEL]}
+    <button type="button" className="nearby card" onClick={() => interact(town)}>
+      <kbd>E</kbd> <span>{prompt.text}</span>
     </button>
-  );
-};
-
-/** 触屏上的跳与蹲；仅在触屏设备显示（见 CSS） */
-export const TouchActions = () => {
-  const town = useTown();
-  const [isCrouching, setCrouching] = useState(false);
-  const toggleCrouch = () => {
-    town.body.controls.isCrouching = !isCrouching;
-    setCrouching(!isCrouching);
-  };
-  // 按下就跳，按着不放就滑翔；键盘触发的点击没有指针事件，另走 onClick
-  const leap = () => {
-    town.touch();
-    town.body.jump();
-    town.body.controls.isGliding = true;
-  };
-  const land = () => {
-    town.body.controls.isGliding = false;
-  };
-  return (
-    <div className="touch-actions">
-      <button type="button" onClick={(e) => e.detail === 0 && town.body.jump()} onPointerDown={leap} onPointerUp={land} onPointerCancel={land} onPointerLeave={land}>{t('跳')}</button>
-      <button type="button" aria-pressed={isCrouching} onClick={toggleCrouch}>{t('蹲')}</button>
-      <button type="button" onClick={() => patchTown((s) => ({ isFirstPerson: !s.isFirstPerson }))}>{t('视角')}</button>
-    </div>
   );
 };

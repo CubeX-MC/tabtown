@@ -65,11 +65,11 @@ export function MicroSculptModal({ close }: { close: () => void }) {
 
   return createPortal(
     <dialog
-      className="card"
+      className="card micro-sculpt-dialog"
       ref={dialog}
       onCancel={close}
       aria-label={t('微雕物件')}
-      style={{ width: 'min(94vw,520px)', maxHeight: '90vh', overflow: 'auto', padding: 18, border: 0, borderRadius: 16 }}
+      style={{ width: 'min(94vw,520px)', maxHeight: '90dvh', overflow: 'auto', padding: 18, border: 0, borderRadius: 16 }}
     >
       <div style={{ display: 'grid', gap: 10 }}>
         <div className="row"><strong style={{ flex: 1 }}>{t('微雕物件')}</strong><button onClick={close}>{t('关闭')}</button></div>
