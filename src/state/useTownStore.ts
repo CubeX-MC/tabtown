@@ -20,6 +20,7 @@ import { MAX_POISE, MAX_STAMINA } from '../../packages/core/src/protocol/conflic
 import type { ActorKind, AgentCard, BulletinNote, ChunkKey, CreditTag, GroundItemRecord, IncidentEvidence, MetabolicSnapshot, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PrefabId, SemanticArtifact, ThoughtTracePayload, Vec3, Weather, WorldLogEntry } from '../types/protocol';
 import type { CropPlotRecord } from '../../packages/core/src/protocol/farming';
 import type { AnimalRecord } from '../../packages/core/src/protocol/ecology';
+import type { MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
 import { levelFor, loadQuality, saveQuality, type QualityChoice, type QualityLevel } from '../world/quality';
 import { loadControls, saveControls, type ControlScheme } from './controls';
 import { BUILD_QUOTA } from '../types/world';
@@ -169,7 +170,7 @@ export interface TownState {
   postcard: PostcardDelivery | null;
   /** 星光指引线的终点 */
   lead: Vec3 | null;
-  nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | 'turing' | 'notebox' | 'seat' | 'sign' | 'artifact' | 'pickup' | 'gather' | 'container' | 'revive' | 'crop' | 'animal' | 'plant' | null;
+  nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | 'turing' | 'notebox' | 'seat' | 'sign' | 'artifact' | 'pickup' | 'gather' | 'container' | 'revive' | 'crop' | 'animal' | 'plant' | 'relic' | 'archive_desk' | null;
   /** nearby 为 landmark / gate / ruin 时对应的摆件或锚点 */
   nearbyId: string | null;
   /** 自己的公开发言可以匿名用作图灵摊位的题目；默认不同意，只在本次打开有效 */
@@ -259,6 +260,12 @@ export interface TownState {
   incidents: IncidentEvidence[];
   crops: CropPlotRecord[];
   animals: AnimalRecord[];
+  relics: MediaRelicMeta[];
+  inspectedRelicId: string | null;
+  isArchiveMintOpen: boolean;
+  mediaSeedersByCid: Record<string, number>;
+  relicRestoreFlash: Record<string, number>;
+  rediscoveredRelics: Array<{ id: string; cid: string; title: string; ts: number }>;
   plantPreview: { x: number; z: number; ok: boolean } | null;
   stamina: number;
   poise: number;
@@ -388,6 +395,12 @@ export const useTownStore = create<TownState>(() => ({
   incidents: [],
   crops: [],
   animals: [],
+  relics: [],
+  inspectedRelicId: null,
+  isArchiveMintOpen: false,
+  mediaSeedersByCid: {},
+  relicRestoreFlash: {},
+  rediscoveredRelics: [],
   plantPreview: null,
   stamina: MAX_STAMINA,
   poise: MAX_POISE,

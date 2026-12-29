@@ -61,6 +61,12 @@ export const ItemSvgIcon = ({ id, color, secondary, outline }: { id: ItemId; col
       return <svg viewBox="0 0 24 24" className="item-svg"><path d="M5 13c0-4 3-7 7-7s7 3 7 7v3H5v-3Z" fill={color} stroke={outline} strokeWidth="1.5" /><path d="M8 12h8" stroke={secondary} strokeWidth="1.5" strokeLinecap="round" /></svg>;
     case 'bandage':
       return <svg viewBox="0 0 24 24" className="item-svg"><rect x="5" y="9" width="14" height="6" rx="2" fill={color} stroke={outline} strokeWidth="1.5" /><rect x="10" y="9" width="4" height="6" fill={secondary} /></svg>;
+    case 'book_relic':
+      return <svg viewBox="0 0 24 24" className="item-svg"><rect x="5" y="4" width="14" height="16" rx="2" fill={color} stroke={outline} strokeWidth="1.5" /><rect x="5" y="4" width="3.5" height="16" rx="1" fill={outline} opacity="0.45" /><line x1="10.5" y1="8.5" x2="16" y2="8.5" stroke={secondary} strokeWidth="1.4" strokeLinecap="round" /><line x1="10.5" y1="12" x2="16" y2="12" stroke={secondary} strokeWidth="1.4" strokeLinecap="round" /></svg>;
+    case 'disc_relic':
+      return <svg viewBox="0 0 24 24" className="item-svg"><circle cx="12" cy="12" r="8" fill="#2b2625" stroke={outline} strokeWidth="1.4" /><circle cx="12" cy="12" r="5.5" fill="none" stroke="#524a46" strokeWidth="0.7" /><circle cx="12" cy="12" r="3" fill={secondary} /><circle cx="12" cy="12" r="1" fill="#f4efe4" /></svg>;
+    case 'floppy_relic':
+      return <svg viewBox="0 0 24 24" className="item-svg"><rect x="4" y="4" width="16" height="16" rx="2" fill={color} stroke={outline} strokeWidth="1.5" /><rect x="7" y="4" width="10" height="5" rx="1" fill={secondary} /><rect x="6.5" y="12" width="11" height="6" rx="1" fill="#f4efe4" /></svg>;
     default:
       return <svg viewBox="0 0 24 24" className="item-svg"><circle cx="12" cy="12" r="7" fill={color} stroke={outline} strokeWidth="1.6" /><circle cx="12" cy="12" r="3" fill={secondary} /></svg>;
   }

@@ -1,4 +1,5 @@
 import { validateMicroGeometry, type MicroGeometrySpec } from './microGeometry.js';
+import type { MediaRelicMeta } from './mediaRelic.js';
 import type { ArtifactStationState } from './stations.js';
 import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
@@ -69,6 +70,8 @@ export interface SemanticArtifact {
   historyTail: ArtifactHistoryEntry[];   // <= 5
   /** Optional workstation slots. Absent on ordinary semantic artifacts. */
   station?: ArtifactStationState;
+  /** Optional lightweight Lost Media metadata pointer (NEVER raw file bytes). */
+  relic?: MediaRelicMeta;
 }
 
 export interface MetabolicSnapshot {

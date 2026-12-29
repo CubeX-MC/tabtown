@@ -30,6 +30,7 @@ export interface ArtifactStateRecord {
   historyTail: ArtifactHistoryEntry[];
   attachedClaim?: SignedClaim;
   station?: SemanticArtifact['station'];
+  relic?: SemanticArtifact['relic'];
 }
 
 export type ArtifactRecord = SemanticArtifact & { id: string };
@@ -55,6 +56,7 @@ export const toStateRecord = (a: SemanticArtifact, actor: PeerId, attachedClaim?
   historyTail: a.historyTail.filter((h) => h.actorPeerId === actor).slice(-5),
   ...(attachedClaim && { attachedClaim }),
   ...(a.station && { station: a.station }),
+  ...(a.relic && { relic: a.relic }),
 });
 
 export const isArtifactStateRecord = (v: unknown): v is ArtifactStateRecord => {
@@ -108,6 +110,7 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
       : current.recentWitnesses,
     historyTail: unique,
     ...(record.station && { station: record.station }),
+    ...(record.relic && { relic: record.relic }),
   };
 };
 

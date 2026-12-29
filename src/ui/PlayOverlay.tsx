@@ -117,6 +117,7 @@ export const useNearbyPrompt = () => {
   const artifact = useTownStore((s) => (s.nearby === 'artifact' ? s.artifacts.find((a) => a.artifactId === s.nearbyId) : undefined));
   const groundItem = useTownStore((s) => (s.nearby === 'pickup' ? s.groundItems.find((g) => g.id === s.nearbyId) : undefined));
   const container = useTownStore((s) => (s.nearby === 'container' ? s.containers.find((c) => c.id === s.nearbyId) : undefined));
+  const relic = useTownStore((s) => (s.nearby === 'relic' ? s.relics.find((r) => r.id === s.nearbyId) : undefined));
 
   if (!nearby) return null;
   if (nearby === 'ruin') {
@@ -134,6 +135,24 @@ export const useNearbyPrompt = () => {
   }
   if (nearby === 'artifact') {
     if (!artifact) return null;
+    if (artifact.station?.kind === 'gramophone' || artifact.catalogId === 'gramophone') {
+      return { icon: '📻', shortLabel: t('留声机'), text: t('打开留声机') };
+    }
+    if (artifact.station?.kind === 'lectern' || artifact.catalogId === 'lectern') {
+      return { icon: '📖', shortLabel: t('讲台'), text: t('打开讲台') };
+    }
+    if (artifact.station?.kind === 'bookshelf' || artifact.catalogId === 'bookshelf') {
+      return { icon: '📚', shortLabel: t('书架'), text: t('打开书架') };
+    }
+    if (artifact.station?.kind === 'archive_desk' || artifact.catalogId === 'archive_desk') {
+      return { icon: '📚', shortLabel: t('归档'), text: t('打开档案桌') };
+    }
+    if (artifact.relic) {
+      const r = artifact.relic;
+      if (r.kind === 'midi') return { icon: '💿', shortLabel: t('查看'), text: t('查看 “{0}”', r.title) };
+      if (r.kind === 'pointer') return { icon: '💾', shortLabel: t('查看'), text: t('查看 “{0}”', r.title) };
+      return { icon: '📖', shortLabel: t('阅读'), text: t('阅读 “{0}”', r.title) };
+    }
     const tpl = getSmallvilleTemplate(artifact.catalogId);
     const firstQa = tpl?.quickActions[0];
     const actionLabel = firstQa ? (lang === 'en' ? firstQa.labelEn : firstQa.labelZh) : t('动手');
@@ -178,6 +197,15 @@ export const useNearbyPrompt = () => {
   }
   if (nearby === 'plant') {
     return { icon: '🌱', shortLabel: t('播种'), text: t('播种') };
+  }
+  if (nearby === 'archive_desk') {
+    return { icon: '📚', shortLabel: t('归档'), text: t('打开档案桌') };
+  }
+  if (nearby === 'relic') {
+    if (!relic) return null;
+    if (relic.kind === 'midi') return { icon: '📼', shortLabel: t('播放'), text: t('播放 “{0}”', relic.title) };
+    if (relic.kind === 'pointer') return { icon: '💾', shortLabel: t('查看'), text: t('查看 “{0}”', relic.title) };
+    return { icon: '📖', shortLabel: t('阅读'), text: t('阅读 “{0}”', relic.title) };
   }
   if (nearby === 'container') {
     const name = container?.kind === 'lockbox' ? t('铁锁箱') : t('木箱');

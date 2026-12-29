@@ -20,6 +20,8 @@ export interface ChronicleSourceState {
   checkpoints: readonly ChunkCheckpoint[];
   crops?: readonly { id: string; lastHarvestedAt?: number; cropType: string }[];
   animals?: readonly { id: string; species: string; bornAt: number; chunkKey: string; adultAt: number }[];
+  relics?: readonly { id: string; title: string; kind: string; authorId: string; authorName: string; createdAt: number; pointerUri?: string; pointerVerifiedAt?: number }[];
+  rediscoveredRelics?: readonly { id: string; cid: string; title: string; ts: number }[];
 }
 
 export const buildChronicleEntries = (source: ChronicleSourceState, maxEntries = 200): ChronicleEntry[] => {
@@ -147,6 +149,44 @@ export const buildChronicleEntries = (source: ChronicleSourceState, maxEntries =
       summary: `A baby ${animal.species} was born in the ${animal.chunkKey} meadow`,
       verified: true,
       refId: animal.id,
+    });
+  }
+  for (const relic of source.relics ?? []) {
+    if (relic.createdAt > 0) {
+      entries.push({
+        id: `relic:${relic.id}`,
+        ts: relic.createdAt,
+        category: 'creations',
+        actorMasterId: relic.authorId,
+        actorName: relic.authorName,
+        summary: `Archived ${relic.kind} relic “${relic.title}”`,
+        verified: true,
+        refId: relic.id,
+      });
+    }
+    if (relic.pointerUri && relic.pointerVerifiedAt && relic.pointerVerifiedAt > relic.createdAt) {
+      entries.push({
+        id: `relic-ptr:${relic.id}:${relic.pointerVerifiedAt}`,
+        ts: relic.pointerVerifiedAt,
+        category: 'social',
+        actorMasterId: relic.authorId,
+        actorName: relic.authorName,
+        summary: `Verified external pointer for “${relic.title}”`,
+        verified: true,
+        refId: relic.id,
+      });
+    }
+  }
+  for (const ev of source.rediscoveredRelics ?? []) {
+    entries.push({
+      id: `relic-rediscovered:${ev.id}`,
+      ts: ev.ts,
+      category: 'social',
+      actorMasterId: 'system',
+      actorName: 'Archive',
+      summary: `Rediscovered Lost Media “${ev.title}” (#${ev.cid.slice(0, 8)})`,
+      verified: true,
+      refId: ev.cid,
     });
   }
 

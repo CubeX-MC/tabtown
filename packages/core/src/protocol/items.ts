@@ -1,5 +1,6 @@
 import type { ChunkKey, PeerId } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
+import { isMediaRelicMeta, type MediaRelicMeta } from './mediaRelic.js';
 import { escapeUntrustedWorldText } from './v2_1.js';
 
 /**
@@ -51,13 +52,21 @@ export const SURVIVAL_ITEM_IDS = [
   'stone_axe',
 ] as const;
 
-export const ITEM_IDS = [...GATHERABLE_ITEM_IDS, ...CRAFTABLE_ITEM_IDS, ...SURVIVAL_ITEM_IDS] as const;
+/** Non-stackable instance media items carrying lightweight MediaRelicMeta pointers (never raw bytes). */
+export const MEDIA_RELIC_ITEM_IDS = [
+  'book_relic',
+  'disc_relic',
+  'floppy_relic',
+] as const;
+
+export const ITEM_IDS = [...GATHERABLE_ITEM_IDS, ...CRAFTABLE_ITEM_IDS, ...SURVIVAL_ITEM_IDS, ...MEDIA_RELIC_ITEM_IDS] as const;
 export type GatherableItemId = (typeof GATHERABLE_ITEM_IDS)[number];
 export type CraftableItemId = (typeof CRAFTABLE_ITEM_IDS)[number];
 export type SurvivalItemId = (typeof SURVIVAL_ITEM_IDS)[number];
+export type MediaRelicItemId = (typeof MEDIA_RELIC_ITEM_IDS)[number];
 export type ItemId = (typeof ITEM_IDS)[number];
 
-export type ItemCategory = 'resource' | 'tool' | 'light' | 'container' | 'token' | 'banner' | 'key' | 'food' | 'medical' | 'fuel' | 'material';
+export type ItemCategory = 'resource' | 'tool' | 'light' | 'container' | 'token' | 'banner' | 'key' | 'food' | 'medical' | 'fuel' | 'material' | 'media';
 
 export interface ItemSpec {
   id: ItemId;
@@ -69,6 +78,7 @@ export interface ItemSpec {
   healValue?: number;
   fuelMs?: number;
   canRevive?: boolean;
+  nonStackable?: boolean;
 }
 
 export const BACKPACK_SLOTS = 8;
@@ -120,6 +130,15 @@ export const ITEM_SPECS: Record<ItemId, ItemSpec> = {
   iron_ingot: { id: 'iron_ingot', category: 'material', maxStack: MAX_RESOURCE_STACK, label: 'Iron Ingot' },
   campfire_kit: { id: 'campfire_kit', category: 'tool', maxStack: 4, label: 'Campfire Kit' },
   stone_axe: { id: 'stone_axe', category: 'tool', maxStack: 1, label: 'Stone Axe' },
+  book_relic: { id: 'book_relic', category: 'media', maxStack: 1, label: 'Book', nonStackable: true },
+  disc_relic: { id: 'disc_relic', category: 'media', maxStack: 1, label: 'Vinyl Disc', nonStackable: true },
+  floppy_relic: { id: 'floppy_relic', category: 'media', maxStack: 1, label: 'Floppy Disk', nonStackable: true },
+};
+
+export const itemIdForRelicForm = (form: 'book' | 'disc' | 'cassette' | 'floppy'): MediaRelicItemId => {
+  if (form === 'disc' || form === 'cassette') return 'disc_relic';
+  if (form === 'floppy') return 'floppy_relic';
+  return 'book_relic';
 };
 
 export interface CraftRecipe {
@@ -146,6 +165,8 @@ export type ItemSlot =
       label?: string;
       boundContainerId?: string;
       claimRef?: string;
+      /** Lightweight Lost Media metadata pointer (NEVER raw file bytes). */
+      relic?: MediaRelicMeta;
     }
   | {
       kind: 'artifact';
@@ -230,6 +251,7 @@ export const isItemSlot = (v: unknown): v is ItemSlot => {
     if (s.label !== undefined && (typeof s.label !== 'string' || s.label.length > 32)) return false;
     if (s.boundContainerId !== undefined && !isId(s.boundContainerId)) return false;
     if (s.claimRef !== undefined && !isId(s.claimRef)) return false;
+    if ((s as { relic?: unknown }).relic !== undefined && !isMediaRelicMeta((s as { relic?: unknown }).relic)) return false;
     return true;
   }
   if (s.kind === 'artifact') {
@@ -293,14 +315,15 @@ export const addSlotToInventory = (
     return { ok: true, inventory: next, slotIndex: emptyIdx, remainder: 0 };
   }
 
-  const maxStack = ITEM_SPECS[incoming.itemId].maxStack;
-  let remaining = Math.max(1, Math.floor(incoming.qty));
+  const spec = ITEM_SPECS[incoming.itemId];
+  const maxStack = spec.nonStackable || incoming.relic ? 1 : spec.maxStack;
+  let remaining = maxStack === 1 ? 1 : Math.max(1, Math.floor(incoming.qty));
   let firstIdx = -1;
 
   if (maxStack > 1) {
     for (let i = 0; i < next.slots.length && remaining > 0; i += 1) {
       const slot = next.slots[i];
-      if (slot?.kind === 'item' && slot.itemId === incoming.itemId && !slot.boundContainerId && !slot.claimRef && slot.qty < maxStack) {
+      if (slot?.kind === 'item' && slot.itemId === incoming.itemId && !slot.boundContainerId && !slot.claimRef && !slot.relic && slot.qty < maxStack) {
         const take = Math.min(maxStack - slot.qty, remaining);
         slot.qty += take;
         remaining -= take;

@@ -7,7 +7,85 @@ import {
   type ActorInventory,
   type ItemId,
 } from './items.js';
+import { computeFadeForProfile } from './fading.js';
+import { isMediaRelicMeta, type MediaRelicMeta } from './mediaRelic.js';
 import type { SemanticArtifact } from './v2_1.js';
+
+export interface GramophoneState {
+  disc: MediaRelicMeta | null;
+  playing: boolean;
+  startedAt: number | null;
+  durationSec: number;
+  loop: boolean;
+}
+
+export interface LecternState {
+  relic: MediaRelicMeta | null;
+}
+
+export interface BookshelfState {
+  slots: Array<MediaRelicMeta | null>;
+}
+
+export const BOOKSHELF_CAPACITY = 6;
+
+export interface GramophoneView {
+  isPlaying: boolean;
+  offsetSec: number;
+  progress01: number;
+  finished: boolean;
+}
+
+/**
+ * Pure timestamp playback evaluator for Gramophones (zero Yjs tick writes!).
+ * All nearby peers compute `(nowMs - startedAt)` locally for synchronized playback.
+ */
+export const evaluateGramophoneState = (
+  state: GramophoneState,
+  nowMs: number,
+): GramophoneView => {
+  if (!state.disc || !state.playing || state.startedAt === null || state.durationSec <= 0) {
+    return { isPlaying: false, offsetSec: 0, progress01: 0, finished: false };
+  }
+  const elapsedSec = Math.max(0, (nowMs - state.startedAt) / 1000);
+  if (state.loop) {
+    const offsetSec = elapsedSec % state.durationSec;
+    return {
+      isPlaying: true,
+      offsetSec,
+      progress01: Math.min(1, offsetSec / state.durationSec),
+      finished: false,
+    };
+  }
+  if (elapsedSec >= state.durationSec) {
+    return {
+      isPlaying: false,
+      offsetSec: state.durationSec,
+      progress01: 1,
+      finished: true,
+    };
+  }
+  return {
+    isPlaying: true,
+    offsetSec: elapsedSec,
+    progress01: Math.min(1, elapsedSec / state.durationSec),
+    finished: false,
+  };
+};
+
+export const emptyGramophone = (): GramophoneState => ({
+  disc: null,
+  playing: false,
+  startedAt: null,
+  durationSec: 0,
+  loop: true,
+});
+
+export const emptyLectern = (): LecternState => ({ relic: null });
+
+export const emptyBookshelf = (): BookshelfState => ({
+  slots: Array.from({ length: BOOKSHELF_CAPACITY }, () => null),
+});
 
 export interface ItemStack {
   itemId: ItemId;
@@ -30,7 +108,11 @@ export interface StationSmelterState {
 
 export type ArtifactStationState =
   | { kind: 'workbench' }
-  | { kind: 'smelter'; smelter: StationSmelterState };
+  | { kind: 'smelter'; smelter: StationSmelterState }
+  | { kind: 'gramophone'; gramophone: GramophoneState }
+  | { kind: 'lectern'; lectern: LecternState }
+  | { kind: 'bookshelf'; bookshelf: BookshelfState }
+  | { kind: 'archive_desk' };
 
 export interface WorkbenchRecipe {
   id: string;
@@ -85,6 +167,10 @@ export const emptySmelter = (nowMs = 0): StationSmelterState => ({
 export const stationForCatalog = (catalogId: string | undefined, nowMs = 0): ArtifactStationState | undefined => {
   if (catalogId === 'craft_workbench') return { kind: 'workbench' };
   if (catalogId === 'cooking_stove') return { kind: 'smelter', smelter: emptySmelter(nowMs) };
+  if (catalogId === 'gramophone') return { kind: 'gramophone', gramophone: emptyGramophone() };
+  if (catalogId === 'lectern') return { kind: 'lectern', lectern: emptyLectern() };
+  if (catalogId === 'bookshelf') return { kind: 'bookshelf', bookshelf: emptyBookshelf() };
+  if (catalogId === 'archive_desk') return { kind: 'archive_desk' };
   return undefined;
 };
 
@@ -98,7 +184,24 @@ const stackOf = (v: unknown): v is ItemStack => {
 export const isArtifactStation = (v: unknown): v is ArtifactStationState => {
   const s = v as Partial<ArtifactStationState> | null;
   if (!s || typeof s !== 'object') return false;
-  if (s.kind === 'workbench') return true;
+  if (s.kind === 'workbench' || s.kind === 'archive_desk') return true;
+  if (s.kind === 'gramophone') {
+    const g = (s as { gramophone?: Partial<GramophoneState> }).gramophone;
+    return !!g && (g.disc === null || isMediaRelicMeta(g.disc)) &&
+      typeof g.playing === 'boolean' &&
+      (g.startedAt === null || (typeof g.startedAt === 'number' && Number.isFinite(g.startedAt))) &&
+      typeof g.durationSec === 'number' && Number.isFinite(g.durationSec) && g.durationSec >= 0 && g.durationSec <= 600 &&
+      typeof g.loop === 'boolean';
+  }
+  if (s.kind === 'lectern') {
+    const l = (s as { lectern?: Partial<LecternState> }).lectern;
+    return !!l && (l.relic === null || isMediaRelicMeta(l.relic));
+  }
+  if (s.kind === 'bookshelf') {
+    const b = (s as { bookshelf?: Partial<BookshelfState> }).bookshelf;
+    return !!b && Array.isArray(b.slots) && b.slots.length === BOOKSHELF_CAPACITY &&
+      b.slots.every((x) => x === null || isMediaRelicMeta(x));
+  }
   if (s.kind !== 'smelter') return false;
   const m = (s as { smelter?: Partial<StationSmelterState> }).smelter;
   if (!m) return false;
@@ -307,11 +410,37 @@ const safeId = (id: string): string => id.replace(/[^a-z0-9_]/g, '').slice(0, 24
 
 const stackText = (stack: ItemStack | null): string => (stack ? `${safeId(stack.itemId)}×${stack.qty}` : 'empty');
 
+const fmtSec = (sec: number): string => {
+  const s = Math.max(0, Math.floor(sec));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+
 /** Compact, prompt-injection-safe station line for agents. */
 export const summarizeStationForAgents = (artifact: SemanticArtifact, nowMs: number): string => {
+  if (artifact.relic) {
+    const fade = computeFadeForProfile(artifact.relic.lastTouchedAt, nowMs, artifact.relic.kind === 'midi' ? 'midi_tape' : 'text_ink');
+    const kindLabel = artifact.relic.form === 'disc' || (artifact.relic.form as string) === 'cassette' ? 'Disc' : artifact.relic.form === 'floppy' ? 'Floppy' : 'Book';
+    return `${kindLabel} on ground: "${artifact.relic.title}" (${fade.tier})`;
+  }
   const station = artifact.station ?? stationForCatalog(artifact.catalogId, nowMs);
   if (!station) return '';
   if (station.kind === 'workbench') return 'Workbench [ready]: 3x3 craft grid';
+  if (station.kind === 'archive_desk') return 'Archive Desk [ready]: mint books, discs, floppies & pointers';
+  if (station.kind === 'gramophone') {
+    const g = station.gramophone;
+    if (!g.disc) return 'Gramophone [empty]: insert a .mid Vinyl Disc to play';
+    const v = evaluateGramophoneState(g, nowMs);
+    return `Gramophone [${v.isPlaying ? 'playing' : 'paused'} "${g.disc.title}" ${fmtSec(v.offsetSec)}/${fmtSec(g.durationSec)}]`;
+  }
+  if (station.kind === 'lectern') {
+    const r = station.lectern.relic;
+    return r ? `Lectern [displaying "${r.title}"]` : 'Lectern [empty]';
+  }
+  if (station.kind === 'bookshelf') {
+    const filled = station.bookshelf.slots.filter((x): x is MediaRelicMeta => x !== null);
+    const names = filled.slice(0, 3).map((x) => `"${x.title}"`).join(', ');
+    return `Bookshelf [${filled.length}/${BOOKSHELF_CAPACITY} items${names ? `: ${names}` : ''}]`;
+  }
   const view = evaluateSmelterState(station.smelter, nowMs);
   const pct = Math.round(view.cookProgress01 * 100);
   const burn = view.isBurning ? `burning ${pct}%` : 'idle';
@@ -359,7 +488,7 @@ export const takeSmelterSlot = (
 export const settleArtifactStation = (artifact: SemanticArtifact, nowMs: number): SemanticArtifact => {
   const station = artifact.station ?? stationForCatalog(artifact.catalogId, artifact.lastMutatedAt || nowMs);
   if (!station) return artifact;
-  if (station.kind === 'workbench') return artifact.station ? artifact : { ...artifact, station };
+  if (station.kind !== 'smelter') return artifact.station ? artifact : { ...artifact, station };
   const view = evaluateSmelterState(station.smelter, nowMs);
   return { ...artifact, station: { kind: 'smelter', smelter: view.nextState } };
 };
