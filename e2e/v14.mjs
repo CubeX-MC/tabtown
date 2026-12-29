@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
-import { connectModel, createReport, debug, frameStats, launch, mockLlm, openTown, OUTPUT, serveDist, sleep, until } from './harness.mjs';
+import { connectResident, createReport, debug, frameStats, launch, mockLlm, openTown, OUTPUT, serveDist, sleep, until } from './harness.mjs';
 const only = process.argv[2];
 const r = createReport(`v1.4：共建广场${only ? `（${only}）` : ''}`);
 const [server, chrome, edge] = await Promise.all([serveDist(), launch(), launch('edge')]);
@@ -20,22 +20,22 @@ const pair = async () => {
 const voxels = async () => {
   const [a, b] = await pair();
   await stand(a, 19, 7); await stand(b, 15, 7); await sleep(900);
+  await a.page.keyboard.press('KeyV'); // 默认是固定视角箱庭，下面的取景按 3D 跟随视角写
   await a.page.keyboard.press('KeyB');
   const bench = a.page.getByRole('button', { name: '长椅', exact: true });
-  await bench.click(); await a.page.getByRole('button', { name: '搭方块', exact: true }).click(); await sleep(400);
-  const lit = (l) => l.evaluate((e) => [getComputedStyle(e).backgroundColor, e.getAttribute('aria-pressed')]);
-  const [benchLook, voxelLook] = [await lit(bench), await lit(a.page.getByRole('button', { name: '搭方块', exact: true }))];
-  r.check('切到方块后长椅按钮熄灭', benchLook[1] === 'false' && benchLook[0] !== voxelLook[0], JSON.stringify([benchLook, voxelLook]));
+  const tab = (name) => a.page.getByRole('tab', { name, exact: true });
+  await bench.click(); await tab('地块方块').click(); await sleep(400);
+  r.check('切到方块页后长椅按钮收起', await bench.count() === 0 && await tab('地块方块').getAttribute('aria-selected') === 'true' && await tab('小镇物件').getAttribute('aria-selected') === 'false');
   // 镜头转到从北往南看：地块在画面里
-  await a.page.mouse.move(300, 420); await a.page.mouse.down({ button: 'right' }); await a.page.mouse.move(300 - Math.PI / 0.006, 470, { steps: 12 }); await a.page.mouse.up({ button: 'right' }); await sleep(900);
+  await a.page.mouse.move(900, 420); await a.page.mouse.down(); await a.page.mouse.move(900 - (Math.PI * 0.75) / 0.006, 420, { steps: 12 }); // 默认朝向是 45°，转到 180° await a.page.mouse.up(); await sleep(900);
   await shot(a, 'plot-empty');
   await a.page.getByRole('button', { name: '红砖' }).click();
-  await a.page.mouse.move(560, 330); await a.page.mouse.down(); await a.page.mouse.move(780, 330, { steps: 24 }); await a.page.mouse.up(); await sleep(1600);
+  await a.page.mouse.move(470, 320); await a.page.mouse.down(); await a.page.mouse.move(690, 262, { steps: 24 }); // 顺着地块近边的走向拖 await a.page.mouse.up(); await sleep(1600);
   const dragged = await solids(a, '0_0');
   r.check('拖动连搭成片，不会越叠越高', dragged >= 3 && await a.page.evaluate(() => window.__town.mason.plotAt('0_0').cells.slice(256).every((c) => !c)), `${dragged} 格`);
   const writes = (await a.page.evaluate(() => window.__town.debug().state.blocks));
   r.check('建材随搭建扣除', writes < 256 + 64, `剩 ${writes}`);
-  await a.page.mouse.move(750, 285); await a.page.mouse.down(); await sleep(1000); await a.page.mouse.up(); await sleep(1500);
+  await a.page.mouse.move(690, 262); await a.page.mouse.down(); await sleep(1000); await a.page.mouse.up(); await sleep(1500);
   r.check('按住往外叠', (await solids(a, '0_0')) >= dragged + 3, `${await solids(a, '0_0')} 格`);
   await until(b, (n) => [...window.__town.mason.plotAt('0_0').cells].filter(Boolean).length === n, await solids(a, '0_0'), 8000);
   r.check('方块同步到邻居', true);
@@ -47,8 +47,8 @@ const voxels = async () => {
   r.check('写上标签', (await a.page.evaluate((c) => window.__town.mason.tag('0_0', c, '茶馆地基'), cell)) === null);
   await until(b, () => window.__town.mason.plotAt('0_0').tags.some((t) => t.text === '茶馆地基'), null, 8000);
   r.check('标签同步到邻居', true); await shot(a, 'plot-built'); await shot(b, 'plot-neighbor');
-  const llm = await mockLlm('那是茶馆的地基。'); await connectModel(a, llm);
-  await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 10_000);
+  const llm = await mockLlm('那是茶馆的地基。'); await connectResident(a, llm);
+  await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 15_000);
   await a.page.evaluate(() => { const t = window.__town; const n = t.debug().actors.find((x) => x.kind === 'agent'); t.self.pos.x = n.pos.x + 1; t.self.pos.z = n.pos.z; t.say(`${n.name}，那边在盖什么？`, 'proximity'); });
   await until(a, () => window.__town.debug().state.chat.some((c) => c.kind === 'agent'), null, 20_000);
   r.check('接了模型的居民读得到方块标签', llm.prompts.some((p) => p.includes('茶馆地基'))); llm.close();
@@ -86,7 +86,7 @@ const square = async () => {
   const stall = async (w) => { for (let i = 0; i < 60; i += 1) { const near = await state(w); if (near.nearby === 'turing') return true; const { x, z } = STALL_PATH[i % STALL_PATH.length]; await stand(w, x, z); await sleep(300); } return false; };
   const STALL_PATH = Array.from({ length: 49 }, (_, i) => ({ x: -12 + (i % 7) * 4, z: -12 + Math.floor(i / 7) * 4 }));
   if (r.check('走到图灵摊位', await stall(a)), (await state(a)).nearby === 'turing') {
-    await a.page.keyboard.press('KeyE'); await a.page.getByLabel('我接下来的公开发言可以匿名出题').check(); await shot(a, 'turing'); await a.page.getByRole('button', { name: '关闭' }).click();
+    await a.page.keyboard.press('KeyE'); await a.page.getByLabel('我接下来的公开发言可以匿名出题').check(); await shot(a, 'turing'); await a.page.getByRole('button', { name: '关闭', exact: true }).click();
   }
   await stand(a, 2, 9); await sleep(800); await a.page.evaluate(() => window.__town.say('刚才烤红薯烫到舌头了', 'proximity'));
   await until(b, () => window.__town.quizCards().length > 0, null, 4000).catch(() => {});
@@ -103,7 +103,7 @@ const square = async () => {
 const touch = async () => {
   const w = await openTown(chrome, server.url, { name: '触屏', viewport: { width: 412, height: 860 }, device: { hasTouch: true, isMobile: true, deviceScaleFactor: 2 } });
   await w.page.getByRole('button', { name: '知道了' }).click();
-  await stand(w, 19, 7); await sleep(900); await w.page.getByRole('button', { name: '建造', exact: true }).click(); await w.page.getByRole('button', { name: '搭方块', exact: true }).click(); await w.page.getByRole('button', { name: '像素画板' }).click();
+  await stand(w, 19, 7); await sleep(900); await w.page.getByRole('button', { name: '建造', exact: true }).click(); await w.page.getByRole('tab', { name: '地块方块', exact: true }).click(); await w.page.getByRole('button', { name: '像素画板' }).click();
   const box = await w.page.locator('.pixel-grid').boundingBox(); const cdp = await w.ctx.newCDPSession(w.page);
   const at = (i) => ({ x: box.x + (box.width / 16) * (i + 0.5), y: box.y + (box.height / 16) * 4.5 });
   await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [at(2)] });
@@ -113,7 +113,7 @@ const touch = async () => {
   await w.page.locator('.pixel-cell').nth(200).focus(); await w.page.keyboard.press('ArrowDown'); await w.page.keyboard.press('Space');
   r.check('键盘移动并上色', (await w.page.locator('.pixel-cell').nth(216).getAttribute('class')) === 'pixel-cell'); await shot(w, 'touch-pixel');
   await w.page.getByRole('button', { name: /立到地块墙上/ }).click(); await until(w, () => [...window.__town.mason.plotAt('0_0').cells].filter(Boolean).length > 6, null, 4000); r.check('像素画立上墙', true);
-  await w.page.getByRole('button', { name: '关闭' }).click(); await sleep(600); await shot(w, 'touch-town');
+  await w.page.getByRole('button', { name: '关闭', exact: true }).click(); await sleep(600); await shot(w, 'touch-town');
   return [w];
 };
 
@@ -125,6 +125,7 @@ const privacy = async () => {
   const shielded = await openTown(null, server.url, { name: '防泄露', context: ctx });
   const normal = await openTown(chrome, server.url, { name: '普通' });
   await shielded.page.getByText('严格的 WebRTC 防泄露').waitFor({ timeout: 15_000 }); r.check('开了防泄露的一方得知原因', true);
+  await shielded.page.getByRole('button', { name: '知道了' }).click(); // 新手引导盖着状态栏
   await shielded.page.getByRole('button', { name: '怎么解决' }).click(); await shielded.page.getByText('浏览器不允许小镇直连').waitFor(); await shot(shielded, 'privacy-self');
   await normal.page.getByText('你这边没有发现问题').waitFor({ timeout: 80_000 }).then(() => r.check('另一方不再被说成网络受限', true), async () => r.check('另一方不再被说成网络受限', false, JSON.stringify((await state(normal)).network)));
   r.check('两边都没有“网络受限”字样', !(await normal.page.locator('.status').innerText()).includes('网络受限') && !(await shielded.page.locator('.status').innerText()).includes('网络受限')); await shot(normal, 'privacy-other');

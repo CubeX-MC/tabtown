@@ -722,6 +722,8 @@ button:active { transform: translateY(0) scale(.98); }
   }
   .modal-body { padding: 14px 16px calc(18px + env(safe-area-inset-bottom)); }
   .modal button, .modal input, .modal select, .modal textarea { min-height: 42px; }
+  /* 像素格是正方形：最小高度会连宽度一起撑开，16 列就超出屏幕了 */
+  .modal .pixel-cell { min-height: 0; }
   .micro-sculpt-dialog {
     position: fixed !important;
     inset: auto 0 0 0 !important;

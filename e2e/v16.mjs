@@ -1,4 +1,4 @@
-// v1.6 验收：锁定鼠标的视角、跑跳蹲、姿势、坐下、方块攀爬、告示牌、切磋。用法：node e2e/v16.mjs [body|pair]
+// v1.6 验收：锁定鼠标的视角、跑跳蹲、姿势、坐下、方块攀爬、告示牌。用法：node e2e/v16.mjs [body|pair]
 import { join } from 'node:path';
 import { createReport, debug, frameStats, launch, openTown, OUTPUT, serveDist, sleep, until } from './harness.mjs';
 
@@ -18,6 +18,7 @@ const bodyChecks = async () => {
   const w = await openTown(browser, site.url, { name: '甲', init: mc });
   const { page } = w;
   await sleep(2500);
+  await page.keyboard.press('v'); // 默认的固定视角箱庭不锁鼠标，先换到 3D 跟随视角
   await page.mouse.click(640, 420);
   await until(w, () => window.__town.debug().state.isLocked);
   check('点一下画面就锁定鼠标', true);
@@ -49,7 +50,7 @@ const bodyChecks = async () => {
   const turned = await turn();
   check('第一人称下移动鼠标就能转身', (await state(w)).isFirstPerson && Math.abs(turned - yaw) > 0.2, `${yaw.toFixed(2)} → ${turned.toFixed(2)}`);
   await shot(w, 'first-person');
-  await page.keyboard.press('v');
+  await page.keyboard.press('v'); await page.keyboard.press('v'); // 第一人称之后是上帝观测，再按一次回到跟随视角
   await page.keyboard.press('x'); await sleep(300);
   check('打开动作菜单时还回鼠标', !(await state(w)).isLocked);
   for (const [name, pose] of [['躺下', 'lie'], ['跳舞', 'dance'], ['席地而坐', 'lounge'], ['趴着', 'belly']]) {
@@ -84,7 +85,7 @@ const bodyChecks = async () => {
   await goto(w, 19, 24);
   await page.evaluate(() => window.__patch?.());
   await page.keyboard.press('b');
-  await page.getByRole('button', { name: '搭方块' }).click();
+  await page.getByRole('tab', { name: '地块方块' }).click();
   await page.mouse.click(640, 420); await until(w, () => window.__town.debug().state.isLocked);
   await page.mouse.move(640, 420); await page.mouse.move(640, 560, { steps: 4 }); await sleep(200);
   const count = async () => page.evaluate(() => Object.values(window.__town.debug().state.plots['0_0']?.cells ?? {}).filter(Boolean).length);
@@ -92,7 +93,7 @@ const bodyChecks = async () => {
   await page.mouse.down({ button: 'right' }); await sleep(80); await page.mouse.up({ button: 'right' }); await sleep(200);
   const placed = await count();
   await shot(w, 'mason');
-  await page.mouse.down(); await sleep(80); await page.mouse.up(); await sleep(200);
+  await page.mouse.down(); await sleep(500); await page.mouse.up(); await sleep(200); // 左键要按住才拆
   check('锁定鼠标时右键搭、左键拆', placed === start + 1 && (await count()) === start, `${start} → ${placed} → ${await count()}`);
   const stats = await frameStats(w, 2500);
   check('帧率不低于 60', stats.fps >= 59 && stats.p95 < 18, JSON.stringify(stats));
@@ -112,37 +113,16 @@ const pairChecks = async () => {
   await until(a, () => window.__town.debug().actors.some((x) => x.name === '乙' && x.pos.y > 0.5), null, 4000);
   check('对方起跳能看到', true);
 
-  // 只有一方亮出架势时打不到
-  const swing = () => a.page.evaluate(() => { window.__town.self.rotY = Math.PI / 2; return window.__town.spar.swing(); });
-  await a.page.evaluate(() => window.__town.spar.toggle());
-  await until(b, () => window.__town.debug().state.challenger === '甲');
-  check('对方没应战就打不到', !(await swing()));
-  await b.page.keyboard.press('f');
-  await until(a, () => window.__town.debug().actors.some((x) => x.name === '乙' && x.hearts === 10));
-  check('应战后双方看到体力', true);
-  let hits = 0;
-  for (let i = 0; i < 40 && (await me(b)).hearts > 0; i += 1) {
-    await goto(b, 1.6, 9); await sleep(420);
-    hits += Number(await swing());
-    if (i === 1) { await sleep(150); await shot(a, 'spar'); }
-    await sleep(120);
-  }
-  const down = await me(b);
-  check('打满十下对方倒下', down.hearts === 0 && down.pose === 'down', `出手 ${hits} 次，剩 ${down.hearts}`);
-  await sleep(300); await shot(a, 'down');
-  await until(b, () => window.__town.self.hearts === 10, null, 8000);
-  check('歇一会儿就恢复', true);
-
   // 告示牌
   await goto(b, 22, 6);
-  await b.page.evaluate(() => { const t = window.__town; t.spar.stop(); t.builder.place(t.self, { prefabId: 'signpost', colorHex: '#b98a52', rotY: 0 }, 22, 4.2); });
+  await b.page.evaluate(() => { const t = window.__town; t.builder.place(t.self, { prefabId: 'signpost', colorHex: '#b98a52', rotY: 0 }, 22, 4.2); });
   await until(b, () => window.__town.debug().state.nearby === 'sign');
   await b.page.keyboard.press('e');
   await b.page.locator('textarea[name=sign]').fill('欢迎光临，往前走是喷泉');
   await b.page.getByRole('button', { name: '写上去' }).click();
   await until(a, () => window.__town.debug().state.props.some((p) => p.text === '欢迎光临，往前走是喷泉'));
   check('告示牌写的字对方看得到', true);
-  await goto(b, 28, 5); await goto(a, 20.8, 6); await a.page.evaluate(() => window.__town.spar.stop()); await a.page.mouse.move(640, 300); for (let i = 0; i < 6; i += 1) await a.page.mouse.wheel(0, -200); await sleep(900); await shot(a, 'sign');
+  await goto(b, 28, 5); await goto(a, 20.8, 6); await a.page.mouse.move(640, 300); for (let i = 0; i < 6; i += 1) await a.page.mouse.wheel(0, -200); await sleep(900); await shot(a, 'sign');
   const denied = await a.page.evaluate(() => { const t = window.__town; return t.builder.writeSign(t.debug().state.props.find((p) => p.text).id, '改掉'); });
   check('别人改不了我的告示牌', typeof denied === 'string');
   // MBTI

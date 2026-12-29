@@ -129,6 +129,17 @@ export const connectModel = async (w, llm) => {
   await w.page.evaluate((baseUrl) => window.__town.setEngine({ tier: 3, backend: 'bridge', baseUrl, model: 'mock' }), llm.baseUrl);
   await until(w, () => { const e = window.__town.debug().state.engine; return e.tier === 3 && e.state === 'ready'; });
 };
+/**
+ * 居民只在主人选了这个角色时登场，用的是独立密钥（刷新后生效）：
+ * 选角色、刷新、再接模型。进镇几秒后居民才到，调用方自己等。
+ */
+export const connectResident = async (w, llm) => {
+  await w.page.evaluate(() => window.__town.setCasting({ role: 'resident' }));
+  await until(w, () => !!window.__town.debug().state.sovereignPeerId);
+  await w.page.reload();
+  await w.page.waitForFunction(() => window.__town, null, { timeout: 20_000 });
+  await connectModel(w, llm);
+};
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export const frameStats = (w, ms = 4000) => w.page.evaluate((duration) => new Promise((done) => {

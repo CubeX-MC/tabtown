@@ -95,10 +95,10 @@ try {
   await b.page.close(); // 同一身份不能同时在线两处
   await c.page.getByRole('button', { name: '设置' }).click();
   c.page.on('dialog', (d) => d.accept());
-  await c.page.locator('input[type=file]').setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"x":1}') });
+  await c.page.locator('input[type=file]').last().setInputFiles({ name: 'bad.json', mimeType: 'application/json', buffer: Buffer.from('{"x":1}') });
   await c.page.getByText('这不是 TabTown 的身份文件').waitFor({ timeout: 3000 });
   r.check('导入无效文件给出提示', true);
-  await c.page.locator('input[type=file]').setInputFiles({ name: 'id.json', mimeType: 'application/json', buffer: Buffer.from(saved) });
+  await c.page.locator('input[type=file]').last().setInputFiles({ name: 'id.json', mimeType: 'application/json', buffer: Buffer.from(saved) });
   await until(c, (id) => window.__town?.peerId === id, idB, 15_000);
   r.check('导出的身份可在另一浏览器还原', (await debug(c)).state.identity.displayName === '乙');
 
@@ -119,7 +119,7 @@ try {
 
   // ---------- 移动端 ----------
   const m = await openTown(chrome, server.url, { name: '手机', viewport: { width: 390, height: 844 }, device: { hasTouch: true, isMobile: true, deviceScaleFactor: 2 } });
-  const stick = await m.page.locator('.joystick').boundingBox();
+  const stick = await m.page.locator('.mobile-joystick').boundingBox();
   const start = await m.page.evaluate(() => ({ ...window.__town.self.pos }));
   const [x, y] = [stick.x + stick.width / 2, stick.y + stick.height / 2];
   await m.page.mouse.move(x, y); await m.page.mouse.down(); await m.page.mouse.move(x + 40, y - 20); await sleep(1500);
