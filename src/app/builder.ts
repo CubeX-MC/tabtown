@@ -46,7 +46,9 @@ export interface BuilderPrivileges {
 export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: BuilderPrivileges) => {
   const limiter = createRateLimiter();
 
-  const usedQuota = (chunk: ChunkKey) => world.view(chunk).props.filter((p) => p.creatorPeerId === peerId).length;
+  const usedQuota = (chunk: ChunkKey) =>
+    world.view(chunk).props.filter((p) => p.creatorPeerId === peerId).length
+    + world.view(chunk).artifacts.filter((a) => a.creatorPeerId === peerId && a.propKind && !a.dismantled).length;
   const quota = () => (privileges.isLighthouse() ? LIGHTHOUSE_BUILD_QUOTA : BUILD_QUOTA);
   const isUnlocked = (prefab: PrefabId) => !PREFABS[prefab].isExclusive || privileges.isLighthouse();
 
@@ -73,10 +75,31 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     if (!limiter.allow('build', BUILD_RULE)) return t('每分钟最多摆放 {0} 个，稍等一下', BUILDS_PER_MINUTE);
     const label = spec.label?.trim().slice(0, MAX_PROP_LABEL);
     const isBlueprint = RITUAL_PREFABS.includes(spec.prefabId);
-    const isPlaced = world.placeProp({
-      ...spec, label: label || undefined, id, pos: { x, y: 0, z }, creatorPeerId: peerId, createdAt: Date.now(),
-      ...(isBlueprint && { activationState: 'blueprint', requiredResonators: RESONATORS }),
-    });
+    const ritualOnly = isBlueprint || spec.prefabId === 'portal_gate';
+    const isPlaced = ritualOnly
+      ? world.placeProp({
+        ...spec, label: label || undefined, id, pos: { x, y: 0, z }, creatorPeerId: peerId, createdAt: Date.now(),
+        ...(isBlueprint && { activationState: 'blueprint', requiredResonators: RESONATORS }),
+      })
+      : world.putArtifact(chunkAt({ x, z }), {
+        artifactId: `prop_${id}`.slice(0, 64),
+        name: (label || PREFABS[spec.prefabId].name).slice(0, 32),
+        parentKind: 'chunk_ground',
+        parentId: chunkAt({ x, z }),
+        pos: { x, y: 0, z },
+        creatorPeerId: peerId,
+        holderPeerId: peerId,
+        stateText: (label || PREFABS[spec.prefabId].name).slice(0, 120),
+        accessRule: spec.isLocked ? 'holder_only' : 'public',
+        portable: false,
+        createdAt: Date.now(),
+        lastMutatedAt: Date.now(),
+        lastWitnessedAt: Date.now(),
+        recentWitnesses: [],
+        historyTail: [],
+        propKind: spec.prefabId,
+        rot: spec.rotY,
+      });
     if (!isPlaced) return t('区块尚未载入，请稍后再试');
     log(chunkAt({ x, z }), `${actor.name} ${isBlueprint ? t('画下了蓝图：') : t('摆放了')}${PREFABS[spec.prefabId].name}`);
     return null;

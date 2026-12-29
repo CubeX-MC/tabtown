@@ -12,6 +12,8 @@ describe('semantic artifact human copy', () => {
     expect(humanArtifactState(piano)).toContain('安静');
     expect(humanArtifactState(cafe)).toContain('糕点');
     expect(artifactTitle(piano)).toBe('街角立式钢琴');
+    expect(artifactTitle({ name: 'Bench' })).toBe('长椅');
+    expect(humanArtifactState({ name: 'Bench', stateText: 'Bench', lastMutatedAt: 0 })).toContain('安静');
   });
 
   test('a played phrase stays short enough for agents and readable for people', () => {

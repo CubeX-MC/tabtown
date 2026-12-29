@@ -9,6 +9,8 @@ import { BallotBoxSection } from './BallotBoxSection';
 import { PianoKeys } from './PianoKeys';
 import { StationModal } from './StationModal';
 import { lang, t } from '../i18n';
+import { canPocketArtifact, resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import { useTownStore } from '../state/useTownStore';
 
 const NOTES: Record<string, { verb: string; lead: string; placeholder: string; action: string }> = {
   public_chalkboard: { verb: 'write', lead: 'Chalked: ', placeholder: t('在黑板上写一句'), action: t('写上黑板') },
@@ -36,6 +38,10 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
   const kind = inferActivityKind(display, artifact.catalogId);
   const title = artifactTitle(artifact);
   const note = artifact.catalogId ? NOTES[artifact.catalogId] : undefined;
+  const physics = resolveArtifactPhysics(artifact);
+  const inv = useTownStore.getState().inventory;
+  const repairItem = ['timber', 'stone', 'iron_ingot'].find((id) => inv.slots.some((slot) => slot?.kind === 'item' && slot.itemId === id));
+  const mine = artifact.creatorPeerId === town.peerId || artifact.holderPeerId === town.peerId;
 
   const act = (action: string, state: string) => {
     const err = town.mutateArtifact(artifact.artifactId, action, state);
@@ -57,7 +63,17 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
       {canEdit && <StationModal artifact={artifact} />}
       {artifact.lastActorName && <p className="hint">{t('最近使用：{0}', artifact.lastActorName)}</p>}
       {!canEdit && <p className="hint">{t('这件东西现在不让你动')}</p>}
-      {artifact.portable && artifact.parentKind === 'chunk_ground' && (
+      <p className="hint">{t('质量 {0} kg', Math.round(physics.massKg))} · {t('耐久 {0} / {1}', Math.round(physics.durability), Math.round(physics.maxDurability))}</p>
+      <div className="artifact-actions">
+        <button type="button" onClick={() => { const err = canPocketArtifact(artifact) ? town.pickupArtifact(artifact.artifactId) : town.startHaul(artifact.artifactId); if (err) showToast(err); }}>{canPocketArtifact(artifact) ? t('拾取') : t('搬运 / 推动')}</button>
+        {physics.durability < physics.maxDurability && repairItem && (
+          <button type="button" onClick={() => { const err = town.repairArtifact(artifact.artifactId, repairItem); if (err) showToast(err); }}>{t('修复')}</button>
+        )}
+        <button type="button" onClick={() => { const err = town.damageArtifact(artifact.artifactId); if (err) showToast(err); }}>{t('敲击 / 破坏')}</button>
+        {mine && <button type="button" onClick={() => { const err = town.removeArtifact(artifact.artifactId); if (err) showToast(err); }}>{t('拆除')}</button>}
+        {!mine && <button type="button" onClick={() => { town.hideArtifact(artifact.artifactId); patchTown({ inspectedArtifactId: null }); }}>{t('本地隐藏')}</button>}
+      </div>
+      {artifact.portable && artifact.parentKind === 'chunk_ground' && canPocketArtifact(artifact) && (
         <button type="button" onClick={() => { const err = town.pickupArtifact(artifact.artifactId); if (err) showToast(err); }}>{t('拾取')}</button>
       )}
       {artifact.catalogId === 'ballot_box' && <BallotBoxSection />}

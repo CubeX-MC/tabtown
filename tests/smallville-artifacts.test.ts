@@ -129,7 +129,7 @@ describe('Stanford Smallville Interactive Object System', () => {
     await bot.start();
     try {
       const list0 = bot.readResource('town://artifacts') as Array<Record<string, unknown>>;
-      expect(list0.filter((a) => String(a.artifactId).startsWith('sv_0_0_'))).toHaveLength(16);
+      expect(list0.filter((a) => String(a.artifactId).startsWith('sv_0_0_'))).toHaveLength(20);
 
       // Mutate deterministic seeded espresso machine directly
       await bot.callTool('move_to', { x: espresso.pos!.x, z: espresso.pos!.z });

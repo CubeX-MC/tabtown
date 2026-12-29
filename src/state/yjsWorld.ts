@@ -10,7 +10,10 @@ import { chunkAt, chunkDistance, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '
 import { fromBase64, toBase64 } from './base64';
 import { DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, writeCold } from './coldStore';
 import { seedBuildingArtifacts } from '../world/townBuildings';
+import { generateSeedWorldArtifacts, migrateLegacyProp } from '../world/worldSeeds';
+import { withResolvedPhysics } from '../../packages/core/src/protocol/physics';
 import { generateSeedSmallvilleArtifacts } from '../../packages/core/src/protocol/smallvilleCatalog';
+import { generateSeedTownArtifacts } from '../../packages/core/src/protocol/townWorldSeeds';
 import { composeCropPlots, isCropPlotRecord, type CropPlotRecord } from '../../packages/core/src/protocol/farming';
 import { composeAnimals, isAnimalRecord, MAX_ANIMALS_PER_CHUNK, type AnimalRecord } from '../../packages/core/src/protocol/ecology';
 import { isMediaRelicMeta, MAX_RELICS_PER_CHUNK, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
@@ -95,7 +98,7 @@ const SOFT_CAPS: Partial<Record<Collection, number>> = {
   voxels: 4000,
   voxelTags: 200,
   disputes: MAX_DISPUTES,
-  artifacts: 80,
+  artifacts: 160,
   artifactStates: 200,
   groundItems: 24,
   containers: 24,
@@ -140,16 +143,29 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       voxels: readRecords(entries('voxels'), isVoxelEditRecord, (r) => r.authorPeerId, verifier),
       voxelTags: readRecords(entries('voxelTags'), isVoxelTagRecord, (r) => r.authorPeerId, verifier),
       disputes: readRecords(entries('disputes'), isDisputeRecord, (d) => d.complainantPeerId, verifier).sort(byNewest).slice(0, MAX_DISPUTES),
-      artifacts: composeArtifacts(
-        readRecords(
-          entries('artifacts'),
-          (v): v is ArtifactRecord => isSemanticArtifact(v) && typeof (v as { id?: unknown }).id === 'string',
-          (r) => r.creatorPeerId,
-          verifier,
-        ),
-        readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier),
-        [...seedBuildingArtifacts(chunk, new Set()), ...generateSeedSmallvilleArtifacts(chunk, new Set())],
-      ),
+      artifacts: (() => {
+        const props = composeProps(enforceBuildLimits(readRecords(entries('props'), isPlacedProp, (p) => p.creatorPeerId, verifier)), { witness, activations, poses });
+        const composed = composeArtifacts(
+          readRecords(
+            entries('artifacts'),
+            (v): v is ArtifactRecord => isSemanticArtifact(v) && typeof (v as { id?: unknown }).id === 'string',
+            (r) => r.creatorPeerId,
+            verifier,
+          ),
+          readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier),
+          (() => {
+            const seeds = [...seedBuildingArtifacts(chunk, new Set()), ...generateSeedSmallvilleArtifacts(chunk, new Set()), ...generateSeedWorldArtifacts(chunk)];
+            const seen = new Set(seeds.map((seed) => seed.artifactId));
+            for (const seed of generateSeedTownArtifacts(chunk)) if (!seen.has(seed.artifactId)) seeds.push(seed);
+            return seeds;
+          })(),
+        ).map(withResolvedPhysics);
+        const ids = new Set(composed.map((a) => a.artifactId));
+        const migrated = props
+          .map((prop) => migrateLegacyProp(prop, chunk))
+          .filter((artifact) => !ids.has(artifact.artifactId));
+        return [...composed, ...migrated];
+      })(),
       groundItems: readRecords(entries('groundItems'), isGroundItemRecord, (g) => g.droppedByPeerId, verifier),
       containers: readRecords(entries('containers'), isPhysicalContainer, (c) => c.creatorPeerId, verifier),
       incidents: readRecords(
@@ -164,14 +180,25 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     };
   };
 
-  const refresh = () => {
-    refreshTimer = undefined;
+  const rebuildViews = () => {
     for (const [key, entry] of chunks) {
       const view = readView(entry.doc, key);
       // 摆件必须存放在其坐标所属的区块，防止借道别的区块绕过上限
       entry.view = { ...view, props: view.props.filter((p) => chunkAt(p.pos) === key), portals: view.portals.filter((a) => a.sourceChunk === key || a.targetChunk === key) };
     }
+  };
+  const refresh = () => {
+    refreshTimer = undefined;
+    rebuildViews();
     onChange();
+  };
+  /** 本机刚写入后立刻重读视图，避免 40ms 防抖把刚放下的物件从界面上抹掉 */
+  const flushView = () => {
+    if (refreshTimer !== undefined) {
+      clearTimeout(refreshTimer);
+      refreshTimer = undefined;
+    }
+    rebuildViews();
   };
   const scheduleRefresh = () => {
     refreshTimer ??= setTimeout(refresh, REFRESH_DEBOUNCE_MS);
@@ -300,6 +327,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         console.warn('[yjs] 丢弃无法解析的同步数据', err);
       }
     },
+    flushView,
     view: (chunk: ChunkKey): ChunkView => chunks.get(chunk)?.view ?? EMPTY_VIEW,
     /** 已打开区块的共享文档，世界原住民的工作区存在其中 */
     docOf: (chunk: ChunkKey): Y.Doc | undefined => chunks.get(chunk)?.doc,

@@ -214,7 +214,10 @@ const gateProp = (a: PortalAnchor): PlacedProp => ({
 });
 
 export const PlacedPropsLayer = () => {
-  const placed = useTownStore((s) => s.props);
+  const placedRaw = useTownStore((s) => s.props);
+  const artifacts = useTownStore((s) => s.artifacts);
+  const migrated = useMemo(() => new Set(artifacts.filter((a) => a.artifactId.startsWith('prop_')).map((a) => a.artifactId.slice(5))), [artifacts]);
+  const placed = useMemo(() => placedRaw.filter((p) => !migrated.has(p.id)), [placedRaw, migrated]);
   const portals = useTownStore((s) => s.portals);
   const visible = useTownStore((s) => s.window);
   const isBuilding = useTownStore((s) => s.isBuilding);

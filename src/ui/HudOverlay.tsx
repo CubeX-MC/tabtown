@@ -33,6 +33,7 @@ import { TuringStallModal } from './TuringStallModal';
 import { RelicModal } from './RelicModal';
 import { ArchiveMintModal } from './ArchiveMintModal';
 import { MediaStationModal } from './MediaStationModal';
+import { HaulHud, StationHost } from './HaulHud';
 
 const useHotkeys = () => {
   const town = useTown();
@@ -124,6 +125,8 @@ export const HudOverlay = () => {
       <RelicModal />
       <ArchiveMintModal />
       <MediaStationModal />
+      <StationHost />
+      <HaulHud />
       {panel === 'notebox' && <NoteBoxModal />}
       {panel === 'sign' && <SignModal />}
       {postcard && <PostcardModal key={postcard.postcard.id} delivery={postcard} />}

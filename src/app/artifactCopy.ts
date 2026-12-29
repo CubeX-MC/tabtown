@@ -21,14 +21,16 @@ const GROWN_LOOK: Record<string, string> = {
 
 /** 给人看的物件现状。协议里的 stateText 仍留给公民阅读。 */
 export const humanArtifactState = (
-  artifact: Pick<SemanticArtifact, 'catalogId' | 'stateText' | 'lastMutatedAt'>,
+  artifact: Pick<SemanticArtifact, 'catalogId' | 'stateText' | 'lastMutatedAt' | 'name'>,
   now = Date.now(),
 ): string => {
   const live = artifact.catalogId === 'garden_bed'
     ? gardenStateAt(artifact.stateText, artifact.lastMutatedAt, now)
     : artifact.stateText;
   const tpl = getSmallvilleTemplate(artifact.catalogId);
-  if (!live || live === 'idle') return t('现在安静着，走近就可以动手。');
+  if (!live || live === 'idle' || seedTitle(live) || (artifact.name && live === artifact.name && seedTitle(artifact.name))) {
+    return t('现在安静着，走近就可以动手。');
+  }
   if (GROWN_LOOK[live]) return GROWN_LOOK[live]!;
   if (tpl && live === tpl.defaultState && DEFAULT_LOOK[tpl.id]) return DEFAULT_LOOK[tpl.id]!;
   const action = tpl?.quickActions.find((qa) => qa.stateText === live);
@@ -38,9 +40,28 @@ export const humanArtifactState = (
   return live;
 };
 
+const seedTitle = (name: string): string | null => {
+  if (name === 'Bench' || name === t('长椅')) return t('长椅');
+  if (name === 'Lamp' || name === t('路灯')) return t('路灯');
+  if (name === 'Stall' || name === t('摊位')) return t('摊位');
+  if (name === 'Fence' || name === t('栅栏')) return t('栅栏');
+  if (name === 'Library' || name === t('图书馆')) return t('图书馆');
+  if (name === 'Cafe' || name === t('花房咖啡馆')) return t('花房咖啡馆');
+  if (name === 'Market' || name === t('独立市集')) return t('独立市集');
+  if (name === 'Workshop' || name === t('工坊')) return t('工坊');
+  if (name === 'Canteen' || name === t('公共食堂')) return t('公共食堂');
+  if (name === 'Town Hall' || name === t('议事厅')) return t('议事厅');
+  if (name === 'Archive Desk' || name === t('档案桌')) return t('档案桌');
+  if (name === 'Gramophone' || name === t('留声机')) return t('留声机');
+  if (name === 'Lectern' || name === t('讲台')) return t('讲台');
+  if (name === 'Bookshelf' || name === t('书架')) return t('书架');
+  return null;
+};
+
 export const artifactTitle = (artifact: Pick<SemanticArtifact, 'name' | 'catalogId'>): string => {
   const tpl = getSmallvilleTemplate(artifact.catalogId);
-  return tpl ? (lang === 'en' ? tpl.nameEn : tpl.nameZh) : artifact.name;
+  if (tpl) return lang === 'en' ? tpl.nameEn : tpl.nameZh;
+  return seedTitle(artifact.name) ?? artifact.name;
 };
 
 export const mutateHint = (error: string): string => {

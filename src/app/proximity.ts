@@ -78,6 +78,8 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
     .map((c) => ({ c, d: Math.hypot(self.pos.x - c.pos.x, self.pos.z - c.pos.z) }))
     .sort((x, y) => x.d - y.d)[0]?.c;
   if (box) return { nearby: 'container', nearbyId: box.id };
+  const haul = useTownStore.getState().activeHauls.find((h) => h.leaderId !== self.ownerPeerId && Math.hypot(self.pos.x - h.x, self.pos.z - h.z) < 4.2);
+  if (haul) return { nearby: 'haul', nearbyId: haul.artifactId };
   if (nearestArt) return { nearby: 'artifact', nearbyId: nearestArt.artifactId };
   const node = resourceNodesForChunk(chunk)
     .filter((n) => near(n.pos, GATHER_RADIUS))
