@@ -29,6 +29,7 @@ describe('规则引擎', () => {
       if (d.speech) replies += 1;
     }
     expect(replies).toBe(8);
+    expect(decide(perception({ heard: [line({ fromKind: 'agent', text: '路过说一句', isAddressed: false })], isMoving: true }), mind(), 10_000, rng).speech).toBeNull();
     // 告别后收敛不再接话
     const bye1 = decide(perception({ heard: [line({ id: 'b1', fromKind: 'agent', text: '再见啦' })], isMoving: true }), mind(), 10_000, rng);
     const bye2 = decide(perception({ heard: [line({ id: 'b2', fromKind: 'agent', text: '再见啦' })], isMoving: true }), bye1.mind, 20_000, rng);

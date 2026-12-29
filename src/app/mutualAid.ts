@@ -154,12 +154,14 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
       const asker = transport().linkOfActor(fromId);
       if (asker) transport().send(asker, { type: 'proxy_decline', requestId, reason: 'failed' });
     },
-    /** 收到的聊天若正是我请求的答复，自动签发回执 */
+    /** 收到的聊天若正是我请求的答复，自动签发回执。居民用自己的密钥发言，回执记在接待它的主人名下 */
     onReply: (sender: PeerId, replyTo: string | undefined): boolean => {
       const request = replyTo ? pending.get(replyTo) : undefined;
-      if (!replyTo || !request || request.provider !== sender) return false;
+      if (!replyTo || !request) return false;
+      const host = transport().linkOf(request.provider);
+      if (request.provider !== sender && !host?.sovereignGates?.has(sender)) return false;
       pending.delete(replyTo);
-      vouch(sender, replyTo.startsWith(SWARM_PREFIX) ? 'swarm_query' : 'proxy_inference');
+      vouch(request.provider, replyTo.startsWith(SWARM_PREFIX) ? 'swarm_query' : 'proxy_inference');
       return true;
     },
     /** 对方按自己的策略谢绝；返回是否确实是我发出的请求 */

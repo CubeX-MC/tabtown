@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, test } from 'vitest';
-import { loadSovereignIdentity, saveSovereignIdentity, setSovereignDeployment } from '../src/crypto/sovereign';
+import { loadSovereignIdentity, readStoredSovereignPeerId, saveSovereignIdentity, setSovereignDeployment } from '../src/crypto/sovereign';
 
 describe('独立 AI 公民的启用与暂停', () => {
   beforeEach(async () => {
@@ -18,6 +18,16 @@ describe('独立 AI 公民的启用与暂停', () => {
     await setSovereignDeployment(true);
     await setSovereignDeployment(false);
     expect(await loadSovereignIdentity()).toBeNull();
+    expect(await readStoredSovereignPeerId()).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  test('删除密钥后，再启用会换成新公民', async () => {
+    const first = await setSovereignDeployment(true);
+    await setSovereignDeployment(false);
+    await saveSovereignIdentity(null);
+    expect(await readStoredSovereignPeerId()).toBeNull();
+    const next = await setSovereignDeployment(true);
+    expect(next?.peerId).not.toBe(first?.peerId);
   });
 
   test('从没启用过就停用，不生成密钥', async () => {

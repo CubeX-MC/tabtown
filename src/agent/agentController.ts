@@ -173,6 +173,8 @@ export const createAgentController = (deps: AgentDeps) => {
     if (text.includes(`@${actor.name}`) || text.includes(actor.name) || GROUP_CALL_RE.test(text)) return true;
     if (!speaker) return false;
     if (now - (listener.lastPartnerAt[speaker.id] ?? -Infinity) < PARTNER_WINDOW_MS) return true;
+    // 智能体之间只回应点名和正在进行的对话；近场旁听会让同区多人一起接话
+    if (speaker.kind !== 'human') return false;
     const dx = actor.pos.x - speaker.pos.x;
     const dz = actor.pos.z - speaker.pos.z;
     const dist = Math.hypot(dx, dz);
