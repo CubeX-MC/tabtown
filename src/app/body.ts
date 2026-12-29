@@ -1,7 +1,7 @@
 import type { ActorRuntime } from '../state/actors';
 import type { Pose } from '../state/pose';
 import { WALK_SPEED } from '../types/world';
-import { floorAt, isHeadBlocked, isOnLadder } from '../world/blockWalls';
+import { floorAt, isHeadBlocked, isInWater, isOnLadder } from '../world/blockWalls';
 import { moveByDirection, type MoveTarget } from './movement';
 import { advance, type Walker } from './navigate';
 
@@ -97,6 +97,14 @@ const AUTO_STEP_M = 1.05;
       }
       isAirborne = false;
       jumpWanted = 0;
+      return;
+    }
+    if (!isDown() && isInWater(self.pos.x, self.pos.z, self.pos.y)) {
+      const swimVy = controls.isGliding ? 3.2 : controls.isCrouching ? -2.2 : 0.45 * Math.sin(now() * 0.004);
+      vy = vy * 0.7 + swimVy * 0.3;
+      const next = self.pos.y + vy * dt;
+      self.pos.y = Math.max(floor, next);
+      isAirborne = false;
       return;
     }
     if (vy <= 0 && floor > self.pos.y && floor - self.pos.y <= AUTO_STEP_M) {
