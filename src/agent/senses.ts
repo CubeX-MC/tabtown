@@ -1,3 +1,4 @@
+import { summarizeMicroGeometry } from '../../packages/core/src/protocol/microGeometry';
 import { TOWN_CHUNK } from '../app/builder';
 import type { Zone } from '../app/zone';
 import { actors, type ActorRuntime } from '../state/actors';
@@ -96,7 +97,7 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
         const spot = a.pos ?? (a.parentKind === 'prop' ? props.find((p) => p.id === a.parentId)?.pos : undefined);
         if (!spot) return [];
         const dist = Math.hypot(spot.x - actor.pos.x, spot.z - actor.pos.z);
-        return dist <= 12 ? [{ artifactId: a.artifactId, name: a.name, stateText: a.stateText, ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }), accessRule: a.accessRule, x: spot.x, z: spot.z, dist }] : [];
+        return dist <= 12 ? [{ artifactId: a.artifactId, name: a.name, stateText: a.stateText, ...(a.microGeo && { microSummary: summarizeMicroGeometry(a.microGeo) }), ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }), accessRule: a.accessRule, x: spot.x, z: spot.z, dist }] : [];
       })
       .sort((a, b) => a.dist - b.dist)
       .slice(0, 6);

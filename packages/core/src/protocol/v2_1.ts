@@ -1,3 +1,4 @@
+import { validateMicroGeometry, type MicroGeometrySpec } from './microGeometry.js';
 import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
 import { isCoreClaimAuthentic, holderOfCoreClaim, type CoreSignedClaim } from '../index.js';
@@ -42,6 +43,7 @@ export interface WitnessReceipt {
 }
 
 export interface SemanticArtifact {
+  microGeo?: MicroGeometrySpec;
   artifactId: string;
   name: string;                    // <= 32 chars (UNTRUSTED)
   parentKind: ArtifactParentKind;
@@ -313,6 +315,7 @@ export const mountCapFor = (parentKind: ArtifactParentKind): number =>
       : MAX_ARTIFACTS_PER_CHUNK;
 
 export interface CreateArtifactInput {
+  microGeo?: MicroGeometrySpec;
   artifactId: string;
   name: string;
   parentKind: ArtifactParentKind;
@@ -350,7 +353,10 @@ export const validateAndCreateArtifact = (
   if (countMountedArtifacts(existing, input.parentKind, input.parentId) >= cap) {
     return { ok: false, error: `mount_cap_exceeded:${input.parentKind}` };
   }
+  const geo = input.microGeo === undefined ? undefined : validateMicroGeometry(input.microGeo);
+  if (geo && !geo.ok) return geo;
   const artifact: SemanticArtifact = {
+    ...(geo && { microGeo: geo.value }),
     artifactId: input.artifactId,
     name,
     parentKind: input.parentKind,
@@ -373,6 +379,7 @@ export const validateAndCreateArtifact = (
 };
 
 export interface MutateArtifactContext {
+  microGeo?: MicroGeometrySpec;
   actorPeerId: PeerId;
   actionVerb: string;
   newStateText: string;
@@ -418,6 +425,8 @@ export const mutateArtifactIfAllowed = (
       break;
   }
 
+  const geo = ctx.microGeo === undefined ? undefined : validateMicroGeometry(ctx.microGeo);
+  if (geo && !geo.ok) return geo;
   const verb = escapeUntrustedWorldText(ctx.actionVerb, MAX_ARTIFACT_VERB) || 'update';
   const nextState = escapeUntrustedWorldText(ctx.newStateText, MAX_ARTIFACT_STATE);
   const entry: ArtifactHistoryEntry = {
@@ -432,6 +441,7 @@ export const mutateArtifactIfAllowed = (
     : artifact.recentWitnesses;
   const updated: SemanticArtifact = {
     ...artifact,
+    ...(geo && { microGeo: geo.value }),
     stateText: nextState,
     lastActionVerb: verb,
     lastMutatedAt: ctx.now,
@@ -503,6 +513,7 @@ export type TownEventPayloadV2_1 =
     }
   | {
       type: 'artifact_mutate';
+      microGeo?: MicroGeometrySpec;
       artifactId: string;
       actionVerb: string;
       newStateText: string;

@@ -74,7 +74,9 @@ export const App = () => {
       ]);
       const turn = await resolveTurn(relays);
       if (isDisposed) return;
-      client = createTownClient(identity, relays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn, materials, claims, sovereign });
+      const rawRoom = new URLSearchParams(window.location.search).get('room')?.trim();
+      const roomId = rawRoom && /^[a-zA-Z0-9_-]{1,64}$/.test(rawRoom) ? rawRoom : undefined;
+      client = createTownClient(identity, relays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn, materials, claims, sovereign, ...(roomId && { roomId }) });
       window.__town = client;
       setTown(client);
     };

@@ -82,6 +82,9 @@ export interface AgentDeps {
   createArtifactAs?: (actor: ActorRuntime, draft: Extract<AgentAction, { type: 'create_artifact' }>) => void;
   buildBlueprintAs?: (actor: ActorRuntime, draft: Extract<AgentAction, { type: 'build_blueprint' }>) => void;
   placeVoxelAs?: (actor: ActorRuntime, x: number, y: number, z: number, material: number) => void;
+  buildVoxelShelterAs?: (actor: ActorRuntime, x: number, z: number) => void;
+  patchVoxelWallAs?: (actor: ActorRuntime, clusterId: string) => void;
+  namePlaceAs?: (actor: ActorRuntime, clusterId: string, label: string) => void;
   onThoughtTrace?: (actor: ActorRuntime, trace: Extract<AgentAction, { type: 'thought_trace' }>) => void;
   /** 一次代理推理完成 */
   onProxyReply: (request: ProxyRequest) => void;

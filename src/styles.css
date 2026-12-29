@@ -104,7 +104,10 @@ kbd { font: inherit; font-weight: 700; border: 1px solid currentColor; border-ra
 .toast-area { position: absolute; left: 50%; top: 74px; transform: translateX(-50%); pointer-events: none; }
 .toast { background: var(--ink); color: var(--paper); border-radius: 9px; padding: 7px 15px; width: max-content; max-width: 80vw; }
 
-.build { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); width: max-content; max-width: min(520px, calc(100vw - 24px)); padding: 10px; display: grid; gap: 8px; }
+.build { position: absolute; left: 50%; bottom: 108px; transform: translateX(-50%); width: max-content; max-width: min(720px, calc(100vw - 24px)); max-height: calc(100vh - 182px); overflow-y: auto; padding: 8px 10px; display: grid; gap: 5px; z-index: 6; }
+.build button { padding: 3px 8px; font-size: 12px; }
+.build .swatch { width: 18px; height: 18px; }
+.build .hint { font-size: 12px; margin: 0; }
 .row { display: flex; gap: 6px; align-items: center; }
 .wrap { flex-wrap: wrap; }
 .swatch { width: 26px; height: 26px; padding: 0; flex: none; }

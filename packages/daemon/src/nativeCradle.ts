@@ -16,6 +16,8 @@ export interface CradleDeps {
   pos: () => Vec3;
   /** a lit native_cradle this citizen knows about, or null */
   cradleAt: (propId: string) => Vec3 | null;
+  /** true when running on the unified WebRTC mesh where native_genesis syncs via Yjs CRDT */
+  isWebRtc?: boolean;
   /** other citizens and where they last reported standing */
   others: () => Iterable<[PeerId, Vec3]>;
 }
@@ -55,7 +57,7 @@ export const createNativeCradle = (deps: CradleDeps) => {
     const born = registry.found(env);
     if (!born.ok) return;
     deps.persist(born.record);
-    deps.transport.broadcast(env);
+    if (!deps.isWebRtc) deps.transport.broadcast(env);
   };
 
   return {

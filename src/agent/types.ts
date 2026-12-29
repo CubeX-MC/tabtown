@@ -68,6 +68,7 @@ export interface ArtifactBrief {
   artifactId: string;
   name: string;
   stateText: string;
+  microSummary?: string;
   lastActionVerb?: string;
   accessRule: 'public' | 'holder_only' | 'claim_gated' | 'trust_gated';
   x: number;
@@ -149,7 +150,7 @@ export interface Episode {
 export type EngineConfig =
   | { tier: 0 }
   | { tier: 1 | 2 | 3; backend: 'webllm' | 'transformers'; modelId: string; source?: string }
-  | { tier: 3; backend: 'bridge'; baseUrl: string; model: string; apiKey?: string };
+  | { tier: 3; backend: 'bridge'; baseUrl: string; model: string; apiKey?: string; enableThinking?: boolean };
 
 /** 代理推理请求：来自低配邻居、群体提问，或本机玩家 */
 export interface ProxyRequest {
@@ -167,8 +168,15 @@ export interface ChatMessage {
   content: string;
 }
 
+export interface GenerationResult {
+  answer: string;
+  thought: string | null;
+}
+
 export interface TextEngine {
   generate: (messages: ChatMessage[], maxTokens: number, options?: { jsonSchema?: Record<string, unknown>; tools?: unknown[] }) => Promise<string>;
+  /** 可选：返回分离后的思考过程与正式答复，供 Mind Stream 单独展示 */
+  generateResult?: (messages: ChatMessage[], maxTokens: number, options?: { jsonSchema?: Record<string, unknown>; tools?: unknown[] }) => Promise<GenerationResult>;
   /** 是否占用与 3D 渲染相同的 GPU */
   usesGpu: boolean;
   /** 是否支持原生 tools / JSON Schema 结构化输出（外部 Bridge 强脑） */

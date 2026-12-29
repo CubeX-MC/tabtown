@@ -1,4 +1,6 @@
 import type { NativeClaimRedeemPayload, NativeGenesisCore, NativeLeaseBidPayload, NativeTickCommitPayload } from '../../packages/core/src/protocol/v2_2';
+import type { GroundItemRecord, ItemId, ItemSlot, PhysicalContainer } from '../../packages/core/src/protocol/items';
+import type { IncidentEvidence } from '../../packages/core/src/protocol/conflict';
 // 全项目唯一的网络与持久化数据契约。
 
 export type PeerId = string; // Hex 编码的 Ed25519 公钥
@@ -37,6 +39,12 @@ export interface EphemeralTransformPacket {
   emote?: Emote;
   /** 姿势编号，见 state/pose.ts；站着时不带 */
   pose?: number;
+  /** v2.4: 当前手持物理物品 ID（可选，零开销缺省） */
+  heldItemId?: ItemId;
+  heldArtifactId?: string;
+  /** v2.4: 韧性值 0..100 与失衡倒地标记 */
+  poise?: number;
+  isStaggered?: boolean;
 }
 
 /** 签名信封：所有可靠业务事件必须封装签名 */
@@ -90,7 +98,19 @@ export type TownEventPayload =
   | TownEventPayloadV1_2
   | TownEventPayloadV1_3
   | TownEventPayloadV2_0
-  | TownEventPayloadV2_1;
+  | TownEventPayloadV2_1
+  | TownEventPayloadV2_4;
+
+/** v2.4 实体物品、自然冲突与感官事件 */
+export type TownEventPayloadV2_4 =
+  | { type: 'item_give'; targetPeerId: PeerId; slot: ItemSlot }
+  | { type: 'sensory_sound'; kind: string; actorPeerId: PeerId; targetId?: string; pos: Vec3; radiusM: number; ts: number }
+  | { type: 'strike'; actorId: string; targetActorId: string; damage: number; pos: Vec3; chunk: ChunkKey }
+  | { type: 'damage_prop'; targetKind: 'prop' | 'container' | 'voxel'; targetId: string; damage: number; pos: Vec3; chunk: ChunkKey }
+  | { type: 'pilfer'; targetKind: 'actor' | 'container'; targetId: string; slotIndex: number; pos: Vec3; chunk: ChunkKey }
+  | { type: 'incident_evidence'; incident: IncidentEvidence };
+
+export type { GroundItemRecord, IncidentEvidence, ItemId, ItemSlot, PhysicalContainer };
 
 export type ServiceKind = 'proxy_inference' | 'swarm_query' | 'chunk_seed';
 
@@ -191,6 +211,7 @@ export interface WitnessReceipt {
 }
 
 export interface SemanticArtifact {
+  microGeo?: import('../../packages/core/src/protocol/microGeometry').MicroGeometrySpec;
   artifactId: string;
   name: string;
   parentKind: ArtifactParentKind;
@@ -221,7 +242,7 @@ export interface MetabolicSnapshot {
 
 export type TownEventPayloadV2_1 =
   | { type: 'artifact_create'; artifact: Omit<SemanticArtifact, 'recentWitnesses' | 'historyTail'>; chunk: ChunkKey }
-  | { type: 'artifact_mutate'; artifactId: string; actionVerb: string; newStateText: string; attachedClaim?: SignedClaim; chunk: ChunkKey }
+  | { type: 'artifact_mutate'; microGeo?: SemanticArtifact['microGeo']; artifactId: string; actionVerb: string; newStateText: string; attachedClaim?: SignedClaim; chunk: ChunkKey }
   | { type: 'artifact_transfer'; artifactId: string; targetKind: ArtifactParentKind; targetId: string; pos?: Vec3; chunk: ChunkKey };
 
 export type ClaimKind = 'proxy_inference' | 'materials' | 'custom_pact';
@@ -278,7 +299,7 @@ export interface DisputeRecord {
   createdAt: number;
 }
 
-export type CreditTag = 'reliable' | 'defaulted' | 'low_quality_host';
+export type CreditTag = 'reliable' | 'defaulted' | 'low_quality_host' | 'raider' | 'vandal';
 
 export interface TrustListEntry {
   target: PeerId;

@@ -11,6 +11,9 @@ export interface BudgetConfig {
   maxDailyArtifactsCreated: number;
   maxHourlyArtifactMutations: number;
   maxHourlyNativeTicks: number;
+  maxHourlyStrikes: number;
+  maxHourlyPropDamage: number;
+  allowLethalOrLootActions: boolean;
   requireHumanApprovalFor: string[];
 }
 
@@ -22,6 +25,9 @@ export const DEFAULT_BUDGET: BudgetConfig = {
   maxDailyArtifactsCreated: 10,
   maxHourlyArtifactMutations: 60,
   maxHourlyNativeTicks: 60,
+  maxHourlyStrikes: 20,
+  maxHourlyPropDamage: 30,
+  allowLethalOrLootActions: true,
   requireHumanApprovalFor: [],
 };
 
@@ -39,9 +45,11 @@ export interface BudgetUsage {
   proxyRequests: number;
   artifactMutations: number;
   nativeTicks: number;
+  strikes: number;
+  propDamage: number;
 }
 
-const LIMIT_KEYS = ['maxDailyClaimsIssued', 'maxDailyPriorityWeight', 'maxHourlyProxyRequests', 'maxTokensPerProxy', 'maxDailyArtifactsCreated', 'maxHourlyArtifactMutations', 'maxHourlyNativeTicks'] as const;
+const LIMIT_KEYS = ['maxDailyClaimsIssued', 'maxDailyPriorityWeight', 'maxHourlyProxyRequests', 'maxTokensPerProxy', 'maxDailyArtifactsCreated', 'maxHourlyArtifactMutations', 'maxHourlyNativeTicks', 'maxHourlyStrikes', 'maxHourlyPropDamage'] as const;
 
 /** 上限写错类型时比较恒为假，等于没有上限：直接拒绝启动 */
 export const assertBudgetConfig = (config: BudgetConfig): void => {
@@ -49,6 +57,7 @@ export const assertBudgetConfig = (config: BudgetConfig): void => {
     const value = config[key];
     if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) throw new Error(`invalid_budget:${key}`);
   }
+  if (typeof config.allowLethalOrLootActions !== 'boolean') throw new Error('invalid_budget:allowLethalOrLootActions');
   if (!Array.isArray(config.requireHumanApprovalFor)) throw new Error('invalid_budget:requireHumanApprovalFor');
 };
 
@@ -74,6 +83,8 @@ export const createBudgetGate = (
     proxyRequests: 0,
     artifactMutations: 0,
     nativeTicks: 0,
+    strikes: 0,
+    propDamage: 0,
     ...saved,
   };
   const changed = () => onUsage?.({ ...usage });
@@ -92,6 +103,8 @@ export const createBudgetGate = (
       usage.proxyRequests = 0;
       usage.artifactMutations = 0;
       usage.nativeTicks = 0;
+      usage.strikes = 0;
+      usage.propDamage = 0;
     }
   };
 
@@ -107,6 +120,9 @@ export const createBudgetGate = (
         hourlyMutationsLeft: Math.max(0, config.maxHourlyArtifactMutations - usage.artifactMutations),
         maxTokensPerProxy: config.maxTokensPerProxy,
         hourlyNativeTicksLeft: Math.max(0, config.maxHourlyNativeTicks - usage.nativeTicks),
+        hourlyStrikesLeft: Math.max(0, config.maxHourlyStrikes - usage.strikes),
+        hourlyPropDamageLeft: Math.max(0, config.maxHourlyPropDamage - usage.propDamage),
+        allowLethalOrLootActions: config.allowLethalOrLootActions,
       };
     },
     checkApproval: (tool: string, summary: string): BudgetVerdict => {
@@ -163,6 +179,24 @@ export const createBudgetGate = (
       changed();
       return { ok: true };
     },
+    consumeStrike: (): BudgetVerdict => {
+      rollWindows();
+      if (!config.allowLethalOrLootActions) return { ok: false, reason: 'loot_actions_disabled' };
+      if (usage.strikes + 1 > config.maxHourlyStrikes) return { ok: false, reason: 'budget_exceeded:maxHourlyStrikes' };
+      usage.strikes += 1;
+      changed();
+      return { ok: true };
+    },
+    consumePropDamage: (): BudgetVerdict => {
+      rollWindows();
+      if (!config.allowLethalOrLootActions) return { ok: false, reason: 'loot_actions_disabled' };
+      if (usage.propDamage + 1 > config.maxHourlyPropDamage) return { ok: false, reason: 'budget_exceeded:maxHourlyPropDamage' };
+      usage.propDamage += 1;
+      changed();
+      return { ok: true };
+    },
+    checkLootAction: (): BudgetVerdict =>
+      config.allowLethalOrLootActions ? { ok: true } : { ok: false, reason: 'loot_actions_disabled' },
   };
 };
 

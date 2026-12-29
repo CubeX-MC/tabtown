@@ -1,5 +1,8 @@
+import { mountedMicroGroups } from '../world/microTransforms';
+import { heightAt } from '../world/relief';
 import { createAgentController } from '../agent/agentController';
 import type { EngineConfig } from '../agent/types';
+import { stripThinking } from '../../packages/core/src/thinking';
 import { kvSet } from '../crypto/idb';
 import { sanitizeName, saveIdentity, type Identity } from '../crypto/identity';
 import { createSigner } from '../crypto/signing';
@@ -22,8 +25,55 @@ import { requiredOf } from '../state/overlays';
 import { pushRipple } from '../state/ripples';
 import { createYjsWorld, type Restoration } from '../state/yjsWorld';
 import { computeMetabolicSnapshot, mutateArtifactIfAllowed, recordWitnessReceipt, transferArtifactIfAllowed, validateAndCreateArtifact, type WitnessReceipt } from '../../packages/core/src/protocol/v2_1';
+import {
+  addSlotToInventory,
+  canOpenContainer,
+  CONTAINER_BASE_DURABILITY,
+  CONTAINER_RANGE_M,
+  CRAFT_RECIPES,
+  craftItemInInventory,
+  equipInventorySlot,
+  GATHER_RANGE_M,
+  GIVE_RANGE_M,
+  heldItemIdOf,
+  PICKUP_RANGE_M,
+  pickKoDrops,
+  removeSlotFromInventory,
+  RESOURCE_RESPAWN_MS,
+  resourceNodesForChunk,
+  spillContainerSlots,
+  type ContainerKind,
+  type ContainerLockKind,
+  type CraftableItemId,
+  type GroundItemRecord,
+  type ItemSlot,
+  type PhysicalContainer,
+} from '../../packages/core/src/protocol/items';
+import {
+  buildIncidentEvidence,
+  createPoiseTracker,
+  DAMAGE_PROP_RANGE_M,
+  DAMAGE_PROP_STAMINA_COST,
+  effectiveDurability,
+  HEAR_COMBAT_RADIUS_M,
+  HEAR_PILFER_RADIUS_M,
+  MAX_POISE,
+  MAX_STAMINA,
+  PILFER_RANGE_M,
+  POISE_REGEN_DELAY_MS,
+  POISE_REGEN_PER_SEC,
+  propDamageFor,
+  spillMaterialsOnBreak,
+  STAGGER_DURATION_MS,
+  STAMINA_REGEN_PER_SEC,
+  STRIKE_COOLDOWN_MS,
+  STRIKE_RANGE_M,
+  STRIKE_STAMINA_COST,
+  strikeDamageFor,
+  type IncidentEvidence,
+} from '../../packages/core/src/protocol/conflict';
 import { BLUEPRINT_SPECS, blueprintCells } from '../../packages/core/src/protocol/blueprints';
-import type { AgentCard, ArtifactAccessRule, ArtifactParentKind, BeckonIntent, BulletinNote, ChatPayload, ChunkKey, EphemeralTransformPacket, LinkPayload, MetabolicSnapshot, PeerId, PortalTransit, SignedEnvelope, Vec3 } from '../types/protocol';
+import type { SemanticArtifact, AgentCard, ArtifactAccessRule, ArtifactParentKind, BeckonIntent, BulletinNote, ChatPayload, ChunkKey, EphemeralTransformPacket, LinkPayload, MetabolicSnapshot, PeerId, PortalTransit, SignedEnvelope, Vec3 } from '../types/protocol';
 import {
   ACTOR_TIMEOUT_MS,
   BUBBLE_MS,
@@ -109,6 +159,7 @@ export interface StoredTownState {
   materials: unknown;
   claims: unknown;
   sovereign?: SovereignIdentity | null;
+  roomId?: string;
 }
 
 export const createTownClient = (initialIdentity: Identity, relays: RelayConfig, stored: StoredTownState) => {
@@ -200,13 +251,19 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         mergedMap.set(seeded.artifactId, seeded);
       }
     }
+    const nextGround = world.allGroundItems();
+    const nextContainers = world.allContainers();
+    const curChunk = aoi.current();
     patchTown({
       props: world.allProps().filter((p) => !social.isHidden(p.creatorPeerId)),
       notes: town.notes.filter(visible),
       knowledge: town.knowledge.filter(visible),
       portals: effectivePortals(world.portals().filter((a) => !social.isHidden(a.creatorPeerId))),
-      worldLog: world.view(aoi.current()).log.filter((e) => !social.isHidden(e.authorPeerId)),
+      worldLog: world.view(curChunk).log.filter((e) => !social.isHidden(e.authorPeerId)),
       artifacts: [...mergedMap.values()],
+      groundItems: nextGround,
+      containers: nextContainers,
+      incidents: world.allIncidents().slice(-60),
     });
     mason.sync();
     natives.sync();
@@ -231,6 +288,109 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   actors.set(self.id, self);
   const body = createBody(self);
   const materials = createMaterials(stored.materials);
+  // v2.4: physical vitals, resource cooldowns, and witness poise anti-cheat tracker
+  const nodeReadyAt = new Map<string, number>();
+  const propDurability = new Map<string, number>();
+  const poiseTracker = createPoiseTracker();
+  let lastStaminaAt = Date.now();
+  let lastHitAt = 0;
+  let lastStrikeAt = 0;
+  const syncSelfHeld = () => {
+    const inv = useTownStore.getState().inventory;
+    self.heldItemId = heldItemIdOf(inv);
+    const held = inv.slots[inv.heldSlot];
+    self.heldArtifactId = held?.kind === 'artifact' ? held.artifactId : undefined;
+    self.poise = Math.round(useTownStore.getState().poise);
+    self.isStaggered = Date.now() < useTownStore.getState().staggeredUntil;
+  };
+  const regenVitals = (at = Date.now()) => {
+    const s = useTownStore.getState();
+    const dtS = Math.max(0, (at - lastStaminaAt) / 1000);
+    lastStaminaAt = at;
+    const stamina = Math.min(MAX_STAMINA, s.stamina + dtS * STAMINA_REGEN_PER_SEC);
+    const isStag = at < s.staggeredUntil;
+    const poise = !isStag && at - lastHitAt > POISE_REGEN_DELAY_MS
+      ? Math.min(MAX_POISE, s.poise + dtS * POISE_REGEN_PER_SEC)
+      : s.poise;
+    if (Math.abs(stamina - s.stamina) > 0.4 || Math.abs(poise - s.poise) > 0.4) {
+      patchTown({ stamina, poise });
+    }
+    syncSelfHeld();
+  };
+  // Physical slots retain only the signed artifact id. A container is a prop mount.
+  const moveArtifact = (id:string, targetKind:ArtifactParentKind, targetId:string, pos?:Vec3):string|null => {
+    const state = useTownStore.getState();
+    const a = state.artifacts.find(item => item.artifactId === id);
+    if (!a) return t('找不到这个物件');
+    const spot = a.pos ?? state.containers.find(c => c.id === a.parentId)?.pos ?? state.props.find(p => p.id === a.parentId)?.pos;
+    const distance = spot ? Math.hypot(spot.x-self.pos.x,spot.y-self.pos.y,spot.z-self.pos.z) : 0;
+    const result = transferArtifactIfAllowed(a,targetKind,targetId,pos,distance,state.artifacts,Date.now(),peerId);
+    if (!result.ok) return result.error;
+    world.putArtifact(aoi.current(),result.artifact);
+    patchTown(s => ({ artifacts:s.artifacts.map(old => old.artifactId === id ? result.artifact : old) }));
+    broadcast({ type:'artifact_transfer', artifactId:id, targetKind, targetId, ...(pos && {pos}), chunk:aoi.current() });
+    return null;
+  };
+  const pickupArtifact = (id:string):string|null => {
+    const {artifacts,inventory,staggeredUntil} = useTownStore.getState();
+    if (Date.now()<staggeredUntil) return t('失衡中，无法行动');
+    const a = artifacts.find(item => item.artifactId === id && item.parentKind === 'chunk_ground');
+    if (!a?.pos) return t('找不到这个物件');
+    const added = addSlotToInventory(inventory,{kind:'artifact',artifactId:id,name:a.name});
+    if (!added.ok) return t('背包已满');
+    const err = moveArtifact(id,'actor_inventory',peerId);
+    if (err) return err;
+    patchTown({inventory:{...added.inventory,heldSlot:added.slotIndex}});
+    syncSelfHeld();
+    return null;
+  };
+  const dropToGround = (slot: ItemSlot, dropPos: Vec3, reason: GroundItemRecord['reason'] = 'drop', chunk = chunkAt(dropPos)) => {
+    if (slot.kind === 'artifact') return moveArtifact(slot.artifactId,'chunk_ground',chunk,dropPos);
+    const rec: GroundItemRecord = {
+      id: crypto.randomUUID(),
+      chunk,
+      pos: { x: dropPos.x, y: 0, z: dropPos.z },
+      slot,
+      droppedByPeerId: peerId,
+      reason,
+      createdAt: Date.now(),
+    };
+    world.putGroundItem(chunk, rec);
+    patchTown((s) => ({ groundItems: [...s.groundItems, rec] }));
+    return rec;
+  };
+  const logIncident = (inc: IncidentEvidence) => {
+    world.addIncident(inc.chunk, inc);
+    patchTown((s) => ({ incidents: [...s.incidents.filter((x) => x.id !== inc.id), inc].slice(-60) }));
+  };
+    const emitSound = (kind: string, targetId: string | undefined, atPos: Vec3, radiusM: number) => {
+      const evt = { kind, actorPeerId: peerId, ...(targetId && { targetId }), pos: { ...atPos }, radiusM, ts: Date.now() };
+      patchTown((s) => ({ soundEvents: [...s.soundEvents, evt].slice(-30) }));
+      broadcast({ type: 'sensory_sound', ...evt });
+    };
+    const withdrawFromContainer = (containerId: string, slotIndex: number): string | null => {
+      const cont = useTownStore.getState().containers.find((c) => c.id === containerId);
+      if (!cont) return t('找不到容器');
+      if (Math.hypot(self.pos.x - cont.pos.x, self.pos.z - cont.pos.z) > CONTAINER_RANGE_M) return t('距离太远');
+      const inv = useTownStore.getState().inventory;
+      if (!canOpenContainer(cont, peerId, inv)) return t('容器已上锁');
+      const item = cont.slots[slotIndex];
+      if (!item) return t('空槽位');
+      const added = addSlotToInventory(inv, item);
+      if (!added.ok) return t('背包已满');
+      if (item.kind === 'artifact') {
+        const err = moveArtifact(item.artifactId,'actor_inventory',peerId);
+        if (err) return err;
+      }
+      const nextSlots = [...cont.slots];
+      nextSlots[slotIndex] = null;
+      const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: Date.now() };
+      world.putContainer(cont.chunk, updated);
+      patchTown((s) => ({ inventory: added.inventory, containers: s.containers.map((c) => (c.id === cont.id ? updated : c)) }));
+      syncSelfHeld();
+      emitSound('container_withdraw', cont.id, cont.pos, HEAR_PILFER_RADIUS_M);
+      return null;
+    };
   const exchange = createExchange(stored.claims, {
     signer, materials, transport: () => transport, displayName: () => identity.displayName, isHidden: social.isHidden,
     serve: aid.serveClaim, expect: aid.expect, publishDispute: (record) => world.addDispute(TOWN_CHUNK, record),
@@ -343,6 +503,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (social.isHidden(link.peerId)) return;
     if (!movement.accept(packet.actorId, packet.pos)) return transport.reportViolation(link, 'speed');
     const existing = actors.get(packet.actorId);
+    if (packet.isStaggered) poiseTracker.observeStagger(packet.actorId, true);
     if (existing) {
       applyTransform(existing, packet, Date.now());
       return;
@@ -526,7 +687,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         const actor = actors.get(actorIdFor(senderPeerId, 'self', link.device));
         const distM = propPos && actor ? Math.hypot(actor.pos.x - propPos.x, actor.pos.z - propPos.z) : 0;
         const res = mutateArtifactIfAllowed(existing, {
-          actorPeerId: senderPeerId, actionVerb: payload.actionVerb, newStateText: payload.newStateText,
+          actorPeerId: senderPeerId, actionVerb: payload.actionVerb, newStateText: payload.newStateText, microGeo: payload.microGeo,
           distanceM: distM, now: Date.now(), attachedClaim: payload.attachedClaim as never,
           holderPositiveTrust: delegation.trustedBy(existing.holderPeerId),
         });
@@ -539,7 +700,17 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (!existing) return undefined;
         const res = transferArtifactIfAllowed(existing, payload.targetKind, payload.targetId, payload.pos, 0, useTownStore.getState().artifacts, Date.now(), senderPeerId);
         if (!res.ok) return undefined;
-        return patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === res.artifact.artifactId ? res.artifact : a)) }));
+        const a = res.artifact;
+        patchTown(s => ({artifacts:s.artifacts.map(old => old.artifactId===a.artifactId ? a : old)}));
+        if (a.parentKind==='actor_inventory' && a.parentId===peerId && a.portable) {
+          const inv = useTownStore.getState().inventory;
+          if (inv.slots.some(slot => slot?.kind==='artifact' && slot.artifactId===a.artifactId)) return undefined;
+          const added = addSlotToInventory(inv,{kind:'artifact',artifactId:a.artifactId,name:a.name});
+          if (added.ok) patchTown({inventory:added.inventory});
+          else moveArtifact(a.artifactId,'chunk_ground',aoi.current(),self.pos);
+          syncSelfHeld();
+        }
+        return undefined;
       }
       case 'gesture_beckon': return onBeckon(payload.actorId, payload.intent);
       case 'actor_leave': return removeActor(payload.actorId);
@@ -563,19 +734,116 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'agent_card':
         return patchTown((s) => ({ agentCards: { ...s.agentCards, [payload.card.actorId]: payload.card } }));
       case 'thought_trace':
-        return patchTown((s) => ({
-          thoughtTraces: {
-            ...s.thoughtTraces,
-            [payload.actorId]: [...(s.thoughtTraces[payload.actorId] ?? []), payload].slice(-30),
-          },
-        }));
+        return patchTown((s) => {
+          if (s.agentCards[payload.actorId]?.transparency === 'fog') return s;
+          const summary = stripThinking(payload.summary).trim().slice(0, 280);
+          if (!summary) return s;
+          const cleanTrace = { ...payload, summary, activeGoal: stripThinking(payload.activeGoal).trim().slice(0, 140) };
+          return {
+            thoughtTraces: {
+              ...s.thoughtTraces,
+              [payload.actorId]: [...(s.thoughtTraces[payload.actorId] ?? []), cleanTrace].slice(-30),
+            },
+          };
+        });
       case 'crdt_state_vector':
       case 'crdt_update': return world.receive(payload, link);
       case 'native_lease_bid':
       case 'native_tick_commit':
       case 'native_claim_redeem':
       case 'native_doc_request':
-      case 'native_doc_state': return natives.receive(env as never, link);
+      case 'native_doc_state':
+      case 'native_cosign_request':
+      case 'native_cosign': return natives.receive(env as never, link);
+      case 'item_give': {
+        if (payload.targetPeerId !== peerId || payload.slot.kind==='artifact') return undefined;
+        const added = addSlotToInventory(useTownStore.getState().inventory, payload.slot);
+        patchTown({ inventory: added.inventory });
+        syncSelfHeld();
+        if (!added.ok) dropToGround(payload.slot, self.pos, 'drop');
+        showToast(t('收到物品：{0}', payload.slot.itemId));
+        return undefined;
+      }
+      case 'sensory_sound': {
+        if (Math.hypot(payload.pos.x - self.pos.x, payload.pos.z - self.pos.z) > payload.radiusM) return undefined;
+        patchTown((s) => ({ soundEvents: [...s.soundEvents, { kind: payload.kind, actorPeerId: senderPeerId, pos: payload.pos, radiusM: payload.radiusM, ts: payload.ts }].slice(-30) }));
+        return undefined;
+      }
+      case 'strike': {
+        const attacker = actors.get(payload.actorId);
+        if (attacker) attacker.lastSwingAt = Date.now();
+        const at = Date.now();
+        logIncident(buildIncidentEvidence({
+          id: `strike:${env.seq}:${senderPeerId.slice(0, 8)}`,
+          kind: 'strike',
+          perpetratorPeerId: senderPeerId,
+          targetId: payload.targetActorId,
+          chunk: payload.chunk,
+          pos: payload.pos,
+          eventSeq: env.seq,
+          eventSignature: env.signature,
+          detail: `strike dmg=${payload.damage}`,
+          ts: at,
+        }));
+        poiseTracker.recordHit(payload.targetActorId, payload.damage, at);
+        if (payload.targetActorId === self.id) {
+          regenVitals(at);
+          lastHitAt = at;
+          const nextPoise = Math.max(0, useTownStore.getState().poise - payload.damage);
+          if (nextPoise <= 0 && at >= useTownStore.getState().staggeredUntil) {
+            const ko = pickKoDrops(useTownStore.getState().inventory);
+            patchTown({ poise: 0, staggeredUntil: at + STAGGER_DURATION_MS, inventory: ko.inventory });
+            ko.dropped.forEach((slot, idx) => {
+              const angle = (idx / Math.max(1, ko.dropped.length)) * Math.PI * 2;
+              dropToGround(slot, { x: self.pos.x + Math.cos(angle) * 0.9, y: 0, z: self.pos.z + Math.sin(angle) * 0.9 }, 'ko_drop');
+            });
+            showToast(t('失衡倒地 20 秒！'));
+          } else {
+            patchTown({ poise: nextPoise });
+          }
+          syncSelfHeld();
+        }
+        return undefined;
+      }
+      case 'damage_prop': {
+        logIncident(buildIncidentEvidence({
+          id: `dmg:${env.seq}:${senderPeerId.slice(0, 8)}`,
+          kind: 'damage_prop',
+          perpetratorPeerId: senderPeerId,
+          targetId: payload.targetId,
+          chunk: payload.chunk,
+          pos: payload.pos,
+          eventSeq: env.seq,
+          eventSignature: env.signature,
+          detail: `damage_prop ${payload.targetKind} dmg=${payload.damage}`,
+          ts: Date.now(),
+        }));
+        return undefined;
+      }
+      case 'pilfer': {
+        logIncident(buildIncidentEvidence({
+          id: `pilfer:${env.seq}:${senderPeerId.slice(0, 8)}`,
+          kind: 'pilfer',
+          perpetratorPeerId: senderPeerId,
+          targetId: payload.targetId,
+          chunk: payload.chunk,
+          pos: payload.pos,
+          eventSeq: env.seq,
+          eventSignature: env.signature,
+          detail: `pilfer ${payload.targetKind}:${payload.slotIndex}`,
+          ts: Date.now(),
+        }));
+        if (payload.targetKind === 'actor' && payload.targetId === self.id && Date.now() < useTownStore.getState().staggeredUntil) {
+          const rem = removeSlotFromInventory(useTownStore.getState().inventory, payload.slotIndex);
+          if (rem.ok && rem.removed) {
+            if (rem.removed.kind === 'artifact' && moveArtifact(rem.removed.artifactId,'actor_inventory',senderPeerId)) return undefined;
+            patchTown({ inventory: rem.inventory });
+            syncSelfHeld();
+            transport.send(link, { type: 'item_give', targetPeerId: senderPeerId, slot: rem.removed });
+          }
+        }
+        return undefined;
+      }
       default: return undefined;
     }
   };
@@ -601,7 +869,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     onTransform,
     onEvent,
     onPulse: zone.onPulse,
-  }, { device, turn: stored.turn, probe: probeReach });
+  }, { device, roomId: stored.roomId, turn: stored.turn, probe: probeReach });
 
   // ---------- 我的名单与我的设备 ----------
   /** 名单变化后，立即重算谁可见、谁有分数 */
@@ -762,9 +1030,20 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       mason.placeVoxelAt(aoi.current(), x, y, z, material);
     },
     onThoughtTrace: (actor, trace) => {
-      const payload = { type: 'thought_trace' as const, actorId: actor.id, summary: trace.summary, activeGoal: trace.activeGoal, ...(trace.recalledMemoryIds && { recalledMemoryIds: trace.recalledMemoryIds }), ...(trace.choices && { choices: trace.choices }), ts: Date.now() };
+      const summary = stripThinking(trace.summary).trim().slice(0, 280);
+      if (!summary) return;
+      const choices = trace.choices?.map((c) => stripThinking(c).trim().slice(0, 120)).filter(Boolean).slice(0, 8);
+      const payload = {
+        type: 'thought_trace' as const,
+        actorId: actor.id,
+        summary,
+        activeGoal: stripThinking(trace.activeGoal).trim().slice(0, 140),
+        ...(trace.recalledMemoryIds && { recalledMemoryIds: trace.recalledMemoryIds }),
+        ...(choices?.length && { choices }),
+        ts: Date.now(),
+      };
       patchTown((s) => ({ thoughtTraces: { ...s.thoughtTraces, [actor.id]: [...(s.thoughtTraces[actor.id] ?? []), payload].slice(-30) } }));
-      broadcast(payload);
+      if (!useTownStore.getState().isTuring) broadcast(payload);
     },
     onProxyReply: (request) => {
       aid.onServed(request);
@@ -923,6 +1202,26 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   };
 
   timers.push(
+    setInterval(() => {
+      regenVitals();
+      for (const violatorActorId of poiseTracker.checkDesyncs(Date.now())) {
+        const actor = actors.get(violatorActorId);
+        if (actor && !actor.isLocal) {
+          logIncident(buildIncidentEvidence({
+            id: `desync:${Date.now()}:${actor.ownerPeerId.slice(0, 8)}`,
+            kind: 'combat_desync',
+            perpetratorPeerId: actor.ownerPeerId,
+            targetId: violatorActorId,
+            chunk: chunkAt(actor.pos),
+            pos: { ...actor.pos },
+            eventSeq: 0,
+            eventSignature: 'witness_detected',
+            detail: 'combat_desync: failed to stagger after KO poise',
+            ts: Date.now(),
+          }));
+        }
+      }
+    }, 500),
     setInterval(syncStatus, STATS_MS),
     setInterval(() => {
       void natives.step()
@@ -1062,15 +1361,16 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     echo: voice.echo,
     playMelody: recital.perform,
     /** 人类与 AI 平权：在前端直接创建 / 操作 / 移交可变语义物件 */
-    createArtifact: (draft: { name: string; stateText: string; accessRule: ArtifactAccessRule; portable?: boolean; parentKind?: ArtifactParentKind; parentId?: string; gateIssuerPeerId?: PeerId }): string | null => {
+    createArtifact: (draft: { pos?: Vec3; microGeo?: SemanticArtifact['microGeo']; name: string; stateText: string; accessRule: ArtifactAccessRule; portable?: boolean; parentKind?: ArtifactParentKind; parentId?: string; gateIssuerPeerId?: PeerId }): string | null => {
       const parentKind = draft.parentKind ?? 'chunk_ground';
       const parentId = draft.parentId ?? (parentKind === 'chunk_ground' ? aoi.current() : peerId);
       const created = validateAndCreateArtifact({
         artifactId: crypto.randomUUID(),
         name: draft.name,
+        microGeo: draft.microGeo,
         parentKind,
         parentId,
-        ...(parentKind === 'chunk_ground' ? { pos: { ...self.pos } } : {}),
+        ...(parentKind === 'chunk_ground' ? { pos: { ...(draft.pos ?? self.pos) } } : {}),
         creatorPeerId: peerId,
         stateText: draft.stateText,
         accessRule: draft.accessRule,
@@ -1085,18 +1385,261 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       broadcast({ type: 'artifact_create', artifact: wire, chunk: aoi.current() });
       return null;
     },
-    mutateArtifact: (artifactId: string, actionVerb: string, newStateText: string): string | null => {
+    mutateArtifact: (artifactId: string, actionVerb: string, newStateText: string, microGeo?: SemanticArtifact['microGeo']): string | null => {
       const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
       if (!existing) return t('找不到这个物件');
       const spot = existing.pos ?? (existing.parentKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === existing.parentId)?.pos : undefined);
       const distM = spot ? Math.hypot(self.pos.x - spot.x, self.pos.z - spot.z) : 0;
       const attachedClaim = existing.accessRule === 'claim_gated' ? exchange.claimFrom(existing.gateIssuerPeerId) : undefined;
-      const res = mutateArtifactIfAllowed(existing, { actorPeerId: peerId, actionVerb, newStateText, distanceM: distM, now: Date.now(), attachedClaim: attachedClaim as never });
+      const res = mutateArtifactIfAllowed(existing, { actorPeerId: peerId, actionVerb, newStateText, microGeo, distanceM: distM, now: Date.now(), attachedClaim: attachedClaim as never });
       if (!res.ok) return res.error;
       world.putArtifact(aoi.current(), res.artifact, signer, attachedClaim);
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? res.artifact : a)) }));
       if (res.witnessed) recordWitnessLink(peerId, res.artifact.creatorPeerId, spot);
-      broadcast({ type: 'artifact_mutate', artifactId, actionVerb: res.artifact.lastActionVerb ?? 'update', newStateText: res.artifact.stateText, ...(attachedClaim && { attachedClaim }), chunk: aoi.current() });
+      broadcast({ type: 'artifact_mutate', artifactId, actionVerb: res.artifact.lastActionVerb ?? 'update', newStateText: res.artifact.stateText, ...(microGeo && { microGeo: res.artifact.microGeo }), ...(attachedClaim && { attachedClaim }), chunk: aoi.current() });
+      return null;
+    },
+    /** v2.4: 采集、合成、装备、丢弃、拾取、赠与、容器、自然冲突 */
+    gatherNearest: (): string | null => {
+      const now = Date.now();
+      if (now < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      const chunk = aoi.current();
+      const nodes = resourceNodesForChunk(chunk)
+        .filter((n) => (nodeReadyAt.get(n.nodeId) ?? 0) <= now)
+        .map((n) => ({ n, d: Math.hypot(self.pos.x - n.pos.x, self.pos.z - n.pos.z) }))
+        .filter((x) => x.d <= GATHER_RANGE_M)
+        .sort((a, b) => a.d - b.d);
+      const hit = nodes[0]?.n;
+      if (!hit) return t('3 米内没有可采集的资源点');
+      const added = addSlotToInventory(useTownStore.getState().inventory, { kind: 'item', itemId: hit.itemId, qty: hit.yieldQty });
+      if (added.slotIndex < 0) return t('背包已满');
+      nodeReadyAt.set(hit.nodeId, now + RESOURCE_RESPAWN_MS);
+      patchTown({ inventory: added.inventory });
+      syncSelfHeld();
+      if (added.remainder > 0) dropToGround({ kind: 'item', itemId: hit.itemId, qty: added.remainder }, hit.pos, 'harvest', chunk);
+      showToast(t('采集到 {0} ×{1}', hit.itemId, hit.yieldQty - added.remainder));
+      return null;
+    },
+    craftItem: (itemId: CraftableItemId): string | null => {
+      if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      const res = craftItemInInventory(useTownStore.getState().inventory, itemId);
+      if (!res.ok) return res.error === 'backpack_full' ? t('背包已满') : t('材料不足');
+      patchTown({ inventory: res.inventory });
+      syncSelfHeld();
+      showToast(t('已合成 {0}', itemId));
+      return null;
+    },
+    equipSlot: (slotIndex: number) => {
+      const res = equipInventorySlot(useTownStore.getState().inventory, slotIndex);
+      if (!res.ok) return;
+      patchTown({ inventory: res.inventory });
+      syncSelfHeld();
+    },
+    dropItem: (slotIndex: number, qty?: number): string | null => {
+      if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      const rem = removeSlotFromInventory(useTownStore.getState().inventory, slotIndex, qty);
+      if (!rem.ok || !rem.removed) return t('该格为空');
+      const point = { x:self.pos.x+Math.sin(self.rotY)*.9,y:self.pos.y,z:self.pos.z+Math.cos(self.rotY)*.9 };
+      const drop = dropToGround(rem.removed,point,'drop');
+      if (typeof drop === 'string') return drop;
+      patchTown({ inventory: rem.inventory });
+      syncSelfHeld();
+      return null;
+    },
+    pickupArtifact,
+    pickupNearest: (): string | null => {
+      if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      const item = useTownStore.getState().groundItems
+        .map((g) => ({ g, d: Math.hypot(self.pos.x - g.pos.x, self.pos.z - g.pos.z) }))
+        .filter((x) => x.d <= PICKUP_RANGE_M)
+        .sort((a, b) => a.d - b.d)[0]?.g;
+      const nearby = useTownStore.getState().artifacts.filter(a => a.portable && a.parentKind==='chunk_ground' && a.pos)
+        .map(a => ({a,d:Math.hypot(a.pos!.x-self.pos.x,a.pos!.y-self.pos.y,a.pos!.z-self.pos.z)}))
+        .filter(v => v.d<=PICKUP_RANGE_M).sort((a,b) => a.d-b.d)[0];
+      if (nearby && (!item || nearby.d<=Math.hypot(item.pos.x-self.pos.x,item.pos.z-self.pos.z))) return pickupArtifact(nearby.a.artifactId);
+      if (!item) return t('脚边没有可拾取的物品');
+      const added = addSlotToInventory(useTownStore.getState().inventory, item.slot);
+      if (added.slotIndex < 0) return t('背包已满');
+      patchTown({ inventory: added.inventory });
+      syncSelfHeld();
+      if (added.remainder > 0 && item.slot.kind === 'item') {
+        const updated: GroundItemRecord = { ...item, slot: { ...item.slot, qty: added.remainder } };
+        world.putGroundItem(item.chunk, updated);
+        patchTown((s) => ({ groundItems: s.groundItems.map((x) => (x.id === item.id ? updated : x)) }));
+      } else {
+        world.removeGroundItem(item.chunk, item.id);
+        patchTown((s) => ({ groundItems: s.groundItems.filter((x) => x.id !== item.id) }));
+      }
+      return null;
+    },
+    giveItem: (targetPeerId: PeerId, slotIndex: number, qty?: number): string | null => {
+      if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      const target = [...actors.values()].find((a) => a.ownerPeerId === targetPeerId && a !== self);
+      if (!target || Math.hypot(self.pos.x - target.pos.x, self.pos.z - target.pos.z) > GIVE_RANGE_M) return t('目标不在 3 米内');
+      const rem = removeSlotFromInventory(useTownStore.getState().inventory, slotIndex, qty);
+      if (!rem.ok || !rem.removed) return t('该格为空');
+      const link = transport.links().find((l) => l.peerId === targetPeerId);
+      if (!link) return t('未连接到对方');
+      if (rem.removed.kind === 'artifact') {
+        const err = moveArtifact(rem.removed.artifactId,'actor_inventory',targetPeerId);
+        if (err) return err;
+      }
+      patchTown({ inventory: rem.inventory });
+      syncSelfHeld();
+      transport.send(link, { type: 'item_give', targetPeerId, slot: rem.removed });
+      return null;
+    },
+    placeContainer: (slotIndex: number, lockKind: ContainerLockKind = 'unlocked'): string | null => {
+      const inv = useTownStore.getState().inventory;
+      const slot = inv.slots[slotIndex];
+      if (!slot || slot.kind !== 'item' || (slot.itemId !== 'crate' && slot.itemId !== 'lockbox')) return t('请选择木箱或铁锁箱');
+      const id = crypto.randomUUID();
+      const cap = slot.itemId === 'lockbox' ? 8 : 10;
+      const box: PhysicalContainer = {
+        id,
+        kind: slot.itemId as ContainerKind,
+        chunk: aoi.current(),
+        pos: { x: self.pos.x + Math.sin(self.rotY) * 1.1, y: 0, z: self.pos.z + Math.cos(self.rotY) * 1.1 },
+        rotY: self.rotY,
+        creatorPeerId: peerId,
+        capacity: cap,
+        durability: CONTAINER_BASE_DURABILITY,
+        maxDurability: CONTAINER_BASE_DURABILITY,
+        lockKind,
+        ...(lockKind === 'key_locked' && { boundKeyId: id }),
+        ...(lockKind === 'claim_gated' && { gateIssuerPeerId: peerId }),
+        slots: Array.from({ length: cap }, () => null),
+        createdAt: Date.now(),
+        lastMutatedAt: Date.now(),
+      };
+      const rem = removeSlotFromInventory(inv, slotIndex, 1);
+      patchTown((s) => ({ inventory: rem.inventory, containers: [...s.containers, box] }));
+      syncSelfHeld();
+      world.putContainer(box.chunk, box);
+      return null;
+    },
+    containerDeposit: (containerId: string, slotIndex: number): string | null => {
+      const cont = useTownStore.getState().containers.find((c) => c.id === containerId);
+      if (!cont) return t('找不到容器');
+      if (Math.hypot(self.pos.x - cont.pos.x, self.pos.z - cont.pos.z) > CONTAINER_RANGE_M) return t('距离太远');
+      const inv = useTownStore.getState().inventory;
+      if (!canOpenContainer(cont, peerId, inv)) return t('容器已上锁');
+      const emptyIdx = cont.slots.findIndex((s) => s === null);
+      if (emptyIdx < 0) return t('容器已满');
+      const rem = removeSlotFromInventory(inv, slotIndex);
+      if (!rem.ok || !rem.removed) return t('该格为空');
+      if (rem.removed.kind === 'artifact') {
+        const err = moveArtifact(rem.removed.artifactId,'prop',cont.id);
+        if (err) return err;
+      }
+      const nextSlots = [...cont.slots];
+      nextSlots[emptyIdx] = rem.removed;
+      const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: Date.now() };
+      world.putContainer(cont.chunk, updated);
+      patchTown((s) => ({ inventory: rem.inventory, containers: s.containers.map((c) => (c.id === cont.id ? updated : c)) }));
+      syncSelfHeld();
+      return null;
+    },
+    containerWithdraw: withdrawFromContainer,
+    strikeNearest: (): string | null => {
+      const at = Date.now();
+      if (at < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      if (at - lastStrikeAt < STRIKE_COOLDOWN_MS) return t('挥击冷却中');
+      regenVitals(at);
+      if (useTownStore.getState().stamina < STRIKE_STAMINA_COST) return t('体力不足');
+      const target = [...actors.values()]
+        .filter((a) => a !== self && a.kind !== 'sprite')
+        .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos.x, self.pos.z - a.pos.z) }))
+        .filter((x) => x.d <= STRIKE_RANGE_M)
+        .sort((a, b) => a.d - b.d)[0]?.a;
+      if (!target) return t('2.6 米内没有目标');
+      const damage = strikeDamageFor(self.heldItemId);
+      lastStrikeAt = at;
+      self.lastSwingAt = at;
+      patchTown((s) => ({ stamina: Math.max(0, s.stamina - STRIKE_STAMINA_COST) }));
+      const env = transport.broadcast({ type: 'strike', actorId: self.id, targetActorId: target.id, damage, pos: { ...self.pos }, chunk: aoi.current() });
+      emitSound('strike', target.id, self.pos, HEAR_COMBAT_RADIUS_M);
+      logIncident(buildIncidentEvidence({
+        id: `strike:${env.seq}:${peerId.slice(0, 8)}`,
+        kind: 'strike',
+        perpetratorPeerId: peerId,
+        targetId: target.id,
+        chunk: aoi.current(),
+        pos: { ...self.pos },
+        eventSeq: env.seq,
+        eventSignature: env.signature,
+        detail: `strike dmg=${damage}`,
+        ts: at,
+      }));
+      return null;
+    },
+    damageNearest: (): string | null => {
+      const at = Date.now();
+      if (at < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      regenVitals(at);
+      if (useTownStore.getState().stamina < DAMAGE_PROP_STAMINA_COST) return t('体力不足');
+      const dmg = propDamageFor(self.heldItemId);
+      const cont = useTownStore.getState().containers
+        .map((c) => ({ c, d: Math.hypot(self.pos.x - c.pos.x, self.pos.z - c.pos.z) }))
+        .filter((x) => x.d <= DAMAGE_PROP_RANGE_M && x.c.durability > 0)
+        .sort((a, b) => a.d - b.d)[0]?.c;
+      if (cont) {
+        self.lastSwingAt = at;
+        patchTown((s) => ({ stamina: Math.max(0, s.stamina - DAMAGE_PROP_STAMINA_COST) }));
+        const nextDur = Math.max(0, cont.durability - dmg);
+        const updated: PhysicalContainer = {
+          ...cont,
+          durability: nextDur,
+          lastMutatedAt: at,
+          ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}),
+        };
+        if (nextDur <= 0) {
+          spillContainerSlots(cont).forEach((s, i) => dropToGround(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
+        }
+        world.putContainer(cont.chunk, updated);
+        patchTown((s) => ({ containers: s.containers.map((c) => (c.id === cont.id ? updated : c)) }));
+        const env = transport.broadcast({ type: 'damage_prop', targetKind: 'container', targetId: cont.id, damage: dmg, pos: { ...cont.pos }, chunk: cont.chunk });
+        emitSound('damage_prop', cont.id, cont.pos, HEAR_COMBAT_RADIUS_M);
+        logIncident(buildIncidentEvidence({ id: `dmg:${env.seq}:${peerId.slice(0, 8)}`, kind: 'damage_prop', perpetratorPeerId: peerId, targetId: cont.id, chunk: cont.chunk, pos: { ...cont.pos }, eventSeq: env.seq, eventSignature: env.signature, detail: `damage_prop container dmg=${dmg}`, ts: at }));
+        return null;
+      }
+      const prop = useTownStore.getState().props
+        .map((p) => ({ p, d: Math.hypot(self.pos.x - p.pos.x, self.pos.z - p.pos.z) }))
+        .filter((x) => x.d <= DAMAGE_PROP_RANGE_M)
+        .sort((a, b) => a.d - b.d)[0]?.p;
+      if (!prop) return t('3 米内没有可破坏的物件或容器');
+      self.lastSwingAt = at;
+      patchTown((s) => ({ stamina: Math.max(0, s.stamina - DAMAGE_PROP_STAMINA_COST) }));
+      const maxDur = effectiveDurability(CONTAINER_BASE_DURABILITY, useTownStore.getState().metabolicByPeer[prop.creatorPeerId]?.tier);
+      const nextDur = Math.max(0, (propDurability.get(prop.id) ?? maxDur) - dmg);
+      if (nextDur <= 0) {
+        propDurability.delete(prop.id);
+        world.removeProp(prop);
+        for (const r of spillMaterialsOnBreak(CRAFT_RECIPES.crate.ingredients, prop.id.charCodeAt(0))) {
+          dropToGround({ kind: 'item', itemId: r.itemId, qty: r.qty }, prop.pos, 'spill', chunkAt(prop.pos));
+        }
+      } else {
+        propDurability.set(prop.id, nextDur);
+      }
+      const env = transport.broadcast({ type: 'damage_prop', targetKind: 'prop', targetId: prop.id, damage: dmg, pos: { ...prop.pos }, chunk: chunkAt(prop.pos) });
+      emitSound('damage_prop', prop.id, prop.pos, HEAR_COMBAT_RADIUS_M);
+      logIncident(buildIncidentEvidence({ id: `dmg:${env.seq}:${peerId.slice(0, 8)}`, kind: 'damage_prop', perpetratorPeerId: peerId, targetId: prop.id, chunk: chunkAt(prop.pos), pos: { ...prop.pos }, eventSeq: env.seq, eventSignature: env.signature, detail: `damage_prop prop dmg=${dmg}`, ts: at }));
+      return null;
+    },
+    pilferTarget: (targetKind: 'actor' | 'container', targetId: string, slotIndex: number): string | null => {
+      if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      if (targetKind === 'container') {
+        const cont = useTownStore.getState().containers.find((c) => c.id === targetId);
+        if (!cont || Math.hypot(self.pos.x - cont.pos.x, self.pos.z - cont.pos.z) > PILFER_RANGE_M) return t('目标不在 2.2 米内');
+        if (cont.durability > 0 && cont.lockKind !== 'unlocked') return t('容器已上锁');
+        return withdrawFromContainer(targetId, slotIndex);
+      }
+      const target = [...actors.values()].find((a) => a.id === targetId);
+      if (!target || Math.hypot(self.pos.x - target.pos.x, self.pos.z - target.pos.z) > PILFER_RANGE_M) return t('目标不在 2.2 米内');
+      const link = transport.links().find((l) => l.peerId === target.ownerPeerId);
+      if (!link) return t('未连接到对方');
+      transport.send(link, { type: 'pilfer', targetKind: 'actor', targetId, slotIndex, pos: { ...target.pos }, chunk: aoi.current() });
+      emitSound('pilfer', targetId, target.pos, HEAR_PILFER_RADIUS_M);
       return null;
     },
     setThoughtsPerMinute: (n: number) => agents.setThoughtsPerMinute(n),
@@ -1148,6 +1691,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       chunk: aoi.current(),
       openDocs: world.openChunks(),
       carried: backpack.carriedChunks(),
+      heightAt,
+      syncedArtifact: (id:string) => world.allArtifacts().find(a => a.artifactId===id),
+      microY: (id:string) => mountedMicroGroups.get(id)?.position.y,
       links: transport.links().map((l) => ({ peerId: l.peerId, device: l.device, chunk: l.chunk, fast: l.fast?.readyState })),
       actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pose: a.pose, pos: { ...a.pos }, bubble: a.bubble, emote: Date.now() < a.emoteUntil ? a.emote : null, restingSince: a.restingSince })),
       state: useTownStore.getState(),

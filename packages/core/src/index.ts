@@ -84,6 +84,8 @@ export interface CoreClaimTerms {
   issuerPeerId: PeerId;
   issuerName: string;
   beneficiaryPeerId: PeerId;
+  kind?: 'proxy_inference' | 'materials' | 'custom_pact';
+  amount?: number;
   serviceKind: string;
   priorityWeight: number;
   description: string;
@@ -164,3 +166,8 @@ export * from './native/market.js';
 export * from './native/prompt.js';
 export * from './native/engine.js';
 export * from './native/crowding.js';
+export * from './net/index.js';
+export * from './thinking.js';
+export * from './protocol/items.js';
+export * from './protocol/conflict.js';
+export * from './protocol/microGeometry.js';
