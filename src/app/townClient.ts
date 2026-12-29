@@ -1206,6 +1206,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   };
   const setEngine = (config: EngineConfig) => {
     engineConfig = config;
+    patchTown({
+      engineBackend: config.tier === 0 ? 'none' : config.backend === 'bridge' ? 'bridge' : 'local',
+    });
     agents.setEngine(config);
   };
 

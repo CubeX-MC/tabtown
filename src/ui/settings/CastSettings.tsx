@@ -24,7 +24,12 @@ const PRICING: readonly { id: RentalPricingMode; name: string; detail: string }[
 const roleFromFlags = (standIn: boolean, sovereign: boolean): CastRole =>
   standIn && sovereign ? 'both' : standIn ? 'self' : sovereign ? 'resident' : 'none';
 
-/** Progressive disclosure form + dedicated Ed25519 key controls shown ONLY when Toggle 2 is ON. */
+const RoleBadge = ({ enabled, isReady }: { enabled: boolean; isReady: boolean }) => {
+  if (!enabled) return <em className="role-badge paused">{t('已暂停')}</em>;
+  if (!isReady) return <em className="role-badge needs">{t('待接模型')}</em>;
+  return <em className="role-badge active">{t('运行中')}</em>;
+};
+
 const SovereignCitizenDetails = () => {
   const town = useTown();
   const casting = useTownStore((s) => s.casting);
@@ -41,7 +46,7 @@ const SovereignCitizenDetails = () => {
   };
 
   return (
-    <div className="stack" style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(58,43,34,0.14)' }}>
+    <div className="stack role-drawer">
       <form className="stack" onSubmit={save}>
         <label>{t('居民的名字')}<input value={name} maxLength={MAX_NAME_LENGTH} placeholder={t('留空就用镇上现成的居民')} onChange={(e) => setName(e.target.value)} /></label>
         <label>{t('居民的人设')}<textarea value={persona} rows={2} maxLength={MAX_PERSONA_LENGTH} placeholder={t('性格、职业、爱聊什么')} onChange={(e) => setPersona(e.target.value)} /></label>
@@ -68,12 +73,7 @@ const SovereignCitizenDetails = () => {
   );
 };
 
-/**
- * 3 orthogonal role toggle cards aligning Settings -> Agents with TabTown's citizen model:
- * 1) AFK Stand-in for My Character
- * 2) Deploy My Sovereign Citizen (progressive disclosure of profile + Ed25519 key)
- * 3) Lend Idle Compute to World Natives (inline rental controls + live counter)
- */
+/** 3 orthogonal role toggle cards with crisp Active / Paused / Needs Model badges. */
 export const CastSettings = () => {
   const town = useTown();
   const casting = useTownStore((s) => s.casting);
@@ -88,7 +88,6 @@ export const CastSettings = () => {
   const toggleStandIn = (checked: boolean) => {
     town.setCasting({ role: roleFromFlags(checked, castsResident(casting)) });
   };
-
   const toggleSovereign = (checked: boolean) => {
     town.setCasting({ role: roleFromFlags(isStandInOn, checked) });
     void town.setSovereignEnabled(checked);
@@ -97,52 +96,44 @@ export const CastSettings = () => {
   return (
     <div className="stack">
       <h3>{t('已连接模型承担的角色')}</h3>
-      {!isReady && (
-        <p className="warn" role="status">{t('先在下面接上模型，三个角色开关才会生效；现在仍可提前配置。')}</p>
-      )}
 
-      {/* Toggle 1: AFK Stand-in for My Character */}
-      <section className="card" style={{ padding: 10 }}>
-        <label className="check" style={{ alignItems: 'flex-start', gap: 8 }}>
-          <input type="checkbox" checked={isStandInOn} onChange={(e) => toggleStandIn(e.target.checked)} />
-          <span>
+      <section className={`card role-card ${isStandInOn && isReady ? 'is-active' : ''}`}>
+        <div className="role-head">
+          <label className="check">
+            <input type="checkbox" checked={isStandInOn} onChange={(e) => toggleStandIn(e.target.checked)} />
             <b>{t('托管我的角色')}</b>
-            <br />
-            <small className="hint">{t('停手 20 秒或点“托管给分身”后替你活动，使用你自己的身份密钥，头顶标为“模型代玩”。')}</small>
-          </span>
-        </label>
+          </label>
+          <RoleBadge enabled={isStandInOn} isReady={isReady} />
+        </div>
+        <p className="role-desc">{t('离开 20 秒或点托管后替你活动。')}</p>
         {isStandInOn && (
-          <p className="hint" style={{ marginTop: 6 }}>
-            <button type="button" className="link" onClick={() => patchTown({ settingsTab: 'identity' })}>{t('去“身份”里改')}</button>
-          </p>
+          <button type="button" className="link" onClick={() => patchTown({ settingsTab: 'identity' })}>{t('去“身份”里改')}</button>
         )}
       </section>
 
-      {/* Toggle 2: Deploy My Sovereign Citizen (progressive disclosure) */}
-      <section className="card" style={{ padding: 10 }}>
-        <label className="check" style={{ alignItems: 'flex-start', gap: 8 }}>
-          <input type="checkbox" checked={isSovereignOn} onChange={(e) => toggleSovereign(e.target.checked)} />
-          <span>
+      <section className={`card role-card ${isSovereignOn && isReady ? 'is-active' : ''}`}>
+        <div className="role-head">
+          <label className="check">
+            <input type="checkbox" checked={isSovereignOn} onChange={(e) => toggleSovereign(e.target.checked)} />
             <b>{t('部署我的独立 AI 公民')}</b>
-            <br />
-            <small className="hint">{t('以独立 Ed25519 密钥、限频桶与信用账本与你并肩漫游，可自由跨区探索。')}</small>
-          </span>
-        </label>
+          </label>
+          <RoleBadge enabled={isSovereignOn} isReady={isReady} />
+        </div>
+        <p className="role-desc">{t('独立 Ed25519 密钥与信用账本，与你并肩漫游。')}</p>
         {isSovereignOn && <SovereignCitizenDetails />}
       </section>
 
-      {/* Toggle 3: Lend Idle Compute to World Natives */}
-      <section className="card" style={{ padding: 10 }}>
-        <label className="check" style={{ alignItems: 'flex-start', gap: 8 }}>
-          <input type="checkbox" checked={rental.enabled} onChange={(e) => town.setRental({ enabled: e.target.checked })} />
-          <span>
+      <section className={`card role-card ${rental.enabled && isReady ? 'is-active' : ''}`}>
+        <div className="role-head">
+          <label className="check">
+            <input type="checkbox" checked={rental.enabled} onChange={(e) => town.setRental({ enabled: e.target.checked })} />
             <b>{t('向世界原住民出租空闲算力')}</b>
-            <br />
-            <small className="hint">{t('把富余推理次数借给街区文档里的世界原住民，不控制你的角色，也不动用主权公民密钥。')}</small>
-          </span>
-        </label>
+          </label>
+          <RoleBadge enabled={rental.enabled} isReady={isReady} />
+        </div>
+        <p className="role-desc">{t('把富余推理借给街区原住民，不影响自身角色。')}</p>
         {rental.enabled && (
-          <div className="stack" style={{ marginTop: 8, paddingTop: 8, borderTop: '1px solid rgba(58,43,34,0.14)' }}>
+          <div className="stack role-drawer">
             <div className="options" role="radiogroup" aria-label={t('服务范围')}>
               {SCOPES.map(({ id, name, detail }) => (
                 <button key={id} type="button" role="radio" aria-checked={rental.scope === id} onClick={() => town.setRental({ scope: id })}><b>{name}</b><small>{detail}</small></button>

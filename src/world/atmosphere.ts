@@ -68,7 +68,7 @@ vec3 lampLight(vec3 p, vec3 n){
     float a = clamp(1.0 - len / lamps[i].w, 0.0, 1.0);
     sum += a * a * (0.3 + 0.7 * max(dot(n, d / max(len, 0.01)), 0.0));
   }
-  return sum * lampPower * vec3(2.6, 1.55, 0.62);
+  return sum * lampPower * vec3(2.45, 1.68, 0.84);
 }
 float cloudShade(vec2 p){
   if (cloudAmount < 0.01) return 1.0;

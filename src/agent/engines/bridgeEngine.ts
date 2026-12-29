@@ -102,6 +102,41 @@ export interface BridgeEngineOptions {
   enableThinking?: boolean;
 }
 
+export interface BridgeProbeResult {
+  ok: boolean;
+  latencyMs: number;
+  models: string[];
+  error?: string;
+}
+
+/** Lightweight one-click connection probe returning latency & discovered models. */
+export const testBridgeConnection = async (rawUrl: string, apiKey?: string): Promise<BridgeProbeResult> => {
+  const started = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  try {
+    const baseUrl = normalizeBridgeUrl(rawUrl);
+    const authHeaders: Record<string, string> = apiKey?.trim() ? { authorization: `Bearer ${apiKey.trim()}` } : {};
+    const res = await fetch(`${baseUrl}/models`, {
+      headers: authHeaders,
+      signal: AbortSignal.timeout(PROBE_TIMEOUT_MS),
+    });
+    const latencyMs = Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started));
+    if (!res.ok) return { ok: false, latencyMs, models: [], error: t('模型服务返回 {0}', res.status) };
+    const body = (await res.json().catch(() => ({}))) as { data?: { id?: unknown }[] };
+    const models = Array.isArray(body.data)
+      ? body.data.map((m) => (typeof m?.id === 'string' ? m.id : '')).filter(Boolean).slice(0, 12)
+      : [];
+    return { ok: true, latencyMs, models };
+  } catch (err) {
+    const latencyMs = Math.max(1, Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - started));
+    return {
+      ok: false,
+      latencyMs,
+      models: [],
+      error: err instanceof Error ? err.message : t('连不上模型服务'),
+    };
+  }
+};
+
 export const createBridgeEngine = async (
   rawUrl: string,
   model: string,

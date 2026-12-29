@@ -1,4 +1,4 @@
-import { patchTown, useTownStore } from '../state/useTownStore';
+import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { TownClient } from './townClient';
 
 /** 使用身边的东西：按 E、点提示按钮或锁定鼠标时按右键 */
@@ -9,5 +9,8 @@ export const interact = (town: TownClient): void => {
   else if (nearby === 'ruin') town.remember();
   else if (nearby === 'seat') town.sit();
   else if (nearby === 'artifact') patchTown({ inspectedArtifactId: nearbyId, inspectedId: null });
+  else if (nearby === 'pickup') { const err = town.pickupNearest(); if (err) showToast(err); }
+  else if (nearby === 'gather') { const err = town.gatherNearest(); if (err) showToast(err); }
+  else if (nearby === 'container') { const err = town.containerWithdraw(nearbyId ?? '', 0); if (err) showToast(err); }
   else patchTown({ panel: nearby });
 };

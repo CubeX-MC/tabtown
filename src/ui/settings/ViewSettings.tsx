@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { isAmbienceOn, isSoundOn, setAmbienceOn, setSoundOn } from '../../app/sounds';
-import { chooseControls, chooseFog, chooseQuality, showToast, useTownStore } from '../../state/useTownStore';
+import { saveTouchPref, type TouchControlsPref } from '../../state/ux';
+import { chooseControls, chooseFog, chooseQuality, patchTown, showToast, useTownStore } from '../../state/useTownStore';
 import type { QualityChoice } from '../../world/quality';
 import { LANGS, lang, saveLang, t, type Lang } from '../../i18n';
 
@@ -29,6 +30,7 @@ const switchTo = (next: Lang) => {
 export const ViewSettings = () => {
   const quality = useTownStore((s) => s.quality);
   const controls = useTownStore((s) => s.controls);
+  const touchPref = useTownStore((s) => s.touchPref);
   const isTuring = useTownStore((s) => s.isTuring);
   const [hasSound, setHasSound] = useState(isSoundOn);
   const [hasAmbience, setHasAmbience] = useState(isAmbienceOn);
@@ -51,6 +53,24 @@ export const ViewSettings = () => {
       <div className="options" role="radiogroup" aria-label={t('视角操作')}>
         {CONTROLS.map(({ id, name, detail }) => (
           <button key={id} type="button" role="radio" aria-checked={controls === id} onClick={() => chooseControls(id)}><b>{name}</b><small>{detail}</small></button>
+        ))}
+      </div>
+      <h3>{t('触控控件')}</h3>
+      <div className="row wrap" role="radiogroup" aria-label={t('触控控件')}>
+        {([
+          ['auto', t('自动')],
+          ['on', t('总是显示')],
+          ['off', t('隐藏')],
+        ] as readonly [TouchControlsPref, string][]).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            role="radio"
+            aria-checked={touchPref === id}
+            onClick={() => { saveTouchPref(id); patchTown({ touchPref: id }); }}
+          >
+            {label}
+          </button>
         ))}
       </div>
       <h3>{t('身份标签')}</h3>
