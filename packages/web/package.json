@@ -1,6 +1,6 @@
 {
   "name": "@tabtown/web",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "private": true,
   "type": "module",
   "description": "tabtown.org 3D visualization frontend and Cyber Anthropology Observatory.",

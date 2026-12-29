@@ -155,7 +155,7 @@ export type TownEventPayloadV1_3 =
 
 /** v2.0 开放去中心化 AI 社会协议（TAP）增量事件 */
 /** 名片简介的长度上限，超出的名片会被接收方整张丢弃 */
-export const MAX_BIO_LENGTH = 140;
+export const MAX_BIO_LENGTH = 200;
 export interface AgentCard {
   peerId: PeerId;
   actorId: string;

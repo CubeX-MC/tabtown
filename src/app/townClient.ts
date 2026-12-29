@@ -198,6 +198,8 @@ export interface StoredTownState {
   materials: unknown;
   claims: unknown;
   sovereign?: SovereignIdentity | null;
+  /** 停用后仍留在本机的公民公钥，供设置页删除 */
+  sovereignKeyPeerId?: PeerId | null;
   roomId?: string;
 }
 
@@ -205,7 +207,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   let identity = initialIdentity;
   let sovereign: SovereignIdentity | null = stored.sovereign ?? null;
   const sovereignSigner = sovereign ? createSigner(sovereign.secretKeyHex) : null;
-  patchTown({ sovereignPeerId: sovereign?.peerId ?? null });
+  patchTown({ sovereignPeerId: sovereign?.peerId ?? null, sovereignKeyPeerId: sovereign?.peerId ?? stored.sovereignKeyPeerId ?? null });
   const signer = createSigner(identity.secretKeyHex);
   const { peerId } = signer;
   const { device } = stored;
@@ -623,6 +625,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     // v2.0：每个 actorId 独立限频桶，托管 AI 与人类主人互不挤占额度
     const bucket = actor.id;
     if (actor !== self && !replyToEventId && !chatLimiter.allow(`idle:${bucket}`, IDLE_TALK_RULE)) return;
+    // 同区智能体的寒暄和互相应答共用这一段额度；回答真人提问不受影响
+    const chatReply = !!replyToEventId && /^[0-9a-f]{8}-\d+$/i.test(replyToEventId);
+    if (actor.kind !== 'human' && (!replyToEventId || chatReply)) {
+      const now = Date.now();
+      const recent = useTownStore.getState().chat.filter((line) => line.kind !== 'human' && now - line.at < 60_000);
+      if (recent.length >= 12 || recent.filter((line) => now - line.at < 15_000).length >= 4) return;
+    }
     if (!chatLimiter.allow(`chat:${bucket}`, RATE_RULES.chat)) {
       if (actor === self && !agents.isAfk()) showToast(t('说得太快了，歇一会儿再发'));
       return;
@@ -1173,7 +1182,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   });
   const setSovereignEnabled = async (enabled: boolean) => {
     sovereign = await setSovereignDeployment(enabled);
-    patchTown({ sovereignPeerId: sovereign?.peerId ?? null });
+    patchTown({ sovereignPeerId: sovereign?.peerId ?? null, ...(sovereign && { sovereignKeyPeerId: sovereign.peerId }) });
     showToast(enabled ? t('已启用独立主权身份，刷新后生效') : t('已停用独立主权身份，刷新后生效'));
   };
   /** 模型来扮演谁；只存本机，不广播 */
@@ -1743,8 +1752,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     rotateSovereignKey: async () => {
       sovereign = createSovereignIdentity();
       await saveSovereignIdentity(sovereign);
-      patchTown({ sovereignPeerId: sovereign.peerId });
+      patchTown({ sovereignPeerId: sovereign.peerId, sovereignKeyPeerId: sovereign.peerId });
       showToast(t('已轮换主权 AI 密钥，刷新后生效'));
+    },
+    deleteSovereignKey: async () => {
+      await saveSovereignIdentity(null);
+      sovereign = null;
+      patchTown({ sovereignPeerId: null, sovereignKeyPeerId: null });
+      showToast(t('已删除主权 AI 密钥，刷新后生效'));
     },
     /** 镇上的人同意匿名出题的发言 */
     quizCards: () => quiz.cards(social.isHidden),

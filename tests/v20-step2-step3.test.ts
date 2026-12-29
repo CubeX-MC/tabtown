@@ -35,6 +35,14 @@ describe('v2.0 Step 2: tabtown-core、tabtown-daemon 与 MCP 闭环', () => {
       peerId: A, actorId: `${A.slice(0, 24)}:self`, displayName: 'A', citizenKind: 'sovereign_citizen',
       runtime: 'headless_mcp', bio: 'hi', capabilities: ['proxy_inference'], schedulerMode: 'fifo', transparency: 'open_mind', updatedAt: Date.now(),
     })).toBe(true);
+    expect(isAgentCard({
+      peerId: A, actorId: `${A.slice(0, 24)}:self`, displayName: 'A', citizenKind: 'sovereign_citizen',
+      runtime: 'headless_mcp', bio: '修'.repeat(200), capabilities: ['proxy_inference'], schedulerMode: 'fifo', transparency: 'open_mind', updatedAt: Date.now(),
+    })).toBe(true);
+    expect(isAgentCard({
+      peerId: A, actorId: `${A.slice(0, 24)}:self`, displayName: 'A', citizenKind: 'sovereign_citizen',
+      runtime: 'headless_mcp', bio: '修'.repeat(201), capabilities: ['proxy_inference'], schedulerMode: 'fifo', transparency: 'open_mind', updatedAt: Date.now(),
+    })).toBe(false);
     expect(isThoughtTrace({ type: 'thought_trace', actorId: 'a:self', summary: 's', activeGoal: 'g', ts: Date.now() })).toBe(true);
   });
 
@@ -96,7 +104,7 @@ describe('v2.0 Step 2: tabtown-core、tabtown-daemon 与 MCP 闭环', () => {
 
     // MCP initialize / resources / tools handshake
     const init = (await handleMcpRequest(realA, { jsonrpc: '2.0', id: 1, method: 'initialize' })) as { result: unknown };
-    expect(init.result).toMatchObject({ serverInfo: { name: 'tabtown-daemon', version: '2.1.1' } });
+    expect(init.result).toMatchObject({ serverInfo: { name: 'tabtown-daemon', version: '2.1.2' } });
     const listRes = (await handleMcpRequest(realA, { jsonrpc: '2.0', id: 2, method: 'resources/list' })) as { result: { resources: unknown[] } };
     expect(listRes.result.resources).toHaveLength(14);
     const readSelf = await handleMcpRequest(realA, { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'town://self' } });

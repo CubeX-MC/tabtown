@@ -111,7 +111,7 @@ export const buildDayPlanPrompt = (me: Perception, memory: readonly Episode[], s
   return [
     {
       role: 'system',
-      content: t('你是小镇居民「{0}」。人设：{1}。请制定今日 4 段简洁日程 JSON 数组，每项含 startHour,endHour,goal,preferredKind（可选值：{2}）。严禁输出多余解释。', me.name, me.persona || t('好奇友善的居民'), [...ALLOWED_KINDS].join('/')),
+      content: t('我是小镇居民「{0}」。人设：{1}。请制定今日 4 段简洁日程 JSON 数组，每项含 startHour,endHour,goal,preferredKind（可选值：{2}）。严禁输出多余解释。', me.name, me.persona || t('好奇友善的居民'), [...ALLOWED_KINDS].join('/')),
     },
     {
       role: 'user',
@@ -159,7 +159,7 @@ export const buildReflectionPrompt = (me: Perception, memory: readonly Episode[]
   return [
     {
       role: 'system',
-      content: t('你是小镇居民「{0}」。请从下面近期经历中提炼 1–2 条高层洞察或下一步社交信念（每条不超过 48 字），严格返回 JSON 字符串数组。', me.name),
+      content: t('我是小镇居民「{0}」。请从下面近期经历中提炼 1–2 条高层洞察或下一步社交信念（每条不超过 48 字），严格返回 JSON 字符串数组。', me.name),
     },
     { role: 'user', content: fresh || t('暂无新事件。') },
   ];

@@ -430,7 +430,8 @@ const consumeHandledInbox = (agent: Agent, decision: Decision, heardList: readon
   }
 };
 
-const think = async (me: Perception) => {
+const think = async (seen: Perception) => {
+  let me = seen;
   const agent = agentOf(me.agentId);
   agent.lastSeen = me;
   noticeChats(me, agent);
@@ -449,6 +450,11 @@ const think = async (me: Perception) => {
     ...me.heard.filter((line) => shouldAttend(line)).map((line) => ({ line, at: now })),
   ];
   if (agent.isBusy) return;
+  if (plannerEnabled) {
+    if (!agent.plan.length) agent.plan = buildDeterministicDayPlan(me, agent.social);
+    const block = activePlanBlock(agent.plan, me.timeLabel);
+    if (block) me = { ...me, activity: me.activity || block.goal };
+  }
   const currentHeard = agent.inbox.map((m) => m.line);
   // 没有急需回应的消息时，有真模型就优先使用 Affordance Menu 自主决策（附近有人、物件、遗迹、蓝图或广场均可触发）
   const hasWorldCue = me.nearby.some((a) => a.kind !== 'sprite') || (me.artifacts?.length ?? 0) > 0 || me.ruins.length + (me.blueprints?.length ?? 0) > 0 || me.isTownSquare;
