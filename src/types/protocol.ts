@@ -349,7 +349,16 @@ export type NativeLinkPayload =
   | { type: 'native_cosign_request'; genesisCore: NativeGenesisCore; initialGoal: string; chunk: ChunkKey; cradleId: string }
   | { type: 'native_cosign'; nativeId: string; signature: string };
 
-export type LinkPayload = TownEventPayload | LinkControlPayload | NativeLinkPayload;
+/** v3.2 协议加固事件：跨签设备证书、密钥轮换、提交-揭示公投、Merkle 状态检查点 */
+export type HardeningPayload =
+  | { type: 'device_cert'; cert: import('../../packages/core/src/protocol/identityCert').DeviceCert }
+  | { type: 'key_rotation'; rotation: import('../../packages/core/src/protocol/identityCert').KeyRotation }
+  | { type: 'ballot_create'; poll: import('../../packages/core/src/protocol/commitReveal').BallotPoll; chunk: ChunkKey }
+  | { type: 'ballot_commit'; commit: import('../../packages/core/src/protocol/commitReveal').BallotCommit; chunk: ChunkKey }
+  | { type: 'ballot_reveal'; reveal: import('../../packages/core/src/protocol/commitReveal').BallotReveal; chunk: ChunkKey }
+  | { type: 'checkpoint_publish'; checkpoint: import('../../packages/core/src/protocol/checkpoint').ChunkCheckpoint; chunk: ChunkKey };
+
+export type LinkPayload = TownEventPayload | LinkControlPayload | NativeLinkPayload | HardeningPayload;
 
 /** 全局脉冲：由各区块仲裁者经信令中介极低频广播，不建立 WebRTC 连接 */
 export interface GlobalPulsePayload {

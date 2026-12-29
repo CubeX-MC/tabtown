@@ -4,6 +4,8 @@ import type { ComputeRentalConfig, NativeSwarmHarness } from '../../packages/cor
 import { loadRental } from './rental';
 import { loadFog, saveFog } from './fog';
 import { loadCasting, type Casting } from './cast';
+import type { BallotCommit, BallotPoll, BallotReveal } from '../../packages/core/src/protocol/commitReveal';
+import type { ChunkCheckpoint } from '../../packages/core/src/protocol/checkpoint';
 import { loadTouchPref, type TouchControlsPref } from './ux';
 import { create } from 'zustand';
 import type { PlotView } from './voxelSync';
@@ -230,6 +232,12 @@ export interface TownState {
   isChatSheetOpen: boolean;
   isCraftOpen: boolean;
   engineBackend: 'none' | 'local' | 'bridge';
+  ballots: BallotPoll[];
+  ballotCommits: BallotCommit[];
+  ballotReveals: BallotReveal[];
+  checkpoints: ChunkCheckpoint[];
+  isChronicleOpen: boolean;
+  tabLeaseMode: 'active' | 'conflict' | 'observer' | 'guest';
   sovereignPeerId: PeerId | null;
   thoughtsPerMinute: number;
   plannerEnabled: boolean;
@@ -342,6 +350,12 @@ export const useTownStore = create<TownState>(() => ({
   isChatSheetOpen: false,
   isCraftOpen: false,
   engineBackend: 'none',
+  ballots: [],
+  ballotCommits: [],
+  ballotReveals: [],
+  checkpoints: [],
+  isChronicleOpen: false,
+  tabLeaseMode: 'active',
   sovereignPeerId: null,
   thoughtsPerMinute: loadThoughtsPerMinute(),
   plannerEnabled: loadPlannerEnabled(),

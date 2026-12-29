@@ -6,6 +6,7 @@ import { holderOf } from '../net/claims';
 import { actors, type ActorRuntime } from '../state/actors';
 import { useTownStore, patchTown, showToast } from '../state/useTownStore';
 import { mbtiForSeed } from '../world/mbtiAvatars';
+import { BallotBoxSection } from './BallotBoxSection';
 import { NativeCard } from './NativeCard';
 import { t } from '../i18n';
 
@@ -71,6 +72,7 @@ export const ActorCard = () => {
           {selectedArtifact.portable && selectedArtifact.parentKind === 'chunk_ground' &&
             <button type="button" onClick={() => { const err = town.pickupArtifact(selectedArtifact.artifactId); if (err) showToast(err); }}>{t('拾取')}</button>}
           <div className="note"><p>{liveState || 'idle'}</p></div>
+          {selectedArtifact.catalogId === 'ballot_box' && <BallotBoxSection />}
           {canEdit && tpl && tpl.quickActions.length > 0 && (
             <div className="row wrap">
               {tpl.quickActions.map((qa) => (
