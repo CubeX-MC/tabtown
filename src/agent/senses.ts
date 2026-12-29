@@ -1,4 +1,5 @@
 import { summarizeMicroGeometry } from '../../packages/core/src/protocol/microGeometry';
+import { gardenStateAt } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { TOWN_CHUNK } from '../app/builder';
 import type { Zone } from '../app/zone';
 import { actors, type ActorRuntime } from '../state/actors';
@@ -97,10 +98,26 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
         const spot = a.pos ?? (a.parentKind === 'prop' ? props.find((p) => p.id === a.parentId)?.pos : undefined);
         if (!spot) return [];
         const dist = Math.hypot(spot.x - actor.pos.x, spot.z - actor.pos.z);
-        return dist <= 12 ? [{ artifactId: a.artifactId, name: a.name, stateText: a.stateText, ...(a.microGeo && { microSummary: summarizeMicroGeometry(a.microGeo) }), ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }), accessRule: a.accessRule, x: spot.x, z: spot.z, dist }] : [];
+        const stateText = a.catalogId === 'garden_bed' ? gardenStateAt(a.stateText, a.lastMutatedAt, Date.now()) : a.stateText;
+        return dist <= 18 ? [{
+          artifactId: a.artifactId,
+          name: a.name,
+          ...(a.catalogId && { catalogId: a.catalogId }),
+          ...(a.arena && { arena: a.arena }),
+          ...(a.activityKind && { activityKind: a.activityKind }),
+          ...(a.lastActorName && { lastActorName: a.lastActorName }),
+          lastMutatedAt: a.lastMutatedAt,
+          stateText,
+          ...(a.microGeo && { microSummary: summarizeMicroGeometry(a.microGeo) }),
+          ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }),
+          accessRule: a.accessRule,
+          x: spot.x,
+          z: spot.z,
+          dist,
+        }] : [];
       })
       .sort((a, b) => a.dist - b.dist)
-      .slice(0, 6);
+      .slice(0, 8);
   };
 
   const perceive = ({ actor, persona, home, isMoving, activity, citizenKind }: Sensed, around: Surroundings, heard: HeardLine[] = []): Perception => ({

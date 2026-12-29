@@ -1,3 +1,12 @@
+import {
+  formatSmallvilleObjectLine,
+  gardenStateAt,
+  generateSeedSmallvilleArtifacts,
+  getSmallvilleTemplate,
+  inferActivityKind,
+  isNearActiveMic,
+  isNearCampfire,
+} from '../../packages/core/src/protocol/smallvilleCatalog';
 import { mountedMicroGroups } from '../world/microTransforms';
 import { heightAt } from '../world/relief';
 import { createAgentController } from '../agent/agentController';
@@ -249,6 +258,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     for (const chunkKey of aoi.window()) {
       for (const seeded of seedBuildingArtifacts(chunkKey, existingIds)) {
         mergedMap.set(seeded.artifactId, seeded);
+        existingIds.add(seeded.artifactId);
+      }
+      for (const sv of generateSeedSmallvilleArtifacts(chunkKey, existingIds)) {
+        mergedMap.set(sv.artifactId, sv);
+        existingIds.add(sv.artifactId);
       }
     }
     const nextGround = world.allGroundItems();
@@ -307,10 +321,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const s = useTownStore.getState();
     const dtS = Math.max(0, (at - lastStaminaAt) / 1000);
     lastStaminaAt = at;
-    const stamina = Math.min(MAX_STAMINA, s.stamina + dtS * STAMINA_REGEN_PER_SEC);
+    const auraMult = isNearCampfire(self.pos, s.artifacts) ? 2.5 : 1;
+    const stamina = Math.min(MAX_STAMINA, s.stamina + dtS * STAMINA_REGEN_PER_SEC * auraMult);
     const isStag = at < s.staggeredUntil;
     const poise = !isStag && at - lastHitAt > POISE_REGEN_DELAY_MS
-      ? Math.min(MAX_POISE, s.poise + dtS * POISE_REGEN_PER_SEC)
+      ? Math.min(MAX_POISE, s.poise + dtS * POISE_REGEN_PER_SEC * auraMult)
       : s.poise;
     if (Math.abs(stamina - s.stamina) > 0.4 || Math.abs(poise - s.poise) > 0.4) {
       patchTown({ stamina, poise });
@@ -578,9 +593,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (actor === self && !agents.isAfk()) showToast(t('说得太快了，歇一会儿再发'));
       return;
     }
-    const payload: ChatPayload = { type: 'chat', actorId: actor.id, channel, text, pos: { ...actor.pos }, ...(replyToEventId && { replyToEventId }), ...(useTownStore.getState().isQuizzable && { isQuizzable: true as const }) };
+    const onMic = isNearActiveMic(actor.pos, useTownStore.getState().artifacts);
+    const finalChannel: ChatPayload['channel'] = onMic ? 'chunk' : channel;
+    const finalText = onMic && !text.startsWith('🎙') ? `🎙 ${text}`.slice(0, MAX_CHAT_LENGTH) : text;
+    const payload: ChatPayload = { type: 'chat', actorId: actor.id, channel: finalChannel, text: finalText, pos: { ...actor.pos }, ...(replyToEventId && { replyToEventId }), ...(useTownStore.getState().isQuizzable && { isQuizzable: true as const }) };
     receiveChat(payload, transport.broadcast(payload));
-    say(actor, text);
+    say(actor, finalText);
   };
 
   /** 向智能体提问只点对点发送，自己的聊天栏里留一行记录 */
@@ -688,6 +706,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         const distM = propPos && actor ? Math.hypot(actor.pos.x - propPos.x, actor.pos.z - propPos.z) : 0;
         const res = mutateArtifactIfAllowed(existing, {
           actorPeerId: senderPeerId, actionVerb: payload.actionVerb, newStateText: payload.newStateText, microGeo: payload.microGeo,
+          activityKind: payload.activityKind ?? inferActivityKind(payload.newStateText, existing.catalogId),
+          actorName: payload.lastActorName ?? actor?.name,
           distanceM: distM, now: Date.now(), attachedClaim: payload.attachedClaim as never,
           holderPositiveTrust: delegation.trustedBy(existing.holderPeerId),
         });
@@ -1361,21 +1381,27 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     echo: voice.echo,
     playMelody: recital.perform,
     /** 人类与 AI 平权：在前端直接创建 / 操作 / 移交可变语义物件 */
-    createArtifact: (draft: { pos?: Vec3; microGeo?: SemanticArtifact['microGeo']; name: string; stateText: string; accessRule: ArtifactAccessRule; portable?: boolean; parentKind?: ArtifactParentKind; parentId?: string; gateIssuerPeerId?: PeerId }): string | null => {
+    createArtifact: (draft: { pos?: Vec3; microGeo?: SemanticArtifact['microGeo']; catalogId?: string; arena?: string; activityKind?: string; name: string; stateText: string; accessRule: ArtifactAccessRule; portable?: boolean; parentKind?: ArtifactParentKind; parentId?: string; gateIssuerPeerId?: PeerId }): string | null => {
       const parentKind = draft.parentKind ?? 'chunk_ground';
       const parentId = draft.parentId ?? (parentKind === 'chunk_ground' ? aoi.current() : peerId);
+      const tpl = getSmallvilleTemplate(draft.catalogId);
+      const finalState = draft.stateText || tpl?.defaultState || '';
       const created = validateAndCreateArtifact({
         artifactId: crypto.randomUUID(),
-        name: draft.name,
-        microGeo: draft.microGeo,
+        name: draft.name || tpl?.nameEn || '',
+        catalogId: tpl?.id ?? draft.catalogId,
+        arena: tpl?.arena ?? draft.arena,
+        activityKind: draft.activityKind ?? inferActivityKind(finalState, tpl?.id),
+        lastActorName: self.name,
+        microGeo: draft.microGeo ?? tpl?.microGeo,
         parentKind,
         parentId,
         ...(parentKind === 'chunk_ground' ? { pos: { ...(draft.pos ?? self.pos) } } : {}),
         creatorPeerId: peerId,
-        stateText: draft.stateText,
+        stateText: finalState,
         accessRule: draft.accessRule,
         ...(draft.gateIssuerPeerId ? { gateIssuerPeerId: draft.gateIssuerPeerId } : {}),
-        portable: Boolean(draft.portable),
+        portable: Boolean(draft.portable ?? tpl?.portable),
         now: Date.now(),
       }, useTownStore.getState().artifacts);
       if (!created.ok) return created.error;
@@ -1391,12 +1417,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const spot = existing.pos ?? (existing.parentKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === existing.parentId)?.pos : undefined);
       const distM = spot ? Math.hypot(self.pos.x - spot.x, self.pos.z - spot.z) : 0;
       const attachedClaim = existing.accessRule === 'claim_gated' ? exchange.claimFrom(existing.gateIssuerPeerId) : undefined;
-      const res = mutateArtifactIfAllowed(existing, { actorPeerId: peerId, actionVerb, newStateText, microGeo, distanceM: distM, now: Date.now(), attachedClaim: attachedClaim as never });
+      const activityKind = inferActivityKind(newStateText, existing.catalogId);
+      const res = mutateArtifactIfAllowed(existing, { actorPeerId: peerId, actorName: self.name, actionVerb, newStateText, activityKind, microGeo, distanceM: distM, now: Date.now(), attachedClaim: attachedClaim as never });
       if (!res.ok) return res.error;
       world.putArtifact(aoi.current(), res.artifact, signer, attachedClaim);
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? res.artifact : a)) }));
       if (res.witnessed) recordWitnessLink(peerId, res.artifact.creatorPeerId, spot);
-      broadcast({ type: 'artifact_mutate', artifactId, actionVerb: res.artifact.lastActionVerb ?? 'update', newStateText: res.artifact.stateText, ...(microGeo && { microGeo: res.artifact.microGeo }), ...(attachedClaim && { attachedClaim }), chunk: aoi.current() });
+      broadcast({ type: 'artifact_mutate', artifactId, actionVerb: res.artifact.lastActionVerb ?? 'update', newStateText: res.artifact.stateText, activityKind, lastActorName: self.name, ...(microGeo && { microGeo: res.artifact.microGeo }), ...(attachedClaim && { attachedClaim }), chunk: aoi.current() });
       return null;
     },
     /** v2.4: 采集、合成、装备、丢弃、拾取、赠与、容器、自然冲突 */
@@ -1692,6 +1719,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       openDocs: world.openChunks(),
       carried: backpack.carriedChunks(),
       heightAt,
+      gardenStateAt,
+      formatSmallvilleObjectLine,
       syncedArtifact: (id:string) => world.allArtifacts().find(a => a.artifactId===id),
       microY: (id:string) => mountedMicroGroups.get(id)?.position.y,
       links: transport.links().map((l) => ({ peerId: l.peerId, device: l.device, chunk: l.chunk, fast: l.fast?.readyState })),

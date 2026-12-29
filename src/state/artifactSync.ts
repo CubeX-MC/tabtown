@@ -22,6 +22,10 @@ export interface ArtifactStateRecord {
   parentKind: SemanticArtifact['parentKind'];
   parentId: string;
   microGeo?: SemanticArtifact['microGeo'];
+  catalogId?: string;
+  arena?: string;
+  activityKind?: SemanticArtifact['activityKind'];
+  lastActorName?: string;
   pos?: SemanticArtifact['pos'];
   historyTail: ArtifactHistoryEntry[];
   attachedClaim?: SignedClaim;
@@ -38,6 +42,10 @@ export const toStateRecord = (a: SemanticArtifact, actor: PeerId, attachedClaim?
   createdAt: a.lastMutatedAt,
   stateText: a.stateText,
   ...(a.microGeo && { microGeo: a.microGeo }),
+  ...(a.catalogId && { catalogId: a.catalogId }),
+  ...(a.arena && { arena: a.arena }),
+  ...(a.activityKind && { activityKind: a.activityKind }),
+  ...(a.lastActorName && { lastActorName: a.lastActorName }),
   ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }),
   holderPeerId: a.holderPeerId,
   parentKind: a.parentKind,
@@ -82,6 +90,10 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
     ...current,
     stateText: record.stateText,
     ...(record.microGeo && { microGeo: record.microGeo }),
+    ...(record.catalogId && { catalogId: record.catalogId }),
+    ...(record.arena && { arena: record.arena }),
+    ...(record.activityKind && { activityKind: record.activityKind }),
+    ...(record.lastActorName && { lastActorName: record.lastActorName }),
     ...(record.lastActionVerb && { lastActionVerb: record.lastActionVerb }),
     holderPeerId: record.holderPeerId,
     parentKind: record.parentKind,

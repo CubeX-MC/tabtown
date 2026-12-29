@@ -1,5 +1,6 @@
 import type { AgentAction, ArtifactBrief, BlueprintBrief, HeardLine, NoteBrief, Perception, RuinBrief } from '../types';
 import { escapeUntrustedWorldText } from '../../../packages/core/src/protocol/v2_1';
+import { getSmallvilleTemplate } from '../../../packages/core/src/protocol/smallvilleCatalog';
 import { t } from '../../i18n';
 
 /**
@@ -243,9 +244,38 @@ const startErrand = (me: Perception, mind: Mind, now: number): Decision | null =
 const SIT_CHANCE = 0.3;
 const SIT_RADIUS = 6;
 
+const preferredSmallvilleArenas = (timeLabel: string): string[] => {
+  const hour = Number(/^(\d{1,2}):/.exec(timeLabel)?.[1] ?? 12);
+  if (hour >= 6 && hour < 11) return ['cafe', 'garden'];
+  if (hour >= 11 && hour < 17) return ['studio', 'market', 'garden'];
+  return ['plaza', 'studio', 'garden'];
+};
+
+const pickSmallvilleArtifact = (me: Perception): ArtifactBrief | undefined => {
+  const list = (me.artifacts ?? []).filter((a) => a.accessRule === 'public' && a.catalogId && a.dist <= 16);
+  if (!list.length) return undefined;
+  const preferred = preferredSmallvilleArenas(me.timeLabel);
+  return list.find((a) => a.arena && preferred.includes(a.arena)) ?? list[0];
+};
+
 const wander = (me: Perception, mind: Mind, now: number, rng: Rng): Decision => {
   if (me.isTownSquare && now >= mind.nextBuildAt && me.kind === 'agent') {
     return { mind: { ...mind, nextBuildAt: now + BUILD_INTERVAL_MS }, actions: [{ type: 'build', prefabId: rng() < 0.5 ? 'tree' : 'bench' }], speech: null };
+  }
+  const sv = pickSmallvilleArtifact(me);
+  if (sv && rng() < 0.45) {
+    const tpl = getSmallvilleTemplate(sv.catalogId);
+    const qa = tpl?.quickActions[Math.floor(rng() * Math.max(1, (tpl.quickActions.length - 1)))] ?? tpl?.quickActions[0];
+    if (qa) {
+      return {
+        mind: { ...mind, restUntil: now + 10_000 },
+        actions: [
+          { type: 'goto', x: sv.x, z: sv.z },
+          { type: 'mutate_artifact', artifactId: sv.artifactId, actionVerb: qa.verb, newStateText: qa.stateText },
+        ],
+        speech: null,
+      };
+    }
   }
   const bench = me.furniture.find((f) => f.prefabId === 'bench' && near(me, f, SIT_RADIUS));
   if (bench && rng() < SIT_CHANCE) {
@@ -304,7 +334,7 @@ export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: R
     list.push({ kind: 'join_ritual', label: t('走入蓝图「{0}」法阵参与共鸣', blueprint.name), blueprint });
   }
   // 浏览器 AI 与人类、外部 MCP 平权：开放 mutate_artifact、create_artifact、build_blueprint 与 place_voxel
-  const publicArtifact = me.artifacts?.find((a) => a.accessRule === 'public' && a.dist <= 6);
+  const publicArtifact = pickSmallvilleArtifact(me) ?? me.artifacts?.find((a) => a.accessRule === 'public' && a.dist <= 6);
   if (publicArtifact && list.length < 5) {
     list.push({
       kind: 'mutate_artifact',
@@ -413,14 +443,19 @@ export const applyAffordance = (
     }
     case 'mutate_artifact': {
       if (!option.artifact) return { mind, actions: [] };
+      const tpl = getSmallvilleTemplate(option.artifact.catalogId);
+      const qa = tpl?.quickActions[0];
       return {
         mind: { ...mind, restUntil: now + 5_000 },
-        actions: [{
-          type: 'mutate_artifact',
-          artifactId: option.artifact.artifactId,
-          actionVerb: t('互动'),
-          newStateText: (clean || t('刚被驻足照看过')).slice(0, 120),
-        }],
+        actions: [
+          ...(option.artifact.dist > 3 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          {
+            type: 'mutate_artifact',
+            artifactId: option.artifact.artifactId,
+            actionVerb: qa?.verb ?? t('互动'),
+            newStateText: (clean || qa?.stateText || t('刚被驻足照看过')).slice(0, 120),
+          },
+        ],
       };
     }
     case 'create_artifact': {
