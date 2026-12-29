@@ -66,7 +66,10 @@ export const createPicker = (canvas: HTMLCanvasElement, camera: THREE.Camera, to
   const findActor = (): string | null => {
     let best: { id: string; depth: number } | null = null;
     for (const actor of actors.values()) {
-      if (actor.id === town.self.id || actor.kind === 'sprite' || town.isHidden(actor.ownerPeerId)) continue;
+      // 自己的角色平时不挡视线；托管时它由分身操作，要能点开看心智流（第一人称下镜头就在它身上，仍然忽略）
+      const { isAfk, isFirstPerson } = useTownStore.getState();
+      if (actor.id === town.self.id && (!isAfk || isFirstPerson)) continue;
+      if (actor.kind === 'sprite' || town.isHidden(actor.ownerPeerId)) continue;
       const ground = heightAt(actor.pos.x, actor.pos.z) + actor.pos.y;
       foot.set(actor.pos.x, ground + 0.2, actor.pos.z);
       head.set(actor.pos.x, ground + ACTOR_HEIGHT, actor.pos.z);

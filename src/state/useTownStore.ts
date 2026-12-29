@@ -48,6 +48,7 @@ export interface MeshLayers {
   trust: boolean;
   entropy: boolean;
 }
+export type InspectorTab = 'card' | 'mind' | 'relations' | 'claims';
 export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'landmark' | 'bell' | 'debug' | 'pixel' | 'turing' | 'notebox' | 'claims' | 'sign';
 
 /** 逐格、整面铺满、写标签 */
@@ -180,6 +181,7 @@ export interface TownState {
   turing: TuringState;
   /** 点开名片的角色 */
   inspectedId: string | null;
+  inspectorTab: InspectorTab;
   /** 亲手铭记过的次数，仅本机统计 */
   guardCount: number;
   ritual: RitualHint | null;
@@ -309,6 +311,7 @@ export const useTownStore = create<TownState>(() => ({
   isTuring: loadFog(),
   turing: EMPTY_TURING,
   inspectedId: null,
+  inspectorTab: 'card',
   guardCount: 0,
   ritual: null,
   banner: null,
