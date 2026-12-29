@@ -76,7 +76,7 @@ try {
 
   server = await serveDist({ isolateAppId: false });
   browser = await launch('chromium');
-  const w = await openTown(browser, `${server.url}?room=${ROOM_ID}`, { relays: discovery.relays, name: 'BrowserV31', init: () => localStorage.setItem('tabtown-render', '3d') });
+  const w = await openTown(browser, `${server.url}?room=${ROOM_ID}`, { relays: discovery.relays, name: 'BrowserV31' });
 
   await waitFor(async () => {
     const d = await debug(w);
