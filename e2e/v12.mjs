@@ -1,5 +1,5 @@
 // v1.2 验收：记忆衰变与铭记、怪癖与噪音预算、三人共鸣、AFK 明信片、钟楼附议与图灵迷雾。
-import { connectModel, createReport, debug, frameStats, launch, mockLlm, openTown, OUTPUT, serveDist, sleep, until } from './harness.mjs';
+import { connectModel, connectResident, createReport, debug, frameStats, launch, mockLlm, openTown, OUTPUT, serveDist, sleep, until } from './harness.mjs';
 /** 四部分互不依赖，可用 node e2e/v12.mjs decay|ritual|quirks|afk 单独或并行运行 */
 const only = process.argv[2];
 const r = createReport(`v1.2：TabTown 体验与留存${only ? `（${only}）` : ''}`);
@@ -32,15 +32,19 @@ const tapWire = () => {
     return send.call(this, data);
   };
 };
-const mine = (d) => d.actors.find((x) => x.id.startsWith(d.peerId.slice(0, 24)) && x.id.endsWith(':resident'));
+const mine = (d) => d.actors.find((x) => x.kind === 'agent' && x.id.startsWith(d.state.sovereignPeerId.slice(0, 24)));
 const decay = async () => {
   const a = await openTown(chrome, server.url, { name: '甲', init: tapWire });
-  await connectModel(a, llm); await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 8000);
+  // 这一段不接模型：居民也会去铭记，会在“快进期间不写入”时插一笔
   r.check('品牌更名为 TabTown', await a.page.title() === 'TabTown' && (await a.page.locator('.hud').innerText()).includes('TabTown'));
 
   // ---- 验收 1：衰变与铭记 ----
   await stand(a, 20, 20);
-  r.check('摆下待衰变的摊位', (await build(a, 'stall', 20, 15, '老茶摊')) === null); await sleep(1500); await shot(a, 'fresh');
+  // 摊位由邻居摆：自己的东西自己铭记不能复新，下面要验的是别人来照看
+  const b = await openTown(edge, server.url, { name: '乙' });
+  await until(b, () => window.__town.debug().links.length === 1, null, 25_000);
+  r.check('摆下待衰变的摊位', (await build(b, 'stall', 20, 15, '老茶摊')) === null); await until(a, () => window.__town.debug().state.props.some((p) => p.label === '老茶摊'), null, 8000);
+  await b.ctx.close(); await sleep(1500); await shot(a, 'fresh');
   // 记忆灯进区 45 秒后才动手；进出一次重新计时，免得它抢在玩家前面铭记
   for (const k of ['1_0', '0_0']) { await a.page.evaluate((c) => window.__town.teleport(c), k); await until(a, (c) => window.__town.debug().chunk === c, k); await sleep(5500); } await stand(a, 20, 20);
   await a.page.getByRole('button', { name: '调试', exact: true }).click(); await a.page.getByRole('button', { name: '+24 小时' }).click(); await a.page.getByRole('button', { name: '+24 小时' }).click();
@@ -64,7 +68,7 @@ const decay = async () => {
 
 const ritual = async () => {
   const a = await openTown(chrome, server.url, { name: '甲', init: tapWire });
-  await connectModel(a, llm); await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 8000);
+  await connectResident(a, llm); await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 8000);
   // ---- 验收 3：三人共鸣 ----
   await a.page.evaluate(() => window.__town.teleport('1_0')); await until(a, () => window.__town.debug().chunk === '1_0'); await sleep(2500);
   const gate = await a.page.evaluate(() => { const t = window.__town; for (let x = 84; x > 44; x -= 2) for (let z = 20; z > -24; z -= 2) if (t.builder.check({ ...t.self, pos: { x, y: 0, z } }, 'portal_gate', x, z) === 'ok') return { x, z }; return null; });
@@ -74,18 +78,23 @@ const ritual = async () => {
   // 让居民走开，确认独自站立无法点亮
   await sleep(9000); const alone = await state(a);
   r.check('一个人站着点不亮', alone.portals[0]?.activationState !== 'active' && alone.ritual?.required === 3, JSON.stringify(alone.ritual)); await shot(a, 'blueprint');
-  await a.page.keyboard.press('KeyG');
+  // 荒野里没有居民可招（居民留在进镇的街区），三人要靠真人凑齐
+  // 乙开着图灵迷雾（默认是关的），后面要用名片猜身份
+  const b = await openTown(edge, server.url, { name: '乙', init: `localStorage.setItem('tabtown-fog', 'on'); (${tapWire})()` });
+  const c = await openTown(chrome, server.url, { name: '丙' });
+  await until(a, () => window.__town.debug().links.length === 2, null, 25_000);
+  for (const [w, dx] of [[b, 1.5], [c, -1.5]]) { await w.page.evaluate(() => window.__town.teleport('1_0')); await until(w, () => window.__town.debug().chunk === '1_0'); await sleep(1500); await stand(w, gate.x + dx, gate.z + 2.6); }
   await until(a, () => window.__town.debug().state.ritual?.present >= 3, null, 30_000); await sleep(1800); await shot(a, 'ritual');
-  r.check('招手后凑满三人，光束接入基座', true, JSON.stringify((await state(a)).ritual));
+  r.check('凑满三人，光束接入基座', true, JSON.stringify((await state(a)).ritual));
   await until(a, () => window.__town.debug().state.portals[0]?.activationState === 'active', null, 30_000); await sleep(500); await shot(a, 'lit');
   r.check('满 5 秒后竣工', true);
-  const b = await openTown(edge, server.url, { name: '乙', init: tapWire });
-  await until(b, () => window.__town.debug().links.length === 1, null, 25_000);
   await until(b, () => window.__town.debug().state.portals.some((p) => p.label === '东坡' && p.activationState === 'active'), null, 15_000);
   r.check('激活状态跨窗口同步', true);
   await a.page.reload(); await a.page.waitForFunction(() => window.__town, null, { timeout: 20_000 });
   await until(a, () => window.__town.debug().state.portals.some((p) => p.activationState === 'active'), null, 10_000); r.check('刷新后仍保持激活', true);
+  await c.ctx.close();
   await until(a, () => window.__town.debug().links.length === 1, null, 25_000);
+  await b.page.evaluate(() => window.__town.teleport('0_0')); await until(b, () => window.__town.debug().chunk === '0_0'); await sleep(1500);
 
   // ---- 钟楼、附议、迷雾 ----
   await stand(a, -8.5, 10); await stand(b, -6, 11); await sleep(800);
@@ -94,7 +103,7 @@ const ritual = async () => {
   r.check('冷却期内不能再敲', /秒后再敲/.test(await a.page.evaluate(() => window.__town.ringBell('再来'))));
   await a.page.evaluate(() => window.__town.say('谁来修桥？', 'proximity')); await b.page.locator('.chat li', { hasText: '谁来修桥？' }).getByRole('button', { name: '附议' }).click({ timeout: 5000 });
   await until(b, () => window.__town.debug().state.chat.some((c) => c.text === '谁来修桥？' && c.isEchoed), null, 3000); r.check('邻居可以附议', !(await state(b)).chat.find((c) => c.text === '谁来修桥？').isAmplified, '一人附议尚未升级');
-  r.check('默认迷雾：聊天栏不标注身份', (await b.page.locator('.chat .kind.agent, .chat .kind.hybrid_afk').count()) === 0);
+  r.check('迷雾模式：聊天栏不标注身份', (await b.page.locator('.chat .kind.agent, .chat .kind.hybrid_afk').count()) === 0);
   const selfOf = (await debug(a)).peerId.slice(0, 24); await b.page.evaluate((p) => { const s = [...window.__town.debug().actors].find((x) => x.id.startsWith(p) && x.id.endsWith(':self')); window.__pick = s.id; }, selfOf);
   // 在画面中央附近逐点点击，直到点中对方
   for (let i = 0; i < 60 && !(await state(b)).inspectedId; i += 1) await b.page.mouse.click(420 + (i % 10) * 45, 260 + Math.floor(i / 10) * 45);
@@ -105,14 +114,18 @@ const ritual = async () => {
 
 const quirks = async () => {
   const a = await openTown(chrome, server.url, { name: '甲', init: tapWire });
-  await connectModel(a, llm); await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 8000);
+  await connectResident(a, llm); await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 8000);
   const b = await openTown(edge, server.url, { name: '乙', init: tapWire });
+  await connectResident(b, llm);
   await until(b, () => window.__town.debug().links.length === 1, null, 25_000);
-  await connectModel(b, llm);
   // ---- 验收 2：小精灵不出一字也看得出在忙什么，且聊天不刷屏 ----
-  for (const w of [a, b]) await until(w, () => { const d = window.__town.debug(); return d.actors.some((x) => x.id.startsWith(d.peerId.slice(0, 24)) && x.id.endsWith(':resident')); }, null, 15_000).catch(() => {});
+  for (const w of [a, b]) await until(w, () => { const d = window.__town.debug(); return d.actors.some((x) => x.kind === 'agent' && x.id.startsWith(d.state.sovereignPeerId.slice(0, 24))); }, null, 15_000).catch(() => {});
   const c = await openTown(chrome, server.url, { name: '丙' }); await connectModel(c, llm); await until(c, () => window.__town.debug().links.length === 2, null, 25_000);
-  await stand(a, 20, 12); await build(a, 'stall', 20, 15, '老茶摊'); await stand(b, 24, 24); await stand(c, 20, 27); await sleep(1500);
+  // 摊位由一位随后离开的访客摆：带着记忆灯的窗口若正是物主，是不能让它复新的
+  const d = await openTown(edge, server.url, { name: '丁' }); await until(d, () => window.__town.debug().links.length === 3, null, 25_000);
+  await build(d, 'stall', 20, 15, '老茶摊'); await until(c, () => window.__town.debug().state.props.some((p) => p.label === '老茶摊'), null, 8000); await d.ctx.close();
+  await until(c, () => window.__town.debug().links.length === 2, null, 25_000);
+  await stand(a, 20, 12); await stand(b, 24, 24); await stand(c, 20, 27); await sleep(1500);
   for (const [i, x, z] of [[0, 17, 20], [1, 20, 23], [2, 23, 20]]) { const out = await build(b, 'bench', x, z); if (out) r.info(`长椅 ${i}：${out}`); await sleep(200); }
   await sleep(1000);
   const residents = await Promise.all([a, b].map(async (w) => !!mine(await debug(w))));
@@ -147,7 +160,7 @@ const quirks = async () => {
 
 const afk = async () => {
   const a = await openTown(chrome, server.url, { name: '甲', init: tapWire });
-  await connectModel(a, llm); await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 8000);
+  await connectResident(a, llm); await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 8000);
   const b = await openTown(edge, server.url, { name: '乙', init: tapWire });
   await until(b, () => window.__town.debug().links.length === 1, null, 25_000);
   // ---- 验收 4：AFK 明信片 ----

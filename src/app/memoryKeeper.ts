@@ -2,7 +2,7 @@ import { kvGet, kvSet } from '../crypto/idb';
 import { computeSelfRestoreTimestamp } from '../../packages/core/src/protocol/v2_1';
 import { witnessIdOf } from '../net/validator';
 import type { ActorRuntime } from '../state/actors';
-import { canWitness, stageOf } from '../state/decay';
+import { canWitness, stageOf, WITNESS_INTERVAL_MS } from '../state/decay';
 import { pushRestoration } from '../state/fx';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { YjsWorld } from '../state/yjsWorld';
@@ -50,6 +50,15 @@ export const createMemoryKeeper = ({ world, peerId, self, broadcast, onKept }: K
       .filter(({ dist }) => dist <= reach)
       .sort((a, b) => a.dist - b.dist)[0]?.prop ?? null;
 
+  /**
+   * 这次要写下的铭记时间；写了也不让物件新多少就返回 null。
+   * 自己的东西最多维持在风化下限，没有这道判断，站在旁边会一直写入和广播。
+   */
+  const witnessTime = (prevTs: number, isOwn: boolean): number | null => {
+    const nextTs = computeSelfRestoreTimestamp(prevTs, Date.now(), isOwn);
+    return isOwn && nextTs - prevTs < WITNESS_INTERVAL_MS ? null : nextTs;
+  };
+
   const restoreProp = (actor: ActorRuntime, id: string): PlacedProp | null => {
     const prop = useTownStore.getState().props.find((p) => p.id === id);
     if (!prop || !isRestorable(prop) || !canWitness(prop)) return null;
@@ -58,7 +67,8 @@ export const createMemoryKeeper = ({ world, peerId, self, broadcast, onKept }: K
     const isCreator = prop.creatorPeerId === peerId;
     const prevWitnessTs = Math.max(prop.createdAt, prop.lastWitnessedAt ?? 0);
     // v2.1 禁止自铭记永生：创建者自己最多将状态维持在 48 小时风化期下限，无法独自重置为鲜活态（0h）
-    const createdAt = computeSelfRestoreTimestamp(prevWitnessTs, Date.now(), isCreator);
+    const createdAt = witnessTime(prevWitnessTs, isCreator);
+    if (createdAt === null) return null;
     const isWritten = world.witness(chunk, { id: witnessIdOf(id, peerId), targetId: id, targetKind: 'prop', witnessPeerId: peerId, createdAt });
     if (!isWritten) return null;
     broadcast({ type: 'restore_memory', targetKind: 'prop', targetId: id, chunk });
@@ -73,7 +83,8 @@ export const createMemoryKeeper = ({ world, peerId, self, broadcast, onKept }: K
     restoreNote: (note: BulletinNote): boolean => {
       if (stageOf(note) === 'fresh' || !canWitness(note)) return false;
       const { id } = note;
-      const createdAt = computeSelfRestoreTimestamp(Math.max(note.createdAt, note.lastWitnessedAt ?? 0), Date.now(), note.authorPeerId === peerId);
+      const createdAt = witnessTime(Math.max(note.createdAt, note.lastWitnessedAt ?? 0), note.authorPeerId === peerId);
+      if (createdAt === null) return false;
       if (!world.witness(TOWN_CHUNK, { id: witnessIdOf(id, peerId), targetId: id, targetKind: 'note', witnessPeerId: peerId, createdAt })) return false;
       broadcast({ type: 'restore_memory', targetKind: 'note', targetId: id, chunk: TOWN_CHUNK });
       pushRestoration(id, LANDMARKS.board.x, LANDMARKS.board.z);

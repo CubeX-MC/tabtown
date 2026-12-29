@@ -9,25 +9,31 @@ import type { ChunkKey, StorageAdapter } from 'tabtown-core';
  */
 export const createFileStorage = (dataDir: string): StorageAdapter => {
   const storePath = join(dataDir, 'state.json');
-  let cache: Record<string, unknown> | null = null;
+  let loading: Promise<Record<string, unknown>> | null = null;
+  let writing: Promise<unknown> = Promise.resolve();
 
-  const load = async (): Promise<Record<string, unknown>> => {
-    if (cache) return cache;
+  const read = async (): Promise<Record<string, unknown>> => {
     try {
-      const raw = await readFile(storePath, 'utf8');
-      cache = JSON.parse(raw) as Record<string, unknown>;
+      return JSON.parse(await readFile(storePath, 'utf8')) as Record<string, unknown>;
     } catch {
-      cache = {};
+      return {};
     }
-    return cache;
   };
+  /** 只读一次盘：同时到达的调用要改同一个对象 */
+  const load = () => (loading ??= read());
 
-  const flush = async () => {
-    if (!cache) return;
+  const write = async () => {
+    const data = await load();
     await mkdir(dirname(storePath), { recursive: true });
     const tmp = `${storePath}.tmp`;
-    await writeFile(tmp, JSON.stringify(cache, null, 2), 'utf8');
+    await writeFile(tmp, JSON.stringify(data, null, 2), 'utf8');
     await rename(tmp, storePath);
+  };
+  /** 各次写盘共用一个临时文件，必须排队；上一次失败不拦下一次 */
+  const flush = (): Promise<void> => {
+    const next = writing.then(write, write);
+    writing = next.catch(() => {});
+    return next;
   };
 
   return {

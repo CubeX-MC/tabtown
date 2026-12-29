@@ -10,7 +10,16 @@ const openAi = async (w) => {
   await w.page.getByRole('button', { name: '设置', exact: true }).click();
   await w.page.locator('.tabs').getByRole('button', { name: '智能体', exact: true }).click();
 };
-const pick = (w, name) => w.page.getByRole('radio', { name: new RegExp(`^${name}`) }).click();
+/** 两个开关：托管我的角色、部署独立公民 */
+const ROLES = { '我自己的角色': [true, false], '我的主权公民': [false, true], '两个都要': [true, true], '都不扮演': [false, false] };
+const pick = async (w, role) => {
+  const [standIn, resident] = ROLES[role];
+  // 勾选要等密钥存好才反映出来，所以只点一下，不用 setChecked
+  for (const [name, wanted] of [['托管我的角色', standIn], ['部署我的独立 AI 公民', resident]]) {
+    const box = w.page.getByRole('checkbox', { name });
+    if (await box.isChecked() !== wanted) await box.click();
+  }
+};
 const errors = [];
 try {
   const [a, b] = await Promise.all([openTown(chrome, site.url, { name: '甲' }), openTown(edge, site.url, { name: '乙' })]);
@@ -23,6 +32,7 @@ try {
   await sleep(2500);
   r.check('没接模型时选了也不会有人冒充', await kindOf(a, '甲') === 'human' && !(await debug(a)).actors.some((x) => x.kind === 'agent'));
   await pick(a, '我的主权公民');
+  await until(a, () => !!window.__town.debug().state.sovereignPeerId);
   await a.page.reload(); // 独立密钥刷新后生效
   await until(a, () => !!window.__town, null, 30_000);
   await openAi(a);
@@ -35,6 +45,8 @@ try {
   await connectModel(a, llm);
   await until(b, () => window.__town.debug().actors.some((x) => x.name === '阿星' && x.kind === 'agent'), null, 20_000);
   r.check('居民按我定的名字登场，邻居看得到', true);
+  const card = await (await b.page.waitForFunction(() => Object.values(window.__town.debug().state.agentCards).find((c) => c.displayName === '阿星'), null, { timeout: 30_000, polling: 100 })).jsonValue();
+  r.check('居民的名片到了邻居手里，上面没有人设', !JSON.stringify(card).includes('修表匠'), card.bio);
   // 形象编在种子里：一千万起，每一百万是一种类型，ISTP 排第 13
   const wearsIstp = await until(b, () => { const d = window.__town.debug(); return Math.floor(d.state.avatarSeeds[d.actors.find((x) => x.name === '阿星')?.id] / 1e6) === 22; }, null, 6000).then(() => true, () => false);
   r.check('居民穿着选的形象', wearsIstp);
@@ -50,7 +62,8 @@ try {
 
   await b.page.getByRole('button', { name: '设置', exact: true }).click();
   await b.page.locator('.tabs').getByRole('button', { name: '画面与操作' }).click();
-  await b.page.getByLabel(/在名字后标明/).check();
+  // 默认就标着：关掉再打开，才会记下一个选择
+  await b.page.getByLabel(/在名字后标明/).uncheck(); await b.page.getByLabel(/在名字后标明/).check();
   await b.page.keyboard.press('Escape');
   await b.page.evaluate(() => { const t = window.__town; const n = t.debug().actors.find((x) => x.name === '甲'); t.body.reset(); Object.assign(t.self.pos, { x: n.pos.x + 1.6, z: n.pos.z + 3.4 }); });
   await sleep(900);
@@ -62,8 +75,8 @@ try {
   r.check('我一动手就收回来，邻居看到变回真人', true, (await debug(a)).state.toast ?? '');
   await until(b, () => window.__town.debug().actors.some((n) => n.name === '甲' && n.kind === 'hybrid_afk'), null, 30_000);
   r.check('停手 20 秒后模型接着来', true);
-  await a.page.keyboard.press('Enter'); await a.page.keyboard.type('我'); await sleep(600);
-  r.check('开始打字也会收回', await kindOf(a, '甲') === 'human');
+  await a.page.getByRole('button', { name: '我来说话' }).click(); await sleep(600);
+  r.check('托管中聊天框收起，点“我来说话”收回', await kindOf(a, '甲') === 'human' && await a.page.getByLabel('聊天内容').count() === 1);
   await a.page.keyboard.press('Escape');
 
   await openAi(a);

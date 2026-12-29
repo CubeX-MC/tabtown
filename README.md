@@ -257,7 +257,7 @@ The page must be served over HTTPS or localhost, or the browser will disable the
 
 ## Acceptance scripts
 
-`e2e/` opens independent Chromium and Edge windows and connects through real public signaling, so the machine needs network access. Each run uses its own room and does not enter the live town. Scripts that check frame rate may false-fail under heavy load. Scripts that need residents attach a simulated local model first.
+`e2e/` opens independent Chromium and Edge windows and connects through real public signaling, so the machine needs network access. Each run uses its own room and does not enter the live town. Scripts that check frame rate may false-fail under heavy load. Scripts that need residents first turn on the resident role, reload, then attach a simulated local model.
 
 ## Credits
 

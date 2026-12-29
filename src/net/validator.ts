@@ -30,6 +30,7 @@ import type {
   WitnessRecord,
   WorldLogEntry,
 } from '../types/protocol';
+import { MAX_BIO_LENGTH } from '../types/protocol';
 import {
   chunkAt,
   isChunkKey,
@@ -91,6 +92,8 @@ export const stableActorId = (actorId: string): string => actorId.replace(/^([0-
 const isDeviceId = (v: unknown): boolean => typeof v === 'string' && /^[0-9a-f]{6}$/.test(v);
 export const isActorOf = (actorId: unknown, peerId: PeerId): actorId is string =>
   isId(actorId) && actorId.startsWith(`${peerId.slice(0, 24)}:`);
+/** 消息是否以这个公钥名下角色的名义发出：那就得用它的密钥签，否则对方按冒用丢弃 */
+export const speaksFor = (payload: object, peerId: PeerId): boolean => 'actorId' in payload && isActorOf(payload.actorId, peerId);
 /** 角色确实属于这台设备，同一身份的另一台设备也不能替它发坐标 */
 export const isActorOn = (actorId: string, { peerId, device }: { peerId: PeerId; device: string }): boolean => {
   const prefix = actorIdFor(peerId, '', device);
@@ -128,7 +131,7 @@ const isAgentCard = (v: unknown, sender: PeerId): boolean => {
   const c = v as Record<string, unknown> | null;
   return !!c && c.peerId === sender && isActorOf(c.actorId, sender) && isStr(c.displayName, MAX_NAME_LENGTH, 1) &&
     CITIZEN_KINDS.includes(c.citizenKind as string) && AGENT_RUNTIMES.includes(c.runtime as string) &&
-    (c.modelLabel === undefined || isStr(c.modelLabel, 64)) && isStr(c.bio, 140) &&
+    (c.modelLabel === undefined || isStr(c.modelLabel, 64)) && isStr(c.bio, MAX_BIO_LENGTH) &&
     Array.isArray(c.capabilities) && c.capabilities.length <= AGENT_CAPS.length && c.capabilities.every((x) => AGENT_CAPS.includes(x as string)) &&
     SCHEDULER_MODES.includes(c.schedulerMode as string) && TRANSPARENCY_MODES.includes(c.transparency as string) && isNum(c.updatedAt);
 };
