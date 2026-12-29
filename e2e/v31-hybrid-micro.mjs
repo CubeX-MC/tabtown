@@ -134,6 +134,32 @@ try {
   await until(w, (key) => window.__town.debug().syncedArtifact(key)?.microGeo?.parts.length === 3, lamp.artifactId);
   report.check('reshaped geometry persisted in artifactStates and reached daemon', true);
 
+  // Smallville seeded object bidirectional sync (zero duplication)
+  const espressoId = 'sv_0_0_espresso_machine';
+  await callTool(port, 'move_to', { x: 5.6, z: -5.4 });
+  const daemonMut = await callTool(port, 'mutate_artifact', {
+    artifactId: espressoId, actionVerb: 'brew', newStateText: 'Brewing fresh espresso',
+  });
+  if (!daemonMut.ok) throw new Error(JSON.stringify(daemonMut));
+  await until(w, (id) => {
+    const matches = window.__town.debug().state.artifacts.filter((a) => a.artifactId === id);
+    return matches.length === 1 && matches[0].stateText === 'Brewing fresh espresso';
+  }, espressoId, 15_000);
+  report.check('daemon mutating sv_0_0_espresso_machine synced to browser without duplication', true);
+
+  await sleep(3200);
+  const browserMutErr = await w.page.evaluate((id) => {
+    Object.assign(window.__town.self.pos, { x: 5.6, y: 0, z: -4.2 });
+    return window.__town.mutateArtifact(id, 'steam', 'Steaming oat milk latte');
+  }, espressoId);
+  if (browserMutErr) throw new Error(browserMutErr);
+  await waitFor(async () => {
+    const list = await readResource(port, 'town://artifacts');
+    const hits = list.filter((a) => a.artifactId === espressoId);
+    return hits.length === 1 && JSON.stringify(hits[0]).includes('Steaming oat milk latte');
+  }, 'browser smallville mutation reaching daemon', 15_000);
+  report.check('browser quick-action mutation synced back to daemon without duplication', true);
+
   await sleep(600);
   const dbgEnd = await debug(w);
   const rej = dbgEnd.state?.network?.rejected ?? {};

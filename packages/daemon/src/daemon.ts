@@ -95,6 +95,13 @@ import {
   type SchedulerMode,
   type SemanticArtifact,
   MICRO_PRESETS, isWireMicroGeometry, summarizeMicroGeometry, computeMicroBounds,
+  formatSmallvilleObjectLine,
+  gardenStateAt,
+  generateSeedSmallvilleArtifacts,
+  getSmallvilleTemplate,
+  inferActivityKind,
+  isNearActiveMic,
+  isNearCampfire,
   type SignedEnvelope,
   type StorageAdapter,
   type TapToolResult,
@@ -286,9 +293,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const regenVitals = (at = now()) => {
     const dtS = Math.max(0, (at - lastStaminaAt) / 1000);
     lastStaminaAt = at;
-    stamina = Math.min(MAX_STAMINA, stamina + dtS * STAMINA_REGEN_PER_SEC);
+    const auraMult = isNearCampfire(pos, visibleArtifacts()) ? 2.5 : 1;
+    stamina = Math.min(MAX_STAMINA, stamina + dtS * STAMINA_REGEN_PER_SEC * auraMult);
     if (!isStaggered(at) && at - lastHitAt > POISE_REGEN_DELAY_MS) {
-      poise = Math.min(MAX_POISE, poise + dtS * POISE_REGEN_PER_SEC);
+      poise = Math.min(MAX_POISE, poise + dtS * POISE_REGEN_PER_SEC * auraMult);
     }
   };
   const dropGroundItem = (slot: ItemSlot, dropPos: Vec3, reason: GroundItemRecord['reason'] = 'drop', chunk: ChunkKey = currentChunk): GroundItemRecord => {
@@ -411,13 +419,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const microDetails = (a: SemanticArtifact) => a.microGeo ? {
     microSummary: summarizeMicroGeometry(a.microGeo), microBounds: computeMicroBounds(a.microGeo), partCount: a.microGeo.parts.length,
   } : {};
-  const visibleArtifacts = () =>
-    [...artifacts.values()].filter((a) => {
+  const findArtifact = (id: string): SemanticArtifact | undefined =>
+    artifacts.get(id) ?? generateSeedSmallvilleArtifacts(currentChunk).find((s) => s.artifactId === id);
+  const visibleArtifacts = () => {
+    const stored = [...artifacts.values()].filter((a) => {
       if (a.parentKind === 'actor_inventory') return a.parentId === peerId || opts.transport.peers().includes(a.parentId);
       if (a.parentKind === 'chunk_ground') return a.parentId === currentChunk;
       const prop = props.get(a.parentId);
       return !prop || prop.chunk === currentChunk;
     });
+    const ids = new Set(stored.map((a) => a.artifactId));
+    return [...stored, ...generateSeedSmallvilleArtifacts(currentChunk, ids)];
+  };
   const decayStageOf = (ts: number, ownerPeerId: PeerId): string => {
     const mult = metabolismOf(ownerPeerId).decayRateMultiplier;
     const ageH = ((now() - ts) * mult) / 3_600_000;
@@ -499,6 +512,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     createdAt: a.lastMutatedAt,
     stateText: a.stateText,
     ...(a.microGeo && { microGeo: a.microGeo }),
+    ...(a.catalogId && { catalogId: a.catalogId }),
+    ...(a.arena && { arena: a.arena }),
+    ...(a.activityKind && { activityKind: a.activityKind }),
+    ...(a.lastActorName && { lastActorName: a.lastActorName }),
     ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }),
     holderPeerId: a.holderPeerId,
     parentKind: a.parentKind,
@@ -594,7 +611,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     const stateRecords: Array<{
       id: string; artifactId: string; actorPeerId: PeerId; createdAt: number; stateText: string;
       lastActionVerb?: string; holderPeerId: PeerId; parentKind: ArtifactParentKind; parentId: string;
-      microGeo?: SemanticArtifact['microGeo']; pos?: Vec3; historyTail: SemanticArtifact['historyTail']; attachedClaim?: CoreSignedClaim;
+      microGeo?: SemanticArtifact['microGeo']; catalogId?: string; arena?: string; activityKind?: string; lastActorName?: string;
+      pos?: Vec3; historyTail: SemanticArtifact['historyTail']; attachedClaim?: CoreSignedClaim;
     }> = [];
     for (const [key, raw] of doc.getMap<unknown>('artifactStates').entries()) {
       const env = raw as SignedEnvelope<typeof stateRecords[number]>;
@@ -608,8 +626,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const existing = artifacts.get(id);
       if (!existing || orig.lastMutatedAt >= existing.lastMutatedAt) artifacts.set(id, orig);
     }
+    const seedSv = generateSeedSmallvilleArtifacts(chunk);
     for (const r of stateRecords) {
-      const cur = artifacts.get(r.artifactId);
+      let cur = artifacts.get(r.artifactId);
+      if (!cur) {
+        const seeded = seedSv.find((s) => s.artifactId === r.artifactId);
+        if (seeded) cur = seeded;
+      }
       if (!cur || r.createdAt < cur.lastMutatedAt) continue;
       if (cur.parentKind === 'actor_inventory' && r.actorPeerId !== cur.parentId) continue;
       const isMoved = r.parentKind !== cur.parentKind || r.parentId !== cur.parentId;
@@ -629,6 +652,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         ...cur,
         stateText: r.stateText,
         ...(r.microGeo && { microGeo: r.microGeo }),
+        ...(r.catalogId && { catalogId: r.catalogId }),
+        ...(r.arena && { arena: r.arena }),
+        ...(r.activityKind && { activityKind: r.activityKind }),
+        ...(r.lastActorName && { lastActorName: r.lastActorName }),
         ...(r.lastActionVerb && { lastActionVerb: r.lastActionVerb }),
         holderPeerId: r.holderPeerId,
         parentKind: r.parentKind,
@@ -969,13 +996,16 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return;
       }
       case 'artifact_mutate': {
-        const existing = artifacts.get(String(payload.artifactId ?? ''));
+        const existing = findArtifact(String(payload.artifactId ?? ''));
         if (!existing) return;
+        const nextText = String(payload.newStateText ?? '');
         const res = mutateArtifactIfAllowed(existing, {
           actorPeerId: fromPeerId,
+          actorName: typeof payload.lastActorName === 'string' ? payload.lastActorName : cards.get(fromPeerId)?.displayName,
           actionVerb: String(payload.actionVerb ?? 'update'),
+          activityKind: typeof payload.activityKind === 'string' ? payload.activityKind : inferActivityKind(nextText, existing.catalogId),
           microGeo: payload.microGeo as SemanticArtifact['microGeo'],
-          newStateText: String(payload.newStateText ?? ''),
+          newStateText: nextText,
           distanceM: artifactDistance(existing, fromPeerId),
           now: now(),
           attachedClaim: payload.attachedClaim as CoreSignedClaim | undefined,
@@ -1247,8 +1277,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         });
         return {
           ...ctx,
-          artifacts: visibleArtifacts().filter(a => a.microGeo).map(a => ({
-            artifactId: a.artifactId, ...wrapUntrustedArtifactText(a), ...microDetails(a),
+          artifacts: visibleArtifacts().filter((a) => a.microGeo).map((a) => ({
+            artifactId: a.artifactId,
+            ...(a.catalogId && { catalogId: a.catalogId }),
+            ...(a.arena && { arena: a.arena }),
+            smallvilleSummary: formatSmallvilleObjectLine(a, now()),
+            ...wrapUntrustedArtifactText(a),
+            ...microDetails(a),
           })),
           recentSounds: recentSounds.slice(-20),
           recentIncidents: incidents.slice(-20),
@@ -1268,9 +1303,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return natives.view();
       case 'town://artifacts':
         return visibleArtifacts().map((a) => {
-          const fenced = wrapUntrustedArtifactText(a);
+          const liveText = a.catalogId === 'garden_bed' ? gardenStateAt(a.stateText, a.lastMutatedAt, now()) : a.stateText;
+          const fenced = wrapUntrustedArtifactText({ ...a, stateText: liveText });
           return {
             artifactId: a.artifactId,
+            ...(a.catalogId && { catalogId: a.catalogId }),
+            ...(a.arena && { arena: a.arena }),
+            ...(a.activityKind && { activityKind: a.activityKind }),
+            ...(a.lastActorName && { lastActorName: a.lastActorName }),
             parentKind: a.parentKind,
             parentId: a.parentId,
             pos: a.pos,
@@ -1283,6 +1323,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             effectiveDecayStage: decayStageOf(a.lastWitnessedAt, a.creatorPeerId),
             recentWitnesses: a.recentWitnesses,
             historyTail: a.historyTail,
+            smallvilleSummary: formatSmallvilleObjectLine(a, now()),
             ...microDetails(a),
             ...fenced,
           };
@@ -1359,12 +1400,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'say': {
         const text = typeof args.text === 'string' ? stripThinking(args.text).trim().slice(0, 200) : '';
         if (!text) return { ok: false, error: 'empty_text' };
-        if (args.channel === 'chunk') {
-          return { ok: false, error: 'direct_chunk_chat_disabled: use ring_bell or echo_chat for chunk-wide amplification' };
+        const onMic = isNearActiveMic(pos, visibleArtifacts());
+        if (args.channel === 'chunk' && !onMic) {
+          return { ok: false, error: 'direct_chunk_chat_disabled: stand near plaza_microphone, ring_bell, or use echo_chat' };
         }
-        const channel = 'proximity' as const;
-        const env = emit({ type: 'chat', actorId, channel, text, pos, ...(args.replyToSeq ? { replyToEventId: String(args.replyToSeq) } : {}) });
-        chat.push({ peerId, actorId, name: displayName, text, channel, seq: env.seq, ts: env.timestamp, echoCount: 0, echoedBy: new Set() });
+        const channel = onMic ? 'chunk' as const : 'proximity' as const;
+        const finalText = onMic && !text.startsWith('🎙') ? `🎙 ${text}`.slice(0, 200) : text;
+        const env = emit({ type: 'chat', actorId, channel, text: finalText, pos, ...(args.replyToSeq ? { replyToEventId: String(args.replyToSeq) } : {}) });
+        chat.push({ peerId, actorId, name: displayName, text: finalText, channel, seq: env.seq, ts: env.timestamp, echoCount: 0, echoedBy: new Set() });
         return { ok: true, eventSeq: env.seq };
       }
       case 'echo_chat': {
@@ -1709,19 +1752,26 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const preset = args.microPreset;
         if (preset !== undefined && (typeof preset !== 'string' || !Object.prototype.hasOwnProperty.call(MICRO_PRESETS,preset) || args.microGeo !== undefined))
           return { ok:false, error:'invalid_micro_preset' };
+        const tpl = typeof args.catalogId === 'string' ? getSmallvilleTemplate(args.catalogId) : undefined;
+        if (args.catalogId !== undefined && !tpl) return { ok: false, error: 'invalid_catalog_id' };
+        const rawStateText = stripThinking(String(args.stateText ?? '')) || tpl?.defaultState || '';
         const created = validateAndCreateArtifact({
-          microGeo: typeof preset === 'string' ? MICRO_PRESETS[preset] : args.microGeo as SemanticArtifact['microGeo'],
+          microGeo: typeof preset === 'string' ? MICRO_PRESETS[preset] : (args.microGeo as SemanticArtifact['microGeo']) ?? tpl?.microGeo,
+          catalogId: tpl?.id,
+          arena: tpl?.arena,
+          activityKind: inferActivityKind(rawStateText, tpl?.id),
+          lastActorName: displayName,
           artifactId: randomUUID(),
-          name: stripThinking(String(args.name ?? '')),
+          name: stripThinking(String(args.name ?? '')) || tpl?.nameEn || '',
           parentKind,
           parentId,
           pos: itemPos,
           creatorPeerId: peerId,
-          stateText: stripThinking(String(args.stateText ?? '')),
+          stateText: rawStateText,
           accessRule: String(args.accessRule ?? 'public') as ArtifactAccessRule,
           gateIssuerPeerId: typeof args.gateIssuerPeerId === 'string' ? args.gateIssuerPeerId : undefined,
           constraint: args.constraint && typeof args.constraint === 'object' ? (args.constraint as ArtifactConstraint) : undefined,
-          portable: Boolean(args.portable),
+          portable: args.portable !== undefined ? Boolean(args.portable) : Boolean(tpl?.portable),
           now: now(),
         }, artifacts.values());
         if (!created.ok) return { ok: false, error: created.error };
@@ -1742,14 +1792,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'mutate_artifact': {
         const check = budget.consumeArtifactMutate();
         if (!check.ok) return { ok: false, error: check.reason };
-        const existing = artifacts.get(String(args.artifactId ?? ''));
+        const existing = findArtifact(String(args.artifactId ?? ''));
         if (!existing) return { ok: false, error: 'artifact_not_found' };
         const attachedClaim = typeof args.attachedClaimId === 'string' ? heldClaims.get(args.attachedClaimId) : undefined;
+        const nextText = stripThinking(String(args.newStateText ?? ''));
+        const nextKind = inferActivityKind(nextText, existing.catalogId);
         const res = mutateArtifactIfAllowed(existing, {
           actorPeerId: peerId,
+          actorName: displayName,
           actionVerb: stripThinking(String(args.actionVerb ?? 'update')),
+          activityKind: nextKind,
           microGeo: args.microGeo as SemanticArtifact['microGeo'],
-          newStateText: stripThinking(String(args.newStateText ?? '')),
+          newStateText: nextText,
           distanceM: artifactDistance(existing, peerId),
           now: now(),
           attachedClaim,
@@ -1766,6 +1820,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           artifactId: res.artifact.artifactId,
           actionVerb: res.artifact.lastActionVerb ?? 'update',
           newStateText: res.artifact.stateText,
+          activityKind: nextKind,
+          lastActorName: displayName,
           ...(args.microGeo !== undefined && { microGeo: res.artifact.microGeo }),
           ...(attachedClaim ? { attachedClaim } : {}),
           chunk: currentChunk,

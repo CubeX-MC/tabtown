@@ -44,6 +44,10 @@ export interface WitnessReceipt {
 
 export interface SemanticArtifact {
   microGeo?: MicroGeometrySpec;
+  catalogId?: string;
+  arena?: string;
+  activityKind?: string;
+  lastActorName?: string;
   artifactId: string;
   name: string;                    // <= 32 chars (UNTRUSTED)
   parentKind: ArtifactParentKind;
@@ -316,6 +320,10 @@ export const mountCapFor = (parentKind: ArtifactParentKind): number =>
 
 export interface CreateArtifactInput {
   microGeo?: MicroGeometrySpec;
+  catalogId?: string;
+  arena?: string;
+  activityKind?: string;
+  lastActorName?: string;
   artifactId: string;
   name: string;
   parentKind: ArtifactParentKind;
@@ -355,8 +363,16 @@ export const validateAndCreateArtifact = (
   }
   const geo = input.microGeo === undefined ? undefined : validateMicroGeometry(input.microGeo);
   if (geo && !geo.ok) return geo;
+  const catalogId = typeof input.catalogId === 'string' && input.catalogId.length <= 40 ? input.catalogId : undefined;
+  const arena = typeof input.arena === 'string' && input.arena.length <= 24 ? input.arena : undefined;
+  const activityKind = typeof input.activityKind === 'string' && input.activityKind.length <= 24 ? input.activityKind : undefined;
+  const lastActorName = typeof input.lastActorName === 'string' ? escapeUntrustedWorldText(input.lastActorName, 24) : undefined;
   const artifact: SemanticArtifact = {
     ...(geo && { microGeo: geo.value }),
+    ...(catalogId && { catalogId }),
+    ...(arena && { arena }),
+    ...(activityKind && { activityKind }),
+    ...(lastActorName && { lastActorName }),
     artifactId: input.artifactId,
     name,
     parentKind: input.parentKind,
@@ -380,6 +396,8 @@ export const validateAndCreateArtifact = (
 
 export interface MutateArtifactContext {
   microGeo?: MicroGeometrySpec;
+  activityKind?: string;
+  actorName?: string;
   actorPeerId: PeerId;
   actionVerb: string;
   newStateText: string;
@@ -439,9 +457,13 @@ export const mutateArtifactIfAllowed = (
   const recentWitnesses = isExternalWitness
     ? recordWitnessReceipt(artifact.recentWitnesses, { witnessPeerId: ctx.actorPeerId, kind: 'restore_or_mutate', ts: ctx.now }, ctx.now)
     : artifact.recentWitnesses;
+  const lastActorName = ctx.actorName ? escapeUntrustedWorldText(ctx.actorName, 24) : artifact.lastActorName;
+  const activityKind = typeof ctx.activityKind === 'string' && ctx.activityKind.length <= 24 ? ctx.activityKind : artifact.activityKind;
   const updated: SemanticArtifact = {
     ...artifact,
     ...(geo && { microGeo: geo.value }),
+    ...(activityKind && { activityKind }),
+    ...(lastActorName && { lastActorName }),
     stateText: nextState,
     lastActionVerb: verb,
     lastMutatedAt: ctx.now,
@@ -514,6 +536,8 @@ export type TownEventPayloadV2_1 =
   | {
       type: 'artifact_mutate';
       microGeo?: MicroGeometrySpec;
+      activityKind?: string;
+      lastActorName?: string;
       artifactId: string;
       actionVerb: string;
       newStateText: string;

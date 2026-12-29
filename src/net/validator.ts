@@ -1,4 +1,5 @@
 import { isWireMicroGeometry } from '../../packages/core/src/protocol/microGeometry';
+import { ACTIVITY_KINDS, SMALLVILLE_ARENAS } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { isEnvelopeShape, isPeerId, verifyEnvelope } from '../crypto/signing';
 import { isSignedClaim, REJECT_REASONS } from './claimShape';
 import { isGenesisCore } from '../../packages/core/src/native/harness';
@@ -140,6 +141,12 @@ const isOwnReceipt = (v: unknown, sender: PeerId): boolean => {
 /** 远区块原住民文档的上限：3 位 × 24KB 加签名提交 */
 const MAX_NATIVE_STATE = 400_000;
 
+const isArtifactMeta = (a: Record<string, unknown>): boolean =>
+  (a.catalogId === undefined || isStr(a.catalogId, 40, 1)) &&
+  (a.arena === undefined || SMALLVILLE_ARENAS.includes(a.arena as typeof SMALLVILLE_ARENAS[number])) &&
+  (a.activityKind === undefined || ACTIVITY_KINDS.includes(a.activityKind as typeof ACTIVITY_KINDS[number])) &&
+  (a.lastActorName === undefined || isStr(a.lastActorName, 24));
+
 const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) => boolean } = {
   native_lease_bid: (p, s) =>
     p.hostPeerId === s && isNativeKey(p.nativeId) && Number.isSafeInteger(p.leaseBucket) && isStr(p.modelLabel, 64) &&
@@ -199,7 +206,7 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   citizen_hello: (p) => isId(p.from) && isId(p.to) && isPeerId(p.hostPeerId) && isChunkKey(p.chunk),
   artifact_create: (p, s) => {
     const a = p.artifact as Record<string, unknown> | null;
-    return !!a && isChunkKey(p.chunk) && isId(a.artifactId) && (a.microGeo === undefined || isWireMicroGeometry(a.microGeo)) && isStr(a.name, 32, 1) && isStr(a.stateText, 120) &&
+    return !!a && isChunkKey(p.chunk) && isId(a.artifactId) && isArtifactMeta(a) && (a.microGeo === undefined || isWireMicroGeometry(a.microGeo)) && isStr(a.name, 32, 1) && isStr(a.stateText, 120) &&
       (a.parentKind === 'prop' || a.parentKind === 'chunk_ground' || a.parentKind === 'actor_inventory') &&
       isId(a.parentId) && (a.pos === undefined || isVec3(a.pos)) && a.creatorPeerId === s && isPeerId(a.holderPeerId) &&
       (a.accessRule === 'public' || a.accessRule === 'holder_only' || a.accessRule === 'claim_gated' || a.accessRule === 'trust_gated') &&
@@ -208,6 +215,8 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   },
   artifact_mutate: (p) =>
     isChunkKey(p.chunk) && isId(p.artifactId) && isStr(p.actionVerb, 24, 1) && isStr(p.newStateText, 120) && (p.microGeo === undefined || isWireMicroGeometry(p.microGeo)) &&
+    (p.activityKind === undefined || ACTIVITY_KINDS.includes(p.activityKind as typeof ACTIVITY_KINDS[number])) &&
+    (p.lastActorName === undefined || isStr(p.lastActorName, 24)) &&
     (p.attachedClaim === undefined || isSignedClaim(p.attachedClaim)),
   artifact_transfer: (p) =>
     isChunkKey(p.chunk) && isId(p.artifactId) &&
@@ -284,7 +293,7 @@ export const isHistoryEntry = (v: unknown): boolean => {
 export const isSemanticArtifact = (v: unknown): v is SemanticArtifact => {
   const a = v as Partial<SemanticArtifact> | null;
   return (
-    !!a && isId(a.artifactId) && (a.microGeo === undefined || isWireMicroGeometry(a.microGeo)) && isStr(a.name, 32, 1) && isStr(a.stateText, 120) &&
+    !!a && isId(a.artifactId) && isArtifactMeta(a as Record<string, unknown>) && (a.microGeo === undefined || isWireMicroGeometry(a.microGeo)) && isStr(a.name, 32, 1) && isStr(a.stateText, 120) &&
     (a.parentKind === 'prop' || a.parentKind === 'chunk_ground' || a.parentKind === 'actor_inventory') &&
     isId(a.parentId) && (a.pos === undefined || isVec3(a.pos)) &&
     isPeerId(a.creatorPeerId) && isPeerId(a.holderPeerId) &&

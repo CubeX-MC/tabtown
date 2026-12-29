@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { gardenStateAt, getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { useTown } from '../app/context';
 import type { Guess } from '../app/turing';
 import { holderOf } from '../net/claims';
@@ -47,17 +48,45 @@ export const ActorCard = () => {
   const selectedArtifact = inspectedArtifactId ? artifacts.find((a) => a.artifactId === inspectedArtifactId) : undefined;
   if (selectedArtifact) {
     const canEdit = selectedArtifact.accessRule === 'public' || selectedArtifact.holderPeerId === town.peerId;
+    const tpl = getSmallvilleTemplate(selectedArtifact.catalogId);
+    const liveState = selectedArtifact.catalogId === 'garden_bed'
+      ? gardenStateAt(selectedArtifact.stateText, selectedArtifact.lastMutatedAt, Date.now())
+      : selectedArtifact.stateText;
+    const isEn = typeof document !== 'undefined' && document.documentElement.lang.startsWith('en');
     return (
       <section className="card actor-card inspector" aria-label={t('语义物件')}>
         <header>
-          <strong>{selectedArtifact.name}</strong>
+          <span className="inspector-title">
+            <strong>{selectedArtifact.name}</strong>
+            {selectedArtifact.arena && <em className="mini-pill">{selectedArtifact.arena}</em>}
+          </span>
           <button type="button" className="link" onClick={() => patchTown({ inspectedArtifactId: null })}>{t('收起')}</button>
         </header>
         <div className="stack">
-          <p className="hint"><em className="flag good">{selectedArtifact.accessRule}</em>{selectedArtifact.portable ? ` · ${t('可携带')}` : ''}</p>
+          <p className="hint">
+            <em className="flag good">{selectedArtifact.accessRule}</em>
+            {selectedArtifact.portable ? ` · ${t('可携带')}` : ''}
+            {selectedArtifact.lastActorName ? ` · ${t('最近使用：{0}', selectedArtifact.lastActorName)}` : ''}
+          </p>
           {selectedArtifact.portable && selectedArtifact.parentKind === 'chunk_ground' &&
-            <button onClick={() => { const err = town.pickupArtifact(selectedArtifact.artifactId); if (err) showToast(err); }}>{t('拾取')}</button>}
-          <div className="note"><p>{selectedArtifact.stateText}</p></div>
+            <button type="button" onClick={() => { const err = town.pickupArtifact(selectedArtifact.artifactId); if (err) showToast(err); }}>{t('拾取')}</button>}
+          <div className="note"><p>{liveState || 'idle'}</p></div>
+          {canEdit && tpl && tpl.quickActions.length > 0 && (
+            <div className="row wrap">
+              {tpl.quickActions.map((qa) => (
+                <button
+                  key={qa.id}
+                  type="button"
+                  onClick={() => {
+                    const err = town.mutateArtifact(selectedArtifact.artifactId, qa.verb, qa.stateText);
+                    if (err) showToast(err);
+                  }}
+                >
+                  {isEn ? qa.labelEn : qa.labelZh}
+                </button>
+              ))}
+            </div>
+          )}
           {canEdit && (
             <form className="stack" onSubmit={(e) => {
               e.preventDefault();
