@@ -39,6 +39,7 @@ export const ChatPanel = () => {
   const isTuring = useTownStore((s) => s.isTuring);
   const artifacts = useTownStore((s) => s.artifacts);
   const isSheetOpen = useTownStore((s) => s.isChatSheetOpen);
+  const replyToName = useTownStore((s) => s.replyToName);
   const isAfk = useTownStore((s) => s.isAfk);
   const [text, setText] = useState('');
   const [chosen, setMode] = useState<Mode>('proximity');
@@ -146,6 +147,12 @@ export const ChatPanel = () => {
     change(next.slice(0, MAX_CHAT_LENGTH));
     input.current?.focus();
   };
+
+  useEffect(() => {
+    if (!replyToName || isAfk) return;
+    mention(replyToName);
+    patchTown({ replyToName: null });
+  }, [replyToName, isAfk]);
 
   const renderRow = (m: ChatEntry) => {
     const isIdle = !isFocused && !isHovered && !isSheetOpen && now - m.at > IDLE_FADE_MS;

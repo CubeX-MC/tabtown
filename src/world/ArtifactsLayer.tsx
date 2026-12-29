@@ -7,6 +7,7 @@ import {
   isSmallvilleActive,
   type ActivityKind,
 } from '../../packages/core/src/protocol/smallvilleCatalog';
+import { artifactTitle, humanArtifactState } from '../app/artifactCopy';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import type { ArtifactAccessRule, SemanticArtifact } from '../types/protocol';
 import { MicroGeometryMesh } from './MicroGeometryMesh';
@@ -135,8 +136,9 @@ const MicroArtifactNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: 
   const isActive = isSmallvilleActive(artifact, now);
   const isCampfire = artifact.catalogId === 'campfire_hearth';
   const showPill = hovered || isSelected || (isActive && !isCampfire && kind !== 'idle' && artifact.lastMutatedAt > 0);
-  const shortState = displayState.length > 28 ? `${displayState.slice(0, 27)}…` : displayState;
-  const pillText = `${artifact.name} · ${shortState || 'idle'}${artifact.lastActorName ? ` (${artifact.lastActorName})` : ''}`;
+  const shown = humanArtifactState(artifact, now);
+  const shortState = shown.length > 22 ? `${shown.slice(0, 21)}…` : shown;
+  const pillText = `${artifactTitle(artifact)} · ${shortState}${artifact.lastActorName ? ` (${artifact.lastActorName})` : ''}`;
 
   return (
     <group

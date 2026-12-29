@@ -1,0 +1,93 @@
+import { useState } from 'react';
+import { gardenStateAt, getSmallvilleTemplate, inferActivityKind } from '../../packages/core/src/protocol/smallvilleCatalog';
+import { artifactTitle, humanArtifactState, mutateHint } from '../app/artifactCopy';
+import { useTown } from '../app/context';
+import { patchTown, showToast } from '../state/useTownStore';
+import type { SemanticArtifact } from '../types/protocol';
+import { EaselPad, LeaveNote } from './ArtifactToys';
+import { BallotBoxSection } from './BallotBoxSection';
+import { PianoKeys } from './PianoKeys';
+import { lang, t } from '../i18n';
+
+const NOTES: Record<string, { verb: string; lead: string; placeholder: string; action: string }> = {
+  public_chalkboard: { verb: 'write', lead: 'Chalked: ', placeholder: t('在黑板上写一句'), action: t('写上黑板') },
+  plaza_microphone: { verb: 'speak', lead: 'Announced: ', placeholder: t('对着麦克风说一句'), action: t('说出去') },
+  journal_desk: { verb: 'write', lead: 'Wrote: ', placeholder: t('在日记里写一句'), action: t('写进日记') },
+  cafe_counter: { verb: 'order', lead: 'Ordered: ', placeholder: t('点一份'), action: t('下单') },
+  market_display: { verb: 'ask', lead: 'Asked at the stall: ', placeholder: t('问问摊主'), action: t('问一声') },
+  library_bookshelf: { verb: 'read', lead: 'Reading: ', placeholder: t('翻开哪一本'), action: t('开始读') },
+};
+
+export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
+  const town = useTown();
+  const [verb, setVerb] = useState('');
+  const [nextState, setNextState] = useState('');
+  const [pulse, setPulse] = useState(0);
+  const tpl = getSmallvilleTemplate(artifact.catalogId);
+  const [showNotes, setShowNotes] = useState(!tpl);
+  const canEdit = artifact.accessRule === 'public' || artifact.holderPeerId === town.peerId;
+  const live = humanArtifactState(artifact);
+  const display = artifact.catalogId === 'garden_bed'
+    ? gardenStateAt(artifact.stateText, artifact.lastMutatedAt, Date.now())
+    : artifact.stateText;
+  const kind = inferActivityKind(display, artifact.catalogId);
+  const title = artifactTitle(artifact);
+  const note = artifact.catalogId ? NOTES[artifact.catalogId] : undefined;
+
+  const act = (action: string, state: string) => {
+    const err = town.mutateArtifact(artifact.artifactId, action, state);
+    if (err) showToast(mutateHint(err));
+    else setPulse((n) => n + 1);
+  };
+
+  return (
+    <section className="card actor-card inspector artifact-stage" aria-label={title}>
+      <header>
+        <span className="inspector-title"><strong>{title}</strong></span>
+        <button type="button" className="link" onClick={() => patchTown({ inspectedArtifactId: null })}>{t('收起')}</button>
+      </header>
+      <div key={pulse} className={`artifact-scene kind-${kind}${pulse ? ' live' : ''}`} aria-hidden="true"><i /><i /><i /></div>
+      <p className="artifact-now">{live}</p>
+      {artifact.lastActorName && <p className="hint">{t('最近使用：{0}', artifact.lastActorName)}</p>}
+      {!canEdit && <p className="hint">{t('这件东西现在不让你动')}</p>}
+      {artifact.portable && artifact.parentKind === 'chunk_ground' && (
+        <button type="button" onClick={() => { const err = town.pickupArtifact(artifact.artifactId); if (err) showToast(err); }}>{t('拾取')}</button>
+      )}
+      {artifact.catalogId === 'ballot_box' && <BallotBoxSection />}
+      {canEdit && artifact.catalogId === 'upright_piano' && <PianoKeys onPhrase={(phrase) => act('play', phrase)} />}
+      {canEdit && artifact.catalogId === 'painting_easel' && <EaselPad onLeave={(state) => act('paint', state)} />}
+      {canEdit && note && <LeaveNote {...note} onLeave={(state) => act(note.verb, state)} />}
+      {canEdit && tpl && tpl.quickActions.length > 0 && (
+        <div className="artifact-actions">
+          {tpl.quickActions.map((qa) => (
+            <button key={qa.id} type="button" onClick={() => act(qa.verb, qa.stateText)}>
+              {lang === 'en' ? qa.labelEn : qa.labelZh}
+            </button>
+          ))}
+        </div>
+      )}
+      {canEdit && tpl && (
+        <button type="button" className="link" onClick={() => setShowNotes(!showNotes)}>{showNotes ? t('收起说明') : t('改写给别人看的说明')}</button>
+      )}
+      {canEdit && showNotes && (
+        <form className="stack" onSubmit={(e) => {
+          e.preventDefault();
+          act(verb || t('互动'), nextState);
+          setVerb('');
+          setNextState('');
+        }}>
+          <input value={verb} maxLength={24} placeholder={t('动作（如：点单/题字）')} onChange={(e) => setVerb(e.target.value)} />
+          <input value={nextState} maxLength={120} placeholder={t('写下新的物件状态')} onChange={(e) => setNextState(e.target.value)} />
+          <button type="submit" disabled={!nextState.trim()}>{t('更新状态')}</button>
+        </form>
+      )}
+      {artifact.historyTail.length > 0 && (
+        <ul className="mind-stream">
+          {[...artifact.historyTail].reverse().slice(0, 3).map((h, i) => (
+            <li key={`${h.ts}-${i}`}><b>{h.verb}</b><p>{humanArtifactState({ ...artifact, stateText: h.statePreview, lastMutatedAt: 0 })}</p></li>
+          ))}
+        </ul>
+      )}
+    </section>
+  );
+};

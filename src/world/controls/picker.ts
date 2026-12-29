@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { TownClient } from '../../app/townClient';
 import { actors } from '../../state/actors';
 import { useTownStore } from '../../state/useTownStore';
+import { bubbleAnchor } from '../bubblePick';
 import { pickPlot } from '../plotPick';
 import { pointer } from '../pointer';
 import { groundHit, heightAt } from '../relief';
@@ -58,10 +59,25 @@ export const createPicker = (canvas: HTMLCanvasElement, camera: THREE.Camera, to
     else pointer.isValid = false;
     pointer.plot = isMasonry() ? pickPlot(raycaster.ray) : null;
     const hasActor = !!findActor();
+    const hasBubble = !!findBubble();
     const hasObj = !!findInteractable();
     const hasNearby = !!useTownStore.getState().nearby;
-    pointer.isInteractable = hasActor || hasObj || hasNearby || !!pointer.plot?.hit.solid;
+    pointer.isInteractable = hasActor || hasBubble || hasObj || hasNearby || !!pointer.plot?.hit.solid;
     return ground;
+  };
+  const findBubble = (): string | null => {
+    const now = Date.now();
+    let best: { id: string; depth: number } | null = null;
+    for (const actor of actors.values()) {
+      if (actor.id === town.self.id || town.isHidden(actor.ownerPeerId)) continue;
+      const anchor = bubbleAnchor(actor, now);
+      if (!anchor) continue;
+      foot.set(anchor.x, anchor.y, anchor.z);
+      const depth = raycaster.ray.origin.distanceTo(foot);
+      if (depth > 28) continue;
+      if (raycaster.ray.distanceSqToPoint(foot) <= anchor.radius ** 2 && (!best || depth < best.depth)) best = { id: actor.id, depth };
+    }
+    return best?.id ?? null;
   };
   const findActor = (): string | null => {
     let best: { id: string; depth: number } | null = null;
@@ -91,6 +107,7 @@ export const createPicker = (canvas: HTMLCanvasElement, camera: THREE.Camera, to
       return aim();
     },
     actor: findActor,
+    bubble: findBubble,
     interactable: findInteractable,
   };
 };

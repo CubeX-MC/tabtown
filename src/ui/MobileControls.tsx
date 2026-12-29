@@ -58,7 +58,7 @@ export const MobileControls = () => {
 
   useEffect(() => resetStick, [town]);
 
-  if (!visible || isChatOpen) return null;
+  if (!visible || isChatOpen || isBuilding) return null;
 
   const onStickDown = (e: PointerEvent<HTMLDivElement>) => {
     e.stopPropagation();

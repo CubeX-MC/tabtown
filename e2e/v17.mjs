@@ -33,7 +33,10 @@ try {
   await page.getByRole('button', { name: 'Settings' }).click();
   for (const tab of await page.locator('.tabs button').allInnerTexts()) { await page.locator('.tabs').getByRole('button', { name: tab, exact: true }).click(); await look(`settings-${tab.split(' ')[0].toLowerCase()}`); }
   await page.keyboard.press('Escape');
-  for (const name of ['Promises', 'Debug']) { await page.getByRole('button', { name, exact: true }).click(); await look(name.toLowerCase()); await page.keyboard.press('Escape'); if (name === 'Debug') await page.getByRole('button', { name }).first().click(); }
+  await page.getByRole('button', { name: 'Promises', exact: true }).click(); await look('promises'); await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: /TabTown/ }).click();
+  await page.getByRole('button', { name: 'Debug', exact: true }).click(); await look('debug'); await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Debug', exact: true }).click();
   const seen = new Set();
   for (const [kind, x, z] of [['bell', -8.5, 9.6], ['portal', 0, -16.5], ['library', -16.5, -9], ['turing', -8.5, -5.5], ['bulletin', 7, -7], ['notebox', 7, 6]]) {
     await page.evaluate(([px, pz]) => { window.__town.body.reset(); Object.assign(window.__town.self.pos, { x: px, z: pz }); }, [x, z]);
