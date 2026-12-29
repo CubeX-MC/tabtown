@@ -45,6 +45,10 @@ export interface EphemeralTransformPacket {
   /** v2.4: 韧性值 0..100 与失衡倒地标记 */
   poise?: number;
   isStaggered?: boolean;
+  /** Survival vitals. Optional so older peers still parse. */
+  hp?: number;
+  hunger?: number;
+  vitalState?: 'healthy' | 'weakened' | 'downed';
 }
 
 /** 签名信封：所有可靠业务事件必须封装签名 */
@@ -99,7 +103,8 @@ export type TownEventPayload =
   | TownEventPayloadV1_3
   | TownEventPayloadV2_0
   | TownEventPayloadV2_1
-  | TownEventPayloadV2_4;
+  | TownEventPayloadV2_4
+  | TownEventPayloadV2_5;
 
 /** v2.4 实体物品、自然冲突与感官事件 */
 export type TownEventPayloadV2_4 =
@@ -236,7 +241,25 @@ export interface SemanticArtifact {
   lastWitnessedAt: number;
   recentWitnesses: WitnessReceipt[];
   historyTail: ArtifactHistoryEntry[];
+  station?: import('../../packages/core/src/protocol/stations').ArtifactStationState;
+  relic?: import('../../packages/core/src/protocol/mediaRelic').MediaRelicMeta;
 }
+
+/** Survival, revive, and workstation actions. Discrete transitions only. */
+export type TownEventPayloadV2_5 =
+  | { type: 'consume_item'; actorId: string; itemId: ItemId }
+  | { type: 'revive_actor'; actorId: string; targetActorId: string; itemId: ItemId; pos: Vec3; chunk: ChunkKey }
+  | { type: 'distress_call'; actorId: string; pos: Vec3; chunk: ChunkKey }
+  | { type: 'station_insert'; actorId: string; artifactId: string; slot: 'input' | 'fuel'; itemId: ItemId; qty: number; chunk: ChunkKey }
+  | { type: 'station_take'; actorId: string; artifactId: string; slot: 'input' | 'fuel' | 'output'; chunk: ChunkKey }
+  | { type: 'craft_recipe'; actorId: string; artifactId: string; recipeId: string; count: number; chunk: ChunkKey }
+  | { type: 'plant_crop'; actorId: string; x: number; z: number; cropType: 'wheat' | 'herb' | 'berry'; chunk: ChunkKey }
+  | { type: 'water_crop'; actorId: string; plotId: string; chunk: ChunkKey }
+  | { type: 'harvest_crop'; actorId: string; plotId: string; chunk: ChunkKey }
+  | { type: 'feed_animal'; actorId: string; animalId: string; itemId: ItemId; chunk: ChunkKey }
+  | { type: 'collect_animal'; actorId: string; animalId: string; chunk: ChunkKey }
+  | { type: 'hunt_animal'; actorId: string; animalId: string; chunk: ChunkKey }
+  | { type: 'animal_waypoints'; chunk: ChunkKey; ts: number; shepherdPeerId: PeerId; points: Array<{ id: string; x: number; z: number }> };
 
 export interface MetabolicSnapshot {
   tier: MetabolicTier;
@@ -360,7 +383,24 @@ export type HardeningPayload =
   | { type: 'ballot_reveal'; reveal: import('../../packages/core/src/protocol/commitReveal').BallotReveal; chunk: ChunkKey }
   | { type: 'checkpoint_publish'; checkpoint: import('../../packages/core/src/protocol/checkpoint').ChunkCheckpoint; chunk: ChunkKey };
 
-export type LinkPayload = TownEventPayload | LinkControlPayload | NativeLinkPayload | HardeningPayload;
+/** v3.5/v3.6 Lost Media Archive: ephemeral WebRTC blob exchange + compact unified SemanticArtifact actions (never writes raw bytes to Yjs) */
+export type LostMediaPayload =
+  | { type: 'media_probe'; cid: string }
+  | { type: 'media_have'; cid: string; byteLength: number }
+  | { type: 'media_want'; cid: string; requestId: string }
+  | { type: 'media_chunk'; cid: string; requestId: string; index: number; total: number; dataBase64: string }
+  | { type: 'mint_relic'; relic: import('../../packages/core/src/protocol/mediaRelic').MediaRelicMeta; chunk: ChunkKey }
+  | { type: 'restore_relic'; relicId: string; chunk: ChunkKey; verifyPointer?: boolean }
+  | { type: 'copy_relic'; sourceRelicId: string; newRelic: import('../../packages/core/src/protocol/mediaRelic').MediaRelicMeta; chunk: ChunkKey }
+  | { type: 'place_relic_artifact'; slotIndex: number; x: number; z: number; chunk: ChunkKey }
+  | { type: 'pickup_relic_artifact'; artifactId: string; chunk: ChunkKey }
+  | { type: 'gramophone_insert'; artifactId: string; slotIndex: number; itemId: string; disc: import('../../packages/core/src/protocol/mediaRelic').MediaRelicMeta; durationSec: number; chunk: ChunkKey }
+  | { type: 'gramophone_eject'; artifactId: string; chunk: ChunkKey }
+  | { type: 'gramophone_toggle'; artifactId: string; chunk: ChunkKey }
+  | { type: 'shelf_insert'; artifactId: string; backpackSlotIndex: number; targetSlotIndex?: number; relic: import('../../packages/core/src/protocol/mediaRelic').MediaRelicMeta; chunk: ChunkKey }
+  | { type: 'shelf_take'; artifactId: string; sourceSlotIndex: number; chunk: ChunkKey };
+
+export type LinkPayload = TownEventPayload | LinkControlPayload | NativeLinkPayload | HardeningPayload | LostMediaPayload;
 
 /** 全局脉冲：由各区块仲裁者经信令中介极低频广播，不建立 WebRTC 连接 */
 export interface GlobalPulsePayload {

@@ -109,6 +109,10 @@ const strikePose = (actor: ActorRuntime, rig: Rig, t: number) => {
       torso.position.y -= 0.17;
       if (actor.anim !== 'walk') legs(rig, [-0.95, -0.35, 1.15, 0.95]);
       return;
+    case 'weakened':
+      torso.rotation.x = 0.28;
+      torso.position.y -= 0.08;
+      return;
     case 'sit': return seat(rig, -0.02);
     case 'lounge':
       legs(rig, [-1.35, -1.35, 0.5, 0.5], 0.16);
@@ -167,8 +171,8 @@ const strikePose = (actor: ActorRuntime, rig: Rig, t: number) => {
       torso.rotation.y = 0.35;
       return;
     case 'down':
-      torso.rotation.x = -QUARTER;
-      torso.position.y = 0.28;
+      torso.rotation.x = -Math.PI / 2;
+      torso.position.y = 0.22;
       legs(rig, [-0.25, 0.1, 0.4, 0]);
       armL.rotation.set(0, 0, -1.3);
       armR.rotation.set(0, 0, 1.3);
@@ -182,7 +186,7 @@ const isStanding = (actor: ActorRuntime) => actor.pose === 'none' || actor.pose 
 const pose = (actor: ActorRuntime, rig: Rig, t: number, isAirborne: boolean) => {
   const { armL, armR, torso } = rig;
   torso.rotation.set(0, 0, 0);
-  if (actor.anim === 'walk') stride(rig, t, actor.pose === 'run' ? RUN_RATE : STRIDE_RATE, actor.pose === 'run' ? 1.05 : actor.pose === 'crouch' ? 0.5 : 0.75);
+  if (actor.anim === 'walk') stride(rig, t, actor.pose === 'run' ? RUN_RATE : STRIDE_RATE, actor.pose === 'run' ? 1.05 : actor.pose === 'crouch' ? 0.5 : actor.pose === 'weakened' ? 0.42 : 0.75);
   else {
     legs(rig, [0, 0, 0, 0]);
     armL.rotation.set(0, 0, -0.25);
@@ -244,7 +248,12 @@ export const animateActor = (actor: ActorRuntime, torso: THREE.Object3D, limbs: 
   sway(actor, gait, isAirborne, dt);
   torso.rotation.z += gait.lean;
   ease(rig, before, dt);
-  torso.scale.set(FRAME_SCALE * (1 + gait.squash * SQUASH_DEPTH * 0.5), FRAME_SCALE * (1 - gait.squash * SQUASH_DEPTH), FRAME_SCALE * (1 + gait.squash * SQUASH_DEPTH * 0.5));
+  const crouchScale = actor.pose === 'crouch' ? 0.78 : 1;
+  torso.scale.set(
+    FRAME_SCALE * (1 + gait.squash * SQUASH_DEPTH * 0.5),
+    FRAME_SCALE * crouchScale * (1 - gait.squash * SQUASH_DEPTH),
+    FRAME_SCALE * (1 + gait.squash * SQUASH_DEPTH * 0.5),
+  );
   cape.rotation.x += (billow(actor, isAirborne, t) - cape.rotation.x) * (1 - Math.exp(-dt * CAPE_RATE));
 };
 

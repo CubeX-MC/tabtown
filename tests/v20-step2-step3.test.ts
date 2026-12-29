@@ -29,7 +29,7 @@ describe('v2.0 Step 2: tabtown-core、tabtown-daemon 与 MCP 闭环', () => {
     expect(validateBlueprintArgs({ blueprintId: 'hut', x: 10, z: 10 })).toBeNull();
     expect(validateBlueprintArgs({ blueprintId: 'bad', x: 10, z: 10 })).toBe('invalid_blueprint_id');
     expect(validateSchedulerMode('claim_priority')).toBe(true);
-    expect(TAP_RESOURCES).toHaveLength(14);
+    expect(TAP_RESOURCES).toHaveLength(16);
     expect(TAP_TOOLS.length).toBeGreaterThanOrEqual(17);
     expect(isAgentCard({
       peerId: A, actorId: `${A.slice(0, 24)}:self`, displayName: 'A', citizenKind: 'sovereign_citizen',
@@ -106,7 +106,7 @@ describe('v2.0 Step 2: tabtown-core、tabtown-daemon 与 MCP 闭环', () => {
     const init = (await handleMcpRequest(realA, { jsonrpc: '2.0', id: 1, method: 'initialize' })) as { result: unknown };
     expect(init.result).toMatchObject({ serverInfo: { name: 'tabtown-daemon', version: '2.1.2' } });
     const listRes = (await handleMcpRequest(realA, { jsonrpc: '2.0', id: 2, method: 'resources/list' })) as { result: { resources: unknown[] } };
-    expect(listRes.result.resources).toHaveLength(14);
+    expect(listRes.result.resources).toHaveLength(16);
     const readSelf = await handleMcpRequest(realA, { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'town://self' } });
     expect(JSON.stringify(readSelf)).toContain('CitizenA');
 

@@ -1,6 +1,16 @@
+/**
+ * Unified 3D World Layer for SemanticArtifacts, Archive Corner furniture
+ * (Gramophone, Lectern, Bookshelf, Archive Desk), and loose physical media relics
+ * (Book, Vinyl Disc, Floppy Disk).
+ * All new procedural meshes use painted vertex colors (`roughness={0.85} metalness={0.05}`)
+ * and properly `.dispose()` memoized geometries.
+ */
 import { useFrame } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
+import { applyFadeTint, computeFadeForProfile, hexToCss } from '../../packages/core/src/protocol/fading';
+import { discLabelColor, normalizeRelicForm, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
+import { evaluateGramophoneState } from '../../packages/core/src/protocol/stations';
 import {
   gardenStateAt,
   inferActivityKind,
@@ -10,9 +20,11 @@ import {
 import { artifactTitle, humanArtifactState } from '../app/artifactCopy';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import type { ArtifactAccessRule, SemanticArtifact } from '../types/protocol';
+import { box, cone, cylinder, mergeParts } from './geometry';
 import { MicroGeometryMesh } from './MicroGeometryMesh';
 import { mountedMicroGroups } from './microTransforms';
 import { heightAt } from './relief';
+import { evaluateSmelterState, stationForCatalog } from '../../packages/core/src/protocol/stations';
 import { BUBBLE_STYLE, createTextSprite } from './textSprite';
 
 const RULE_COLOR: Readonly<Record<ArtifactAccessRule, string>> = {
@@ -26,8 +38,332 @@ const STEAM_GEO = new THREE.BoxGeometry(0.11, 0.11, 0.11);
 const EMBER_GEO = new THREE.BoxGeometry(0.06, 0.06, 0.06);
 const SPARK_GEO = new THREE.OctahedronGeometry(0.09, 0);
 const RING_GEO = new THREE.RingGeometry(0.42, 0.5, 28);
+const NOTE_GEO = new THREE.BoxGeometry(0.08, 0.08, 0.08);
 
-/** Ultra-lightweight procedural Three.js feedback matched to Smallville `activityKind`. */
+// ---------- Procedural Low-Poly Media Geometries (vertex colors) ----------
+
+const buildBookGeo = (coverHex: string, pageHex: string) =>
+  mergeParts([
+    box(0.42, 0.04, 0.32, coverHex, { at: [0, 0.04, 0] }),
+    box(0.42, 0.04, 0.32, coverHex, { at: [0, 0.14, 0] }),
+    box(0.05, 0.14, 0.32, coverHex, { at: [-0.2, 0.09, 0] }),
+    box(0.36, 0.07, 0.28, pageHex, { at: [0.02, 0.09, 0] }),
+    box(0.05, 0.02, 0.18, '#c94c4c', { at: [0.04, 0.165, 0.12] }),
+  ]);
+
+const buildDiscGeo = (labelHex: string) =>
+  mergeParts([
+    // Cardboard sleeve peeking behind
+    box(0.44, 0.025, 0.44, '#e6dac5', { at: [-0.06, 0.025, 0] }),
+    // Black vinyl platter
+    cylinder(0.21, 0.21, 0.02, 18, '#282423', { at: [0.06, 0.045, 0] }),
+    // Colored center label
+    cylinder(0.075, 0.075, 0.024, 14, labelHex, { at: [0.06, 0.047, 0] }),
+  ]);
+
+const buildFloppyGeo = (shellHex: string) =>
+  mergeParts([
+    box(0.38, 0.05, 0.38, shellHex, { at: [0, 0.035, 0] }),
+    box(0.18, 0.02, 0.12, '#b5bdc4', { at: [0.02, 0.065, -0.11] }),
+    box(0.26, 0.015, 0.17, '#f2ecdc', { at: [0, 0.065, 0.08] }),
+  ]);
+
+const buildGramophoneBaseGeo = () =>
+  mergeParts([
+    // Warm wooden cabinet
+    box(0.84, 0.62, 0.72, '#7d5436', { at: [0, 0.31, 0] }),
+    box(0.92, 0.08, 0.8, '#9b6e47', { at: [0, 0.66, 0] }),
+    // Decorative front brass knob
+    box(0.12, 0.08, 0.06, '#d9b56c', { at: [0, 0.38, 0.38] }),
+    // Brass horn neck
+    cylinder(0.05, 0.065, 0.42, 10, '#c99c4d', { at: [-0.22, 0.9, -0.18] }),
+    // Curved acoustic horn bell
+    cone(0.34, 0.46, 12, '#dfba6e', { at: [-0.14, 1.18, -0.04], rot: [0.95, 0, -0.25] }),
+    // Turntable spindle post
+    cylinder(0.03, 0.03, 0.09, 8, '#c99c4d', { at: [0.08, 0.73, 0.04] }),
+  ]);
+
+const buildVinylPlatterGeo = (labelHex: string) =>
+  mergeParts([
+    cylinder(0.28, 0.28, 0.022, 20, '#262322', { at: [0, 0, 0] }),
+    cylinder(0.1, 0.1, 0.026, 14, labelHex, { at: [0, 0.002, 0] }),
+    cylinder(0.018, 0.018, 0.032, 8, '#f4efe4', { at: [0, 0.004, 0] }),
+  ]);
+
+const buildLecternGeo = (bookCoverHex: string | null, pageHex: string) => {
+  const parts = [
+    // Pedestal base & stem
+    box(0.62, 0.1, 0.56, '#6b4c35', { at: [0, 0.05, 0] }),
+    box(0.2, 0.92, 0.2, '#7d5638', { at: [0, 0.54, 0] }),
+    // Slanted reading desk
+    box(0.76, 0.08, 0.54, '#9b6e47', { at: [0, 1.0, 0.04], rot: [0.35, 0, 0] }),
+  ];
+  if (bookCoverHex) {
+    parts.push(
+      box(0.56, 0.05, 0.4, bookCoverHex, { at: [0, 1.06, 0.04], rot: [0.35, 0, 0] }),
+      box(0.5, 0.06, 0.36, pageHex, { at: [0, 1.075, 0.04], rot: [0.35, 0, 0] }),
+    );
+  }
+  return mergeParts(parts);
+};
+
+const SPINE_COLORS = ['#9b4d3f', '#4d6d82', '#5b8259', '#c48f3e', '#7e5a8c', '#b56e57'];
+
+const buildBookshelfGeo = (count: number) => {
+  const parts = [
+    // Outer oak bookcase frame
+    box(1.36, 1.56, 0.48, '#7a5235', { at: [0, 0.78, -0.06] }),
+    // Interior recessed dark backing
+    box(1.16, 1.32, 0.08, '#4a3322', { at: [0, 0.8, -0.22] }),
+    // Two shelves
+    box(1.22, 0.07, 0.44, '#9b6e47', { at: [0, 0.48, -0.02] }),
+    box(1.22, 0.07, 0.44, '#9b6e47', { at: [0, 0.96, -0.02] }),
+  ];
+  // Populate dynamic colored spines/sleeves matching actual slot occupancy (0..6)
+  for (let i = 0; i < Math.min(6, count); i += 1) {
+    const row = i < 3 ? 0 : 1;
+    const col = i % 3;
+    const y = row === 0 ? 0.68 : 1.16;
+    const x = -0.34 + col * 0.32;
+    parts.push(box(0.22, 0.32, 0.28, SPINE_COLORS[i % SPINE_COLORS.length]!, { at: [x, y, 0.02] }));
+  }
+  return mergeParts(parts);
+};
+
+const buildArchiveDeskGeo = () =>
+  mergeParts([
+    box(0.12, 0.68, 0.12, '#6b4c35', { at: [-0.62, 0.34, -0.32] }),
+    box(0.12, 0.68, 0.12, '#6b4c35', { at: [0.62, 0.34, -0.32] }),
+    box(0.12, 0.68, 0.12, '#6b4c35', { at: [-0.62, 0.34, 0.32] }),
+    box(0.12, 0.68, 0.12, '#6b4c35', { at: [0.62, 0.34, 0.32] }),
+    box(1.56, 0.1, 0.88, '#9b6e47', { at: [0, 0.72, 0] }),
+    box(1.5, 0.24, 0.18, '#7d5638', { at: [0, 0.88, -0.32] }),
+    box(0.46, 0.24, 0.34, '#43505c', { at: [0.42, 0.89, -0.02] }),
+    box(0.2, 0.12, 0.04, '#d9b56c', { at: [0.42, 0.9, 0.16] }),
+    box(0.32, 0.08, 0.24, '#a64f3e', { at: [-0.45, 0.81, 0.02] }),
+    box(0.28, 0.07, 0.22, '#4d6d82', { at: [-0.43, 0.885, 0.01], rot: [0, 0.25, 0] }),
+  ]);
+
+// ---------- 3D Media Furniture Components ----------
+
+const GramophoneNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
+  const [hovered, setHovered] = useState(false);
+  const discRef = useRef<THREE.Mesh>(null);
+  const notesRef = useRef<(THREE.Mesh | null)[]>([]);
+  const baseGeo = useMemo(() => buildGramophoneBaseGeo(), []);
+  useEffect(() => () => baseGeo.dispose(), [baseGeo]);
+
+  const gState = artifact.station?.kind === 'gramophone' ? artifact.station.gramophone : null;
+  const labelHex = useMemo(
+    () => (gState?.disc ? hexToCss(discLabelColor(gState.disc.cid ?? gState.disc.id)) : '#e0a43b'),
+    [gState?.disc?.cid, gState?.disc?.id],
+  );
+  const discGeo = useMemo(() => buildVinylPlatterGeo(labelHex), [labelHex]);
+  useEffect(() => () => discGeo.dispose(), [discGeo]);
+
+  const view = gState ? evaluateGramophoneState(gState, Date.now()) : null;
+  const isPlaying = !!view?.isPlaying;
+  const y = heightAt(x, z);
+
+  useFrame(({ clock }, dt) => {
+    const t = clock.elapsedTime;
+    if (discRef.current && isPlaying) {
+      discRef.current.rotation.y -= dt * 2.2;
+    }
+    if (isPlaying) {
+      notesRef.current.forEach((m, i) => {
+        if (!m) return;
+        const p = (t * 0.6 + i * 0.33) % 1;
+        m.position.set(
+          -0.08 + Math.sin(t * 2.5 + i * 2.1) * 0.26,
+          1.35 + p * 0.95,
+          0.08 + Math.cos(t * 2.0 + i) * 0.22,
+        );
+        m.rotation.set(t * 1.4, t * 2.0, i);
+        m.scale.setScalar(0.85 + Math.sin(p * Math.PI) * 0.35);
+      });
+    }
+  });
+
+  return (
+    <group
+      name={`gramophone:${artifact.artifactId}`}
+      position={[x, y, z]}
+      onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
+      onPointerOut={() => setHovered(false)}
+      onClick={(e) => {
+        e.stopPropagation();
+        patchTown({ inspectedArtifactId: artifact.artifactId, inspectedRelicId: null, inspectedId: null });
+      }}
+    >
+      <mesh geometry={baseGeo} castShadow receiveShadow>
+        <meshStandardMaterial vertexColors roughness={0.85} metalness={0.05} />
+      </mesh>
+      {gState?.disc && (
+        <mesh ref={discRef} geometry={discGeo} position={[0.08, 0.72, 0.04]} castShadow receiveShadow>
+          <meshStandardMaterial vertexColors roughness={0.85} metalness={0.05} />
+        </mesh>
+      )}
+      {isPlaying && [0, 1, 2].map((i) => (
+        <mesh key={i} ref={(m) => { notesRef.current[i] = m; }} geometry={NOTE_GEO} dispose={null}>
+          <meshBasicMaterial color={i === 0 ? '#ffd26a' : i === 1 ? '#7ad8e8' : '#f29eb8'} toneMapped={false} />
+        </mesh>
+      ))}
+      {hovered && (
+        <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
+          <ringGeometry args={[0.72, 0.82, 28]} />
+          <meshBasicMaterial color="#ffd26a" transparent opacity={0.75} depthWrite={false} />
+        </mesh>
+      )}
+    </group>
+  );
+};
+
+const LecternNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
+  const [hovered, setHovered] = useState(false);
+  const relic = artifact.station?.kind === 'lectern' ? artifact.station.lectern.relic : null;
+  const fadeStep = relic
+    ? Math.round(computeFadeForProfile(relic.lastTouchedAt, Date.now(), 'text_ink').fade01 * 8) / 8
+    : 0;
+  const geo = useMemo(() => {
+    const cover = relic ? hexToCss(applyFadeTint(0x9b4d3f, fadeStep, 0.45)) : null;
+    const page = hexToCss(applyFadeTint(0xf5edd9, fadeStep, 0.85));
+    return buildLecternGeo(cover, page);
+  }, [relic?.id, fadeStep]);
+  useEffect(() => () => geo.dispose(), [geo]);
+  const y = heightAt(x, z);
+
+  return (
+    <group
+      name={`lectern:${artifact.artifactId}`}
+      position={[x, y, z]}
+      onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
+      onPointerOut={() => setHovered(false)}
+      onClick={(e) => {
+        e.stopPropagation();
+        patchTown({ inspectedArtifactId: artifact.artifactId, inspectedRelicId: null, inspectedId: null });
+      }}
+    >
+      <mesh geometry={geo} castShadow receiveShadow>
+        <meshStandardMaterial vertexColors roughness={0.85} metalness={0.05} />
+      </mesh>
+      {hovered && (
+        <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
+          <ringGeometry args={[0.56, 0.65, 24]} />
+          <meshBasicMaterial color="#ffd26a" transparent opacity={0.7} depthWrite={false} />
+        </mesh>
+      )}
+    </group>
+  );
+};
+
+const BookshelfNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
+  const [hovered, setHovered] = useState(false);
+  const count = artifact.station?.kind === 'bookshelf'
+    ? artifact.station.bookshelf.slots.filter(Boolean).length
+    : 0;
+  const geo = useMemo(() => buildBookshelfGeo(count), [count]);
+  useEffect(() => () => geo.dispose(), [geo]);
+  const y = heightAt(x, z);
+
+  return (
+    <group
+      name={`bookshelf:${artifact.artifactId}`}
+      position={[x, y, z]}
+      onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
+      onPointerOut={() => setHovered(false)}
+      onClick={(e) => {
+        e.stopPropagation();
+        patchTown({ inspectedArtifactId: artifact.artifactId, inspectedRelicId: null, inspectedId: null });
+      }}
+    >
+      <mesh geometry={geo} castShadow receiveShadow>
+        <meshStandardMaterial vertexColors roughness={0.85} metalness={0.05} />
+      </mesh>
+      {hovered && (
+        <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
+          <ringGeometry args={[0.88, 0.98, 28]} />
+          <meshBasicMaterial color="#ffd26a" transparent opacity={0.7} depthWrite={false} />
+        </mesh>
+      )}
+    </group>
+  );
+};
+
+const ArchiveDeskNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
+  const [hovered, setHovered] = useState(false);
+  const geo = useMemo(() => buildArchiveDeskGeo(), []);
+  useEffect(() => () => geo.dispose(), [geo]);
+  const y = heightAt(x, z);
+
+  return (
+    <group
+      name={`archive_desk:${artifact.artifactId}`}
+      position={[x, y, z]}
+      onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
+      onPointerOut={() => setHovered(false)}
+      onClick={(e) => {
+        e.stopPropagation();
+        patchTown({ isArchiveMintOpen: true });
+      }}
+    >
+      <mesh geometry={geo} castShadow receiveShadow>
+        <meshStandardMaterial vertexColors roughness={0.85} metalness={0.05} />
+      </mesh>
+      {hovered && (
+        <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
+          <ringGeometry args={[0.92, 1.02, 28]} />
+          <meshBasicMaterial color="#ffd26a" transparent opacity={0.75} depthWrite={false} />
+        </mesh>
+      )}
+    </group>
+  );
+};
+
+const LooseRelicNode = ({ artifact, relic, x, z }: { artifact: SemanticArtifact; relic: MediaRelicMeta; x: number; z: number }) => {
+  const [hovered, setHovered] = useState(false);
+  const flashAt = useTownStore((s) => s.relicRestoreFlash[relic.id] ?? 0);
+  const now = Date.now();
+  const fadeStep = Math.round(computeFadeForProfile(relic.lastTouchedAt, now, 'relic_shell').fade01 * 8) / 8;
+  const form = normalizeRelicForm(relic.form);
+  const geo = useMemo(() => {
+    if (form === 'disc') return buildDiscGeo(hexToCss(applyFadeTint(discLabelColor(relic.cid ?? relic.id), fadeStep, 0.35)));
+    if (form === 'floppy') return buildFloppyGeo(hexToCss(applyFadeTint(0x456b8c, fadeStep, 0.4)));
+    return buildBookGeo(
+      hexToCss(applyFadeTint(0x9b4d3f, fadeStep, 0.45)),
+      hexToCss(applyFadeTint(0xf5edd9, fadeStep, 0.85)),
+    );
+  }, [form, relic.cid, relic.id, fadeStep]);
+  useEffect(() => () => geo.dispose(), [geo]);
+  const isRestoring = flashAt > 0 && now - flashAt < 5_000;
+  const y = heightAt(x, z);
+
+  return (
+    <group
+      name={`media_relic:${artifact.artifactId}`}
+      position={[x, y + 0.02, z]}
+      onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
+      onPointerOut={() => setHovered(false)}
+      onClick={(e) => {
+        e.stopPropagation();
+        patchTown({ inspectedRelicId: relic.id, inspectedArtifactId: null, inspectedId: null });
+      }}
+    >
+      <mesh geometry={geo} castShadow receiveShadow>
+        <meshStandardMaterial vertexColors roughness={0.85} metalness={0.05} />
+      </mesh>
+      {(hovered || isRestoring) && (
+        <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
+          <ringGeometry args={[0.32, 0.4, 24]} />
+          <meshBasicMaterial color={isRestoring ? '#ffd26a' : '#fff6e0'} transparent opacity={0.75} depthWrite={false} />
+        </mesh>
+      )}
+    </group>
+  );
+};
+
+// ---------- Existing Smallville & Totem Renderers ----------
+
 const ArtifactActivityFx = ({ kind, isCampfire }: { kind: ActivityKind; isCampfire: boolean }) => {
   const puffs = useRef<(THREE.Mesh | null)[]>([]);
   const ring = useRef<THREE.Mesh>(null);
@@ -111,7 +447,6 @@ const ArtifactActivityFx = ({ kind, isCampfire }: { kind: ActivityKind; isCampfi
   return null;
 };
 
-/** Compact floating status pill shown ONLY when active, hovered, or selected (keeps idle plaza calm). */
 const ArtifactStatusPill = ({ text, visible }: { text: string; visible: boolean }) => {
   const sprite = useMemo(() => createTextSprite(BUBBLE_STYLE), []);
   useEffect(() => () => sprite.dispose(), [sprite]);
@@ -134,7 +469,9 @@ const MicroArtifactNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: 
     : artifact.stateText;
   const kind = inferActivityKind(displayState, artifact.catalogId);
   const isActive = isSmallvilleActive(artifact, now);
-  const isCampfire = artifact.catalogId === 'campfire_hearth';
+  const station = artifact.station ?? stationForCatalog(artifact.catalogId, now);
+  const stoveBurning = station?.kind === 'smelter' && evaluateSmelterState(station.smelter, now).isBurning;
+  const isCampfire = artifact.catalogId === 'campfire_hearth' || stoveBurning;
   const showPill = hovered || isSelected || (isActive && !isCampfire && kind !== 'idle' && artifact.lastMutatedAt > 0);
   const shown = humanArtifactState(artifact, now);
   const shortState = shown.length > 22 ? `${shown.slice(0, 21)}…` : shown;
@@ -193,8 +530,7 @@ const ArtifactTotem = ({ artifact, x, z }: { artifact: SemanticArtifact; x: numb
       halo.current.rotation.z = -t * 0.55;
     }
     if (sigil.current) {
-      const pulse = 1 + Math.sin(t * 2.4) * 0.08;
-      sigil.current.scale.setScalar(pulse);
+      sigil.current.scale.setScalar(1 + Math.sin(t * 2.4) * 0.08);
     }
   });
   const select = (e: { stopPropagation: () => void }) => {
@@ -223,7 +559,7 @@ const ArtifactTotem = ({ artifact, x, z }: { artifact: SemanticArtifact; x: numb
   );
 };
 
-/** 3D semantic artifacts & Smallville interactive objects grounded on `relief.ts` `heightAt(x, z)`. */
+/** Unified 3D semantic artifacts, Archive Corner media furniture, and loose physical media relics. */
 export const ArtifactsLayer = () => {
   const artifacts = useTownStore((s) => s.artifacts);
   const props = useTownStore((s) => s.props);
@@ -237,6 +573,21 @@ export const ArtifactsLayer = () => {
             : undefined;
         if (!spot) return null;
         const x = spot.x + (a.parentKind === 'prop' ? 0.9 : 0);
+        if (a.station?.kind === 'gramophone' || a.catalogId === 'gramophone') {
+          return <GramophoneNode key={a.artifactId} artifact={a} x={x} z={spot.z} />;
+        }
+        if (a.station?.kind === 'lectern' || a.catalogId === 'lectern') {
+          return <LecternNode key={a.artifactId} artifact={a} x={x} z={spot.z} />;
+        }
+        if (a.station?.kind === 'bookshelf' || a.catalogId === 'bookshelf') {
+          return <BookshelfNode key={a.artifactId} artifact={a} x={x} z={spot.z} />;
+        }
+        if (a.station?.kind === 'archive_desk' || a.catalogId === 'archive_desk') {
+          return <ArchiveDeskNode key={a.artifactId} artifact={a} x={x} z={spot.z} />;
+        }
+        if (a.relic) {
+          return <LooseRelicNode key={a.artifactId} artifact={a} relic={a.relic} x={x} z={spot.z} />;
+        }
         if (a.microGeo) {
           return <MicroArtifactNode key={a.artifactId} artifact={a} x={x} z={spot.z} />;
         }

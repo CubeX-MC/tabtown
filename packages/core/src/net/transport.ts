@@ -68,6 +68,9 @@ export interface CoreTransformPacket {
   heldArtifactId?: string;
   poise?: number;
   isStaggered?: boolean;
+  hp?: number;
+  hunger?: number;
+  vitalState?: 'healthy' | 'weakened' | 'downed';
 }
 
 export interface CoreLinkPayload {

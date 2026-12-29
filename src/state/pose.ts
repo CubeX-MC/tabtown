@@ -2,7 +2,7 @@
  * 身体姿势。网络上只在状态包里多带一个小整数，不额外发消息；
  * 编号即数组下标，只能往后追加，否则新旧版本会对不上动作。
  */
-export const POSES = ['none', 'run', 'crouch', 'sit', 'lounge', 'lie', 'belly', 'spin', 'dance', 'bow', 'swing', 'down', 'cheer'] as const;
+export const POSES = ['none', 'run', 'crouch', 'sit', 'lounge', 'lie', 'belly', 'spin', 'dance', 'bow', 'swing', 'down', 'cheer', 'weakened'] as const;
 export type Pose = (typeof POSES)[number];
 
 export const MAX_POSE_CODE = 63;

@@ -3,10 +3,14 @@ import { getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvil
 import { useTown } from '../app/context';
 import { interact } from '../app/interact';
 import { stageOf, STAGE_LABEL } from '../state/decay';
+import { actors } from '../state/actors';
 import { useTownStore } from '../state/useTownStore';
 import { PREFABS } from '../types/world';
 import { regionName } from '../world/biomes';
 import { ITEM_VISUALS } from '../world/itemCatalog';
+import { CROP_CONFIGS, evaluateCropStage } from '../../packages/core/src/protocol/farming';
+import { ANIMAL_SPECS, isFavoriteFood, yieldReady } from '../../packages/core/src/protocol/ecology';
+import { heldItemIdOf } from '../../packages/core/src/protocol/items';
 import { pointer } from '../world/pointer';
 import { VOXEL_PALETTE } from '../world/voxel';
 import { lang, t } from '../i18n';
@@ -113,6 +117,7 @@ export const useNearbyPrompt = () => {
   const artifact = useTownStore((s) => (s.nearby === 'artifact' ? s.artifacts.find((a) => a.artifactId === s.nearbyId) : undefined));
   const groundItem = useTownStore((s) => (s.nearby === 'pickup' ? s.groundItems.find((g) => g.id === s.nearbyId) : undefined));
   const container = useTownStore((s) => (s.nearby === 'container' ? s.containers.find((c) => c.id === s.nearbyId) : undefined));
+  const relic = useTownStore((s) => (s.nearby === 'relic' ? s.relics.find((r) => r.id === s.nearbyId) : undefined));
 
   if (!nearby) return null;
   if (nearby === 'ruin') {
@@ -124,8 +129,30 @@ export const useNearbyPrompt = () => {
       text: `${stage === 'forgotten' ? t('考古复原') : t('铭记')}${t('：')}${ruin.label || PREFABS[ruin.prefabId].name}${stage === 'phantom' ? t('，正在从集体记忆中淡出') : t('（{0}）', STAGE_LABEL[stage])}`,
     };
   }
+  if (nearby === 'revive') {
+    const who = nearbyId ? actors.get(nearbyId)?.name ?? t('有人') : t('有人');
+    return { icon: '✚', shortLabel: t('救助'), text: t('救助 {0}（绷带或熟食）', who) };
+  }
   if (nearby === 'artifact') {
     if (!artifact) return null;
+    if (artifact.station?.kind === 'gramophone' || artifact.catalogId === 'gramophone') {
+      return { icon: '📻', shortLabel: t('留声机'), text: t('打开留声机') };
+    }
+    if (artifact.station?.kind === 'lectern' || artifact.catalogId === 'lectern') {
+      return { icon: '📖', shortLabel: t('讲台'), text: t('打开讲台') };
+    }
+    if (artifact.station?.kind === 'bookshelf' || artifact.catalogId === 'bookshelf') {
+      return { icon: '📚', shortLabel: t('书架'), text: t('打开书架') };
+    }
+    if (artifact.station?.kind === 'archive_desk' || artifact.catalogId === 'archive_desk') {
+      return { icon: '📚', shortLabel: t('归档'), text: t('打开档案桌') };
+    }
+    if (artifact.relic) {
+      const r = artifact.relic;
+      if (r.kind === 'midi') return { icon: '💿', shortLabel: t('查看'), text: t('查看 “{0}”', r.title) };
+      if (r.kind === 'pointer') return { icon: '💾', shortLabel: t('查看'), text: t('查看 “{0}”', r.title) };
+      return { icon: '📖', shortLabel: t('阅读'), text: t('阅读 “{0}”', r.title) };
+    }
     const tpl = getSmallvilleTemplate(artifact.catalogId);
     const firstQa = tpl?.quickActions[0];
     const actionLabel = firstQa ? (lang === 'en' ? firstQa.labelEn : firstQa.labelZh) : t('动手');
@@ -149,6 +176,37 @@ export const useNearbyPrompt = () => {
     const label = nearbyId && nearbyId in ITEM_VISUALS ? ITEM_VISUALS[nearbyId as keyof typeof ITEM_VISUALS].label : t('资源');
     return { icon: '⛏', shortLabel: t('采集'), text: t('采集 {0}', label) };
   }
+  if (nearby === 'crop') {
+    const plot = useTownStore.getState().crops.find((c) => c.id === nearbyId);
+    if (!plot) return null;
+    const view = evaluateCropStage(plot, Date.now());
+    const name = lang === 'en' ? CROP_CONFIGS[plot.cropType].labelEn : CROP_CONFIGS[plot.cropType].labelZh;
+    if (view.isRipe) return { icon: '🌾', shortLabel: t('收获'), text: t('收获{0}', name) };
+    return { icon: '💧', shortLabel: t('浇水'), text: t('浇水 {0}（{1}%）', name, Math.round(view.progress01 * 100)) };
+  }
+  if (nearby === 'animal') {
+    const animal = useTownStore.getState().animals.find((a) => a.id === nearbyId);
+    if (!animal) return null;
+    const spec = ANIMAL_SPECS[animal.species];
+    const name = lang === 'en' ? spec.labelEn : spec.labelZh;
+    const held = heldItemIdOf(useTownStore.getState().inventory);
+    if (held && isFavoriteFood(animal.species, held)) return { icon: '❤', shortLabel: t('喂食'), text: t('喂{0}（繁殖）', name) };
+    if (yieldReady(animal, Date.now()) && animal.species === 'sheep') return { icon: '☁', shortLabel: t('剪毛'), text: t('剪羊毛') };
+    if (yieldReady(animal, Date.now()) && animal.species === 'chicken') return { icon: '🥚', shortLabel: t('捡蛋'), text: t('捡鸡蛋') };
+    return { icon: '🐾', shortLabel: name, text: t('左键打猎 · 手持爱吃的食物可喂') };
+  }
+  if (nearby === 'plant') {
+    return { icon: '🌱', shortLabel: t('播种'), text: t('播种') };
+  }
+  if (nearby === 'archive_desk') {
+    return { icon: '📚', shortLabel: t('归档'), text: t('打开档案桌') };
+  }
+  if (nearby === 'relic') {
+    if (!relic) return null;
+    if (relic.kind === 'midi') return { icon: '📼', shortLabel: t('播放'), text: t('播放 “{0}”', relic.title) };
+    if (relic.kind === 'pointer') return { icon: '💾', shortLabel: t('查看'), text: t('查看 “{0}”', relic.title) };
+    return { icon: '📖', shortLabel: t('阅读'), text: t('阅读 “{0}”', relic.title) };
+  }
   if (nearby === 'container') {
     const name = container?.kind === 'lockbox' ? t('铁锁箱') : t('木箱');
     return { icon: '📦', shortLabel: t('打开'), text: t('打开{0}', name) };
@@ -162,9 +220,37 @@ export const useNearbyPrompt = () => {
 export const NearbyPrompt = () => {
   const town = useTown();
   const prompt = useNearbyPrompt();
+  const nearby = useTownStore((s) => s.nearby);
+  const [hold, setHold] = useState(0);
+  const timer = useRef<number | null>(null);
   if (!prompt) return null;
+  const stop = () => {
+    if (timer.current) window.clearInterval(timer.current);
+    timer.current = null;
+    setHold(0);
+  };
+  const startRevive = () => {
+    stop();
+    const started = Date.now();
+    timer.current = window.setInterval(() => {
+      const p = Math.min(1, (Date.now() - started) / 1500);
+      setHold(p);
+      if (p >= 1) {
+        stop();
+        interact(town);
+      }
+    }, 40);
+  };
   return (
-    <button type="button" className="nearby card" onClick={() => interact(town)}>
+    <button
+      type="button"
+      className={`nearby card${nearby === 'revive' ? ' revive-hold' : ''}`}
+      onClick={() => { if (nearby !== 'revive') interact(town); }}
+      onPointerDown={() => { if (nearby === 'revive') startRevive(); }}
+      onPointerUp={stop}
+      onPointerLeave={stop}
+    >
+      {nearby === 'revive' && <i className="revive-ring" style={{ ['--p' as string]: hold }} />}
       <kbd>E</kbd> <span>{prompt.text}</span>
     </button>
   );

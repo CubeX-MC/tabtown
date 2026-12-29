@@ -11,6 +11,9 @@ import { fromBase64, toBase64 } from './base64';
 import { DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, writeCold } from './coldStore';
 import { seedBuildingArtifacts } from '../world/townBuildings';
 import { generateSeedSmallvilleArtifacts } from '../../packages/core/src/protocol/smallvilleCatalog';
+import { composeCropPlots, isCropPlotRecord, type CropPlotRecord } from '../../packages/core/src/protocol/farming';
+import { composeAnimals, isAnimalRecord, MAX_ANIMALS_PER_CHUNK, type AnimalRecord } from '../../packages/core/src/protocol/ecology';
+import { isMediaRelicMeta, MAX_RELICS_PER_CHUNK, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
 import { composeArtifacts, isArtifactStateRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
 import { composeNotes, composePortals, composeProps } from './overlays';
 import { createRecordVerifier, enforceBuildLimits, isFromFuture, readRecords } from './records';
@@ -24,7 +27,7 @@ const RESTORE_SETTLE_MS = 800;
 const CARRIER_LEAD_MS = 4_000;
 const IMPORT_ORIGIN = 'memory-slice';
 
-type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels' | 'voxelTags' | 'disputes' | 'artifacts' | 'artifactStates' | 'groundItems' | 'containers' | 'incidents';
+type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels' | 'voxelTags' | 'disputes' | 'artifacts' | 'artifactStates' | 'groundItems' | 'containers' | 'incidents' | 'crops' | 'animals' | 'relics';
 /** 依附于某个摆件的记录，拆除时一并清理 */
 const ATTACHED: readonly Collection[] = ['witness', 'activations', 'poses'];
 export type NoteCollection = 'notes' | 'knowledge';
@@ -46,6 +49,9 @@ export interface ChunkView {
   groundItems: GroundItemRecord[];
   containers: PhysicalContainer[];
   incidents: IncidentEvidence[];
+  crops: CropPlotRecord[];
+  animals: AnimalRecord[];
+  relics: MediaRelicMeta[];
 }
 
 interface ChunkDoc {
@@ -76,7 +82,7 @@ export interface WorldDeps {
   onCold?: (payload: Extract<LinkPayload, { type: 'crdt_state_vector' | 'crdt_update' }>, link: AuthedLink) => void;
 }
 
-const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [], groundItems: [], containers: [], incidents: [] };
+const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [], groundItems: [], containers: [], incidents: [], crops: [], animals: [], relics: [] };
 /** 每条举证附带整条签名链，约数 KB，因此上限较低 */
 const MAX_DISPUTES = 40;
 const SOFT_CAPS: Partial<Record<Collection, number>> = {
@@ -94,6 +100,9 @@ const SOFT_CAPS: Partial<Record<Collection, number>> = {
   groundItems: 24,
   containers: 24,
   incidents: 24,
+  crops: 32,
+  animals: 32,
+  relics: MAX_RELICS_PER_CHUNK,
 };
 /** 编辑记录超过此数时，顺手清掉已被完全覆盖的旧记录 */
 const VOXEL_PRUNE_ABOVE = 600;
@@ -149,6 +158,9 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         (i) => i.perpetratorPeerId,
         verifier,
       ).sort((a, b) => b.ts - a.ts).slice(0, 80),
+      crops: composeCropPlots(readRecords(entries('crops'), isCropPlotRecord, (c) => c.authorPeerId, verifier), chunk),
+      animals: composeAnimals(readRecords(entries('animals'), isAnimalRecord, (a) => a.authorPeerId, verifier), chunk),
+      relics: readRecords(entries('relics'), isMediaRelicMeta, (r) => r.authorId, verifier),
     };
   };
 
@@ -314,6 +326,31 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       return [...merged.values()];
     },
     allIncidents: (): IncidentEvidence[] => [...chunks.values()].flatMap((c) => c.view.incidents),
+    allCrops: (): CropPlotRecord[] => [...chunks.values()].flatMap((c) => c.view.crops),
+    allAnimals: (): AnimalRecord[] => [...chunks.values()].flatMap((c) => c.view.animals),
+    allRelics: (): MediaRelicMeta[] => {
+      const merged = new Map<string, MediaRelicMeta>();
+      for (const c of chunks.values()) {
+        for (const r of c.view.relics) {
+          const prev = merged.get(r.id);
+          if (!prev || r.lastTouchedAt >= prev.lastTouchedAt) merged.set(r.id, r);
+        }
+      }
+      return [...merged.values()];
+    },
+    putRelic: (chunk: ChunkKey, record: MediaRelicMeta, as: EnvelopeSigner = signer): boolean => {
+      if (!isMediaRelicMeta(record)) return false;
+      return write(chunk, 'relics', record, as);
+    },
+    putCrop: (chunk: ChunkKey, record: CropPlotRecord, as: EnvelopeSigner = signer): boolean =>
+      write(chunk, 'crops', record, as),
+    putAnimal: (chunk: ChunkKey, record: AnimalRecord, as: EnvelopeSigner = signer): boolean => {
+      const entry = chunks.get(chunk);
+      if (!entry) return false;
+      const living = entry.view.animals.filter((a) => a.alive && a.id !== record.id).length + (record.alive ? 1 : 0);
+      if (living > MAX_ANIMALS_PER_CHUNK) return false;
+      return write(chunk, 'animals', record, as);
+    },
     putGroundItem: (chunk: ChunkKey, record: GroundItemRecord, as: EnvelopeSigner = signer): boolean => {
       const entry = chunks.get(chunk);
       if (!entry) return false;

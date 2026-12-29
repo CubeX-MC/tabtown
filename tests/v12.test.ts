@@ -35,9 +35,15 @@ const addActor = (peer: string, x: number, z: number, patch: { isLocal?: boolean
 };
 
 describe('记忆衰变', () => {
-  test('四个阶段的边界与线性风化', () => {
+  test('四个阶段的边界与统一指数衰减风化', () => {
     expect([0, 23.9, 24, 71.9, 72, 167.9, 168].map((h) => stageAt(h * HOUR_MS))).toEqual(['fresh', 'fresh', 'weathered', 'weathered', 'phantom', 'phantom', 'forgotten']);
-    expect([0, 24, 48, 72, 200].map((h) => wearAt(h * HOUR_MS))).toEqual([0, 0, 0.5, 1, 1]);
+    const wears = [0, 24, 48, 72, 200].map((h) => wearAt(h * HOUR_MS));
+    expect(wears[0]).toBe(0);
+    expect(wears[1]).toBe(0);
+    expect(wears[2]).toBeGreaterThan(wears[1]!);
+    expect(wears[3]).toBeCloseTo(0.5, 4);
+    expect(wears[4]).toBeGreaterThan(0.9);
+    expect(wears[4]).toBeLessThanOrEqual(1);
   });
   test('快进 80 小时后成为虚影；之后的铭记视为刚刚；回到现在则复原', () => {
     vi.useFakeTimers(); const prop = { createdAt: Date.now() }; vi.advanceTimersByTime(1000); timeWarp.skip(80 * HOUR_MS); expect(stageOf(prop)).toBe('phantom'); expect(canWitness(prop)).toBe(true);

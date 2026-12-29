@@ -6,6 +6,7 @@
 import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
 import type { MicroGeometrySpec, MicroPart, MicroPrimKind } from './microGeometry.js';
 import { escapeUntrustedWorldText, type SemanticArtifact } from './v2_1.js';
+import { stationForCatalog } from './stations.js';
 
 export const SMALLVILLE_ARENAS = ['cafe', 'plaza', 'studio', 'market', 'garden'] as const;
 export type SmallvilleArena = typeof SMALLVILLE_ARENAS[number];
@@ -610,6 +611,7 @@ export const generateSeedSmallvilleArtifacts = (
       lastWitnessedAt: 0,
       recentWitnesses: [],
       historyTail: [],
+      ...(stationForCatalog(tpl.id) ? { station: stationForCatalog(tpl.id) } : {}),
     });
   }
   return out;

@@ -54,6 +54,7 @@ const main = async () => {
   const isLighthouse = process.argv.includes('--lighthouse');
   const useStdio = process.argv.includes('--stdio') || !mcpPort;
   const chronicleOut = argOf('--chronicle-out');
+  const archiveDir = argOf('--archive-dir') ?? process.env.TABTOWN_ARCHIVE_DIR;
 
   if (transportMode !== 'webrtc' && transportMode !== 'relay') {
     throw new Error('--transport expects webrtc | relay');
@@ -106,6 +107,7 @@ const main = async () => {
     budget,
     storage,
     transport,
+    ...(archiveDir ? { archiveDir: resolve(archiveDir) } : {}),
     ...(rentScope && llmUrl && llmModel && {
       modelLabel: llmModel,
       generate: createLlmGenerate(llmUrl, llmModel, process.env.TABTOWN_LLM_KEY),

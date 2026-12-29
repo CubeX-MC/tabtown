@@ -31,6 +31,8 @@ export const ChronicleDrawer = () => {
   const commits = useTownStore((s) => s.ballotCommits);
   const reveals = useTownStore((s) => s.ballotReveals);
   const checkpoints = useTownStore((s) => s.checkpoints);
+  const relics = useTownStore((s) => s.relics);
+  const rediscoveredRelics = useTownStore((s) => s.rediscoveredRelics);
   const chunk = useTownStore((s) => s.chunk);
   const [cat, setCat] = useState<'all' | ChronicleCategory>('all');
   const [tallies, setTallies] = useState<Record<string, BallotTally>>({});
@@ -51,7 +53,9 @@ export const ChronicleDrawer = () => {
     incidents,
     ballots: ballots.map((poll) => ({ poll, tally: tallies[poll.pollId] })),
     checkpoints,
-  }), [artifacts, props, worldLog, incidents, ballots, tallies, checkpoints]);
+    relics,
+    rediscoveredRelics,
+  }), [artifacts, props, worldLog, incidents, ballots, tallies, checkpoints, relics, rediscoveredRelics]);
 
   const shown = useMemo(() => filterChronicle(entries, cat), [entries, cat]);
 
