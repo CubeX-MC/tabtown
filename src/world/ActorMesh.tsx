@@ -15,6 +15,7 @@ import { animateMbtiRig, buildMbtiRig, loadMbtiTemplates, mbtiForSeed, type Mbti
 import { MicroGeometryMesh } from './MicroGeometryMesh';
 import { heightAt } from './relief';
 import { SpriteMesh } from './SpriteMesh';
+import { BUBBLE_Y, bubbleLift } from './bubblePick';
 import { BUBBLE_STYLE, createTextSprite, NAME_STYLE } from './textSprite';
 import { t } from '../i18n';
 
@@ -23,7 +24,6 @@ export const KIND_LABEL: Record<ActorKind, string> = { human: t('真人'), agent
 
 const LEG_X = 0.088;
 const NAME_Y = 2.08;
-const BUBBLE_Y = 2.48;
 
 let cachedContactTex: THREE.CanvasTexture | null = null;
 const contactShadowTexture = (): THREE.CanvasTexture | null => {
@@ -140,6 +140,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     labels.bubble.setOpacity(clarity);
     labels.name.sprite.visible = isShown && name !== '';
     labels.bubble.sprite.visible = isShown && overhead !== '';
+    labels.bubble.sprite.position.y = BUBBLE_Y + bubbleLift(actor, Date.now());
     if (selfRing.current) {
       const isResonant = viewMode === 'observer' && tier === 'resonant';
       selfRing.current.visible = isResonant || (isSelf && !isFirstPerson && !isLocked && actor.pose !== 'lie' && actor.pose !== 'belly');

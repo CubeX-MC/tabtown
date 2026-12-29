@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { gardenStateAt, getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
+import { getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { useTown } from '../app/context';
 import { interact } from '../app/interact';
 import { stageOf, STAGE_LABEL } from '../state/decay';
@@ -128,13 +128,14 @@ export const useNearbyPrompt = () => {
     if (!artifact) return null;
     const tpl = getSmallvilleTemplate(artifact.catalogId);
     const firstQa = tpl?.quickActions[0];
-    const artState = (artifact.catalogId === 'garden_bed' ? gardenStateAt(artifact.stateText, artifact.lastMutatedAt, Date.now()) : artifact.stateText) || 'idle';
-    const actionLabel = firstQa ? (lang === 'en' ? firstQa.labelEn : firstQa.labelZh) : artifact.name;
+    const actionLabel = firstQa ? (lang === 'en' ? firstQa.labelEn : firstQa.labelZh) : t('动手');
+    const title = tpl ? (lang === 'en' ? tpl.nameEn : tpl.nameZh) : artifact.name;
     const emoji = tpl?.activityKind === 'brew' ? '☕' : tpl?.activityKind === 'cook' ? '🍲' : tpl?.activityKind === 'music' ? '🎹' : tpl?.activityKind === 'paint' ? '🎨' : tpl?.activityKind === 'speak' ? '🎙' : tpl?.activityKind === 'garden' ? '🌿' : '✦';
+    const detail = `${tpl ? actionLabel : t('使用')} · ${title}`;
     return {
       icon: emoji,
       shortLabel: tpl ? actionLabel : t('互动'),
-      text: tpl ? `${actionLabel} · ${artifact.name}` : `${artifact.name} — ${artState.slice(0, 32)}`,
+      text: detail.length > 36 ? `${detail.slice(0, 35)}…` : detail,
     };
   }
   if (nearby === 'pickup') {

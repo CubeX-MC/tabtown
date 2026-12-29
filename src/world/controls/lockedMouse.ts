@@ -6,6 +6,7 @@ import { patchTown, showToast, useTownStore } from '../../state/useTownStore';
 import { pointer } from '../pointer';
 import { VOXEL_PALETTE } from '../voxel';
 import { clampPitch, type Rig } from './cameraRig';
+import { beginReply } from '../../app/reply';
 import { placeCatalogAt } from './freePointer';
 import { isCatalogPlacing, isMasonry, type Picker } from './picker';
 
@@ -128,6 +129,11 @@ export const attachLockedMouse = ({ canvas, town, rig, picker, zoom }: LockedMou
     if (isMasonry() && (button === 1 || (button === 0 && altKey))) return eyedrop();
     if (isMasonry()) return startMasonry(button);
     const ground = picker.aimCenter();
+    const speaking = !isBuilding ? picker.bubble() : null;
+    if (speaking && (button === 0 || button === 2)) {
+      release();
+      return beginReply(speaking);
+    }
     if (button === 2) {
       if (isCatalogPlacing() && ground) return void placeCatalogAt(town, ground.x, ground.z);
       if (isBuilding && ground) return void town.buildAt(ground.x, ground.z, buildRotY);

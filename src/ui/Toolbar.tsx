@@ -61,7 +61,6 @@ export const Toolbar = () => {
   const isMeshVisible = useTownStore((s) => s.isMeshVisible);
   const isPosing = useTownStore((s) => s.isPoseMenuOpen);
   const pending = useTownStore((s) => s.exchange.requests.length);
-  const isDebugging = useTownStore((s) => s.panel === 'debug');
   const isObserver = useTownStore((s) => s.viewMode === 'observer');
   const isIso25d = useTownStore((s) => s.viewMode === 'iso25d');
   const isTuring = useTownStore((s) => s.isTuring);
@@ -98,14 +97,13 @@ export const Toolbar = () => {
         >
           <span>{isIso25d ? '2.5D' : '3D'}</span>
         </button>
-        <Tool icon="mesh" name={isObserver ? t('回到化身') : t('上帝观测')} hint={t('自由飞翔俯瞰小镇并透视 AI 公民（V / O）')} isOn={isObserver} onUse={toggleObserver} />
-        <button type="button" className="tool pill-toggle" aria-pressed={!isTuring} title={t('切换开放观测与图灵迷雾模式')} onClick={() => chooseFog(!isTuring)}>
-          <span>{isTuring ? t('图灵迷雾') : t('开放观测')}</span>
+        <Tool icon="mesh" name={isObserver ? t('回到化身') : t('俯瞰')} hint={t('飞起来看整个小镇（V / O）')} isOn={isObserver} onUse={toggleObserver} />
+        <button type="button" className="tool pill-toggle" aria-pressed={!isTuring} title={t('显示或隐藏谁是智能体')} onClick={() => chooseFog(!isTuring)}>
+          <span>{isTuring ? t('隐藏身份') : t('显示身份')}</span>
         </button>
         <Tool isQuiet icon="beckon" name={t('招手')} hint={t('招呼附近的人过来（G）')} onUse={town.beckon} />
         <Tool isQuiet icon="mesh" name={t('连接透视')} hint={t('显示四层宏观社会态势图（Tab）')} isOn={isMeshVisible} onUse={toggleMesh} />
         <Tool isQuiet icon="claims" name={t('承诺函')} hint={t('签发、兑付与转让承诺')} onUse={() => togglePanel('claims')}>{pending > 0 && <b className="badge">{pending}</b>}</Tool>
-        <Tool isQuiet icon="debug" name={t('调试')} hint={t('身份标识与时间快进')} isOn={isDebugging} onUse={() => togglePanel('debug')} />
         <button type="button" className="tool pill-toggle" aria-label={t('小镇日报')} title={t('只读小镇日报与状态检查点')} onClick={() => patchTown((s) => ({ isChronicleOpen: !s.isChronicleOpen }))}>
           <span>{t('日报')}</span>
         </button>
@@ -148,8 +146,8 @@ export const Toolbar = () => {
           <button type="button" onClick={() => { setMenuOpen(false); togglePoseMenu(); }}>{t('动作')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); town.setAfk(!isAfk); }}>{isAfk ? t('收回控制') : t('托管给分身')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); cycleRenderView(); }}>{isIso25d ? '2.5D → 3D' : '3D → 2.5D'}</button>
-          <button type="button" onClick={() => { setMenuOpen(false); toggleObserver(); }}>{isObserver ? t('回到化身') : t('上帝观测')}</button>
-          <button type="button" onClick={() => { setMenuOpen(false); chooseFog(!isTuring); }}>{isTuring ? t('图灵迷雾') : t('开放观测')}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); toggleObserver(); }}>{isObserver ? t('回到化身') : t('俯瞰')}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); chooseFog(!isTuring); }}>{isTuring ? t('隐藏身份') : t('显示身份')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); toggleMesh(); }}>{t('连接透视')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); togglePanel('claims'); }}>{t('承诺函')}{pending > 0 ? ` (${pending})` : ''}</button>
           <button type="button" onClick={() => { setMenuOpen(false); patchTown((s) => ({ isChronicleOpen: !s.isChronicleOpen })); }}>{t('小镇日报')}</button>

@@ -1,12 +1,10 @@
-import { useState } from 'react';
-import { gardenStateAt, getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { useTown } from '../app/context';
 import type { Guess } from '../app/turing';
 import { holderOf } from '../net/claims';
 import { actors, type ActorRuntime } from '../state/actors';
-import { useTownStore, patchTown, showToast } from '../state/useTownStore';
+import { useTownStore, patchTown } from '../state/useTownStore';
 import { mbtiForSeed } from '../world/mbtiAvatars';
-import { BallotBoxSection } from './BallotBoxSection';
+import { ArtifactStage } from './ArtifactStage';
 import { NativeCard } from './NativeCard';
 import { t } from '../i18n';
 
@@ -42,82 +40,10 @@ export const ActorCard = () => {
   const inspectedArtifactId = useTownStore((s) => s.inspectedArtifactId);
   const tab = useTownStore((s) => s.inspectorTab);
   const engine = useTownStore((s) => s.engine);
-  const [verb, setVerb] = useState('');
-  const [nextState, setNextState] = useState('');
   const native = useTownStore((s) => s.natives.find((n) => n.nativeId === s.inspectedId));
 
   const selectedArtifact = inspectedArtifactId ? artifacts.find((a) => a.artifactId === inspectedArtifactId) : undefined;
-  if (selectedArtifact) {
-    const canEdit = selectedArtifact.accessRule === 'public' || selectedArtifact.holderPeerId === town.peerId;
-    const tpl = getSmallvilleTemplate(selectedArtifact.catalogId);
-    const liveState = selectedArtifact.catalogId === 'garden_bed'
-      ? gardenStateAt(selectedArtifact.stateText, selectedArtifact.lastMutatedAt, Date.now())
-      : selectedArtifact.stateText;
-    const isEn = typeof document !== 'undefined' && document.documentElement.lang.startsWith('en');
-    return (
-      <section className="card actor-card inspector" aria-label={t('语义物件')}>
-        <header>
-          <span className="inspector-title">
-            <strong>{selectedArtifact.name}</strong>
-            {selectedArtifact.arena && <em className="mini-pill">{selectedArtifact.arena}</em>}
-          </span>
-          <button type="button" className="link" onClick={() => patchTown({ inspectedArtifactId: null })}>{t('收起')}</button>
-        </header>
-        <div className="stack">
-          <p className="hint">
-            <em className="flag good">{selectedArtifact.accessRule}</em>
-            {selectedArtifact.portable ? ` · ${t('可携带')}` : ''}
-            {selectedArtifact.lastActorName ? ` · ${t('最近使用：{0}', selectedArtifact.lastActorName)}` : ''}
-          </p>
-          {selectedArtifact.portable && selectedArtifact.parentKind === 'chunk_ground' &&
-            <button type="button" onClick={() => { const err = town.pickupArtifact(selectedArtifact.artifactId); if (err) showToast(err); }}>{t('拾取')}</button>}
-          <div className="note"><p>{liveState || 'idle'}</p></div>
-          {selectedArtifact.catalogId === 'ballot_box' && <BallotBoxSection />}
-          {canEdit && tpl && tpl.quickActions.length > 0 && (
-            <div className="row wrap">
-              {tpl.quickActions.map((qa) => (
-                <button
-                  key={qa.id}
-                  type="button"
-                  onClick={() => {
-                    const err = town.mutateArtifact(selectedArtifact.artifactId, qa.verb, qa.stateText);
-                    if (err) showToast(err);
-                  }}
-                >
-                  {isEn ? qa.labelEn : qa.labelZh}
-                </button>
-              ))}
-            </div>
-          )}
-          {canEdit && (
-            <form className="stack" onSubmit={(e) => {
-              e.preventDefault();
-              const err = town.mutateArtifact(selectedArtifact.artifactId, verb || t('互动'), nextState);
-              if (err) showToast(err);
-              else { setVerb(''); setNextState(''); }
-            }}>
-              <input value={verb} maxLength={24} placeholder={t('动作（如：点单/题字）')} onChange={(e) => setVerb(e.target.value)} />
-              <input value={nextState} maxLength={120} placeholder={t('写下新的物件状态')} onChange={(e) => setNextState(e.target.value)} />
-              <button type="submit" disabled={!nextState.trim()}>{t('更新状态')}</button>
-            </form>
-          )}
-          <p className="hint">{t('最近演变（最多 5 条）')}</p>
-          {selectedArtifact.historyTail.length === 0 ? (
-            <p className="hint">{t('暂无演变记录。')}</p>
-          ) : (
-            <ul className="mind-stream">
-              {[...selectedArtifact.historyTail].reverse().map((h, i) => (
-                <li key={`${h.ts}-${i}`}>
-                  <b>{h.verb} · {h.actorPeerId.slice(0, 8)}</b>
-                  <p>{h.statePreview}</p>
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      </section>
-    );
-  }
+  if (selectedArtifact) return <ArtifactStage artifact={selectedArtifact} />;
 
   if (native && isPresent) return <NativeCard native={native} />;
 
