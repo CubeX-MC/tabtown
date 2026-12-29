@@ -1,3 +1,4 @@
+import { MICRO_PAINT_COLORS, type MicroGeometrySpec } from '../../../packages/core/src/protocol/microGeometry';
 import { actors, type ActorRuntime } from '../../state/actors';
 import { thoughtArcs, ARC_LIFETIME_MS } from '../../state/arcs';
 import { stageOf } from '../../state/decay';
@@ -10,7 +11,7 @@ import { skyAt } from '../dayCycle';
 import { layoutOf, PLOT_SIZE, ROAD_HALF_WIDTH, type LayoutItem } from '../layout';
 import { hashSeed, mulberry32 } from '../random';
 import { buildingsOfChunk, districtsOfChunk, type BuildingMeta } from '../townBuildings';
-import { drawPixelBot, drawPixelCat, drawPixelCharacter, drawPixelPigeon } from './characters';
+import { drawPixelBot, drawPixelCat, drawPixelCharacter, drawPixelPigeon, facingFromRotY } from './characters';
 import { OUTLINE, pixelPaletteForBiome } from './palette';
 import {
   drawArtifactTotem,
@@ -35,6 +36,38 @@ import {
 import { projectToScreen, type PixelCamera } from './projection';
 
 export type { PixelCamera };
+
+function drawMicro(ctx: CanvasRenderingContext2D, spec: MicroGeometrySpec, x: number, y: number, unit: number) {
+  for (const p of [...spec.parts].sort((a, b) => a.pos[2] - b.pos[2] || a.pos[1] - b.pos[1])) {
+    const [rx, ry] = p.rot;
+    const cx = x + p.pos[0] * unit;
+    const cy = y - (p.pos[1] - p.pos[2] * 0.5) * unit * GROUND_SQUASH;
+    const w = Math.max(1, (Math.abs(Math.cos(ry)) * p.scale[0] + Math.abs(Math.sin(ry)) * p.scale[2]) * unit / 2);
+    const h = Math.max(1, (Math.abs(Math.cos(rx)) * p.scale[2] + Math.abs(Math.sin(rx)) * p.scale[1]) * unit / 2);
+    const c = Math.cos(ry);
+    const s = Math.sin(ry);
+    const round = !['box', 'wedge', 'arch'].includes(p.kind);
+    const radius = Math.ceil(w + h);
+    const inside = (i: number, j: number) => {
+      const u = (i * c - j * s / GROUND_SQUASH) / w;
+      const v = (i * s + j * c / GROUND_SQUASH) / h;
+      const r = round ? Math.hypot(u, v) : Math.max(Math.abs(u), Math.abs(v));
+      return r <= 1 && (p.kind !== 'torus' || r >= 0.52);
+    };
+    const hex = MICRO_PAINT_COLORS[p.color]?.hex ?? '#f4f1ea';
+    for (let j = -radius; j <= radius; j++) {
+      for (let i = -radius; i <= radius; i++) {
+        if (!inside(i, j)) continue;
+        ctx.fillStyle = hex;
+        ctx.fillRect(cx + i, cy + j, 1, 1);
+        if (!(inside(i - 1, j) && inside(i + 1, j) && inside(i, j - 1) && inside(i, j + 1))) {
+          ctx.fillStyle = 'rgba(29,20,31,.36)';
+          ctx.fillRect(cx + i, cy + j, 1, 1);
+        }
+      }
+    }
+  }
+}
 
 const CHUNK_PX = CHUNK_SIZE * PX_PER_M; // 1024px wide per chunk
 const CHUNK_PY = Math.round(CHUNK_SIZE * PX_PER_M * GROUND_SQUASH); // 737px tall matching 3/4 oblique ground plane
@@ -573,10 +606,14 @@ export const renderPixelTownFrame = (
     const ax = spot.x + (art.parentKind === 'prop' ? 0.9 : 0);
     const [sx, sy] = toScreen(ax, spot.z);
     if (sx < -40 || sx > width + 40 || sy < -40 || sy > height + 40) continue;
-    hits.push({ kind: 'artifact', id: art.artifactId, sx, sy: sy - 14 * zoom, r: 16 * zoom });
+    hits.push({ kind: 'artifact', id: art.artifactId, sx, sy: art.microGeo ? sy : sy - 14 * zoom, r: 16 * zoom });
     drawables.push({
       z: spot.z + 0.1,
       draw: () => {
+        if (art.microGeo) {
+          drawMicro(ctx, art.microGeo, sx, sy, PX_PER_M * zoom);
+          return;
+        }
         ctx.save();
         ctx.translate(sx, sy);
         ctx.scale(zoom, zoom);
@@ -633,6 +670,12 @@ export const renderPixelTownFrame = (
         ctx.scale(zoom, zoom);
         drawPixelCharacter(ctx, 0, 0, actor, state.time, { isSelf, alpha });
         ctx.restore();
+        if (actor.heldArtifactId && !actor.isStaggered) {
+          const art = store.artifacts.find((a) => a.artifactId === actor.heldArtifactId && a.portable && a.parentKind === 'actor_inventory' && a.parentId === actor.ownerPeerId);
+          if (art?.microGeo) {
+            drawMicro(ctx, art.microGeo, sx + (facingFromRotY(actor.rotY) === 'left' ? -8 : 8) * zoom, sy - 12 * zoom, PX_PER_M * zoom * 0.38);
+          }
+        }
       },
     });
   }

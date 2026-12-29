@@ -10,6 +10,7 @@ import { BulletinModal } from './BulletinModal';
 import { ChatPanel } from './ChatPanel';
 import { ClaimsModal } from './ClaimsModal';
 import { DebugPanel } from './DebugPanel';
+import { InventoryHotbar } from './InventoryHotbar';
 import { Joystick } from './Joystick';
 import { LandmarkModal } from './LandmarkModal';
 import { LibraryModal } from './LibraryModal';
@@ -90,6 +91,7 @@ export const HudOverlay = () => {
       <TouchActions />
       <PoseMenu />
       <Hotbar />
+      <InventoryHotbar />
       <Crosshair />
       <RegionTitle />
       {isBuilding && !isLocked && <BuildToolbar />}

@@ -12,6 +12,7 @@ import { buildAvatar, CAPE_AT, ELBOW_DROP, FRAME_SCALE, HIP_Y, KNEE_DROP, SHOULD
 import { floorAt } from './blockWalls';
 import { actorMaterial, clothMaterial } from './geometry';
 import { animateMbtiRig, buildMbtiRig, loadMbtiTemplates, mbtiForSeed, type MbtiRig } from './mbtiAvatars';
+import { MicroGeometryMesh } from './MicroGeometryMesh';
 import { heightAt } from './relief';
 import { SpriteMesh } from './SpriteMesh';
 import { BUBBLE_STYLE, createTextSprite, NAME_STYLE } from './textSprite';
@@ -64,6 +65,8 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   const torso = useRef<THREE.Group>(null);
   const crown = useRef<THREE.Mesh>(null);
   const selfRing = useRef<THREE.Mesh>(null);
+  const handArtifact = useRef<THREE.Group>(null);
+  const artifacts = useTownStore((s) => s.artifacts);
   const limbs = useRef<Limbs>({ armL: null, armR: null, legL: null, legR: null, shinL: null, shinR: null, foreL: null, foreR: null, cape: null });
   const gait = useRef(createGait());
   const veil = useRef<THREE.Mesh>(null);
@@ -149,6 +152,12 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       crown.current.visible = isMeshVisible && town.isArbiterActor(actor);
       crown.current.rotation.z = clock.elapsedTime;
     }
+    if (handArtifact.current) {
+      handArtifact.current.visible = isShown && !!actor.heldArtifactId && !actor.isStaggered;
+      for (const child of handArtifact.current.children) {
+        child.visible = child.name === actor.heldArtifactId;
+      }
+    }
   });
 
   return (
@@ -167,6 +176,15 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
             <mesh ref={(m) => void (limbs.current[shin] = m)} geometry={avatar.shin} material={actorMaterial} position={[0, -KNEE_DROP, 0]} castShadow />
           </mesh>
         ))}
+      </group>
+      <group ref={handArtifact} position={[0.38, 0.88, 0.28]} visible={false}>
+        {artifacts
+          .filter((a) => a.microGeo && a.portable && a.parentKind === 'actor_inventory')
+          .map((a) => (
+            <group key={a.artifactId} name={a.artifactId} visible={false}>
+              <MicroGeometryMesh spec={a.microGeo!} held />
+            </group>
+          ))}
       </group>
       <mesh ref={veil} position={[0, 0.7, 0]} visible={false} renderOrder={3}>
         <sphereGeometry args={[0.85, 16, 12]} />

@@ -52,8 +52,15 @@ export const handleMcpRequest = async (citizen: DaemonCitizen, req: JsonRpcReque
   }
 };
 
-export const startStdioMcp = (citizen: DaemonCitizen) => {
+export const startStdioMcp = (citizen: DaemonCitizen, onEof?: () => void) => {
   const rl = createInterface({ input: process.stdin, terminal: false });
+  let closedByCaller = false;
+  let notified = false;
+  const notifyEof = () => {
+    if (closedByCaller || notified) return;
+    notified = true;
+    onEof?.();
+  };
   rl.on('line', async (line) => {
     if (!line.trim()) return;
     try {
@@ -64,7 +71,13 @@ export const startStdioMcp = (citizen: DaemonCitizen) => {
       process.stdout.write(`${JSON.stringify(err(null, -32700, 'Parse error'))}\n`);
     }
   });
-  return () => rl.close();
+  rl.once('close', notifyEof);
+  process.stdin.once('end', notifyEof);
+  return () => {
+    closedByCaller = true;
+    process.stdin.off('end', notifyEof);
+    rl.close();
+  };
 };
 
 const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;

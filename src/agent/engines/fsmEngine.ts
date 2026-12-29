@@ -356,6 +356,13 @@ export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: R
   return list.slice(0, 6).map((opt, index) => ({ ...opt, index }));
 };
 
+export const formatOptionForTrace = (option: AffordanceOption): string => {
+  if (option.kind === 'mutate_artifact' && option.artifact) {
+    return t('操作物件「{0}」', option.artifact.name.slice(0, 32));
+  }
+  return option.label.replace(/（不可信引用）/g, '').slice(0, 120);
+};
+
 /** 把小模型选中的 Affordance 选项转化为经过校验的动作与新心智 */
 export const applyAffordance = (
   me: Perception,

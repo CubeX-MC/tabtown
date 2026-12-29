@@ -83,6 +83,14 @@ export const AiSettings = () => {
       <label>{t('地址')}<input value={bridge.baseUrl} onChange={(e) => setBridge({ ...bridge, baseUrl: e.target.value })} /></label>
       <label>{t('模型名')}<input value={bridge.model} onChange={(e) => setBridge({ ...bridge, model: e.target.value })} /></label>
       <label>{t('API 密钥（可选）')}<input type="password" value={bridge.apiKey ?? ''} placeholder={t('本机服务通常留空')} onChange={(e) => setBridge({ ...bridge, apiKey: e.target.value })} /></label>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={!!bridge.enableThinking}
+          onChange={(e) => setBridge({ ...bridge, enableThinking: e.target.checked })}
+        />
+        {t('模型使用思考 / CoT 模式（放宽 Token 额度并分离思考内容）')}
+      </label>
       <button type="button" disabled={isLoading || !bridge.model.trim()} onClick={connectBridge}>{t('连接')}</button>
 
       <h3>{t('算力冷却预算')}</h3>

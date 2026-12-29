@@ -12,6 +12,7 @@ import { grainTexture } from './noiseTexture';
 import { mulberry32 } from './random';
 import { SHADOW_DEPTH_M, SHADOW_RANGE_M as SHADOW_RANGE } from './richShading';
 import { lightDirection, orbAt, SKY_VERTEX, skyFragment, type Orb } from './sky';
+import { COZY_PALETTE } from './palette';
 
 const SKY_RADIUS = 150;
 const LIGHT_DISTANCE = 46;
@@ -133,7 +134,7 @@ export const SkyAndLight = ({ shadow }: { shadow: number }) => {
 
   return (
     <>
-      <hemisphereLight ref={hemi} groundColor="#9d907b" />
+      <hemisphereLight ref={hemi} groundColor={COZY_PALETTE.lighting.hemiGroundBounce} />
       <directionalLight
         ref={sun}
         castShadow={shadow > 0}

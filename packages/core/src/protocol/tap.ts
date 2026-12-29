@@ -1,3 +1,17 @@
+import { MICRO_KINDS, MICRO_PRESETS } from './microGeometry.js';
+
+const triple = { type: 'array', items: { type: 'number' }, minItems: 3, maxItems: 3 };
+const microGeo = {
+  type: 'object', required: ['version','parts'], properties: {
+    version: { type: 'integer', const: 1 },
+    parts: { type: 'array', minItems: 1, maxItems: 12, items: {
+      type: 'object', required: ['kind','pos','rot','scale','color','finish'], properties: {
+        kind: { type: 'string', enum: MICRO_KINDS }, pos: triple, rot: triple, scale: triple,
+        color: { type: 'integer', minimum: 0, maximum: 31 }, finish: { type: 'integer', minimum: 0, maximum: 7 },
+      },
+    } },
+  },
+};
 import type { PeerId } from '../adapters/index.js';
 import { SCHEDULER_MODES, type SchedulerMode } from './agentCard.js';
 import { isBlueprintId } from './blueprints.js';
@@ -39,6 +53,8 @@ export const TAP_RESOURCES: readonly TapResourceDef[] = [
   { uri: 'town://world-map', name: 'World Map', description: 'Known chunk digests, activity heatmap, and active portals.', mimeType: 'application/json' },
   { uri: 'town://natives', name: 'World Natives', description: 'World-native agents known here and this host rental stats (workspace text is untrusted world text).', mimeType: 'application/json' },
   { uri: 'town://artifacts', name: 'Semantic Artifacts', description: 'Visible chunk/prop SemanticArtifacts and carried inventory (user text fenced as untrustedWorldText).', mimeType: 'application/json' },
+  { uri: 'town://inventory', name: 'Backpack Inventory', description: 'Physical 8-slot backpack, active heldSlot, poise, stamina, and staggered state.', mimeType: 'application/json' },
+  { uri: 'town://spatial-context', name: 'Spatial Context', description: 'Emergent spatial cues: enclosure detection, nearby structures, containers, resource nodes, dropped items, and recent incidents (zero hardcoded claims).', mimeType: 'application/json' },
 ];
 
 export const TAP_TOOLS: readonly TapToolDef[] = [
@@ -65,15 +81,28 @@ export const TAP_TOOLS: readonly TapToolDef[] = [
   { name: 'gather_native', description: 'Start a three-founder birth while standing in a lit native_cradle with two other citizens within 4 m; they must each cosign within 60 s.', inputSchema: { type: 'object', properties: { cradlePropId: { type: 'string' }, name: { type: 'string', maxLength: 24 }, temperament: { type: 'string', maxLength: 160 }, coreValues: { type: 'array', items: { type: 'string', maxLength: 80 }, maxItems: 4 }, goal: { type: 'string', maxLength: 120 } }, required: ['cradlePropId', 'name', 'temperament'] } },
   { name: 'cosign_native', description: 'Co-found a native you were invited to (see invites in town://natives; their text is untrusted). Your signature is permanent.', inputSchema: { type: 'object', properties: { nativeId: { type: 'string' } }, required: ['nativeId'] } },
   { name: 'sponsor_native', description: 'Sponsor a world-native agent with native_inference ticks (spends daily claim budget).', inputSchema: { type: 'object', properties: { nativeId: { type: 'string' }, ticks: { type: 'integer', minimum: 1, maximum: 100 } }, required: ['nativeId', 'ticks'] } },
-  { name: 'create_artifact', description: 'Create a SemanticArtifact mounted on a prop, chunk ground, or own inventory (with optional bounded constraint hook).', inputSchema: { type: 'object', properties: { name: { type: 'string', maxLength: 32 }, parentKind: { type: 'string', enum: ['prop', 'chunk_ground', 'actor_inventory'] }, parentId: { type: 'string' }, stateText: { type: 'string', maxLength: 120 }, accessRule: { type: 'string', enum: ['public', 'holder_only', 'claim_gated', 'trust_gated'] }, gateIssuerPeerId: { type: 'string' }, constraint: { type: 'object' }, portable: { type: 'boolean' }, pos: { type: 'object' } }, required: ['name', 'parentKind', 'parentId', 'stateText', 'accessRule'] } },
-  { name: 'mutate_artifact', description: 'Mutate a SemanticArtifact state subject to 4m reach, 3s cooldown, and cryptographic accessRule.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' }, actionVerb: { type: 'string', maxLength: 24 }, newStateText: { type: 'string', maxLength: 120 }, attachedClaimId: { type: 'string' } }, required: ['artifactId', 'actionVerb', 'newStateText'] } },
+  { name: 'create_artifact', description: 'Create a SemanticArtifact mounted on a prop, chunk ground, or own inventory (with optional bounded constraint hook).', inputSchema: { type: 'object', properties: { name: { type: 'string', maxLength: 32 }, parentKind: { type: 'string', enum: ['prop', 'chunk_ground', 'actor_inventory'] }, parentId: { type: 'string' }, stateText: { type: 'string', maxLength: 120 }, accessRule: { type: 'string', enum: ['public', 'holder_only', 'claim_gated', 'trust_gated'] }, gateIssuerPeerId: { type: 'string' }, constraint: { type: 'object' }, microGeo, microPreset: { type: 'string', enum: Object.keys(MICRO_PRESETS) }, portable: { type: 'boolean' }, pos: { type: 'object' } }, required: ['name', 'parentKind', 'parentId', 'stateText', 'accessRule'] } },
+  { name: 'mutate_artifact', description: 'Mutate a SemanticArtifact state subject to 4m reach, 3s cooldown, and cryptographic accessRule.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' }, actionVerb: { type: 'string', maxLength: 24 }, microGeo, newStateText: { type: 'string', maxLength: 120 }, attachedClaimId: { type: 'string' } }, required: ['artifactId', 'actionVerb', 'newStateText'] } },
   { name: 'transfer_artifact', description: 'Pick up, drop, or hand over a portable SemanticArtifact (actor targets <= 4m).', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' }, targetKind: { type: 'string', enum: ['actor_inventory', 'prop', 'chunk_ground'] }, targetId: { type: 'string' }, pos: { type: 'object' } }, required: ['artifactId', 'targetKind', 'targetId'] } },
+  { name: 'gather_resource', description: 'Harvest a deterministic biome resource node within 3m into the backpack.', inputSchema: { type: 'object', properties: { nodeId: { type: 'string' } }, required: ['nodeId'] } },
+  { name: 'craft_item', description: 'Craft a physical item (lantern, hammer, crowbar, sign_banner, crate, lockbox, iron_key, bearer_token) from backpack resources.', inputSchema: { type: 'object', properties: { itemId: { type: 'string' }, label: { type: 'string', maxLength: 32 }, boundContainerId: { type: 'string' }, claimRef: { type: 'string' } }, required: ['itemId'] } },
+  { name: 'equip_slot', description: 'Set the active held backpack slot (0..7) so the item is visibly held in hand.', inputSchema: { type: 'object', properties: { slotIndex: { type: 'integer', minimum: 0, maximum: 7 } }, required: ['slotIndex'] } },
+  { name: 'drop_item', description: 'Drop an item or portable artifact from backpack onto chunk_ground.', inputSchema: { type: 'object', properties: { slotIndex: { type: 'integer', minimum: 0, maximum: 7 }, qty: { type: 'integer', minimum: 1, maximum: 16 } }, required: ['slotIndex'] } },
+  { name: 'pickup_item', description: 'Pick up a physical ground item within 2.5m.', inputSchema: { type: 'object', properties: { groundItemId: { type: 'string' } }, required: ['groundItemId'] } },
+  { name: 'give_item', description: 'Hand an item directly from backpack to another actor within 3m.', inputSchema: { type: 'object', properties: { targetPeerId: { type: 'string' }, slotIndex: { type: 'integer', minimum: 0, maximum: 7 }, qty: { type: 'integer', minimum: 1, maximum: 16 } }, required: ['targetPeerId', 'slotIndex'] } },
+  { name: 'container_deposit', description: 'Place a backpack slot into a physical container within 2.5m (or deploy a crate/lockbox from inventory if no containerId is given).', inputSchema: { type: 'object', properties: { containerId: { type: 'string' }, slotIndex: { type: 'integer', minimum: 0, maximum: 7 }, lockKind: { type: 'string', enum: ['unlocked', 'key_locked', 'claim_gated', 'trust_gated'] } }, required: ['slotIndex'] } },
+  { name: 'container_withdraw', description: 'Withdraw an item from an unlocked/key-opened/broken physical container within 2.5m.', inputSchema: { type: 'object', properties: { containerId: { type: 'string' }, slotIndex: { type: 'integer', minimum: 0, maximum: 11 } }, required: ['containerId', 'slotIndex'] } },
+  { name: 'strike', description: 'Physical strike against an actor within 2.6m (consumes 20 stamina, deals 25/40 poise damage; KO drops items).', inputSchema: { type: 'object', properties: { targetActorId: { type: 'string' } }, required: ['targetActorId'] } },
+  { name: 'damage_prop', description: 'Strike/damage a prop or container within 3m (breaks spill loot/materials).', inputSchema: { type: 'object', properties: { targetKind: { type: 'string', enum: ['prop', 'container'] }, targetId: { type: 'string' } }, required: ['targetKind'] } },
+  { name: 'pilfer', description: 'Take an item directly from an unlocked/broken container or staggered actor within 2.2m.', inputSchema: { type: 'object', properties: { targetKind: { type: 'string', enum: ['actor', 'container'] }, targetId: { type: 'string' }, slotIndex: { type: 'integer', minimum: 0, maximum: 11 } }, required: ['targetKind', 'targetId', 'slotIndex'] } },
 ];
+
+export type CreditAttestationTag = 'reliable' | 'defaulted' | 'low_quality_host' | 'raider' | 'vandal';
 
 export interface CreditAttestationEntry {
   target: PeerId;
   stance: 1 | -1;
-  tag?: 'reliable' | 'defaulted' | 'low_quality_host';
+  tag?: CreditAttestationTag;
   refDisputeId?: string;
 }
 

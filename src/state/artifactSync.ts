@@ -21,6 +21,7 @@ export interface ArtifactStateRecord {
   holderPeerId: PeerId;
   parentKind: SemanticArtifact['parentKind'];
   parentId: string;
+  microGeo?: SemanticArtifact['microGeo'];
   pos?: SemanticArtifact['pos'];
   historyTail: ArtifactHistoryEntry[];
   attachedClaim?: SignedClaim;
@@ -36,6 +37,7 @@ export const toStateRecord = (a: SemanticArtifact, actor: PeerId, attachedClaim?
   actorPeerId: actor,
   createdAt: a.lastMutatedAt,
   stateText: a.stateText,
+  ...(a.microGeo && { microGeo: a.microGeo }),
   ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }),
   holderPeerId: a.holderPeerId,
   parentKind: a.parentKind,
@@ -79,6 +81,7 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
   return {
     ...current,
     stateText: record.stateText,
+    ...(record.microGeo && { microGeo: record.microGeo }),
     ...(record.lastActionVerb && { lastActionVerb: record.lastActionVerb }),
     holderPeerId: record.holderPeerId,
     parentKind: record.parentKind,

@@ -3,6 +3,7 @@ import { formatSocialContext, retrieveMemories, type SocialLedger } from './memo
 import type { AffordanceOption, SpeechRequest } from './engines/fsmEngine';
 import type { ChatMessage, Episode, Perception } from './types';
 import { escapeUntrustedWorldText, wrapUntrustedArtifactText } from '../../packages/core/src/protocol/v2_1';
+import { stripThinking } from './thinking';
 import { t } from '../i18n';
 
 const MAX_ANSWER_CHARS = 400;
@@ -157,7 +158,7 @@ export const AFFORDANCE_SCHEMA: Record<string, unknown> = {
 };
 
 export const parseAffordanceOutput = (raw: string, maxIndex: number): { choiceIndex: number; speech: string } | null => {
-  const cleaned = raw.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').trim();
+  const cleaned = stripThinking(raw);
   const match = cleaned.match(/\{[\s\S]*\}/);
   if (match) {
     try {
@@ -183,8 +184,7 @@ export const MAX_TOKENS: Record<SpeechRequest['kind'] | 'affordance', number> = 
 
 /** 清理小模型常见的多余输出；清理后为空就当没说 */
 export const cleanOutput = (raw: string, kind: SpeechRequest['kind']): string => {
-  const text = raw
-    .replace(/<think>[\s\S]*?(<\/think>|$)/g, '')
+  const text = stripThinking(raw)
     .replace(/^[\s"“「『]+|[\s"”」』]+$/g, '')
     .replace(/\s*\n+\s*/g, kind === 'answer' ? '\n' : ' ')
     .trim();

@@ -12,7 +12,9 @@ import type { NetworkStats } from '../net/transport';
 import { EMPTY_TURING, type TuringState } from './turingScore';
 import { EMPTY_EXCHANGE, type ExchangeView } from '../app/exchangeView';
 import type { PostcardDelivery } from '../app/postcards';
-import type { ActorKind, AgentCard, BulletinNote, ChunkKey, CreditTag, MetabolicSnapshot, PeerId, PlacedProp, PortalAnchor, PrefabId, SemanticArtifact, ThoughtTracePayload, Vec3, Weather, WorldLogEntry } from '../types/protocol';
+import { BACKPACK_SLOTS, emptyInventory, type ActorInventory } from '../../packages/core/src/protocol/items';
+import { MAX_POISE, MAX_STAMINA } from '../../packages/core/src/protocol/conflict';
+import type { ActorKind, AgentCard, BulletinNote, ChunkKey, CreditTag, GroundItemRecord, IncidentEvidence, MetabolicSnapshot, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PrefabId, SemanticArtifact, ThoughtTracePayload, Vec3, Weather, WorldLogEntry } from '../types/protocol';
 import { levelFor, loadQuality, saveQuality, type QualityChoice, type QualityLevel } from '../world/quality';
 import { loadControls, saveControls, type ControlScheme } from './controls';
 import { BUILD_QUOTA } from '../types/world';
@@ -235,6 +237,14 @@ export interface TownState {
   thoughtTraces: Record<string, ThoughtTracePayload[]>;
   artifacts: SemanticArtifact[];
   inspectedArtifactId: string | null;
+  inventory: ActorInventory;
+  groundItems: GroundItemRecord[];
+  containers: PhysicalContainer[];
+  incidents: IncidentEvidence[];
+  stamina: number;
+  poise: number;
+  staggeredUntil: number;
+  soundEvents: { kind: string; actorPeerId: PeerId; pos: Vec3; radiusM: number; ts: number }[];
   witnessLinks: { witnessPeerId: string; targetPeerId: string; targetPos?: Vec3; ts: number }[];
   metabolicByPeer: Record<string, MetabolicSnapshot>;
   isPoseMenuOpen: boolean;
@@ -330,6 +340,14 @@ export const useTownStore = create<TownState>(() => ({
   thoughtTraces: {},
   artifacts: [],
   inspectedArtifactId: null,
+  inventory: emptyInventory(BACKPACK_SLOTS),
+  groundItems: [],
+  containers: [],
+  incidents: [],
+  stamina: MAX_STAMINA,
+  poise: MAX_POISE,
+  staggeredUntil: 0,
+  soundEvents: [],
   witnessLinks: [],
   metabolicByPeer: {},
   isPoseMenuOpen: false,

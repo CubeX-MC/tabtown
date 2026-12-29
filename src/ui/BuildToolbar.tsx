@@ -4,6 +4,7 @@ import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { ArtifactAccessRule, PrefabId } from '../types/protocol';
 import { MAX_PROP_LABEL, MOVABLE_PREFABS, PREFABS, RITUAL_PREFABS } from '../types/world';
 import { VOXEL_PALETTE } from '../world/voxel';
+import { MicroSculptModal } from './MicroSculptModal';
 import { t } from '../i18n';
 
 const COLORS = ['#c8553d', '#d9a441', '#6d9a4f', '#4f8a8b', '#6d7fae', '#a8683f', '#3f4a4a', '#fff4e0'] as const;
@@ -32,6 +33,7 @@ export const BuildToolbar = () => {
   const tag = useTownStore((s) => s.buildTag);
   const blocks = useTownStore((s) => s.blocks);
   const [isArtifactOpen, setArtifactOpen] = useState(false);
+  const [isSculptOpen, setSculptOpen] = useState(false);
   const [artName, setArtName] = useState('');
   const [artState, setArtState] = useState('');
   const [artRule, setArtRule] = useState<ArtifactAccessRule>('public');
@@ -51,6 +53,8 @@ export const BuildToolbar = () => {
         <button type="button" aria-pressed={prefab === 'remove'} onClick={() => patchTown({ buildPrefab: 'remove' })}>{t('拆除')}</button>
         <button type="button" aria-pressed={prefab === 'nudge'} title={t('把长椅或路灯推开一点')} onClick={() => patchTown({ buildPrefab: 'nudge' })}>{t('推一推')}</button>
         <button type="button" aria-pressed={isVoxel} title={t('在木框围出的地块里搭方块，每片街区都有一块')} onClick={() => patchTown({ buildPrefab: 'voxel' })}>{t('搭方块')}</button>
+        <button type="button" onClick={() => setSculptOpen(true)}>{t('微雕物件')}</button>
+        {isSculptOpen && <MicroSculptModal close={() => setSculptOpen(false)} />}
         <button type="button" aria-pressed={isArtifactOpen} title={t('在脚边放一个可变语义物件')} onClick={() => setArtifactOpen(!isArtifactOpen)}>{t('放语义物件')}</button>
       </div>
       {isArtifactOpen && (
