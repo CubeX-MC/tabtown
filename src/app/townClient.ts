@@ -654,6 +654,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     echoQuestion(text, isSwarm ? t('身边的大家') : targets[0]!.name);
   };
 
+  /** 角色交给分身时，主人不能借它的名义公开发言；要说话先收回控制 */
+  const speakAsOwner = (send: () => void) => {
+    if (agents.isAfk()) return showToast(t('角色托管中，收回控制后才能发言'));
+    send();
+  };
+
   // ---------- 记忆重现 ----------
   const rippledAt = new Map<PeerId, number>();
   const onRestored = ({ link, chunk, count, isCarrier }: Restoration) => {
@@ -1164,7 +1170,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     isAfk: () => agents.isAfk(),
     start: () => {
       setAfk(true, true);
-      showToast(t('模型接手了你的角色。移动或说话就能收回'));
+      showToast(t('模型接手了你的角色。移动或点“收回控制”就能收回'));
     },
     stop: (isResuming) => {
       setAfk(false, true);
@@ -1360,9 +1366,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     transit: () => {
       if (!transit()) showToast(t('传送门还在充能，请稍候'));
     },
-    ask: (target: { id: string; name: string }, text: string) => askAgents([target], text),
+    ask: (target: { id: string; name: string }, text: string) => speakAsOwner(() => askAgents([target], text)),
     /** 群体提问：由身边多位智能体各自作答 */
-    askSwarm: (text: string) => askAgents(charactersWithin(self, PROXIMITY_RADIUS, social.isHidden, true), text),
+    askSwarm: (text: string) => speakAsOwner(() => askAgents(charactersWithin(self, PROXIMITY_RADIUS, social.isHidden, true), text)),
     /** 本区块内可召唤的智能体 */
     summonable: () => charactersWithin(self, CHUNK_SIZE, social.isHidden, false),
     summon: (target: { id: string; name: string }) =>
@@ -1760,7 +1766,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       isTyping = value;
     },
     /** 仅允许近场发言；全区广播须经广场钟楼（ring_bell）或两人附议（chat_echo）放大 */
-    say: (text: string, _channel: ChatPayload['channel'] = 'proximity') => speakAs(self, text, 'proximity'),
+    say: (text: string, _channel: ChatPayload['channel'] = 'proximity') => speakAsOwner(() => speakAs(self, text, 'proximity')),
     setPlannerEnabled: (enabled: boolean) => agents.setPlannerEnabled(enabled),
     updateProfile: async (patch: Partial<Pick<Identity, 'displayName' | 'avatarSeed' | 'persona'>>) => {
       identity = { ...identity, ...patch, displayName: sanitizeName(patch.displayName ?? identity.displayName) };

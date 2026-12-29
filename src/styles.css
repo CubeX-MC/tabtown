@@ -85,6 +85,9 @@ ol, ul { list-style: none; }
 .chat form input { background: rgb(255 255 255 / 0.78); border-color: rgb(210 192 162 / 0.65); border-radius: 10px; }
 .chat form button[type="submit"] { background: var(--teal); border-color: var(--teal); color: #fff; border-radius: 10px; font-weight: 500; }
 .chat form button[type="submit"]:hover { filter: brightness(1.06); }
+.hosted-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.hosted-bar span { flex: 1 1 100%; color: var(--ink-soft); font-size: 12px; }
+.hosted-bar button { flex: 1; border-radius: 10px; }
 
 .joystick { display: none; position: absolute; right: 22px; bottom: 30px; width: 124px; height: 124px; border-radius: 50%; background: rgb(255 250 240 / 0.5); border: 1px solid var(--line); touch-action: none; place-items: center; }
 .joystick div { width: 54px; height: 54px; border-radius: 50%; background: var(--paper); border: 1px solid var(--line); box-shadow: 0 2px 8px rgb(60 40 20 / 0.25); }
