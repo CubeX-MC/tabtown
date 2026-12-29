@@ -36,6 +36,10 @@ export const loadSovereignIdentity = async (): Promise<SovereignIdentity | null>
   return raw?.isPaused ? null : parseIdentity(raw);
 };
 
+/** 停用后仍能看到并删除留下的密钥 */
+export const readStoredSovereignPeerId = async (): Promise<PeerId | null> =>
+  parseIdentity(await kvGet<StoredSovereign | null>(SOVEREIGN_KEY))?.peerId ?? null;
+
 const applyDeployment = async (enabled: boolean): Promise<SovereignIdentity | null> => {
   const stored = parseIdentity(await kvGet<StoredSovereign | null>(SOVEREIGN_KEY));
   if (!enabled) {

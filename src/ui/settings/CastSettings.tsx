@@ -78,6 +78,7 @@ export const CastSettings = () => {
   const town = useTown();
   const casting = useTownStore((s) => s.casting);
   const sovereignPeerId = useTownStore((s) => s.sovereignPeerId);
+  const sovereignKeyPeerId = useTownStore((s) => s.sovereignKeyPeerId);
   const rental = useTownStore((s) => s.rental);
   const rentalStats = useTownStore((s) => s.rentalStats);
   const isReady = useTownStore((s) => s.engine.tier > 0 && s.engine.state === 'ready');
@@ -121,6 +122,15 @@ export const CastSettings = () => {
         </div>
         <p className="role-desc">{t('独立 Ed25519 密钥与信用账本，与你并肩漫游。')}</p>
         {isSovereignOn && <SovereignCitizenDetails />}
+        {sovereignKeyPeerId && !isSovereignOn && <p className="hint">{t('停用后密钥仍留在这台浏览器里，重新启用还是同一位公民。')}</p>}
+        {sovereignKeyPeerId && (
+          <div className="row wrap">
+            <button type="button" onClick={() => {
+              if (!window.confirm(t('删除独立 AI 公民的密钥？删除后无法找回，刷新页面后生效。'))) return;
+              void town.deleteSovereignKey();
+            }}>{t('删除密钥')}</button>
+          </div>
+        )}
       </section>
 
       <section className={`card role-card ${rental.enabled && isReady ? 'is-active' : ''}`}>

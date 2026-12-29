@@ -159,6 +159,7 @@ const decideReply = (me: Perception, mind: Mind, now: number): Decision | null =
     const talk = activeTalk(mind, h.fromId, now);
     const turns = talk?.turns ?? 0;
     if (h.fromKind === 'human') return true;
+    if (!h.isAddressed) return false;
     if (talk?.ended || isConversationConverged(talk?.lastText, h.text)) return false;
     // 动态 8 轮上限 + 舒适间隔，允许完成讨价还价、协作商议与谣言传播
     return turns < MAX_TURNS_WITH_AGENT && now - mind.spokeAt >= AGENT_REPLY_GAP_MS;
@@ -304,7 +305,7 @@ export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.
 export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): AffordanceOption[] => {
   const list: Omit<AffordanceOption, 'index'>[] = [];
   const lastHeard = me.heard.at(-1);
-  if (lastHeard) {
+  if (lastHeard && (lastHeard.fromKind === 'human' || lastHeard.isAddressed)) {
     list.push({
       kind: 'reply',
       label: t('回应 {0} 说的话：「{1}」', lastHeard.fromName, lastHeard.text.slice(0, 32)),

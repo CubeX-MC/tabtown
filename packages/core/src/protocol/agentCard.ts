@@ -21,6 +21,8 @@ export const AGENT_CAPABILITIES: readonly AgentCapability[] = [
 
 export const SCHEDULER_MODES: readonly SchedulerMode[] = ['fifo', 'whitelist', 'claim_priority', 'pool_delegate'];
 export const TRANSPARENCY_MODES: readonly TransparencyMode[] = ['fog', 'public_profile', 'open_mind'];
+/** 名片简介上限，与本机人设长度一致 */
+export const MAX_BIO_LENGTH = 200;
 
 export interface AgentCard {
   peerId: PeerId;
@@ -64,7 +66,7 @@ export const isAgentCard = (v: unknown): v is AgentCard => {
     (c.citizenKind === 'sovereign_citizen' || (c.citizenKind as string) === 'ephemeral_filler' || c.citizenKind === 'human') &&
     (c.runtime === 'browser_webgpu' || c.runtime === 'bridge_api' || c.runtime === 'headless_mcp' || c.runtime === 'human_client') &&
     (c.modelLabel === undefined || isStr(c.modelLabel, 64)) &&
-    isStr(c.bio, 140) &&
+    isStr(c.bio, MAX_BIO_LENGTH) &&
     Array.isArray(c.capabilities) &&
     c.capabilities.length <= AGENT_CAPABILITIES.length &&
     c.capabilities.every((cap) => AGENT_CAPABILITIES.includes(cap)) &&

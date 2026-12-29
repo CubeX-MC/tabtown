@@ -28,13 +28,16 @@ describe('发给邻居的名片', () => {
     expect(JSON.stringify(card)).not.toContain('修表匠');
   });
 
-  it('自己填的简介超长时截到 140，邻居照样收下名片', () => {
+  it('自己填的简介可以写满 200 字，再长才截断', () => {
     const owner = 'a'.repeat(64);
     const me = createActor({ id: actorIdFor(owner, 'me'), ownerPeerId: owner, kind: 'human', name: '甲', avatarSeed: 1, pos: { x: 0, y: 0, z: 0 } }, true);
-    // 第 140 个位置落在一个表情中间
-    const card = buildAgentCard(me, { ...source, isSelf: true, selfBio: `${'修'.repeat(139)}🌱${'表'.repeat(59)}` });
+    const full = buildAgentCard(me, { ...source, isSelf: true, selfBio: '修'.repeat(200) });
+    // 第 200 个位置落在一个表情中间
+    const clipped = buildAgentCard(me, { ...source, isSelf: true, selfBio: `${'修'.repeat(199)}🌱${'表'.repeat(59)}` });
 
-    expect(card.bio).toBe('修'.repeat(139));
-    expect(isLinkPayload({ type: 'agent_card', card }, owner)).toBe(true);
+    expect(full.bio).toBe('修'.repeat(200));
+    expect(clipped.bio).toBe('修'.repeat(199));
+    expect(isLinkPayload({ type: 'agent_card', card: full }, owner)).toBe(true);
+    expect(isLinkPayload({ type: 'agent_card', card: clipped }, owner)).toBe(true);
   });
 });
