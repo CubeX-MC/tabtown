@@ -8,24 +8,21 @@ import { setFinish } from './atmosphere';
 import { ActorsLayer } from './ActorMesh';
 import { CreaturesLayer } from './CreaturesLayer';
 import { FootDust } from './FootDust';
-import { GrassLayer } from './GrassLayer';
+import { FullVoxelWorldLayer } from './FullVoxelWorldLayer';
 import { LampLight } from './LampLight';
 import { LeadTrail } from './LeadTrail';
-import { loadMbtiTemplates } from './mbtiAvatars';
 import { MemoryRipple } from './MemoryRipple';
 import { MeshOverlay } from './MeshOverlay';
 import { NativeBeams } from './NativeBeams';
 import { Photographer } from './Photographer';
 import { PlacedPropsLayer } from './PlacedPropsLayer';
 import { PlayerController } from './PlayerController';
-import { PlotsLayer } from './PlotsLayer';
 import { PostPipeline } from './PostPipeline';
 import { ProceduralTerrain } from './ProceduralTerrain';
 import { PROFILES } from './quality';
 import { AdaptiveResolution, FrameGovernor, GpuGuard, MIN_DPR } from './RenderGuards';
 import { RestoreFx } from './RestoreFx';
 import { RitualLayer } from './RitualLayer';
-import { FullVoxelWorldLayer } from './FullVoxelWorldLayer';
 import { SkyAndLight } from './SkyAndLight';
 import { WorldItemsLayer } from './WorldItemsLayer';
 
@@ -35,14 +32,11 @@ export const TownCanvas = () => {
   const isMobile = isCoarsePointer();
   const { choice, level } = useTownStore((s) => s.quality);
   const profile = PROFILES[level];
-  // 着色器在画布重建后的第一帧编译，须赶在那之前定好
   useMemo(() => setFinish(profile.hasPost), [profile]);
   const [scale, setScale] = useState(1);
   useEffect(() => setScale(1), [level]);
-  useEffect(() => { loadMbtiTemplates().catch(() => {}); }, []);
   const dpr = Math.max(MIN_DPR, Math.min(window.devicePixelRatio, profile.maxDpr) * scale);
   const onSlow = useCallback((step: number) => {
-    // 自动画质：分辨率降过一次仍跟不上，就整档降到低
     if (choice === 'auto' && level !== 'low' && scale < 1) return patchTown({ quality: { choice, level: 'low' } });
     setScale((s) => s * step);
   }, [choice, level, scale]);
@@ -64,15 +58,13 @@ export const TownCanvas = () => {
       {isInferring ? <FrameGovernor /> : <AdaptiveResolution onSlow={onSlow} />}
       <PlayerController />
       <SkyAndLight shadow={profile.shadow} />
-      <ProceduralTerrain hasLeafCards={profile.hasLeafCards} />
-      {profile.tufts > 0 && <GrassLayer count={profile.tufts} blades={profile.blades} />}
+      <ProceduralTerrain hasLeafCards={false} />
       {profile.motes > 0 && <AmbientMotes count={profile.motes} />}
       {profile.hasPost && <PostPipeline />}
       <LampLight />
       <PlacedPropsLayer />
       <WorldItemsLayer />
       <ArtifactsLayer />
-      <PlotsLayer />
       <FullVoxelWorldLayer />
       <ActorsLayer />
       <NativeBeams />

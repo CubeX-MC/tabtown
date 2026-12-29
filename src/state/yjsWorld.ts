@@ -6,6 +6,7 @@ import { isDisputeRecord } from '../net/claimShape';
 import { isActivationRecord, isBulletinNote, isGroundItemRecord, isIncidentEvidence, isPhysicalContainer, isPlacedProp, isPortalAnchor, isPoseRecord, isSemanticArtifact, isVoxelEditRecord, isVoxelTagRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
 import { evictOverflowGroundItems } from '../../packages/core/src/protocol/items';
 import { decodeSubchunkOverrides, MAX_CHUNK_VOXEL_OVERRIDES, parseSubchunkKey, SUBCHUNK_SIZE, voxelIndexKey, type VoxelMatId } from '../../packages/core/src/protocol/voxels';
+import { decodeSubchunkPrimitives, subchunkFormatOf, vox3Key, type PrimitiveValue } from '../../packages/core/src/protocol/primitives';
 import { upsertPlaceNameEntry, type PlaceNameEntry } from '../../packages/core/src/world/clusters';
 import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, GroundItemRecord, IncidentEvidence, LinkPayload, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PoseRecord, SemanticArtifact, SignedClaim, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
 import { chunkAt, chunkDistance, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '../types/world';
@@ -49,6 +50,8 @@ export interface ChunkView {
   incidents: IncidentEvidence[];
   /** v2.5: 全区块体素稀疏覆盖与主观地名 */
   voxelOverrides: Map<number, VoxelMatId>;
+  /** v3: 纯几何体素稀疏覆盖（Uint32 + RLE, y ∈ [-4, 27]） */
+  primitiveOverrides: Map<number, PrimitiveValue>;
   placeNames: Map<string, PlaceNameEntry[]>;
 }
 
@@ -80,7 +83,7 @@ export interface WorldDeps {
   onCold?: (payload: Extract<LinkPayload, { type: 'crdt_state_vector' | 'crdt_update' }>, link: AuthedLink) => void;
 }
 
-const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [], groundItems: [], containers: [], incidents: [], voxelOverrides: new Map(), placeNames: new Map() };
+const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [], groundItems: [], containers: [], incidents: [], voxelOverrides: new Map(), primitiveOverrides: new Map(), placeNames: new Map() };
 /** 每条举证附带整条签名链，约数 KB，因此上限较低 */
 const MAX_DISPUTES = 40;
 const SOFT_CAPS: Partial<Record<Collection, number>> = {
@@ -165,6 +168,22 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
           for (const e of decodeSubchunkOverrides(bytes)) {
             if (out.size >= MAX_CHUNK_VOXEL_OVERRIDES) break;
             out.set(voxelIndexKey(bx + e.lx, e.y, bz + e.lz), e.mat);
+          }
+        }
+        return out;
+      })(),
+      primitiveOverrides: (() => {
+        const out = new Map<number, PrimitiveValue>();
+        for (const [sk, raw] of doc.getMap<unknown>('yPrimSubchunks').entries()) {
+          const parsed = parseSubchunkKey(sk);
+          if (!parsed) continue;
+          const bytes = raw instanceof Uint8Array ? raw : typeof raw === 'string' ? fromBase64(raw) : null;
+          if (!bytes || subchunkFormatOf(bytes) !== 'v3-primitive') continue;
+          const bx = parsed.sx * SUBCHUNK_SIZE;
+          const bz = parsed.sz * SUBCHUNK_SIZE;
+          for (const e of decodeSubchunkPrimitives(bytes)) {
+            if (out.size >= MAX_CHUNK_VOXEL_OVERRIDES) break;
+            out.set(vox3Key(bx + e.x, e.y, bz + e.z), { shape: e.shape, rot: e.rot, color: e.color, finish: e.finish, flags: e.flags });
           }
         }
         return out;
@@ -367,6 +386,14 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       const entry = chunks.get(chunk);
       if (!entry) return false;
       const map = entry.doc.getMap<Uint8Array>('yVoxelSubchunks');
+      if (bytes && bytes.length > 0) map.set(subchunkKey, bytes);
+      else map.delete(subchunkKey);
+      return true;
+    },
+    putPrimSubchunk: (chunk: ChunkKey, subchunkKey: string, bytes: Uint8Array | null): boolean => {
+      const entry = chunks.get(chunk);
+      if (!entry) return false;
+      const map = entry.doc.getMap<Uint8Array>('yPrimSubchunks');
       if (bytes && bytes.length > 0) map.set(subchunkKey, bytes);
       else map.delete(subchunkKey);
       return true;

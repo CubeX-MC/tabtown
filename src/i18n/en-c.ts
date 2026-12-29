@@ -595,4 +595,7 @@ export const EN_3: Readonly<Record<string, string>> = {
   '搭建木屋': 'Building a timber shelter',
   '修补墙面': 'Patching a wall gap',
   '为地点起名': 'Naming a nearby place',
+  '刷漆': 'Paint',
+  '左键或右键在任意方块面上放置白色/上色几何体，切到刷漆模式可给已有方块换色。': 'Left- or right-click any block face to place white or painted primitives; switch to Paint mode to recolor existing blocks.',
+  '点击世界里任意方块或家具即可用所选颜料重新上色（纯白免费清洗）。': 'Click any block or furniture piece in the world to repaint it (washing back to pure white is free).',
 };

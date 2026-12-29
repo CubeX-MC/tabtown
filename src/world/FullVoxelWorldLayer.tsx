@@ -1,22 +1,26 @@
-import { useFrame, type ThreeEvent } from '@react-three/fiber';
+import { type ThreeEvent } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useTown } from '../app/context';
+import { SUBCHUNKS_PER_AXIS, VOXEL_CHUNK_W } from '../../packages/core/src/protocol/voxels';
 import {
-  SUBCHUNKS_PER_AXIS,
-  VOXEL_CHUNK_W,
-  VOXEL_MATERIALS,
-  worldToChunkLocalVoxel,
-  type VoxelMatId,
-} from '../../packages/core/src/protocol/voxels';
+  PAINT_COLORS,
+  TERRAIN_Y_MAX,
+  TERRAIN_Y_MIN,
+  vox3Key,
+  type PrimitiveShapeId,
+  type SurfaceFinishId,
+} from '../../packages/core/src/protocol/primitives';
 import { useTownStore } from '../state/useTownStore';
-import { mergedVoxelGridOf } from '../state/voxelWorld';
+import { mergedPrimitiveGridOf } from '../state/voxelWorld';
 import type { ChunkKey } from '../types/protocol';
 import { chunkCenter } from '../types/world';
-import { buildGreedySubchunkMesh } from './greedyMesher';
+import { getFinishMaterialParams } from './blockTextures';
+import { DebrisPhysicsLayer, spawnBlockDebris } from './DebrisPhysics';
+import { buildGreedyPrimitiveSubchunk, type GreedyMeshBuffers, type PrimitiveInstanceBucket } from './greedyMesher';
+import { getPrimitiveGeometry, rotationEulerFor } from './primitiveShapes';
 
-const MAX_RAYCAST_RANGE_M = 4.5;
-const PUFF_LIFE_S = 0.35;
+const MAX_RAYCAST_RANGE_M = 6.5;
 
 interface VoxelTarget {
   chunk: ChunkKey;
@@ -34,32 +38,39 @@ interface VoxelTarget {
   nz: number;
 }
 
-interface BreakPuff {
-  id: number;
-  x: number;
-  y: number;
-  z: number;
-  color: string;
-  age: number;
-}
-
-const buildGeometry = (data: ReturnType<typeof buildGreedySubchunkMesh>): THREE.BufferGeometry | null => {
+const buildGeometry = (data: GreedyMeshBuffers): THREE.BufferGeometry | null => {
   if (!data.quadCount) return null;
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(data.normals, 3));
   g.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
+  g.setAttribute('uv', new THREE.BufferAttribute(data.uvs, 2));
   g.setIndex(new THREE.BufferAttribute(data.indices, 1));
   g.computeBoundingSphere();
   return g;
 };
 
+const worldToPrimLocal = (wx: number, wy: number, wz: number, chunk: ChunkKey) => {
+  const center = chunkCenter(chunk);
+  return {
+    x: Math.floor(wx - (center.x - VOXEL_CHUNK_W / 2)),
+    y: Math.max(TERRAIN_Y_MIN, Math.min(TERRAIN_Y_MAX, Math.floor(wy))),
+    z: Math.floor(wz - (center.z - VOXEL_CHUNK_W / 2)),
+  };
+};
+
 const computeVoxelTarget = (e: ThreeEvent<PointerEvent | MouseEvent>, chunk: ChunkKey): VoxelTarget | null => {
   if (!e.face) return null;
-  const n = e.face.normal;
+  const n = e.face.normal.clone();
+  // Instanced meshes pass object-space normal; rotate by instance matrix if available
+  if (e.object instanceof THREE.InstancedMesh && e.instanceId !== undefined) {
+    const mat4 = new THREE.Matrix4();
+    e.object.getMatrixAt(e.instanceId, mat4);
+    n.transformDirection(mat4);
+  }
   const p = e.point;
-  const hit = worldToChunkLocalVoxel(p.x - n.x * 0.02, p.y - n.y * 0.02, p.z - n.z * 0.02, chunk);
-  const place = worldToChunkLocalVoxel(p.x + n.x * 0.02, p.y + n.y * 0.02, p.z + n.z * 0.02, chunk);
+  const hit = worldToPrimLocal(p.x - n.x * 0.04, p.y - n.y * 0.04, p.z - n.z * 0.04, chunk);
+  const place = worldToPrimLocal(p.x + n.x * 0.04, p.y + n.y * 0.04, p.z + n.z * 0.04, chunk);
   const center = chunkCenter(chunk);
   return {
     chunk,
@@ -78,6 +89,60 @@ const computeVoxelTarget = (e: ThreeEvent<PointerEvent | MouseEvent>, chunk: Chu
   };
 };
 
+const InstancedShapeGroup = ({
+  bucket,
+  onMove,
+  onOut,
+  onClick,
+  onContext,
+}: {
+  bucket: PrimitiveInstanceBucket;
+  onMove: (e: ThreeEvent<PointerEvent>) => void;
+  onOut: () => void;
+  onClick: (e: ThreeEvent<MouseEvent>) => void;
+  onContext: (e: ThreeEvent<MouseEvent>) => void;
+}) => {
+  const ref = useRef<THREE.InstancedMesh>(null);
+  const geo = useMemo(() => getPrimitiveGeometry(bucket.shape), [bucket.shape]);
+  const matParams = useMemo(() => getFinishMaterialParams(bucket.finish), [bucket.finish]);
+
+  useEffect(() => {
+    const mesh = ref.current;
+    if (!mesh) return;
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    for (let i = 0; i < bucket.items.length; i += 1) {
+      const it = bucket.items[i]!;
+      dummy.position.set(it.x, it.y, it.z);
+      const [rx, ry, rz] = rotationEulerFor(it.rot);
+      dummy.rotation.set(rx, ry, rz);
+      dummy.scale.set(1, 1, 1);
+      dummy.updateMatrix();
+      mesh.setMatrixAt(i, dummy.matrix);
+      color.set(it.colorHex);
+      mesh.setColorAt(i, color);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    mesh.computeBoundingSphere();
+  }, [bucket]);
+
+  return (
+    <instancedMesh
+      ref={ref}
+      args={[geo, undefined, bucket.items.length]}
+      castShadow={bucket.finish !== 5 && bucket.finish !== 3}
+      receiveShadow
+      onPointerMove={onMove}
+      onPointerOut={onOut}
+      onClick={onClick}
+      onContextMenu={onContext}
+    >
+      <meshStandardMaterial {...matParams} />
+    </instancedMesh>
+  );
+};
+
 interface SubchunkProps {
   chunk: ChunkKey;
   sx: number;
@@ -86,28 +151,30 @@ interface SubchunkProps {
   onHover: (target: VoxelTarget | null) => void;
   onBreak: (target: VoxelTarget) => void;
   onPlace: (target: VoxelTarget) => void;
+  onPaint: (target: VoxelTarget) => void;
   inRange: (target: VoxelTarget) => boolean;
 }
 
-const SubchunkMesh = ({ chunk, sx, sz, rev, onHover, onBreak, onPlace, inRange }: SubchunkProps) => {
+const SubchunkMesh = ({ chunk, sx, sz, rev, onHover, onBreak, onPlace, onPaint, inRange }: SubchunkProps) => {
   const center = chunkCenter(chunk);
   const ox = center.x - VOXEL_CHUNK_W / 2;
   const oz = center.z - VOXEL_CHUNK_W / 2;
 
-  const { opaque, emissive } = useMemo(() => {
-    const grid = mergedVoxelGridOf(chunk);
-    return {
-      opaque: buildGeometry(buildGreedySubchunkMesh(grid, sx, sz, { emissiveOnly: false })),
-      emissive: buildGeometry(buildGreedySubchunkMesh(grid, sx, sz, { emissiveOnly: true })),
-    };
-    // rev triggers rebuild only when voxel overrides actually change
+  const { cubes, instances } = useMemo(() => {
+    const grid = mergedPrimitiveGridOf(chunk);
+    const data = buildGreedyPrimitiveSubchunk(grid, sx, sz);
+    const built = new Map<SurfaceFinishId, THREE.BufferGeometry>();
+    for (const [finish, buf] of data.cubeMeshes) {
+      const g = buildGeometry(buf);
+      if (g) built.set(finish, g);
+    }
+    return { cubes: built, instances: data.instances };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [chunk, sx, sz, rev]);
 
   useEffect(() => () => {
-    opaque?.dispose();
-    emissive?.dispose();
-  }, [opaque, emissive]);
+    cubes.forEach((g) => g.dispose());
+  }, [cubes]);
 
   const handleMove = (e: ThreeEvent<PointerEvent>) => {
     const target = computeVoxelTarget(e, chunk);
@@ -121,7 +188,9 @@ const SubchunkMesh = ({ chunk, sx, sz, rev, onHover, onBreak, onPlace, inRange }
     const target = computeVoxelTarget(e, chunk);
     if (!target || !inRange(target)) return;
     e.stopPropagation();
-    if (useTownStore.getState().isBuilding) onPlace(target);
+    const state = useTownStore.getState();
+    if (state.buildBrush === 'tag') onPaint(target);
+    else if (state.isBuilding) onPlace(target);
     else onBreak(target);
   };
 
@@ -130,58 +199,36 @@ const SubchunkMesh = ({ chunk, sx, sz, rev, onHover, onBreak, onPlace, inRange }
     if (!target || !inRange(target)) return;
     e.stopPropagation();
     e.nativeEvent.preventDefault();
-    onPlace(target);
+    if (useTownStore.getState().buildBrush === 'tag') onPaint(target);
+    else onPlace(target);
   };
 
-  if (!opaque && !emissive) return null;
+  if (!cubes.size && !instances.length) return null;
   return (
     <group position={[ox, 0, oz]} name={`voxel-sub-${chunk}-${sx}-${sz}`}>
-      {opaque && (
+      {[...cubes.entries()].map(([finish, geometry]) => (
         <mesh
-          geometry={opaque}
-          castShadow
+          key={`c-${finish}`}
+          geometry={geometry}
+          castShadow={finish !== 5 && finish !== 3}
           receiveShadow
           onPointerMove={handleMove}
           onPointerOut={() => onHover(null)}
           onClick={handleClick}
           onContextMenu={handleContext}
         >
-          <meshStandardMaterial vertexColors roughness={0.88} metalness={0.04} />
+          <meshStandardMaterial vertexColors {...getFinishMaterialParams(finish)} />
         </mesh>
-      )}
-      {emissive && (
-        <mesh
-          geometry={emissive}
-          onPointerMove={handleMove}
-          onPointerOut={() => onHover(null)}
+      ))}
+      {instances.map((bucket) => (
+        <InstancedShapeGroup
+          key={`i-${bucket.shape}-${bucket.finish}`}
+          bucket={bucket}
+          onMove={handleMove}
+          onOut={() => onHover(null)}
           onClick={handleClick}
-          onContextMenu={handleContext}
-        >
-          <meshStandardMaterial vertexColors emissive="#ffbe5c" emissiveIntensity={0.85} roughness={0.4} metalness={0} />
-        </mesh>
-      )}
-    </group>
-  );
-};
-
-const PuffMesh = ({ puff }: { puff: BreakPuff }) => {
-  const ref = useRef<THREE.Group>(null);
-  const ageRef = useRef(puff.age);
-  useFrame((_, dt) => {
-    ageRef.current += Math.min(dt, 0.1);
-    const k = Math.min(1, ageRef.current / PUFF_LIFE_S);
-    if (ref.current) {
-      ref.current.scale.setScalar(1 + k * 0.9);
-      ref.current.position.y = puff.y + k * 0.35;
-    }
-  });
-  return (
-    <group ref={ref} position={[puff.x, puff.y, puff.z]}>
-      {[[-0.18, 0, -0.14], [0.18, 0.08, 0.12], [0, -0.1, 0.2]].map(([ox, oy, oz], idx) => (
-        <mesh key={idx} position={[ox!, oy!, oz!]}>
-          <boxGeometry args={[0.14, 0.14, 0.14]} />
-          <meshStandardMaterial color={puff.color} roughness={0.9} transparent opacity={0.82} />
-        </mesh>
+          onContext={handleContext}
+        />
       ))}
     </group>
   );
@@ -197,47 +244,51 @@ const faceRotation = (nx: number, ny: number, nz: number): [number, number, numb
 };
 
 /**
- * Unified Full-Chunk 64×64×16 Voxel World Layer (Greedy Meshed per 16×16×16 sub-chunk
- * with baked corner AO, cozy matte diorama shading, and MC-style face raycast build/mine).
+ * Pure Geometric Voxel World Layer (v3):
+ * - Greedy-meshed cubes with crisp 16×16 NearestFilter textures + corner AO
+ * - InstancedMesh non-cube primitives (cylinders, wedges, arches, panels, rods, foliage, water)
+ * - MC-style face raycasting for mining, placing white/painted shapes, and painting blocks
+ * - Zero-network local rigid-body debris physics on break/collapse
  */
 export const FullVoxelWorldLayer = () => {
   const town = useTown();
   const windowChunks = useTownStore((s) => s.window);
   const rev = useTownStore((s) => s.voxelRev);
   const [hover, setHover] = useState<VoxelTarget | null>(null);
-  const [puffs, setPuffs] = useState<BreakPuff[]>([]);
-  const puffSeq = useRef(0);
 
   const wireGeo = useMemo(() => new THREE.EdgesGeometry(new THREE.BoxGeometry(1.015, 1.015, 1.015)), []);
   useEffect(() => () => wireGeo.dispose(), [wireGeo]);
-
-  useEffect(() => {
-    if (!puffs.length) return;
-    const timer = setTimeout(() => {
-      setPuffs((cur) => cur.slice(1));
-    }, Math.round(PUFF_LIFE_S * 1000));
-    return () => clearTimeout(timer);
-  }, [puffs]);
 
   const inRange = (t: VoxelTarget) =>
     Math.hypot(t.worldX - town.self.pos.x, t.worldY - (town.self.pos.y + 1.0), t.worldZ - town.self.pos.z) <= MAX_RAYCAST_RANGE_M;
 
   const handleBreak = (target: VoxelTarget) => {
-    const grid = mergedVoxelGridOf(target.chunk);
-    const mat = grid.get((target.hy << 12) | (target.hz << 6) | target.hx) ?? 1;
-    const err = town.breakVoxel(target.hx, target.hy, target.hz);
+    const grid = mergedPrimitiveGridOf(target.chunk);
+    const prim = grid.get(vox3Key(target.hx, target.hy, target.hz));
+    const colorHex = PAINT_COLORS[prim?.color ?? 0]?.hex ?? '#c48f5a';
+    const err = town.breakPrimitive(target.hx, target.hy, target.hz);
     if (!err) {
-      const id = ++puffSeq.current;
-      const color = VOXEL_MATERIALS[mat as VoxelMatId]?.color ?? '#c48f5a';
-      setPuffs((cur) => [...cur.slice(-5), { id, x: target.worldX, y: target.worldY, z: target.worldZ, color, age: 0 }]);
+      spawnBlockDebris(target.worldX, target.worldY, target.worldZ, colorHex, 7);
       setHover(null);
     }
   };
 
   const handlePlace = (target: VoxelTarget) => {
-    const rawMat = useTownStore.getState().buildMaterial;
-    const mat = (Math.max(1, Math.min(15, rawMat)) || 1) as VoxelMatId;
-    town.placeVoxel(target.px, target.py, target.pz, mat);
+    const s = useTownStore.getState();
+    const shape = Math.max(1, Math.min(15, s.buildShape)) as PrimitiveShapeId;
+    const finish = Math.max(0, Math.min(7, s.buildFinish)) as SurfaceFinishId;
+    town.placePrimitive(target.px, target.py, target.pz, {
+      shape,
+      rot: s.buildRot & 7,
+      color: s.buildPaintColor & 31,
+      finish,
+      flags: 0,
+    });
+  };
+
+  const handlePaint = (target: VoxelTarget) => {
+    const colorId = useTownStore.getState().buildPaintColor & 31;
+    town.paintBlock(target.hx, target.hy, target.hz, colorId);
   };
 
   const subcoords = useMemo(() => {
@@ -261,6 +312,7 @@ export const FullVoxelWorldLayer = () => {
             onHover={setHover}
             onBreak={handleBreak}
             onPlace={handlePlace}
+            onPaint={handlePaint}
             inRange={inRange}
           />
         )),
@@ -279,7 +331,7 @@ export const FullVoxelWorldLayer = () => {
           </mesh>
         </group>
       )}
-      {puffs.map((p) => <PuffMesh key={p.id} puff={p} />)}
+      <DebrisPhysicsLayer />
     </group>
   );
 };

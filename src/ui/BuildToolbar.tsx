@@ -1,23 +1,28 @@
 import { useState } from 'react';
 import { useTown } from '../app/context';
+import {
+  PAINT_COLORS,
+  PRIMITIVE_SHAPES,
+  SURFACE_FINISHES,
+  type PrimitiveBlueprintId,
+} from '../../packages/core/src/protocol/primitives';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { ArtifactAccessRule, PrefabId } from '../types/protocol';
 import { MAX_PROP_LABEL, MOVABLE_PREFABS, PREFABS, RITUAL_PREFABS } from '../types/world';
-import { VOXEL_PALETTE } from '../world/voxel';
 import { t } from '../i18n';
 
 const COLORS = ['#c8553d', '#d9a441', '#6d9a4f', '#4f8a8b', '#6d7fae', '#a8683f', '#3f4a4a', '#fff4e0'] as const;
 
-const BRUSHES = [{ id: 'single', name: t('逐格') }, { id: 'fill', name: t('铺满') }, { id: 'tag', name: t('标签') }] as const;
+const BLUEPRINTS: readonly PrimitiveBlueprintId[] = ['chair', 'table', 'bench', 'signboard', 'lamp_post', 'arch_gate', 'tree_oak', 'tree_pine'];
 
 const HINTS = {
   remove: t('点击自己摆放的东西将其拆除。'),
   nudge: t('点击长椅或路灯，把它推开一点。'),
   ritual: t('先放下蓝图，再由三人站进光圈 5 秒将其点亮。'),
   place: t('点击草地摆放。绿色表示可以放在这里。'),
-  single: t('点木框地块里的地面或方块来搭。拖动可连成一片，按住不动会一直往外叠。拖动地块以外的地方转视角。'),
+  single: t('左键或右键在任意方块面上放置白色/上色几何体，切到刷漆模式可给已有方块换色。'),
   fill: t('点一下铺满相连的一整面，一次最多 64 格。'),
-  tag: t('写几个字再点一块方块，路过的人和接了模型的居民都能读到。留空则撤下自己写的。'),
+  tag: t('点击世界里任意方块或家具即可用所选颜料重新上色（纯白免费清洗）。'),
 } as const;
 
 export const BuildToolbar = () => {
@@ -27,10 +32,11 @@ export const BuildToolbar = () => {
   const color = useTownStore((s) => s.buildColor);
   const label = useTownStore((s) => s.buildLabel);
   const isLocked = useTownStore((s) => s.buildLocked);
-  const material = useTownStore((s) => s.buildMaterial);
   const brush = useTownStore((s) => s.buildBrush);
-  const tag = useTownStore((s) => s.buildTag);
-  const blocks = useTownStore((s) => s.blocks);
+  const buildShape = useTownStore((s) => s.buildShape);
+  const buildRot = useTownStore((s) => s.buildRot);
+  const buildPaintColor = useTownStore((s) => s.buildPaintColor);
+  const buildFinish = useTownStore((s) => s.buildFinish);
   const [isArtifactOpen, setArtifactOpen] = useState(false);
   const [artName, setArtName] = useState('');
   const [artState, setArtState] = useState('');
@@ -41,16 +47,25 @@ export const BuildToolbar = () => {
   const isRitual = !isTool && (RITUAL_PREFABS as readonly string[]).includes(prefab);
   const isMovable = !isTool && (MOVABLE_PREFABS as readonly string[]).includes(prefab);
   const pick = (id: PrefabId) => patchTown({ buildPrefab: id, buildColor: PREFABS[id].defaultColor });
+
+  const stampBlueprint = (bp: PrimitiveBlueprintId) => {
+    const x = Math.round(town.self.pos.x + Math.sin(town.self.rotY) * 2.5);
+    const z = Math.round(town.self.pos.z + Math.cos(town.self.rotY) * 2.5);
+    const err = town.placePrimitiveBlueprint(bp, x, Math.max(0, Math.round(town.self.pos.y)), z);
+    if (err) showToast(err);
+  };
+
   return (
     <section className="card build" aria-label={t('建造')}>
       <div className="row wrap">
+        <button type="button" aria-pressed={isVoxel && brush !== 'tag'} onClick={() => patchTown({ buildPrefab: 'voxel', buildBrush: 'single' })}>{t('搭方块')}</button>
+        <button type="button" aria-pressed={isVoxel && brush === 'tag'} onClick={() => patchTown({ buildPrefab: 'voxel', buildBrush: 'tag' })}>{t('刷漆')}</button>
         {(Object.keys(PREFABS) as PrefabId[]).map((id) => (
           <button key={id} type="button" aria-pressed={prefab === id} disabled={!town.builder.isUnlocked(id)}
             title={town.builder.isUnlocked(id) ? undefined : t('为邻居提供算力或备份，成为灯塔节点后解锁')} onClick={() => pick(id)}>{PREFABS[id].name}</button>
         ))}
         <button type="button" aria-pressed={prefab === 'remove'} onClick={() => patchTown({ buildPrefab: 'remove' })}>{t('拆除')}</button>
         <button type="button" aria-pressed={prefab === 'nudge'} title={t('把长椅或路灯推开一点')} onClick={() => patchTown({ buildPrefab: 'nudge' })}>{t('推一推')}</button>
-        <button type="button" aria-pressed={isVoxel} title={t('在木框围出的地块里搭方块，每片街区都有一块')} onClick={() => patchTown({ buildPrefab: 'voxel' })}>{t('搭方块')}</button>
         <button type="button" aria-pressed={isArtifactOpen} title={t('在脚边放一个可变语义物件')} onClick={() => setArtifactOpen(!isArtifactOpen)}>{t('放语义物件')}</button>
       </div>
       {isArtifactOpen && (
@@ -73,19 +88,57 @@ export const BuildToolbar = () => {
         </form>
       )}
       {isVoxel && (
-        <div className="row wrap" aria-label={t('方块')}>
-          {BRUSHES.map(({ id, name }) => (
-            <button key={id} type="button" aria-pressed={brush === id} onClick={() => patchTown({ buildBrush: id })}>{name}</button>
-          ))}
-          {brush === 'tag' && <input value={tag} maxLength={MAX_PROP_LABEL} placeholder={t('这块方块是什么')} aria-label={t('方块标签')} onChange={(e) => patchTown({ buildTag: e.target.value })} />}
-          {brush !== 'tag' && VOXEL_PALETTE.slice(1).map((spec, i) => (
-            <button key={spec.name} type="button" className="swatch" aria-label={spec.name} title={spec.name}
-              aria-pressed={material === i + 1} style={{ background: spec.color }}
-              onClick={() => patchTown({ buildMaterial: i + 1 })} />
-          ))}
-          {brush !== 'tag' && <button type="button" aria-pressed={material === 0} onClick={() => patchTown({ buildMaterial: 0 })}>{t('拆方块')}</button>}
-          <button type="button" title={t('画一幅 16×16 像素画，立到这片街区的地块上')} onClick={() => patchTown({ panel: 'pixel' })}>{t('像素画板')}</button>
-        </div>
+        <>
+          <div className="row wrap" aria-label={t('方块')}>
+            {PRIMITIVE_SHAPES.slice(1).map((shapeName, idx) => (
+              <button
+                key={shapeName}
+                type="button"
+                aria-pressed={buildShape === idx + 1}
+                onClick={() => patchTown({ buildShape: idx + 1, buildBrush: 'single' })}
+              >
+                {shapeName}
+              </button>
+            ))}
+            <button type="button" onClick={() => patchTown({ buildRot: (buildRot + 1) & 7 })}>
+              {`↻ ${(buildRot & 3) * 90}°${buildRot & 4 ? '↕' : ''}`}
+            </button>
+          </div>
+          <div className="row wrap">
+            {SURFACE_FINISHES.map((fin, idx) => (
+              <button
+                key={fin}
+                type="button"
+                aria-pressed={buildFinish === idx}
+                onClick={() => patchTown({ buildFinish: idx })}
+              >
+                {fin}
+              </button>
+            ))}
+          </div>
+          <div className="row wrap">
+            {PAINT_COLORS.map((sw) => (
+              <button
+                key={sw.name}
+                type="button"
+                className="swatch"
+                aria-label={sw.name}
+                title={sw.name}
+                aria-pressed={buildPaintColor === sw.id}
+                style={{ background: sw.hex }}
+                onClick={() => patchTown({ buildPaintColor: sw.id })}
+              />
+            ))}
+          </div>
+          <div className="row wrap">
+            {BLUEPRINTS.map((bp) => (
+              <button key={bp} type="button" onClick={() => stampBlueprint(bp)}>
+                {`+ ${bp}`}
+              </button>
+            ))}
+            <button type="button" title={t('画一幅 16×16 像素画，立到这片街区的地块上')} onClick={() => patchTown({ panel: 'pixel' })}>{t('像素画板')}</button>
+          </div>
+        </>
       )}
       {!isTool && (
         <div className="row">
@@ -102,7 +155,7 @@ export const BuildToolbar = () => {
         </label>
       )}
       {isVoxel
-        ? <p className="hint">{HINTS[brush]}{' '}{t('建材剩')}{' '}<b data-testid="blocks">{blocks}</b><span className="detail">{t('：每天回来、走到新街区、照看褪色的东西、点亮建筑都能补充；拆自己的会退回')}</span>{t('。')}</p>
+        ? <p className="hint">{HINTS[brush]}</p>
         : <p className="hint">{HINTS[isTool ? prefab as 'remove' | 'nudge' : isRitual ? 'ritual' : 'place']}{' '}{t('本区块已用')}{' '}{standing.used}/{standing.quota}{t('。')}</p>}
     </section>
   );
