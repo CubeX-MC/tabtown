@@ -87,6 +87,7 @@ export interface AgentDeps {
   namePlaceAs?: (actor: ActorRuntime, clusterId: string, label: string) => void;
   onThoughtTrace?: (actor: ActorRuntime, trace: Extract<AgentAction, { type: 'thought_trace' }>) => void;
   survivalAs?: (actor: ActorRuntime, action: AgentAction) => void;
+  physicsAs?: (actor: ActorRuntime, action: Extract<AgentAction, { type: 'assist_haul' | 'repair_artifact' }>) => void;
   /** 一次代理推理完成 */
   onProxyReply: (request: ProxyRequest) => void;
   onProxyFailed: (request: ProxyRequest) => void;
@@ -336,6 +337,10 @@ export const createAgentController = (deps: AgentDeps) => {
       case 'collect_animal':
       case 'hunt_animal':
         return void deps.survivalAs?.(actor, action);
+      case 'assist_haul':
+      case 'repair_artifact':
+        busyWith(puppet, action.type === 'assist_haul' ? t('搭把手') : t('修复'));
+        return void deps.physicsAs?.(actor, action);
     }
   };
 

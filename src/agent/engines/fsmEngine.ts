@@ -408,6 +408,23 @@ const ecology = (me: Perception, mind: Mind): Decision | null => {
 export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): Decision => {
   const care = survival(me, mind);
   if (care) return care;
+  const haul = (me.activeHauls ?? []).find((h) => h.leaderId !== me.ownerPeerId && h.dist <= 14 && (h.strain01 > 0.4 || !h.canMove));
+  if (haul) {
+    return {
+      mind: { ...mind, restUntil: now + 8_000 },
+      actions: haul.dist > 2.2 ? [{ type: 'goto', x: haul.x, z: haul.z }, { type: 'assist_haul', artifactId: haul.artifactId, x: haul.x, z: haul.z }] : [{ type: 'assist_haul', artifactId: haul.artifactId, x: haul.x, z: haul.z }],
+      speech: null,
+    };
+  }
+  const repairItem = (me.pack ?? []).find((id) => id === 'timber' || id === 'stone');
+  const civic = (me.artifacts ?? []).find((a) => a.dist <= 10 && (a.durabilityRatio ?? 1) < 0.7);
+  if (repairItem && civic && rng() < 0.12) {
+    return {
+      mind: { ...mind, restUntil: now + 12_000 },
+      actions: civic.dist > 2.2 ? [{ type: 'goto', x: civic.x, z: civic.z }, { type: 'repair_artifact', artifactId: civic.artifactId, itemId: repairItem, x: civic.x, z: civic.z }] : [{ type: 'repair_artifact', artifactId: civic.artifactId, itemId: repairItem, x: civic.x, z: civic.z }],
+      speech: null,
+    };
+  }
   const farm = ecology(me, mind);
   if (farm && (me.hunger ?? 100) < 80) return farm;
   const urgent = decideReply(me, mind, now) ?? finishErrand(me, mind, now) ?? decideGreeting(me, mind, now);

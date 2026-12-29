@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
+import { artifactTitle } from '../app/artifactCopy';
 import { useTown } from '../app/context';
 import { interact } from '../app/interact';
 import { stageOf, STAGE_LABEL } from '../state/decay';
@@ -133,6 +134,10 @@ export const useNearbyPrompt = () => {
     const who = nearbyId ? actors.get(nearbyId)?.name ?? t('有人') : t('有人');
     return { icon: '✚', shortLabel: t('救助'), text: t('救助 {0}（绷带或熟食）', who) };
   }
+  if (nearby === 'haul') {
+    const hauled = useTownStore.getState().artifacts.find((a) => a.artifactId === nearbyId);
+    return { icon: '🤝', shortLabel: t('搭把手'), text: t('搭把手合搬「{0}」', hauled ? artifactTitle(hauled) : t('物件')) };
+  }
   if (nearby === 'artifact') {
     if (!artifact) return null;
     if (artifact.station?.kind === 'gramophone' || artifact.catalogId === 'gramophone') {
@@ -156,7 +161,7 @@ export const useNearbyPrompt = () => {
     const tpl = getSmallvilleTemplate(artifact.catalogId);
     const firstQa = tpl?.quickActions[0];
     const actionLabel = firstQa ? (lang === 'en' ? firstQa.labelEn : firstQa.labelZh) : t('动手');
-    const title = tpl ? (lang === 'en' ? tpl.nameEn : tpl.nameZh) : artifact.name;
+    const title = artifactTitle(artifact);
     const emoji = tpl?.activityKind === 'brew' ? '☕' : tpl?.activityKind === 'cook' ? '🍲' : tpl?.activityKind === 'music' ? '🎹' : tpl?.activityKind === 'paint' ? '🎨' : tpl?.activityKind === 'speak' ? '🎙' : tpl?.activityKind === 'garden' ? '🌿' : '✦';
     const detail = `${tpl ? actionLabel : t('使用')} · ${title}`;
     return {

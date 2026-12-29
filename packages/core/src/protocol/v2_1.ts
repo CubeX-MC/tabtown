@@ -1,5 +1,6 @@
 import { validateMicroGeometry, type MicroGeometrySpec } from './microGeometry.js';
 import type { MediaRelicMeta } from './mediaRelic.js';
+import type { ArtifactPhysics } from './physics.js';
 import type { ArtifactStationState } from './stations.js';
 import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
@@ -72,6 +73,13 @@ export interface SemanticArtifact {
   station?: ArtifactStationState;
   /** Optional lightweight Lost Media metadata pointer (NEVER raw file bytes). */
   relic?: MediaRelicMeta;
+  /** Continuous mass, durability, hardness, and footprint. Legacy records resolve defaults. */
+  physics?: ArtifactPhysics;
+  propKind?: string;
+  buildingKind?: string;
+  rot?: number;
+  /** Clean dismantle or destruction removes the structure from the shared world. */
+  dismantled?: boolean;
 }
 
 export interface MetabolicSnapshot {
@@ -85,7 +93,7 @@ export interface MetabolicSnapshot {
 // ---------- Protocol constants ----------
 
 export const MAX_ARTIFACTS_PER_PROP = 6;
-export const MAX_ARTIFACTS_PER_CHUNK = 64;
+export const MAX_ARTIFACTS_PER_CHUNK = 128;
 export const MAX_ARTIFACTS_PER_ACTOR = 4;
 export const MAX_ARTIFACT_NAME = 32;
 export const MAX_ARTIFACT_STATE = 120;

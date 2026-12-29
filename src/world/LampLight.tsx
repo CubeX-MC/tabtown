@@ -46,7 +46,15 @@ export const LampLight = () => {
   const town = useTown();
   const chunks = useTownStore((s) => s.window);
   const props = useTownStore((s) => s.props);
-  const lamps = useMemo(() => [...chunks.flatMap(lampsIn), ...props.flatMap(lampOf)], [chunks, props]);
+  const artifacts = useTownStore((s) => s.artifacts);
+  const lamps = useMemo(() => {
+    const live = artifacts.flatMap((artifact): Lamp[] => {
+      if (artifact.propKind !== 'lamp' || !artifact.pos || artifact.dismantled) return [];
+      return [{ x: artifact.pos.x, y: (BULBS.lamp?.y ?? 3) + heightAt(artifact.pos.x, artifact.pos.z), z: artifact.pos.z, radius: STREET_RADIUS, isIndoor: false }];
+    });
+    const indoor = chunks.flatMap(lampsIn).filter((lamp) => lamp.isIndoor);
+    return [...live, ...indoor, ...props.flatMap(lampOf)];
+  }, [artifacts, chunks, props]);
   const nextAt = useRef(0);
   const halo = useMemo(() => {
     const points = lamps.filter((l) => !l.isIndoor).flatMap((l) => [l.x, l.y, l.z]);
