@@ -9,6 +9,7 @@ import { BellModal } from './BellModal';
 import { BuildToolbar } from './BuildToolbar';
 import { BulletinModal } from './BulletinModal';
 import { ChatPanel } from './ChatPanel';
+import { ChronicleDrawer } from './ChronicleDrawer';
 import { ClaimsModal } from './ClaimsModal';
 import { DebugPanel } from './DebugPanel';
 import { InventoryHotbar } from './InventoryHotbar';
@@ -99,6 +100,7 @@ export const HudOverlay = () => {
       <RitualHud />
       <LayerBar />
       <ActorCard />
+      <ChronicleDrawer />
       <Banner />
       <Toast />
       {panel === 'bulletin' && <BulletinModal />}

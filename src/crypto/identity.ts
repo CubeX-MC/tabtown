@@ -41,6 +41,20 @@ export const createIdentity = (): Identity => {
   };
 };
 
+const GUEST_KEY = 'tabtown-guest-identity';
+/** Mint or reload an isolated per-tab guest identity in `sessionStorage` (`?guest=1`). */
+export const loadOrCreateGuestIdentity = (): Identity => {
+  try {
+    const raw = sessionStorage.getItem(GUEST_KEY);
+    if (raw) return { ...parseIdentity(JSON.parse(raw)), ephemeral: true };
+  } catch { /* ignore */ }
+  const guest: Identity = { ...createIdentity(), ephemeral: true };
+  try {
+    sessionStorage.setItem(GUEST_KEY, JSON.stringify(guest));
+  } catch { /* ignore */ }
+  return guest;
+};
+
 /** 解析并校验外部输入（导入文件 / 历史存储），公钥总是由私钥重新推导。 */
 export const parseIdentity = (raw: unknown): Identity => {
   const data = raw as Partial<Identity> | null;
@@ -111,6 +125,15 @@ export const loadOrCreateIdentity = (): Promise<Identity> => {
 
 const loadIdentityOnce = async (): Promise<Identity> => {
   if (!(await acquireIdentityLock())) return { ...createIdentity(), ephemeral: true };
+  return loadOrCreateMasterIdentity();
+};
+
+/**
+ * Always load (or create) the persistent master identity from IndexedDB without
+ * falling back to a random ephemeral key. Used with `acquireTabLease()` so a second
+ * tab immediately detects the same `masterId` and prompts Take Over / Observer / Guest.
+ */
+export const loadOrCreateMasterIdentity = async (): Promise<Identity> => {
   const stored = await kvGet<unknown>(IDENTITY_KEY);
   if (stored) {
     try {

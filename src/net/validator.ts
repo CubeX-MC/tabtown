@@ -1,6 +1,8 @@
 import { isWireMicroGeometry } from '../../packages/core/src/protocol/microGeometry';
 import { ACTIVITY_KINDS, SMALLVILLE_ARENAS } from '../../packages/core/src/protocol/smallvilleCatalog';
-import { isEnvelopeShape, isPeerId, verifyEnvelope } from '../crypto/signing';
+import { isBallotCommitShape, isBallotPollShape, isBallotRevealShape } from '../../packages/core/src/protocol/commitReveal';
+import { isDeviceCertShape, isKeyRotationShape, verifyCrossSignedEnvelope, type CrossSignedEnvelope } from '../../packages/core/src/protocol/identityCert';
+import { isEnvelopeShape, isPeerId } from '../crypto/signing';
 import { isSignedClaim, REJECT_REASONS } from './claimShape';
 import { isGenesisCore } from '../../packages/core/src/native/harness';
 import { isGroundItemRecord, isItemId, isItemSlot, isPhysicalContainer } from '../../packages/core/src/protocol/items';
@@ -162,6 +164,12 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
     isGenesisCore(p.genesisCore) && p.genesisCore.founderPeerIds[0] === s && typeof p.initialGoal === 'string' && p.initialGoal.length <= 120 &&
     isChunkKey(p.chunk) && isId(p.cradleId),
   native_cosign: (p) => isNativeKey(p.nativeId) && isStr(p.signature, 128, 1),
+  device_cert: (p, s) => isDeviceCertShape(p.cert) && p.cert.masterPub === s,
+  key_rotation: (p, s) => isKeyRotationShape(p.rotation) && p.rotation.oldMasterPub === s,
+  ballot_create: (p, s) => isChunkKey(p.chunk) && isBallotPollShape(p.poll) && p.poll.creatorMasterId === s,
+  ballot_commit: (p, s) => isChunkKey(p.chunk) && isBallotCommitShape(p.commit) && p.commit.masterId === s,
+  ballot_reveal: (p, s) => isChunkKey(p.chunk) && isBallotRevealShape(p.reveal) && p.reveal.masterId === s,
+  checkpoint_publish: (p) => isChunkKey(p.chunk) && typeof p.checkpoint === 'object' && p.checkpoint !== null && isChunkKey((p.checkpoint as { chunkKey?: unknown }).chunkKey),
   chat: (p, s) =>
     isActorOf(p.actorId, s) && (p.channel === 'proximity' || p.channel === 'chunk') &&
     isStr(p.text, MAX_CHAT_LENGTH, 1) && isVec3(p.pos) &&
@@ -486,7 +494,8 @@ export const createEnvelopeGate = (now: () => number = Date.now) => {
     const isBelowWindow = history.length >= REPLAY_WINDOW && raw.seq < Math.min(...history);
     if (isBelowWindow || history.includes(raw.seq)) return { ok: false, reason: 'replay' };
     if (!isLinkPayload(raw.payload, raw.senderPeerId)) return { ok: false, reason: 'payload' };
-    if (!verifyEnvelope(raw)) return { ok: false, reason: 'signature' };
+    const checked = verifyCrossSignedEnvelope(raw as CrossSignedEnvelope<unknown>, now());
+    if (!checked.ok) return { ok: false, reason: 'signature' };
     seen.set(raw.senderPeerId, [...history, raw.seq].slice(-REPLAY_WINDOW));
     return { ok: true, env: raw as SignedEnvelope<LinkPayload> };
   };

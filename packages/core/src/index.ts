@@ -172,3 +172,8 @@ export * from './protocol/items.js';
 export * from './protocol/conflict.js';
 export * from './protocol/microGeometry.js';
 export * from './protocol/smallvilleCatalog.js';
+export * from './protocol/identityCert.js';
+export * from './protocol/commitReveal.js';
+export * from './protocol/pow.js';
+export * from './protocol/checkpoint.js';
+export * from './protocol/chronicle.js';

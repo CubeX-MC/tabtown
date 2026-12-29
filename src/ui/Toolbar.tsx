@@ -106,6 +106,9 @@ export const Toolbar = () => {
         <Tool isQuiet icon="mesh" name={t('连接透视')} hint={t('显示四层宏观社会态势图（Tab）')} isOn={isMeshVisible} onUse={toggleMesh} />
         <Tool isQuiet icon="claims" name={t('承诺函')} hint={t('签发、兑付与转让承诺')} onUse={() => togglePanel('claims')}>{pending > 0 && <b className="badge">{pending}</b>}</Tool>
         <Tool isQuiet icon="debug" name={t('调试')} hint={t('身份标识与时间快进')} isOn={isDebugging} onUse={() => togglePanel('debug')} />
+        <button type="button" className="tool pill-toggle" aria-label={t('小镇日报')} title={t('只读小镇日报与状态检查点')} onClick={() => patchTown((s) => ({ isChronicleOpen: !s.isChronicleOpen }))}>
+          <span>{t('日报')}</span>
+        </button>
         <Tool isQuiet icon="settings" name={t('设置')} hint={t('画面、操作、身份、网络')} onUse={() => togglePanel('settings')} />
       </nav>
 
@@ -149,6 +152,7 @@ export const Toolbar = () => {
           <button type="button" onClick={() => { setMenuOpen(false); chooseFog(!isTuring); }}>{isTuring ? t('图灵迷雾') : t('开放观测')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); toggleMesh(); }}>{t('连接透视')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); togglePanel('claims'); }}>{t('承诺函')}{pending > 0 ? ` (${pending})` : ''}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); patchTown((s) => ({ isChronicleOpen: !s.isChronicleOpen })); }}>{t('小镇日报')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); togglePanel('settings'); }}>{t('设置')}</button>
         </div>
       )}

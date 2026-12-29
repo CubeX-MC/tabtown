@@ -102,6 +102,22 @@ import {
   inferActivityKind,
   isNearActiveMic,
   isNearCampfire,
+  computeCommitHash,
+  generateSaltHex,
+  tallyBallot,
+  computeChunkMerkleRoot,
+  signCheckpoint,
+  verifyCheckpoint,
+  dedupeChronicle,
+  powChallengeForBallot,
+  powChallengeForVote,
+  resolvePowBits,
+  solvePow,
+  type BallotCommit,
+  type BallotPoll,
+  type BallotReveal,
+  type ChunkCheckpoint,
+  type ChronicleEntry,
   type SignedEnvelope,
   type StorageAdapter,
   type TapToolResult,
@@ -277,6 +293,67 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const groundItems = new Map<string, GroundItemRecord>();
   const containers = new Map<string, PhysicalContainer>();
   const incidents: IncidentEvidence[] = [];
+  const ballotPolls = new Map<string, BallotPoll>();
+  const ballotCommits = new Map<string, BallotCommit>();
+  const ballotReveals = new Map<string, BallotReveal>();
+  const ballotSecrets = new Map<string, { choice: number; salt: string }>();
+  const checkpoints: ChunkCheckpoint[] = [];
+  const buildChronicle = (): ChronicleEntry[] => {
+    const out: ChronicleEntry[] = [];
+    for (const a of artifacts.values()) {
+      if (a.lastMutatedAt > 0 && a.stateText) {
+        out.push({
+          id: `art:${a.artifactId}:${a.lastMutatedAt}`,
+          ts: a.lastMutatedAt,
+          category: a.catalogId === 'ballot_box' ? 'civic' : 'creations',
+          actorMasterId: a.holderPeerId,
+          actorName: a.lastActorName || a.holderPeerId.slice(0, 8),
+          summary: `${a.name}: ${a.stateText}`,
+          verified: true,
+          refId: a.artifactId,
+        });
+      }
+    }
+    for (const p of props.values()) {
+      out.push({
+        id: `prop:${p.id}`,
+        ts: p.createdAt,
+        category: 'creations',
+        actorMasterId: p.creatorPeerId,
+        actorName: p.creatorPeerId.slice(0, 8),
+        summary: `Built ${p.kind}${p.label ? ` “${p.label}”` : ''}`,
+        verified: true,
+        refId: p.id,
+      });
+    }
+    for (const poll of ballotPolls.values()) {
+      const sealed = [...ballotCommits.values()].filter((c) => c.pollId === poll.pollId).length;
+      const revealed = [...ballotReveals.values()].filter((r) => r.pollId === poll.pollId).length;
+      out.push({
+        id: `ballot:${poll.pollId}:${revealed}`,
+        ts: poll.createdAt,
+        category: 'civic',
+        actorMasterId: poll.creatorMasterId,
+        actorName: poll.creatorMasterId.slice(0, 8),
+        summary: `Poll “${poll.question}” (${sealed} sealed, ${revealed} revealed)`,
+        verified: true,
+        refId: poll.pollId,
+      });
+    }
+    for (const cp of checkpoints) {
+      out.push({
+        id: `cp:${cp.chunkKey}:${cp.epoch}`,
+        ts: cp.timestamp,
+        category: 'checkpoints',
+        actorMasterId: Object.keys(cp.signatures)[0] ?? 'system',
+        actorName: `Merkle ×${Object.keys(cp.signatures).length}`,
+        summary: `${cp.chunkKey} epoch #${cp.epoch} · ${cp.merkleRoot.slice(0, 12)}…`,
+        verified: Object.keys(cp.signatures).length > 0,
+        refId: cp.merkleRoot,
+      });
+    }
+    return dedupeChronicle(out, 200);
+  };
   const propDurability = new Map<string, number>();
   const nodeReadyAt = new Map<string, number>();
   const presenceScores = new Map<PeerId, number>();
@@ -1161,6 +1238,29 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'move':
         if (payload.pos && typeof payload.pos === 'object') actorPos.set(fromPeerId, payload.pos as Vec3);
         return;
+      case 'ballot_create': {
+        const poll = payload.poll as BallotPoll | undefined;
+        if (poll && poll.pollId) ballotPolls.set(poll.pollId, poll);
+        return;
+      }
+      case 'ballot_commit': {
+        const commit = payload.commit as BallotCommit | undefined;
+        if (commit && commit.pollId && commit.masterId) ballotCommits.set(`${commit.pollId}:${commit.masterId}`, commit);
+        return;
+      }
+      case 'ballot_reveal': {
+        const reveal = payload.reveal as BallotReveal | undefined;
+        if (reveal && reveal.pollId && reveal.masterId) ballotReveals.set(`${reveal.pollId}:${reveal.masterId}`, reveal);
+        return;
+      }
+      case 'checkpoint_publish': {
+        const cp = payload.checkpoint as ChunkCheckpoint | undefined;
+        if (cp && verifyCheckpoint(cp).ok) {
+          checkpoints.push(cp);
+          if (checkpoints.length > 16) checkpoints.shift();
+        }
+        return;
+      }
       default:
         return;
     }
@@ -1352,6 +1452,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         };
       case 'town://world-map':
         return { chunks, currentChunk, peers: opts.transport.peers().length, props: [...props.values()].map((p) => ({ id: p.id, kind: p.kind, chunk: p.chunk, activationState: p.activationState })) };
+      case 'town://checkpoint':
+        return {
+          chunk: currentChunk,
+          latest: checkpoints.at(-1) ?? null,
+          checkpoints: checkpoints.slice(-8),
+        };
+      case 'town://chronicle':
+        return {
+          readOnly: true,
+          chunk: currentChunk,
+          count: buildChronicle().length,
+          entries: buildChronicle(),
+        };
       default:
         return null;
     }
@@ -2179,6 +2292,80 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const env = emit({ type: 'pilfer', targetKind: 'actor', targetId: targetEntry[1].actorId, slotIndex: slotIdx, pos: { ...targetEntry[1].pos }, chunk: currentChunk }, targetEntry[0]);
         emitSound('pilfer', targetEntry[1].actorId, targetEntry[1].pos, HEAR_PILFER_RADIUS_M);
         return { ok: true, eventSeq: env.seq };
+      }
+      case 'ballot_create': {
+        const question = String(args.question ?? '').trim().slice(0, 120);
+        const options = Array.isArray(args.options) ? args.options.map((o) => String(o).trim().slice(0, 48)).filter(Boolean).slice(0, 5) : [];
+        if (!question || options.length < 2) return { ok: false, error: 'invalid_ballot' };
+        const ts = now();
+        const pollId = `poll-${randomUUID().slice(0, 12)}`;
+        const commitDurationMs = Math.max(1_000, Number(args.commitDurationMs ?? 2 * 60_000));
+        const revealDurationMs = Math.max(1_000, Number(args.revealDurationMs ?? 2 * 60_000));
+        const pow = await solvePow(powChallengeForBallot(pollId, peerId), resolvePowBits());
+        const poll: BallotPoll = {
+          pollId,
+          question,
+          options,
+          creatorMasterId: peerId,
+          createdAt: ts,
+          commitDeadline: ts + commitDurationMs,
+          revealDeadline: ts + commitDurationMs + revealDurationMs,
+          pow,
+        };
+        ballotPolls.set(pollId, poll);
+        const env = emit({ type: 'ballot_create', poll, chunk: currentChunk });
+        return { ok: true, eventSeq: env.seq, data: { poll } };
+      }
+      case 'ballot_commit': {
+        const pollId = String(args.pollId ?? '');
+        if (!pollId) return { ok: false, error: 'missing_poll_id' };
+        const ts = now();
+        let commitHash = typeof args.commitHash === 'string' ? args.commitHash : '';
+        if (!commitHash) {
+          const choice = Number(args.choice ?? 0);
+          const salt = typeof args.salt === 'string' && args.salt.length >= 8 ? args.salt : generateSaltHex(16);
+          commitHash = await computeCommitHash(pollId, peerId, choice, salt);
+          ballotSecrets.set(pollId, { choice, salt });
+        }
+        const pow = await solvePow(powChallengeForVote(pollId, peerId), resolvePowBits());
+        const commit: BallotCommit = { pollId, masterId: peerId, commitHash, ts, pow };
+        ballotCommits.set(`${pollId}:${peerId}`, commit);
+        const env = emit({ type: 'ballot_commit', commit, chunk: currentChunk });
+        return { ok: true, eventSeq: env.seq, data: { commit, secret: ballotSecrets.get(pollId) ?? null } };
+      }
+      case 'ballot_reveal': {
+        const pollId = String(args.pollId ?? '');
+        const saved = ballotSecrets.get(pollId);
+        const choice = Number(args.choice ?? saved?.choice);
+        const salt = typeof args.salt === 'string' ? args.salt : saved?.salt ?? '';
+        if (!pollId || !Number.isInteger(choice) || salt.length < 8) return { ok: false, error: 'invalid_reveal' };
+        const reveal: BallotReveal = { pollId, masterId: peerId, choice, salt, ts: now() };
+        ballotReveals.set(`${pollId}:${peerId}`, reveal);
+        const env = emit({ type: 'ballot_reveal', reveal, chunk: currentChunk });
+        const poll = ballotPolls.get(pollId);
+        const tally = poll ? await tallyBallot(poll, [...ballotCommits.values()], [...ballotReveals.values()], Math.max(now(), poll.commitDeadline + 1)) : null;
+        return { ok: true, eventSeq: env.seq, data: { reveal, tally } };
+      }
+      case 'publish_checkpoint': {
+        const tallies = await Promise.all([...ballotPolls.values()].map((p) => tallyBallot(p, [...ballotCommits.values()], [...ballotReveals.values()])));
+        const { merkleRoot, itemCount } = await computeChunkMerkleRoot({
+          chunkKey: currentChunk,
+          artifacts: [...artifacts.values()],
+          props: [...props.values()].map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
+          containers: [...containers.values()],
+          ballotTallies: tallies,
+        });
+        const cp = signCheckpoint(signer, {
+          chunkKey: currentChunk,
+          epoch: (checkpoints.at(-1)?.epoch ?? 0) + 1,
+          timestamp: now(),
+          merkleRoot,
+          itemCount,
+          signatures: {},
+        });
+        checkpoints.push(cp);
+        const env = emit({ type: 'checkpoint_publish', checkpoint: cp, chunk: currentChunk });
+        return { ok: true, eventSeq: env.seq, data: { checkpoint: cp } };
       }
       default:
         return { ok: false, error: `unknown_tool:${name}` };

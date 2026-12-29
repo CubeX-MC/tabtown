@@ -55,6 +55,8 @@ export const TAP_RESOURCES: readonly TapResourceDef[] = [
   { uri: 'town://artifacts', name: 'Semantic Artifacts', description: 'Visible chunk/prop SemanticArtifacts and carried inventory (user text fenced as untrustedWorldText).', mimeType: 'application/json' },
   { uri: 'town://inventory', name: 'Backpack Inventory', description: 'Physical 8-slot backpack, active heldSlot, poise, stamina, and staggered state.', mimeType: 'application/json' },
   { uri: 'town://spatial-context', name: 'Spatial Context', description: 'Emergent spatial cues: enclosure detection, nearby structures, containers, resource nodes, dropped items, and recent incidents (zero hardcoded claims).', mimeType: 'application/json' },
+  { uri: 'town://checkpoint', name: 'Chunk Merkle Checkpoint', description: 'Latest verifiable SHA-256 Merkle root checkpoint and co-signatures for the active chunk.', mimeType: 'application/json' },
+  { uri: 'town://chronicle', name: 'Read-Only Town Chronicle', description: 'Passive read-only feed of verified world events, ballots, creations, claims, and checkpoints.', mimeType: 'application/json' },
 ];
 
 export const TAP_TOOLS: readonly TapToolDef[] = [
@@ -95,6 +97,9 @@ export const TAP_TOOLS: readonly TapToolDef[] = [
   { name: 'strike', description: 'Physical strike against an actor within 2.6m (consumes 20 stamina, deals 25/40 poise damage; KO drops items).', inputSchema: { type: 'object', properties: { targetActorId: { type: 'string' } }, required: ['targetActorId'] } },
   { name: 'damage_prop', description: 'Strike/damage a prop or container within 3m (breaks spill loot/materials).', inputSchema: { type: 'object', properties: { targetKind: { type: 'string', enum: ['prop', 'container'] }, targetId: { type: 'string' } }, required: ['targetKind'] } },
   { name: 'pilfer', description: 'Take an item directly from an unlocked/broken container or staggered actor within 2.2m.', inputSchema: { type: 'object', properties: { targetKind: { type: 'string', enum: ['actor', 'container'] }, targetId: { type: 'string' }, slotIndex: { type: 'integer', minimum: 0, maximum: 11 } }, required: ['targetKind', 'targetId', 'slotIndex'] } },
+  { name: 'ballot_create', description: 'Create a timed zero-server Commit-Reveal secret ballot poll.', inputSchema: { type: 'object', properties: { question: { type: 'string', maxLength: 120 }, options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 5 }, commitDurationMs: { type: 'integer' }, revealDurationMs: { type: 'integer' } }, required: ['question', 'options'] } },
+  { name: 'ballot_commit', description: 'Submit a sealed Commit-Reveal vote hash for an open ballot poll.', inputSchema: { type: 'object', properties: { pollId: { type: 'string' }, choice: { type: 'integer', minimum: 0, maximum: 4 }, salt: { type: 'string' }, commitHash: { type: 'string' } }, required: ['pollId'] } },
+  { name: 'ballot_reveal', description: 'Reveal a previously committed secret ballot vote during the reveal phase.', inputSchema: { type: 'object', properties: { pollId: { type: 'string' }, choice: { type: 'integer', minimum: 0, maximum: 4 }, salt: { type: 'string' } }, required: ['pollId', 'choice', 'salt'] } },
 ];
 
 export type CreditAttestationTag = 'reliable' | 'defaulted' | 'low_quality_host' | 'raider' | 'vandal';
