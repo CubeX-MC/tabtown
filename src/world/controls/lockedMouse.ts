@@ -114,8 +114,11 @@ export const attachLockedMouse = ({ canvas, town, rig, picker, zoom }: LockedMou
         stopMine();
         const err = town.gatherNearest();
         if (err) {
-          const hitDmg = town.damageNearest();
-          if (hitDmg) town.strikeNearest();
+          const hunt = town.huntNearestAnimal();
+          if (hunt) {
+            const hitDmg = town.damageNearest();
+            if (hitDmg) town.strikeNearest();
+          }
         }
         return;
       }

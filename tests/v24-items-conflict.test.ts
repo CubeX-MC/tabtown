@@ -129,7 +129,7 @@ describe('v2.4 tangible items, backpack, emergent territory, natural conflict & 
 
     // Spatial context detects enclosure & untrusted sign text without ownership claims
     const nodes = resourceNodesForChunk('0_0');
-    expect(nodes.length).toBe(12);
+    expect(nodes.length).toBe(19);
     const ctx = computeSpatialContext({
       chunk: '0_0',
       pos: { x: 0, y: 0, z: 0 },

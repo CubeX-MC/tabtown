@@ -14,7 +14,9 @@ export const WORLD_RADIUS_CHUNKS = 12;
 // 移动
 export const WALK_SPEED = 6;
 export const AGENT_SPEED = 2.2;
+/** Walk is the default cap; sprint may reach 1.45× when vitals allow it. */
 export const MAX_ALLOWED_SPEED = WALK_SPEED;
+export const SPRINT_SPEED = WALK_SPEED * 1.45;
 export const SPEED_TOLERANCE = 2.5;
 
 // 网络节奏

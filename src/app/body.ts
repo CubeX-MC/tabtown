@@ -1,12 +1,13 @@
 import type { ActorRuntime } from '../state/actors';
 import type { Pose } from '../state/pose';
-import { WALK_SPEED } from '../types/world';
+import { SPRINT_SPEED, WALK_SPEED } from '../types/world';
+import { computeMovementModifiers, defaultVitals, type ActorVitals } from '../../packages/core/src/protocol/vitals';
 import { floorAt, isHeadBlocked } from '../world/blockWalls';
 import { moveByDirection, type MoveTarget } from './movement';
 import { advance, type Walker } from './navigate';
 
-export const RUN_SPEED = 9;
-export const CROUCH_SPEED = 2.4;
+export const RUN_SPEED = SPRINT_SPEED;
+export const CROUCH_SPEED = WALK_SPEED * 0.45;
 const GRAVITY = 24;
 /** 刚好能跳上一格方块，跳不上两格 */
 const JUMP_SPEED = 8;
@@ -43,7 +44,7 @@ export interface BodyControls {
 }
 
 /** 主控角色的身体：走跑蹲跳、摆姿势、坐下、挨打后踉跄。不碰网络 */
-export const createBody = (self: ActorRuntime, now: () => number = Date.now) => {
+export const createBody = (self: ActorRuntime, now: () => number = Date.now, readVitals: () => ActorVitals = () => defaultVitals()) => {
   const input = { x: 0, z: 0 };
   const controls: BodyControls = { isRunning: false, isCrouching: false, facing: null, isGliding: false };
   /** 上一次的方向与此刻的步速，松手后用来滑停 */
@@ -64,7 +65,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now) => 
     target = null;
     walker.route = [];
   };
-  const isDown = () => now() < downUntil;
+  const isDown = () => now() < downUntil || readVitals().state === 'downed' || (self.vitalState === 'downed');
 
   /** 起身：从椅子上站到它前面 */
   const rise = () => {
@@ -116,13 +117,26 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now) => 
   const travel = (dt: number) => {
     const isSteering = Math.hypot(input.x, input.z) > 0.05;
     if (isSteering) halt();
-    const speed = controls.isCrouching ? CROUCH_SPEED : controls.isRunning ? RUN_SPEED : WALK_SPEED;
+    const mods = computeMovementModifiers(readVitals(), { sprint: controls.isRunning, crouch: controls.isCrouching });
+    if (!mods.canMove) return;
+    const speed = controls.isCrouching && mods.posture === 'crouch' && mods.speedMultiplier === 0.45 ? CROUCH_SPEED : WALK_SPEED * mods.speedMultiplier;
+    const sneakStep = (dx: number, dz: number, pace: number) => {
+      const from = { x: self.pos.x, z: self.pos.z };
+      const floor = floorAt(from.x, from.z, self.pos.y);
+      moveByDirection(self, dx, dz, speed * pace, dt);
+      if (!controls.isCrouching || isAirborne) return;
+      const nextFloor = floorAt(self.pos.x, self.pos.z, self.pos.y);
+      if (floor - nextFloor > 0.8) {
+        self.pos.x = from.x;
+        self.pos.z = from.z;
+      }
+    };
     if (!isSteering && !target) return coast(speed, dt);
     if (held !== 'none') rise();
     drift.pace = Math.min(1, Math.max(START_PACE, drift.pace) + dt / SPEED_UP_S);
     if (isSteering) {
       Object.assign(drift, { x: input.x, z: input.z });
-      moveByDirection(self, input.x, input.z, speed * drift.pace, dt);
+      sneakStep(input.x, input.z, drift.pace);
       return;
     }
     Object.assign(drift, { x: 0, z: 0 });
@@ -133,8 +147,10 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now) => 
     if (isDown()) return 'down';
     if (now() < swingUntil) return 'swing';
     if (held !== 'none') return held;
+    if (readVitals().state === 'downed') return 'down';
     if (controls.isCrouching) return 'crouch';
-    return controls.isRunning && isMoving ? 'run' : 'none';
+    if (readVitals().state === 'weakened' || readVitals().hp < 20 || readVitals().hunger <= 0) return isMoving ? 'weakened' : 'weakened';
+    return controls.isRunning && isMoving && computeMovementModifiers(readVitals(), { sprint: true, crouch: false }).canSprint ? 'run' : 'none';
   };
 
   return {

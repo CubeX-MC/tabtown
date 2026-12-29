@@ -3,7 +3,7 @@ import { t } from '../i18n';
 import { useTown } from '../app/context';
 import { interact } from '../app/interact';
 import { isInputFocused, stepBuildRotation } from '../state/ux';
-import { patchTown, useTownStore, type MeshLayers } from '../state/useTownStore';
+import { patchTown, showToast, useTownStore, type MeshLayers } from '../state/useTownStore';
 import { ActorCard } from './ActorCard';
 import { BellModal } from './BellModal';
 import { BuildToolbar } from './BuildToolbar';
@@ -13,6 +13,7 @@ import { ChronicleDrawer } from './ChronicleDrawer';
 import { ClaimsModal } from './ClaimsModal';
 import { DebugPanel } from './DebugPanel';
 import { InventoryHotbar } from './InventoryHotbar';
+import { VitalsHud } from './VitalsHud';
 import { LandmarkModal } from './LandmarkModal';
 import { LibraryModal } from './LibraryModal';
 import { MobileControls } from './MobileControls';
@@ -35,8 +36,11 @@ const useHotkeys = () => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const { panel, nearby, isBuilding, isPoseMenuOpen, isChatSheetOpen } = useTownStore.getState();
-      if (isInputFocused(e.target, document.activeElement, panel) || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (e.code === 'KeyE' && nearby) interact(town);
+      if (isInputFocused(e.target, document.activeElement, panel) || e.metaKey || e.altKey) return;
+      if (e.code === 'KeyH' && useTownStore.getState().vitalState === 'downed') { const err = town.distressCall(); if (err) showToast(err); }
+      else if (e.code === 'KeyF') { const err = town.consumeHeld(); if (err) showToast(err); }
+      else if (e.ctrlKey) return;
+      else if (e.code === 'KeyE' && nearby) interact(town);
       else if (e.code === 'KeyB') toggleBuild();
       else if (e.code === 'KeyR' && isBuilding) patchTown((s) => ({ buildRotY: stepBuildRotation(s.buildRotY, 45) }));
       else if (e.code === 'KeyG') town.beckon();
@@ -93,6 +97,7 @@ export const HudOverlay = () => {
       <MobileControls />
       <PoseMenu />
       <Hotbar />
+      <VitalsHud />
       <InventoryHotbar />
       <Crosshair />
       <RegionTitle />

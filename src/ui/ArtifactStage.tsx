@@ -7,6 +7,7 @@ import type { SemanticArtifact } from '../types/protocol';
 import { EaselPad, LeaveNote } from './ArtifactToys';
 import { BallotBoxSection } from './BallotBoxSection';
 import { PianoKeys } from './PianoKeys';
+import { StationModal } from './StationModal';
 import { lang, t } from '../i18n';
 
 const NOTES: Record<string, { verb: string; lead: string; placeholder: string; action: string }> = {
@@ -24,7 +25,9 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
   const [nextState, setNextState] = useState('');
   const [pulse, setPulse] = useState(0);
   const tpl = getSmallvilleTemplate(artifact.catalogId);
-  const [showNotes, setShowNotes] = useState(!tpl);
+  const isStation = artifact.station?.kind === 'smelter' || artifact.station?.kind === 'workbench' || artifact.catalogId === 'cooking_stove' || artifact.catalogId === 'craft_workbench';
+  const [showNotes, setShowNotes] = useState(!tpl && !isStation);
+  const [notesOpen, setNotesOpen] = useState(false);
   const canEdit = artifact.accessRule === 'public' || artifact.holderPeerId === town.peerId;
   const live = humanArtifactState(artifact);
   const display = artifact.catalogId === 'garden_bed'
@@ -46,8 +49,12 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
         <span className="inspector-title"><strong>{title}</strong></span>
         <button type="button" className="link" onClick={() => patchTown({ inspectedArtifactId: null })}>{t('收起')}</button>
       </header>
-      <div key={pulse} className={`artifact-scene kind-${kind}${pulse ? ' live' : ''}`} aria-hidden="true"><i /><i /><i /></div>
-      <p className="artifact-now">{live}</p>
+      {isStation && (
+        <button type="button" className="link" onClick={() => setNotesOpen(!notesOpen)}>{notesOpen ? t('收起说明') : t('笔记 / 扮演状态')}</button>
+      )}
+      {(!isStation || notesOpen) && <div key={pulse} className={`artifact-scene kind-${kind}${pulse ? ' live' : ''}`} aria-hidden="true"><i /><i /><i /></div>}
+      {(!isStation || notesOpen) && <p className="artifact-now">{live}</p>}
+      {canEdit && <StationModal artifact={artifact} />}
       {artifact.lastActorName && <p className="hint">{t('最近使用：{0}', artifact.lastActorName)}</p>}
       {!canEdit && <p className="hint">{t('这件东西现在不让你动')}</p>}
       {artifact.portable && artifact.parentKind === 'chunk_ground' && (
@@ -57,7 +64,7 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
       {canEdit && artifact.catalogId === 'upright_piano' && <PianoKeys onPhrase={(phrase) => act('play', phrase)} />}
       {canEdit && artifact.catalogId === 'painting_easel' && <EaselPad onLeave={(state) => act('paint', state)} />}
       {canEdit && note && <LeaveNote {...note} onLeave={(state) => act(note.verb, state)} />}
-      {canEdit && tpl && tpl.quickActions.length > 0 && (
+      {canEdit && !isStation && tpl && tpl.quickActions.length > 0 && (
         <div className="artifact-actions">
           {tpl.quickActions.map((qa) => (
             <button key={qa.id} type="button" onClick={() => act(qa.verb, qa.stateText)}>
@@ -66,10 +73,10 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
           ))}
         </div>
       )}
-      {canEdit && tpl && (
+      {canEdit && tpl && !isStation && (
         <button type="button" className="link" onClick={() => setShowNotes(!showNotes)}>{showNotes ? t('收起说明') : t('改写给别人看的说明')}</button>
       )}
-      {canEdit && showNotes && (
+      {canEdit && (showNotes || (isStation && notesOpen)) && (
         <form className="stack" onSubmit={(e) => {
           e.preventDefault();
           act(verb || t('互动'), nextState);

@@ -27,12 +27,37 @@ export const CRAFTABLE_ITEM_IDS = [
   'bearer_token',
 ] as const;
 
-export const ITEM_IDS = [...GATHERABLE_ITEM_IDS, ...CRAFTABLE_ITEM_IDS] as const;
+/** Foraged, cooked, medical, and workshop goods. Kept separate so the original craft list stays stable. */
+export const SURVIVAL_ITEM_IDS = [
+  'berry',
+  'wheat',
+  'wheat_seed',
+  'herb',
+  'herb_seed',
+  'raw_meat',
+  'egg',
+  'wool',
+  'bread',
+  'cooked_meat',
+  'cooked_egg',
+  'herb_tea',
+  'bandage',
+  'charcoal',
+  'stick',
+  'cloth',
+  'iron_ore',
+  'iron_ingot',
+  'campfire_kit',
+  'stone_axe',
+] as const;
+
+export const ITEM_IDS = [...GATHERABLE_ITEM_IDS, ...CRAFTABLE_ITEM_IDS, ...SURVIVAL_ITEM_IDS] as const;
 export type GatherableItemId = (typeof GATHERABLE_ITEM_IDS)[number];
 export type CraftableItemId = (typeof CRAFTABLE_ITEM_IDS)[number];
+export type SurvivalItemId = (typeof SURVIVAL_ITEM_IDS)[number];
 export type ItemId = (typeof ITEM_IDS)[number];
 
-export type ItemCategory = 'resource' | 'tool' | 'light' | 'container' | 'token' | 'banner' | 'key';
+export type ItemCategory = 'resource' | 'tool' | 'light' | 'container' | 'token' | 'banner' | 'key' | 'food' | 'medical' | 'fuel' | 'material';
 
 export interface ItemSpec {
   id: ItemId;
@@ -40,6 +65,10 @@ export interface ItemSpec {
   maxStack: number;
   label: string;
   emissive?: boolean;
+  foodValue?: number;
+  healValue?: number;
+  fuelMs?: number;
+  canRevive?: boolean;
 }
 
 export const BACKPACK_SLOTS = 8;
@@ -57,7 +86,7 @@ export const RESOURCE_RESPAWN_MS = 90_000;
 export const GROUND_ITEM_DECAY_MS = 30 * 60_000;
 
 export const ITEM_SPECS: Record<ItemId, ItemSpec> = {
-  timber: { id: 'timber', category: 'resource', maxStack: MAX_RESOURCE_STACK, label: 'Timber' },
+  timber: { id: 'timber', category: 'resource', maxStack: MAX_RESOURCE_STACK, label: 'Timber', fuelMs: 30_000 },
   stone: { id: 'stone', category: 'resource', maxStack: MAX_RESOURCE_STACK, label: 'Stone' },
   clay: { id: 'clay', category: 'resource', maxStack: MAX_RESOURCE_STACK, label: 'Clay' },
   prism_shard: { id: 'prism_shard', category: 'resource', maxStack: MAX_RESOURCE_STACK, label: 'Prism Shard', emissive: true },
@@ -71,6 +100,26 @@ export const ITEM_SPECS: Record<ItemId, ItemSpec> = {
   lockbox: { id: 'lockbox', category: 'container', maxStack: 1, label: 'Lockbox' },
   iron_key: { id: 'iron_key', category: 'key', maxStack: 1, label: 'Iron Key' },
   bearer_token: { id: 'bearer_token', category: 'token', maxStack: 1, label: 'Bearer Token' },
+  berry: { id: 'berry', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Berry', foodValue: 12, healValue: 2 },
+  wheat: { id: 'wheat', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Wheat' },
+  wheat_seed: { id: 'wheat_seed', category: 'material', maxStack: MAX_RESOURCE_STACK, label: 'Wheat Seed' },
+  herb: { id: 'herb', category: 'material', maxStack: MAX_RESOURCE_STACK, label: 'Herb' },
+  herb_seed: { id: 'herb_seed', category: 'material', maxStack: MAX_RESOURCE_STACK, label: 'Herb Seed' },
+  raw_meat: { id: 'raw_meat', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Raw Meat', foodValue: 10, healValue: -5 },
+  egg: { id: 'egg', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Egg' },
+  wool: { id: 'wool', category: 'material', maxStack: MAX_RESOURCE_STACK, label: 'Wool' },
+  bread: { id: 'bread', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Bread', foodValue: 35, healValue: 10, canRevive: true },
+  cooked_meat: { id: 'cooked_meat', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Cooked Meat', foodValue: 50, healValue: 25, canRevive: true },
+  cooked_egg: { id: 'cooked_egg', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Cooked Egg', foodValue: 25, healValue: 8, canRevive: true },
+  herb_tea: { id: 'herb_tea', category: 'medical', maxStack: MAX_RESOURCE_STACK, label: 'Herb Tea', foodValue: 15, healValue: 30, canRevive: true },
+  bandage: { id: 'bandage', category: 'medical', maxStack: MAX_RESOURCE_STACK, label: 'Bandage', foodValue: 0, healValue: 45, canRevive: true },
+  charcoal: { id: 'charcoal', category: 'fuel', maxStack: MAX_RESOURCE_STACK, label: 'Charcoal', fuelMs: 80_000 },
+  stick: { id: 'stick', category: 'material', maxStack: MAX_RESOURCE_STACK, label: 'Stick', fuelMs: 12_000 },
+  cloth: { id: 'cloth', category: 'material', maxStack: MAX_RESOURCE_STACK, label: 'Cloth' },
+  iron_ore: { id: 'iron_ore', category: 'resource', maxStack: MAX_RESOURCE_STACK, label: 'Iron Ore' },
+  iron_ingot: { id: 'iron_ingot', category: 'material', maxStack: MAX_RESOURCE_STACK, label: 'Iron Ingot' },
+  campfire_kit: { id: 'campfire_kit', category: 'tool', maxStack: 4, label: 'Campfire Kit' },
+  stone_axe: { id: 'stone_axe', category: 'tool', maxStack: 1, label: 'Stone Axe' },
 };
 
 export interface CraftRecipe {
@@ -145,10 +194,12 @@ export interface PhysicalContainer {
 export interface ResourceNode {
   nodeId: string;
   chunk: ChunkKey;
-  itemId: GatherableItemId;
+  itemId: ItemId;
   pos: { x: number; y: number; z: number };
   yieldQty: number;
 }
+
+export const FORAGE_ITEM_IDS = ['berry', 'herb', 'wheat', 'raw_meat', 'egg', 'wool', 'iron_ore'] as const;
 
 export const isItemId = (v: unknown): v is ItemId =>
   typeof v === 'string' && (ITEM_IDS as readonly string[]).includes(v);
@@ -450,6 +501,21 @@ export const resourceNodesForChunk = (chunk: ChunkKey, worldSeed = 20260101): Re
       yieldQty: itemId === 'prism_shard' ? 1 : 2,
     });
   }
+  // Extra forage so the workshop loop is playable before the ecology pass. Original 12 node ids stay stable.
+  for (let i = 0; i < FORAGE_ITEM_IDS.length; i += 1) {
+    const angle = hashInt(worldSeed, cx, cz, 80 + i * 3) * Math.PI * 2;
+    const dist = NODE_RING_MIN + hashInt(worldSeed, cx, cz, 81 + i * 3) * (NODE_RING_MAX - NODE_RING_MIN);
+    const itemId = FORAGE_ITEM_IDS[i] ?? 'berry';
+    const x = Math.round((centerX + Math.cos(angle) * dist) * 10) / 10;
+    const z = Math.round((centerZ + Math.sin(angle) * dist) * 10) / 10;
+    nodes.push({
+      nodeId: `${chunk}:forage:${i}:${itemId}`,
+      chunk,
+      itemId,
+      pos: { x, y: 0, z },
+      yieldQty: itemId === 'raw_meat' || itemId === 'iron_ore' ? 1 : 2,
+    });
+  }
   return nodes;
 };
 
@@ -491,7 +557,7 @@ export interface SpatialContext {
   }>;
   frequentActorsNearby: Array<{ peerId: PeerId; score: number }>;
   nearbyDroppedItems: Array<{ id: string; dist: number; slot: ItemSlot; pos: { x: number; y: number; z: number } }>;
-  nearbyResourceNodes: Array<{ nodeId: string; itemId: GatherableItemId; dist: number; pos: { x: number; y: number; z: number }; ready: boolean }>;
+  nearbyResourceNodes: Array<{ nodeId: string; itemId: ItemId; dist: number; pos: { x: number; y: number; z: number }; ready: boolean }>;
 }
 
 export const computeSpatialContext = (input: {

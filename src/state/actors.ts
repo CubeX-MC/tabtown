@@ -31,6 +31,9 @@ export interface ActorRuntime {
   poise?: number;
   isStaggered?: boolean;
   lastSwingAt?: number;
+  hp?: number;
+  hunger?: number;
+  vitalState?: 'healthy' | 'weakened' | 'downed';
   interpolator: Interpolator | null;
 }
 
@@ -75,6 +78,9 @@ export const applyTransform = (actor: ActorRuntime, packet: EphemeralTransformPa
   actor.heldArtifactId = packet.heldArtifactId;
   actor.poise = packet.poise;
   actor.isStaggered = packet.isStaggered;
+  actor.hp = packet.hp;
+  actor.hunger = packet.hunger;
+  actor.vitalState = packet.vitalState;
   if (packet.emote) Object.assign(actor, { emote: packet.emote, emoteUntil: now + EMOTE_LINGER_MS });
   actor.interpolator?.push(packet.pos, packet.rotY, packet.ts, now);
 };
@@ -110,6 +116,9 @@ export const toPacket = (actor: ActorRuntime, ts: number): EphemeralTransformPac
     ...(actor.heldItemId && { heldItemId: actor.heldItemId }),
   ...(actor.poise !== undefined && { poise: Math.round(actor.poise) }),
   ...(actor.isStaggered && { isStaggered: true }),
+  ...(actor.hp !== undefined && { hp: Math.round(actor.hp) }),
+  ...(actor.hunger !== undefined && { hunger: Math.round(actor.hunger) }),
+  ...(actor.vitalState && { vitalState: actor.vitalState }),
 });
 
 const round = (n: number): number => Math.round(n * 1000) / 1000;

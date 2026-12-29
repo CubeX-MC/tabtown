@@ -57,6 +57,7 @@ export const TAP_RESOURCES: readonly TapResourceDef[] = [
   { uri: 'town://spatial-context', name: 'Spatial Context', description: 'Emergent spatial cues: enclosure detection, nearby structures, containers, resource nodes, dropped items, and recent incidents (zero hardcoded claims).', mimeType: 'application/json' },
   { uri: 'town://checkpoint', name: 'Chunk Merkle Checkpoint', description: 'Latest verifiable SHA-256 Merkle root checkpoint and co-signatures for the active chunk.', mimeType: 'application/json' },
   { uri: 'town://chronicle', name: 'Read-Only Town Chronicle', description: 'Passive read-only feed of verified world events, ballots, creations, claims, and checkpoints.', mimeType: 'application/json' },
+  { uri: 'town://ecology', name: 'Chunk Ecology', description: 'Crops with evaluated stage/ripeness, animals with adult/love/yield status, carrying capacity, and the elected chunk shepherd.', mimeType: 'application/json' },
 ];
 
 export const TAP_TOOLS: readonly TapToolDef[] = [
@@ -100,6 +101,18 @@ export const TAP_TOOLS: readonly TapToolDef[] = [
   { name: 'ballot_create', description: 'Create a timed zero-server Commit-Reveal secret ballot poll.', inputSchema: { type: 'object', properties: { question: { type: 'string', maxLength: 120 }, options: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 5 }, commitDurationMs: { type: 'integer' }, revealDurationMs: { type: 'integer' } }, required: ['question', 'options'] } },
   { name: 'ballot_commit', description: 'Submit a sealed Commit-Reveal vote hash for an open ballot poll.', inputSchema: { type: 'object', properties: { pollId: { type: 'string' }, choice: { type: 'integer', minimum: 0, maximum: 4 }, salt: { type: 'string' }, commitHash: { type: 'string' } }, required: ['pollId'] } },
   { name: 'ballot_reveal', description: 'Reveal a previously committed secret ballot vote during the reveal phase.', inputSchema: { type: 'object', properties: { pollId: { type: 'string' }, choice: { type: 'integer', minimum: 0, maximum: 4 }, salt: { type: 'string' } }, required: ['pollId', 'choice', 'salt'] } },
+  { name: 'consume_item', description: 'Eat or use one consumable from the backpack (food or bandage).', inputSchema: { type: 'object', properties: { itemId: { type: 'string' } }, required: ['itemId'] } },
+  { name: 'revive_actor', description: 'Revive a downed actor within 2.4m using a bandage or cooked food. The rescuer must be alive.', inputSchema: { type: 'object', properties: { targetId: { type: 'string' }, itemId: { type: 'string' } }, required: ['targetId', 'itemId'] } },
+  { name: 'distress_call', description: 'When downed, broadcast a 24m help ping. Throttled to once every 6 seconds.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'station_insert', description: 'Settle a stove, then move items from the backpack into its input or fuel slot.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' }, slot: { type: 'string', enum: ['input', 'fuel'] }, itemId: { type: 'string' }, qty: { type: 'integer', minimum: 1, maximum: 16 } }, required: ['artifactId', 'slot', 'itemId', 'qty'] } },
+  { name: 'station_take', description: 'Settle a stove, then move a slot (input, fuel, or output) into the backpack.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' }, slot: { type: 'string', enum: ['input', 'fuel', 'output'] } }, required: ['artifactId', 'slot'] } },
+  { name: 'craft_recipe', description: 'Craft a workbench recipe while standing within 2.6m of the bench.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' }, recipeId: { type: 'string' }, count: { type: 'integer', minimum: 1, maximum: 8 } }, required: ['artifactId', 'recipeId'] } },
+  { name: 'plant_crop', description: 'Plant wheat_seed, herb_seed, or a berry on valid ground, consuming one seed.', inputSchema: { type: 'object', properties: { x: { type: 'number' }, z: { type: 'number' }, cropType: { type: 'string', enum: ['wheat', 'herb', 'berry'] } }, required: ['x', 'z', 'cropType'] } },
+  { name: 'water_crop', description: 'Water a crop plot so it grows 1.6× faster for 120 seconds.', inputSchema: { type: 'object', properties: { plotId: { type: 'string' } }, required: ['plotId'] } },
+  { name: 'harvest_crop', description: 'Harvest a ripe crop plot into the backpack. Unripe harvests are rejected.', inputSchema: { type: 'object', properties: { plotId: { type: 'string' } }, required: ['plotId'] } },
+  { name: 'feed_animal', description: 'Feed an animal its favorite food within 3m to enter love mode, or speed a baby\'s growth by 20%.', inputSchema: { type: 'object', properties: { animalId: { type: 'string' }, itemId: { type: 'string' } }, required: ['animalId', 'itemId'] } },
+  { name: 'collect_animal', description: 'Collect an egg from a recently fed chicken or wool from a sheep when the cooldown has elapsed.', inputSchema: { type: 'object', properties: { animalId: { type: 'string' } }, required: ['animalId'] } },
+  { name: 'hunt_animal', description: 'Strike an animal within 2.4m for 15 HP. A boar retaliates for 8 HP. Death drops raw_meat.', inputSchema: { type: 'object', properties: { animalId: { type: 'string' } }, required: ['animalId'] } },
 ];
 
 export type CreditAttestationTag = 'reliable' | 'defaulted' | 'low_quality_host' | 'raider' | 'vandal';

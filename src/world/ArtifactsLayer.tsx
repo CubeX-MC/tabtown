@@ -13,6 +13,7 @@ import type { ArtifactAccessRule, SemanticArtifact } from '../types/protocol';
 import { MicroGeometryMesh } from './MicroGeometryMesh';
 import { mountedMicroGroups } from './microTransforms';
 import { heightAt } from './relief';
+import { evaluateSmelterState, stationForCatalog } from '../../packages/core/src/protocol/stations';
 import { BUBBLE_STYLE, createTextSprite } from './textSprite';
 
 const RULE_COLOR: Readonly<Record<ArtifactAccessRule, string>> = {
@@ -134,7 +135,9 @@ const MicroArtifactNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: 
     : artifact.stateText;
   const kind = inferActivityKind(displayState, artifact.catalogId);
   const isActive = isSmallvilleActive(artifact, now);
-  const isCampfire = artifact.catalogId === 'campfire_hearth';
+  const station = artifact.station ?? stationForCatalog(artifact.catalogId, now);
+  const stoveBurning = station?.kind === 'smelter' && evaluateSmelterState(station.smelter, now).isBurning;
+  const isCampfire = artifact.catalogId === 'campfire_hearth' || stoveBurning;
   const showPill = hovered || isSelected || (isActive && !isCampfire && kind !== 'idle' && artifact.lastMutatedAt > 0);
   const shown = humanArtifactState(artifact, now);
   const shortState = shown.length > 22 ? `${shown.slice(0, 21)}…` : shown;

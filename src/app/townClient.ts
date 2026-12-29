@@ -79,6 +79,7 @@ import {
   pickKoDrops,
   removeSlotFromInventory,
   RESOURCE_RESPAWN_MS,
+  consumeItemCount,
   resourceNodesForChunk,
   spillContainerSlots,
   type ContainerKind,
@@ -88,6 +89,43 @@ import {
   type ItemSlot,
   type PhysicalContainer,
 } from '../../packages/core/src/protocol/items';
+import { canReviveItem, DISTRESS_COOLDOWN_MS, DISTRESS_RANGE_M, REVIVE_RANGE_SLACK_M } from '../../packages/core/src/protocol/vitals';
+import {
+  applyHarvestPlot,
+  canHarvestPlot,
+  CROP_REACH_M,
+  cropTypeForSeed,
+  evaluateCropStage,
+  harvestYieldsOf,
+  isCorePlantable,
+  makeCropPlotId,
+  PLANT_RANGE_M,
+  seedItemForCrop,
+  type CropPlotRecord,
+  type CropType,
+} from '../../packages/core/src/protocol/farming';
+import {
+  applyCollectAnimal,
+  applyFeedAnimal,
+  applyHuntAnimal,
+  COLLECT_RANGE_M,
+  createOffspring,
+  electChunkShepherd,
+  FEED_RANGE_M,
+  findBreedingPairs,
+  HUNT_RANGE_M,
+  isFavoriteFood,
+  livingCount,
+  MAX_ANIMALS_PER_CHUNK,
+  nextWanderWaypoint,
+  recoverySpawn,
+  WAYPOINT_INTERVAL_MS,
+  yieldReady,
+  type AnimalRecord,
+} from '../../packages/core/src/protocol/ecology';
+import { isPlantableGround } from '../world/layout';
+import { poseOf, setWaypoint, syncSeedPoses } from '../world/ecologyRuntime';
+import { consumeFromPack, craftWorkbenchRecipe, decaySelf, hurt, insertSmelterSlot, stationOf, takeSmelterSlot, validateRevive, vitalsFromStore, addSlotToInventory as addStack } from './survival';
 import {
   buildIncidentEvidence,
   createPoiseTracker,
@@ -300,6 +338,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const nextGround = world.allGroundItems();
     const nextContainers = world.allContainers();
     const curChunk = aoi.current();
+    const nextCrops = aoi.window().flatMap((key) => world.view(key).crops);
+    const nextAnimals = aoi.window().flatMap((key) => world.view(key).animals);
     patchTown({
       props: world.allProps().filter((p) => !social.isHidden(p.creatorPeerId)),
       notes: town.notes.filter(visible),
@@ -310,6 +350,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       groundItems: nextGround,
       containers: nextContainers,
       incidents: world.allIncidents().slice(-60),
+      crops: nextCrops,
+      animals: nextAnimals,
     });
     mason.sync();
     natives.sync();
@@ -331,8 +373,20 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     true,
   );
+  self.hp = 100;
+  self.hunger = 100;
+  self.vitalState = 'healthy';
   actors.set(self.id, self);
-  const body = createBody(self);
+  const body = createBody(self, Date.now, () => {
+    const s = useTownStore.getState();
+    return {
+      hp: s.hp,
+      hunger: s.hunger,
+      state: s.vitalState,
+      lastVitalSyncAt: s.lastVitalSyncAt,
+      ...(s.vitalState === 'downed' && { downedReason: s.downedReason ?? 'hazard', downedAt: s.lastVitalSyncAt }),
+    };
+  });
   const materials = createMaterials(stored.materials);
   // v2.4: physical vitals, resource cooldowns, and witness poise anti-cheat tracker
   const nodeReadyAt = new Map<string, number>();
@@ -341,6 +395,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   let lastStaminaAt = Date.now();
   let lastHitAt = 0;
   let lastStrikeAt = 0;
+  let lastDistressAt = 0;
+  let lastSprintHintAt = 0;
+  let survivalOnline = true;
   const syncSelfHeld = () => {
     const inv = useTownStore.getState().inventory;
     self.heldItemId = heldItemIdOf(inv);
@@ -363,6 +420,41 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       patchTown({ stamina, poise });
     }
     syncSelfHeld();
+    const moving = Math.hypot(body.input.x, body.input.z) > 0.05;
+    const online = survivalOnline && (typeof document === 'undefined' || !document.hidden);
+    const decayed = decaySelf(vitalsFromStore(s), at, {
+      isMoving: moving,
+      isSprinting: body.controls.isRunning && moving,
+      isCrouching: body.controls.isCrouching,
+      isOnline: online,
+    }, self.pos, s.artifacts);
+    const latest = useTownStore.getState();
+    if (latest.lastVitalSyncAt !== s.lastVitalSyncAt || latest.hp !== s.hp || latest.hunger !== s.hunger || latest.vitalState !== s.vitalState) {
+      self.hp = latest.hp;
+      self.hunger = latest.hunger;
+      self.vitalState = latest.vitalState;
+      if (latest.vitalState === 'downed') {
+        body.halt();
+        self.pose = 'down';
+      }
+      return;
+    }
+    if (decayed.hp !== s.hp || decayed.hunger !== s.hunger || decayed.state !== s.vitalState || decayed.lastVitalSyncAt !== s.lastVitalSyncAt) {
+      patchTown({
+        hp: decayed.hp,
+        hunger: decayed.hunger,
+        vitalState: decayed.state,
+        lastVitalSyncAt: decayed.lastVitalSyncAt,
+        ...(decayed.downedReason && { downedReason: decayed.downedReason }),
+      });
+    }
+    self.hp = decayed.hp;
+    self.hunger = decayed.hunger;
+    self.vitalState = decayed.state;
+    if (decayed.state === 'downed') {
+      body.halt();
+      self.pose = 'down';
+    }
   };
   // Physical slots retain only the signed artifact id. A container is a prop mount.
   const moveArtifact = (id:string, targetKind:ArtifactParentKind, targetId:string, pos?:Vec3):string|null => {
@@ -552,7 +644,22 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
 
   const onTransform = (packet: EphemeralTransformPacket, link: AuthedLink) => {
     if (social.isHidden(link.peerId)) return;
-    if (!movement.accept(packet.actorId, packet.pos)) return transport.reportViolation(link, 'speed');
+    const canSprint = (packet.hp ?? 100) >= 30 && (packet.hunger ?? 100) >= 30 && packet.vitalState !== 'downed';
+    const downed = packet.vitalState === 'downed' || packet.hp === 0;
+    if (!movement.accept(packet.actorId, packet.pos, {
+      downed,
+      sprinting: packet.pose === 1,
+      canSprint,
+    })) {
+      const fallen = actors.get(packet.actorId);
+      if (downed && fallen) {
+        fallen.hp = packet.hp ?? 0;
+        fallen.hunger = packet.hunger ?? fallen.hunger;
+        fallen.vitalState = 'downed';
+        fallen.pose = 'down';
+      }
+      return transport.reportViolation(link, 'speed');
+    }
     const existing = actors.get(packet.actorId);
     if (packet.isStaggered) poiseTracker.observeStagger(packet.actorId, true);
     if (existing) {
@@ -896,6 +1003,22 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           regenVitals(at);
           lastHitAt = at;
           const nextPoise = Math.max(0, useTownStore.getState().poise - payload.damage);
+          const hurtVitals = hurt(vitalsFromStore(useTownStore.getState()), payload.damage, at);
+          patchTown({
+            hp: hurtVitals.hp,
+            hunger: hurtVitals.hunger,
+            vitalState: hurtVitals.state,
+            lastVitalSyncAt: hurtVitals.lastVitalSyncAt,
+            ...(hurtVitals.downedReason && { downedReason: hurtVitals.downedReason }),
+          });
+          self.hp = hurtVitals.hp;
+          self.hunger = hurtVitals.hunger;
+          self.vitalState = hurtVitals.state;
+          if (hurtVitals.state === 'downed') {
+            body.halt();
+            self.pose = 'down';
+            showToast(t('你倒下了，等待别人来救'));
+          }
           if (nextPoise <= 0 && at >= useTownStore.getState().staggeredUntil) {
             const ko = pickKoDrops(useTownStore.getState().inventory);
             patchTown({ poise: 0, staggeredUntil: at + STAGGER_DURATION_MS, inventory: ko.inventory });
@@ -909,6 +1032,57 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           }
           syncSelfHeld();
         }
+        return undefined;
+      }
+      case 'revive_actor': {
+        if (!canReviveItem(payload.itemId)) return undefined;
+        if (payload.targetActorId !== self.id) {
+          const target = actors.get(payload.targetActorId);
+          if (target && Math.hypot(payload.pos.x - target.pos.x, payload.pos.z - target.pos.z) <= REVIVE_RANGE_SLACK_M) {
+            target.vitalState = 'healthy';
+            target.hp = payload.itemId === 'bandage' ? 40 : 25;
+            if (target.pose === 'down') target.pose = 'none';
+          }
+          return undefined;
+        }
+        if (Math.hypot(payload.pos.x - self.pos.x, payload.pos.z - self.pos.z) > REVIVE_RANGE_SLACK_M) return undefined;
+        const s = useTownStore.getState();
+        if (s.vitalState !== 'downed' && s.hp > 0) return undefined;
+        const hp = payload.itemId === 'bandage' ? 40 : 25;
+        const hunger = Math.max(s.hunger, payload.itemId === 'bandage' ? 20 : 35);
+        patchTown({ hp, hunger, vitalState: 'healthy', lastVitalSyncAt: Date.now(), downedReason: undefined });
+        self.hp = hp;
+        self.hunger = hunger;
+        self.vitalState = 'healthy';
+        self.pose = 'none';
+        showToast(t('有人把你救起来了'));
+        return undefined;
+      }
+      case 'distress_call': {
+        const who = actors.get(payload.actorId);
+        if (who) {
+          who.bubble = t('需要帮助！（倒下了）');
+          who.bubbleUntil = Date.now() + 4_000;
+        }
+        if (Math.hypot(payload.pos.x - self.pos.x, payload.pos.z - self.pos.z) <= DISTRESS_RANGE_M) {
+          showToast(t('{0} 倒下了，需要帮助', who?.name ?? t('有人')));
+        }
+        return undefined;
+      }
+      case 'station_insert':
+      case 'station_take':
+      case 'craft_recipe':
+      case 'consume_item':
+      case 'plant_crop':
+      case 'water_crop':
+      case 'harvest_crop':
+      case 'feed_animal':
+      case 'collect_animal':
+      case 'hunt_animal':
+        return undefined;
+      case 'animal_waypoints': {
+        if (payload.shepherdPeerId !== senderPeerId) return undefined;
+        for (const pt of payload.points) setWaypoint(pt.id, pt.x, pt.z);
         return undefined;
       }
       case 'damage_prop': {
@@ -1042,6 +1216,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     }
   };
 
+  let liveClient: TownClient | null = null;
+
   // ---------- 智能体 ----------
   const agents = createAgentController({
     peerId,
@@ -1123,6 +1299,23 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     placeVoxelAs: (_actor, x, y, z, material) => {
       mason.placeVoxelAt(aoi.current(), x, y, z, material);
+    },
+    survivalAs: (actor, action) => {
+      const api = liveClient;
+      if (!api || actor.id !== self.id) return;
+      if (action.type === 'consume_item') api.consumeItem(action.itemId);
+      else if (action.type === 'revive_actor') api.reviveNearest();
+      else if (action.type === 'distress_call') api.distressCall();
+      else if (action.type === 'station_insert') api.stationInsert(action.artifactId, action.slot, action.itemId, action.qty);
+      else if (action.type === 'station_take') api.stationTake(action.artifactId, action.slot);
+      else if (action.type === 'craft_recipe') api.craftRecipe(action.artifactId, action.recipeId, action.count);
+      else if (action.type === 'gather_node') api.gatherNearest();
+      else if (action.type === 'plant_crop') api.plantCrop(action.x, action.z, action.cropType);
+      else if (action.type === 'water_crop') api.waterCrop(action.plotId);
+      else if (action.type === 'harvest_crop') api.harvestCrop(action.plotId);
+      else if (action.type === 'feed_animal') api.feedAnimal(action.animalId, action.itemId);
+      else if (action.type === 'collect_animal') api.collectAnimal(action.animalId);
+      else if (action.type === 'hunt_animal') api.huntAnimal(action.animalId);
     },
     onThoughtTrace: (actor, trace) => {
       const summary = stripThinking(trace.summary).trim().slice(0, 280);
@@ -1340,7 +1533,214 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   syncActorIds();
   patchTown({ status: 'ready', identity, isSeeding: stored.isSeeding, turnServers: stored.turn.length });
 
-  return {
+  let lastEcologyLogAt = 0;
+  let lastEmptyAt = 0;
+  const noteEcology = (text: string) => {
+    const now = Date.now();
+    if (now - lastEcologyLogAt < 45_000) return;
+    lastEcologyLogAt = now;
+    world.addLog(aoi.current(), { id: `eco:${now}:${peerId.slice(0, 6)}`, text, authorPeerId: peerId, createdAt: now });
+  };
+  const liveAnimals = (): AnimalRecord[] => {
+    const list = useTownStore.getState().animals;
+    syncSeedPoses(list);
+    return list.map((a) => {
+      const p = poseOf(a);
+      return { ...a, x: p.x, z: p.z };
+    });
+  };
+  const nearestAnimal = (range: number) =>
+    liveAnimals()
+      .filter((a) => a.alive)
+      .map((a) => ({ a, d: Math.hypot(self.pos.x - a.x, self.pos.z - a.z) }))
+      .filter((x) => x.d <= range)
+      .sort((a, b) => a.d - b.d)[0]?.a;
+  const plantAt = (x: number, z: number, cropType?: CropType): string | null => {
+    const s = useTownStore.getState();
+    if (s.vitalState === 'downed') return t('倒下时没法动手');
+    const held = s.inventory.slots[s.inventory.heldSlot];
+    const seed = cropType ?? (held?.kind === 'item' ? cropTypeForSeed(held.itemId) : null);
+    if (!seed) return t('手里没有种子');
+    const chunk = chunkAt({ x, z });
+    if (Math.hypot(self.pos.x - x, self.pos.z - z) > PLANT_RANGE_M) return t('再走近一点');
+    if (!isCorePlantable(chunk, x, z) || !isPlantableGround(x, z)) return t('这里不能播种');
+    if (s.crops.some((c) => Math.hypot(c.x - x, c.z - z) < 0.9)) return t('这块地已经种了');
+    const seedItem = seedItemForCrop(seed);
+    const nextInv = consumeItemCount(s.inventory, seedItem, 1);
+    if (!nextInv) return t('背包里没有这个');
+    const now = Date.now();
+    const plot: CropPlotRecord = {
+      id: makeCropPlotId(chunk, seed, peerId, now, x, z),
+      chunkKey: chunk, x, z, cropType: seed, plantedAt: now, plantedBy: peerId, createdAt: now, authorPeerId: peerId,
+    };
+    world.putCrop(chunk, plot);
+    patchTown({ inventory: nextInv, crops: [...s.crops.filter((c) => c.id !== plot.id), plot] });
+    syncSelfHeld();
+    broadcast({ type: 'plant_crop', actorId: self.id, x, z, cropType: seed, chunk });
+    showToast(t('种下了 {0}', seed));
+    return null;
+  };
+  const waterPlot = (plotId: string): string | null => {
+    const s = useTownStore.getState();
+    if (s.vitalState === 'downed') return t('倒下时没法动手');
+    const plot = s.crops.find((c) => c.id === plotId);
+    if (!plot) return t('找不到这块地');
+    if (Math.hypot(self.pos.x - plot.x, self.pos.z - plot.z) > CROP_REACH_M) return t('再走近一点');
+    const now = Date.now();
+    const next = { ...plot, wateredAt: now, createdAt: now, authorPeerId: peerId };
+    world.putCrop(plot.chunkKey, next);
+    patchTown((st) => ({ crops: st.crops.map((c) => (c.id === plotId ? next : c)) }));
+    broadcast({ type: 'water_crop', actorId: self.id, plotId, chunk: plot.chunkKey });
+    showToast(t('浇了水'));
+    return null;
+  };
+  const harvestPlot = (plotId: string): string | null => {
+    const s = useTownStore.getState();
+    if (s.vitalState === 'downed') return t('倒下时没法动手');
+    const plot = s.crops.find((c) => c.id === plotId);
+    if (!plot) return t('找不到这块地');
+    if (Math.hypot(self.pos.x - plot.x, self.pos.z - plot.z) > CROP_REACH_M) return t('再走近一点');
+    const now = Date.now();
+    const ready = canHarvestPlot(plot, now);
+    if (!ready.ok) return t('还没成熟');
+    let inv = s.inventory;
+    for (const y of harvestYieldsOf(plot)) {
+      const added = addStack(inv, { kind: 'item', itemId: y.itemId, qty: y.qty });
+      if (added.remainder > 0 && added.slotIndex < 0) return t('背包已满');
+      inv = added.inventory;
+    }
+    const next = applyHarvestPlot(plot, now, peerId);
+    world.putCrop(plot.chunkKey, next);
+    patchTown((st) => ({ inventory: inv, crops: next.cleared ? st.crops.filter((c) => c.id !== plotId) : st.crops.map((c) => (c.id === plotId ? next : c)) }));
+    syncSelfHeld();
+    broadcast({ type: 'harvest_crop', actorId: self.id, plotId, chunk: plot.chunkKey });
+    const label = harvestYieldsOf(plot).map((y) => `+${y.qty} ${y.itemId}`).join(', ');
+    showToast(label);
+    noteEcology(t('Bountiful wheat harvest'));
+    return null;
+  };
+  const feedOne = (animalId: string, itemId: string): string | null => {
+    const s = useTownStore.getState();
+    if (s.vitalState === 'downed') return t('倒下时没法动手');
+    const animal = liveAnimals().find((a) => a.id === animalId);
+    const durable = s.animals.find((a) => a.id === animalId);
+    if (!animal || !durable) return t('身边没有动物');
+    if (Math.hypot(self.pos.x - animal.x, self.pos.z - animal.z) > FEED_RANGE_M) return t('再走近一点');
+    const fed = applyFeedAnimal(durable, itemId, Date.now(), peerId);
+    if (!fed.ok) return t('它不吃这个');
+    const nextInv = consumeItemCount(s.inventory, itemId as never, 1);
+    if (!nextInv) return t('背包里没有这个');
+    world.putAnimal(durable.chunkKey, fed.animal);
+    patchTown((st) => ({ inventory: nextInv, animals: st.animals.map((a) => (a.id === animalId ? fed.animal : a)) }));
+    syncSelfHeld();
+    broadcast({ type: 'feed_animal', actorId: self.id, animalId, itemId: itemId as never, chunk: durable.chunkKey });
+    showToast(t('喂过了'));
+    return null;
+  };
+  const collectOne = (animalId: string): string | null => {
+    const s = useTownStore.getState();
+    const animal = liveAnimals().find((a) => a.id === animalId);
+    const durable = s.animals.find((a) => a.id === animalId);
+    if (!animal || !durable) return t('身边没有动物');
+    if (Math.hypot(self.pos.x - animal.x, self.pos.z - animal.z) > COLLECT_RANGE_M) return t('再走近一点');
+    const got = applyCollectAnimal(durable, Date.now(), peerId);
+    if (!got.ok) return t('还不能收取');
+    const added = addStack(s.inventory, { kind: 'item', itemId: got.itemId, qty: got.qty });
+    if (added.slotIndex < 0) return t('背包已满');
+    world.putAnimal(durable.chunkKey, got.animal);
+    patchTown((st) => ({ inventory: added.inventory, animals: st.animals.map((a) => (a.id === animalId ? got.animal : a)) }));
+    syncSelfHeld();
+    broadcast({ type: 'collect_animal', actorId: self.id, animalId, chunk: durable.chunkKey });
+    showToast(t('收取到 {0} ×{1}', got.itemId, got.qty));
+    return null;
+  };
+  const huntOne = (animalId: string): string | null => {
+    const s = useTownStore.getState();
+    if (s.vitalState === 'downed') return t('倒下时没法动手');
+    const animal = liveAnimals().find((a) => a.id === animalId);
+    const durable = s.animals.find((a) => a.id === animalId);
+    if (!animal || !durable) return t('身边没有猎物');
+    if (Math.hypot(self.pos.x - animal.x, self.pos.z - animal.z) > HUNT_RANGE_M) return t('再走近一点');
+    const now = Date.now();
+    const hit = applyHuntAnimal(durable, now, peerId);
+    if (!hit.ok) return t('已经倒下了');
+    world.putAnimal(durable.chunkKey, hit.animal);
+    let inv = s.inventory;
+    if (hit.died && hit.drop) {
+      const added = addStack(inv, { kind: 'item', itemId: hit.drop.itemId, qty: hit.drop.qty });
+      inv = added.inventory;
+      if (added.remainder > 0) dropToGround({ kind: 'item', itemId: hit.drop.itemId, qty: added.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', animal.chunkKey);
+    }
+    patchTown((st) => ({ inventory: inv, animals: st.animals.map((a) => (a.id === animalId ? hit.animal : a)) }));
+    if (hit.retaliation > 0) {
+      const hurtVitals = hurt(vitalsFromStore(useTownStore.getState()), hit.retaliation, now);
+      patchTown({ hp: hurtVitals.hp, hunger: hurtVitals.hunger, vitalState: hurtVitals.state, lastVitalSyncAt: hurtVitals.lastVitalSyncAt, ...(hurtVitals.downedReason && { downedReason: hurtVitals.downedReason }) });
+      self.hp = hurtVitals.hp;
+      showToast(t('野猪顶了你一下'));
+    }
+    syncSelfHeld();
+    broadcast({ type: 'hunt_animal', actorId: self.id, animalId, chunk: durable.chunkKey });
+    return null;
+  };
+  const ecologyInteract = (): string | null => {
+    const s = useTownStore.getState();
+    const held = s.inventory.slots[s.inventory.heldSlot];
+    const heldId = held?.kind === 'item' ? held.itemId : undefined;
+    if (s.nearby === 'plant' && heldId) {
+      const preview = s.plantPreview;
+      return plantAt(preview?.x ?? self.pos.x + Math.sin(self.rotY), preview?.z ?? self.pos.z + Math.cos(self.rotY));
+    }
+    if (s.nearby === 'crop' && s.nearbyId) {
+      const plot = s.crops.find((c) => c.id === s.nearbyId);
+      if (!plot) return t('找不到这块地');
+      return evaluateCropStage(plot, Date.now()).isRipe ? harvestPlot(plot.id) : waterPlot(plot.id);
+    }
+    if (s.nearby === 'animal' && s.nearbyId) {
+      const animal = liveAnimals().find((a) => a.id === s.nearbyId);
+      if (!animal) return t('身边没有动物');
+      if (heldId && isFavoriteFood(animal.species, heldId)) return feedOne(animal.id, heldId);
+      if (yieldReady(animal, Date.now())) return collectOne(animal.id);
+      return t('靠近后可以喂食、收取或打猎');
+    }
+    return t('身边没有可互动的农牧目标');
+  };
+
+  timers.push(setInterval(() => {
+    const now = Date.now();
+    const chunk = aoi.current();
+    const animals = liveAnimals().filter((a) => a.chunkKey === chunk);
+    const cards = useTownStore.getState().agentCards;
+    const online = [
+      { peerId, isDaemon: false },
+      ...transport.links().map((l) => ({
+        peerId: l.peerId,
+        isDaemon: Object.values(cards).some((c) => c.peerId === l.peerId && c.runtime === 'headless_mcp'),
+      })),
+    ];
+    const shepherd = electChunkShepherd(online);
+    if (shepherd !== peerId) return;
+    const posed = animals.map((a) => ({ ...a, ...poseOf(a) }));
+    for (const [a, b] of findBreedingPairs(posed, now)) {
+      if (livingCount(useTownStore.getState().animals.filter((x) => x.chunkKey === chunk)) >= MAX_ANIMALS_PER_CHUNK) break;
+      const born = createOffspring(a, b, now, peerId);
+      world.putAnimal(chunk, born.parentA);
+      world.putAnimal(chunk, born.parentB);
+      world.putAnimal(chunk, born.baby);
+      noteEcology(`A baby ${born.baby.species} was born in the ${chunk} meadow`);
+    }
+    if (livingCount(animals) < 3) lastEmptyAt ||= now;
+    else lastEmptyAt = 0;
+    const recovered = recoverySpawn(chunk, animals, now, lastEmptyAt || undefined, peerId);
+    if (recovered) {
+      world.putAnimal(chunk, recovered);
+      lastEmptyAt = 0;
+    }
+    const points = posed.filter((a) => a.alive).map((a) => nextWanderWaypoint(a, now, posed));
+    for (const pt of points) setWaypoint(pt.id, pt.x, pt.z);
+    if (points.length) broadcast({ type: 'animal_waypoints', chunk, ts: now, shepherdPeerId: peerId, points });
+  }, WAYPOINT_INTERVAL_MS));
+
+  const client = {
     peerId,
     self,
     input: body.input,
@@ -1893,7 +2293,176 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         incidents: s.incidents,
         ballots: s.ballots.map((poll) => ({ poll })),
         checkpoints: s.checkpoints,
+        crops: s.crops,
+        animals: s.animals,
       });
+    },
+    hintSprintLock: () => {
+      const now = Date.now();
+      if (now - lastSprintHintAt < 8_000) return;
+      lastSprintHintAt = now;
+      showToast(t('太饿或受伤了，跑不动'));
+    },
+    consumeItem: (itemId: string): string | null => {
+      const s = useTownStore.getState();
+      if (s.vitalState === 'downed') return t('倒下时没法吃东西');
+      const res = consumeFromPack(s.inventory, vitalsFromStore(s), itemId, Date.now());
+      if (!res.ok) return res.error === 'not_consumable' ? t('这个不能吃') : t('背包里没有这个');
+      patchTown({ inventory: res.inventory, hp: res.vitals.hp, hunger: res.vitals.hunger, vitalState: res.vitals.state, lastVitalSyncAt: res.vitals.lastVitalSyncAt });
+      self.hp = res.vitals.hp;
+      self.hunger = res.vitals.hunger;
+      self.vitalState = res.vitals.state;
+      syncSelfHeld();
+      broadcast({ type: 'consume_item', actorId: self.id, itemId: itemId as never });
+      return null;
+    },
+    consumeHeld: (): string | null => {
+      const s = useTownStore.getState();
+      const held = s.inventory.slots[s.inventory.heldSlot];
+      if (!held || held.kind !== 'item') return t('手里没有能用的东西');
+      if (s.vitalState === 'downed') return t('倒下时没法吃东西');
+      const res = consumeFromPack(s.inventory, vitalsFromStore(s), held.itemId, Date.now());
+      if (!res.ok) return res.error === 'not_consumable' ? t('这个不能吃') : t('背包里没有这个');
+      patchTown({ inventory: res.inventory, hp: res.vitals.hp, hunger: res.vitals.hunger, vitalState: res.vitals.state, lastVitalSyncAt: res.vitals.lastVitalSyncAt });
+      self.hp = res.vitals.hp;
+      self.hunger = res.vitals.hunger;
+      self.vitalState = res.vitals.state;
+      syncSelfHeld();
+      broadcast({ type: 'consume_item', actorId: self.id, itemId: held.itemId });
+      return null;
+    },
+    reviveNearest: (): string | null => {
+      const s = useTownStore.getState();
+      if (s.vitalState === 'downed') return t('你自己也倒下了');
+      const held = s.inventory.slots[s.inventory.heldSlot];
+      const packed = s.inventory.slots.find((slot) => slot?.kind === 'item' && (slot.itemId === 'bandage' || slot.itemId === 'cooked_meat' || slot.itemId === 'bread' || slot.itemId === 'herb_tea' || slot.itemId === 'cooked_egg'));
+      const itemId = held?.kind === 'item' ? held.itemId : packed?.kind === 'item' ? packed.itemId : undefined;
+      if (!itemId) return t('需要绷带或熟食才能救人');
+      const target = [...actors.values()]
+        .filter((a) => a.id !== self.id && (a.vitalState === 'downed' || a.hp === 0))
+        .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos.x, self.pos.z - a.pos.z) }))
+        .filter((x) => x.d <= REVIVE_RANGE_SLACK_M)
+        .sort((a, b) => a.d - b.d)[0]?.a;
+      if (!target) return t('身边没有倒下的人');
+      const check = validateRevive(
+        { id: self.id, vitals: vitalsFromStore(s), pos: self.pos },
+        { id: target.id, vitals: { hp: target.hp ?? 0, hunger: target.hunger ?? 0, state: 'downed', lastVitalSyncAt: Date.now() }, pos: target.pos },
+        itemId,
+      );
+      if (!check.ok) return check.error === 'too_far' ? t('再走近一点') : t('现在救不了');
+      const nextInv = consumeItemCount(s.inventory, itemId, 1);
+      if (!nextInv) return t('需要绷带或熟食才能救人');
+      patchTown({ inventory: nextInv });
+      target.hp = check.next.hp;
+      target.hunger = check.next.hunger;
+      target.vitalState = 'healthy';
+      if (target.pose === 'down') target.pose = 'none';
+      syncSelfHeld();
+      broadcast({ type: 'revive_actor', actorId: self.id, targetActorId: target.id, itemId, pos: { ...self.pos }, chunk: aoi.current() });
+      showToast(t('救起了 {0}', target.name));
+      return null;
+    },
+    distressCall: (): string | null => {
+      const s = useTownStore.getState();
+      if (s.vitalState !== 'downed') return t('只有倒下时才能呼救');
+      const now = Date.now();
+      if (now - lastDistressAt < DISTRESS_COOLDOWN_MS) return t('呼救太频繁');
+      lastDistressAt = now;
+      self.bubble = t('需要帮助！（倒下了）');
+      self.bubbleUntil = now + 4_000;
+      broadcast({ type: 'distress_call', actorId: self.id, pos: { ...self.pos }, chunk: aoi.current() });
+      broadcast({ type: 'sensory_sound', kind: 'distress', actorPeerId: peerId, pos: { ...self.pos }, radiusM: DISTRESS_RANGE_M, ts: now });
+      return null;
+    },
+    stationInsert: (artifactId: string, slot: 'input' | 'fuel', itemId: string, qty: number): string | null => {
+      const s = useTownStore.getState();
+      if (s.vitalState === 'downed') return t('倒下时没法动手');
+      const artifact = s.artifacts.find((a) => a.artifactId === artifactId) ?? undefined;
+      if (!artifact) return t('找不到这个物件');
+      const spot = artifact.pos;
+      if (spot && Math.hypot(self.pos.x - spot.x, self.pos.z - spot.z) > 2.6) return t('再走近一点');
+      if (s.inventory.slots.reduce((n, slot) => n + (slot?.kind === 'item' && slot.itemId === itemId ? slot.qty : 0), 0) < qty) return t('背包里没有这个');
+      const settled = stationOf(artifact, Date.now());
+      if (settled.station?.kind !== 'smelter') return t('这不是炉灶');
+      const put = insertSmelterSlot(settled.station.smelter, slot, itemId, qty, Date.now());
+      if (!put.ok) return t('这个格子放不下');
+      const nextInv = consumeItemCount(s.inventory, itemId as never, qty);
+      if (!nextInv) return t('背包里没有这个');
+      const next = { ...settled, station: { kind: 'smelter' as const, smelter: put.state }, lastMutatedAt: Date.now(), lastActionVerb: 'load' };
+      world.putArtifact(aoi.current(), next);
+      patchTown((st) => ({ inventory: nextInv, artifacts: st.artifacts.map((a) => (a.artifactId === artifactId ? next : a)) }));
+      syncSelfHeld();
+      broadcast({ type: 'station_insert', actorId: self.id, artifactId, slot, itemId: itemId as never, qty, chunk: aoi.current() });
+      return null;
+    },
+    stationTake: (artifactId: string, slot: 'input' | 'fuel' | 'output'): string | null => {
+      const s = useTownStore.getState();
+      if (s.vitalState === 'downed') return t('倒下时没法动手');
+      const artifact = s.artifacts.find((a) => a.artifactId === artifactId);
+      if (!artifact) return t('找不到这个物件');
+      const spot = artifact.pos;
+      if (spot && Math.hypot(self.pos.x - spot.x, self.pos.z - spot.z) > 2.6) return t('再走近一点');
+      const settled = stationOf(artifact, Date.now());
+      if (settled.station?.kind !== 'smelter') return t('这不是炉灶');
+      const took = takeSmelterSlot(settled.station.smelter, slot, Date.now());
+      if (!took.ok) return t('格子是空的');
+      const added = addStack(s.inventory, { kind: 'item', itemId: took.stack.itemId, qty: took.stack.qty });
+      if (added.remainder > 0) return t('背包已满');
+      const next = { ...settled, station: { kind: 'smelter' as const, smelter: took.state }, lastMutatedAt: Date.now(), lastActionVerb: 'take' };
+      world.putArtifact(aoi.current(), next);
+      patchTown((st) => ({ inventory: added.inventory, artifacts: st.artifacts.map((a) => (a.artifactId === artifactId ? next : a)) }));
+      syncSelfHeld();
+      broadcast({ type: 'station_take', actorId: self.id, artifactId, slot, chunk: aoi.current() });
+      return null;
+    },
+    craftRecipe: (artifactId: string, recipeId: string, count = 1): string | null => {
+      const s = useTownStore.getState();
+      if (s.vitalState === 'downed') return t('倒下时没法动手');
+      const artifact = s.artifacts.find((a) => a.artifactId === artifactId);
+      if (!artifact) return t('找不到这个物件');
+      if (artifact.catalogId !== 'craft_workbench' && artifact.station?.kind !== 'workbench') return t('这不是工作台');
+      const spot = artifact.pos;
+      if (spot && Math.hypot(self.pos.x - spot.x, self.pos.z - spot.z) > 2.6) return t('再走近一点');
+      const made = craftWorkbenchRecipe(s.inventory, recipeId, count);
+      if (!made.ok) return made.error === 'backpack_full' ? t('背包已满') : t('材料不足');
+      patchTown({ inventory: made.inventory });
+      syncSelfHeld();
+      broadcast({ type: 'craft_recipe', actorId: self.id, artifactId, recipeId, count, chunk: aoi.current() });
+      showToast(t('已合成 {0}', made.output.itemId));
+      return null;
+    },
+    setSurvivalOnline: (online: boolean) => { survivalOnline = online; },
+    debugSetVitals: (hp: number, hunger: number) => {
+      const state = hp <= 0 ? 'downed' as const : hp < 20 || hunger <= 0 ? 'weakened' as const : 'healthy' as const;
+      patchTown({ hp, hunger, vitalState: state, lastVitalSyncAt: Date.now(), ...(state === 'downed' && { downedReason: 'hazard' as const }) });
+      self.hp = hp;
+      self.hunger = hunger;
+      self.vitalState = state;
+      if (state === 'downed') self.pose = 'down';
+      transport.sendTransform(toPacket(self, Date.now()));
+    },
+    debugGive: (itemId: string, qty: number) => {
+      const added = addStack(useTownStore.getState().inventory, { kind: 'item', itemId: itemId as never, qty });
+      if (added.slotIndex >= 0) patchTown({ inventory: added.inventory });
+      syncSelfHeld();
+    },
+    debugRipenCrop: (plotId: string) => {
+      const plot = useTownStore.getState().crops.find((c) => c.id === plotId);
+      if (!plot) return;
+      const next = { ...plot, plantedAt: Date.now() - 400_000, lastHarvestedAt: undefined, wateredAt: Date.now(), createdAt: Date.now(), authorPeerId: peerId };
+      world.putCrop(plot.chunkKey, next);
+      patchTown((s) => ({ crops: s.crops.map((c) => (c.id === plotId ? next : c)) }));
+    },
+    plantCrop: (x: number, z: number, cropType?: CropType): string | null => plantAt(x, z, cropType),
+    waterCrop: (plotId: string): string | null => waterPlot(plotId),
+    harvestCrop: (plotId: string): string | null => harvestPlot(plotId),
+    feedAnimal: (animalId: string, itemId: string): string | null => feedOne(animalId, itemId),
+    collectAnimal: (animalId: string): string | null => collectOne(animalId),
+    huntAnimal: (animalId: string): string | null => huntOne(animalId),
+    ecologyAct: (): string | null => ecologyInteract(),
+    huntNearestAnimal: (): string | null => {
+      const hit = nearestAnimal(HUNT_RANGE_M);
+      return hit ? huntOne(hit.id) : t('身边没有猎物');
     },
     debug: () => ({
       peerId,
@@ -1907,10 +2476,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       syncedArtifact: (id:string) => world.allArtifacts().find(a => a.artifactId===id),
       microY: (id:string) => mountedMicroGroups.get(id)?.position.y,
       links: transport.links().map((l) => ({ peerId: l.peerId, device: l.device, chunk: l.chunk, fast: l.fast?.readyState })),
-      actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pose: a.pose, pos: { ...a.pos }, bubble: a.bubble, emote: Date.now() < a.emoteUntil ? a.emote : null, restingSince: a.restingSince })),
+      actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pose: a.pose, pos: { ...a.pos }, bubble: a.bubble, emote: Date.now() < a.emoteUntil ? a.emote : null, restingSince: a.restingSince, hp: a.hp, hunger: a.hunger, vitalState: a.vitalState })),
+      animalsLive: liveAnimals().map((a) => ({ id: a.id, species: a.species, x: a.x, z: a.z, alive: a.alive, bornAt: a.bornAt })),
       state: useTownStore.getState(),
     }),
   };
+  liveClient = client;
+  return client;
 };
 
 export type TownClient = ReturnType<typeof createTownClient>;

@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import { AmbientMotes } from './AmbientMotes';
+import { AnimalsLayer } from './AnimalsLayer';
 import { ArtifactsLayer } from './ArtifactsLayer';
+import { FarmingLayer } from './FarmingLayer';
 import { setFinish } from './atmosphere';
 import { ActorsLayer } from './ActorMesh';
 import { CreaturesLayer } from './CreaturesLayer';
@@ -71,6 +73,8 @@ export const TownCanvas = () => {
       <LampLight />
       <PlacedPropsLayer />
       <WorldItemsLayer />
+      <FarmingLayer />
+      <AnimalsLayer />
       <ArtifactsLayer />
       <PlotsLayer />
       <ActorsLayer />
