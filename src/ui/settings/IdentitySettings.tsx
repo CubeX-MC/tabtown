@@ -70,7 +70,7 @@ export const IdentitySettings = () => {
       <h3>{t('身份备份')}</h3>
       <p className="hint">{t('你的身份只保存在这个浏览器里。备份文件包含私钥，拿到它的人可以冒充你，请妥善保管。')}</p>
       <code className="peer-id">{identity.peerId}</code>
-      <label>{t('加密备份口令（PBKDF2 + AES-GCM）')}
+      <label>{t('加密备份口令')}
         <input type="password" value={passphrase} placeholder={t('至少 4 位字符')} onChange={(e) => setPassphrase(e.target.value)} />
       </label>
       <div className="row wrap">

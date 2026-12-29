@@ -42,6 +42,28 @@ export const playFrequency = (frequency: number): void => {
   if (ctx) strike(ctx, ctx.destination, frequency, ctx.currentTime);
 };
 
+/** 街角钢琴：比音符盒更亮、衰减更短，按一下响一下 */
+export const playPianoNote = (frequency: number): void => {
+  const ctx = audioContext();
+  if (!ctx) return;
+  const start = ctx.currentTime;
+  const gain = ctx.createGain();
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(0.28, start + 0.01);
+  gain.gain.exponentialRampToValueAtTime(0.0001, start + 1.15);
+  gain.connect(ctx.destination);
+  for (const [multiple, level, type] of [[1, 1, 'triangle'], [2, 0.22, 'sine'], [3, 0.08, 'sine']] as const) {
+    const osc = ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.value = frequency * multiple;
+    const partial = ctx.createGain();
+    partial.gain.value = level;
+    osc.connect(partial).connect(gain);
+    osc.start(start);
+    osc.stop(start + 1.2);
+  }
+};
+
 export interface MelodyPlayback {
   stop: () => void;
 }

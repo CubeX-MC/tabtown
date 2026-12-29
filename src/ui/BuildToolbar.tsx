@@ -16,7 +16,7 @@ const HINTS = {
   remove: t('点击自己摆放的东西将其拆除。'),
   nudge: t('点击长椅或路灯，把它推开一点。'),
   ritual: t('先放下蓝图，再由三人站进光圈 5 秒将其点亮。'),
-  place: t('点击草地摆放。绿色表示可以放在这里，R 旋转。'),
+  place: t('点草地摆放。绿色表示可以放，旋转按钮可以转向。'),
   sculpt: t('选好微雕预设后移动鼠标预览，R 旋转，绿色可放置。'),
   single: t('点木框地块里的地面或方块来搭，中键或 Alt+左键吸管取色。'),
   fill: t('点一下铺满相连的一整面，一次最多 64 格。'),
@@ -149,7 +149,7 @@ export const BuildToolbar = () => {
               )}
             </div>
           )}
-          <p className="hint">{HINTS[isTool ? (prefab as 'remove' | 'nudge') : isRitual ? 'ritual' : 'place']}{' '}{t('本区块已用')}{' '}{standing.used}/{standing.quota}{t('。')}</p>
+          <p className="hint">{HINTS[isTool ? (prefab as 'remove' | 'nudge') : isRitual ? 'ritual' : 'place']}{' '}{t('本区块已用')}{' '}{standing.used}/{standing.quota}{t('。')}{(Object.keys(PREFABS) as PrefabId[]).some((id) => !town.builder.isUnlocked(id)) ? ` ${t('灰色的建筑还没解锁：先帮邻居做一次推演或备份。')}` : ''}</p>
         </>
       )}
 

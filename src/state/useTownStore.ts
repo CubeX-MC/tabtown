@@ -181,6 +181,8 @@ export interface TownState {
   turing: TuringState;
   /** 点开名片的角色 */
   inspectedId: string | null;
+  /** 点了谁的气泡，聊天框据此填上称呼 */
+  replyToName: string | null;
   inspectorTab: InspectorTab;
   /** 亲手铭记过的次数，仅本机统计 */
   guardCount: number;
@@ -312,13 +314,14 @@ export const useTownStore = create<TownState>(() => ({
   isTuring: loadFog(),
   turing: EMPTY_TURING,
   inspectedId: null,
+  replyToName: null,
   inspectorTab: 'card',
   guardCount: 0,
   ritual: null,
   banner: null,
   isHushed: false,
   isQuizzable: false,
-  settingsTab: 'identity',
+  settingsTab: 'view',
   isMeshVisible: false,
   isBuilding: false,
   buildPrefab: 'bench',
