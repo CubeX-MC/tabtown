@@ -111,6 +111,22 @@ import {
   formatSmallvilleObjectLine,
   gardenStateAt,
   generateSeedSmallvilleArtifacts,
+  generateSeedTownArtifacts,
+  applyArtifactDamage,
+  applyArtifactRepair,
+  computeArtifactDamage,
+  computeSalvageDrops,
+  evaluateHaulPhysics,
+  resolveArtifactPhysics,
+  withResolvedPhysics,
+  canMoveArtifact,
+  BOOKSHELF_CAPACITY,
+  emptyBookshelf,
+  emptyGramophone,
+  emptyLectern,
+  evaluateGramophoneState,
+  itemIdForRelicForm,
+  DAMAGE_COOLDOWN_MS,
   applyCollectAnimal,
   applyFeedAnimal,
   applyHarvestPlot,
@@ -346,6 +362,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const pendingRedeems = new Map<string, { resolve: (r: TapToolResult) => void; timer: ReturnType<typeof setTimeout> }>();
   const seenSeq = new Map<PeerId, Set<number>>();
   const artifacts = new Map<string, SemanticArtifact>();
+  const daemonHauls = new Map<string, { artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; canMove: boolean; speedMultiplier: number; totalForce: number; loadRatio: number }>();
+  let lastArtifactDamageAt = 0;
   const voxels = new Map<string, { material: number; ownerPeerId: PeerId }>();
   const groundItems = new Map<string, GroundItemRecord>();
   const containers = new Map<string, PhysicalContainer>();
@@ -441,7 +459,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const presenceScores = new Map<PeerId, number>();
   const recentSounds: Array<{ kind: string; actorPeerId: PeerId; targetId?: string; pos: Vec3; radiusM: number; ts: number }> = [];
   const poiseTracker = createPoiseTracker();
-  let inventory: ActorInventory = emptyInventory(BACKPACK_SLOTS);
+  let inventory: ActorInventory = addSlotToInventory(emptyInventory(BACKPACK_SLOTS), { kind: 'item', itemId: 'timber', qty: 4 }).inventory;
   let stamina = MAX_STAMINA;
   let poise = MAX_POISE;
   let lastStaminaAt = now();
@@ -590,17 +608,22 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const microDetails = (a: SemanticArtifact) => a.microGeo ? {
     microSummary: summarizeMicroGeometry(a.microGeo), microBounds: computeMicroBounds(a.microGeo), partCount: a.microGeo.parts.length,
   } : {};
+  const seedArtifacts = (chunk: ChunkKey, ids: ReadonlySet<string> = new Set()) => [
+    ...generateSeedSmallvilleArtifacts(chunk, ids),
+    ...generateSeedTownArtifacts(chunk, ids),
+  ];
   const findArtifact = (id: string): SemanticArtifact | undefined =>
-    artifacts.get(id) ?? generateSeedSmallvilleArtifacts(currentChunk).find((s) => s.artifactId === id);
+    artifacts.get(id) ?? seedArtifacts(currentChunk).find((s) => s.artifactId === id);
   const visibleArtifacts = () => {
     const stored = [...artifacts.values()].filter((a) => {
+      if (a.dismantled || (a.physics?.durability ?? 1) <= 0) return false;
       if (a.parentKind === 'actor_inventory') return a.parentId === peerId || opts.transport.peers().includes(a.parentId);
       if (a.parentKind === 'chunk_ground') return a.parentId === currentChunk;
       const prop = props.get(a.parentId);
       return !prop || prop.chunk === currentChunk;
     });
-    const ids = new Set(stored.map((a) => a.artifactId));
-    return [...stored, ...generateSeedSmallvilleArtifacts(currentChunk, ids)];
+    const ids = new Set([...artifacts.keys()]);
+    return [...stored, ...seedArtifacts(currentChunk, ids)].map(withResolvedPhysics);
   };
   const decayStageOf = (ts: number, ownerPeerId: PeerId): string => {
     const mult = metabolismOf(ownerPeerId).decayRateMultiplier;
@@ -697,6 +720,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     parentId: a.parentId,
     ...(a.pos && { pos: a.pos }),
     ...(a.station && { station: a.station }),
+    ...(a.physics && { physics: a.physics }),
+    ...(a.propKind && { propKind: a.propKind }),
+    ...(a.buildingKind && { buildingKind: a.buildingKind }),
+    ...(a.rot !== undefined && { rot: a.rot }),
+    ...(a.dismantled && { dismantled: true }),
     historyTail: a.historyTail.filter((h) => h.actorPeerId === actor).slice(-5),
     ...(attachedClaim && { attachedClaim }),
   });
@@ -790,6 +818,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       microGeo?: SemanticArtifact['microGeo']; catalogId?: string; arena?: string; activityKind?: string; lastActorName?: string;
       pos?: Vec3; historyTail: SemanticArtifact['historyTail']; attachedClaim?: CoreSignedClaim;
       station?: SemanticArtifact['station'];
+      physics?: SemanticArtifact['physics'];
+      propKind?: string;
+      buildingKind?: string;
+      rot?: number;
+      dismantled?: boolean;
     }> = [];
     for (const [key, raw] of doc.getMap<unknown>('artifactStates').entries()) {
       const env = raw as SignedEnvelope<typeof stateRecords[number]>;
@@ -803,7 +836,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const existing = artifacts.get(id);
       if (!existing || orig.lastMutatedAt >= existing.lastMutatedAt) artifacts.set(id, orig);
     }
-    const seedSv = generateSeedSmallvilleArtifacts(chunk);
+    const seedSv = [...generateSeedSmallvilleArtifacts(chunk), ...generateSeedTownArtifacts(chunk)];
     for (const r of stateRecords) {
       let cur = artifacts.get(r.artifactId);
       if (!cur) {
@@ -845,6 +878,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           : cur.recentWitnesses,
         historyTail: uniqueHist,
         ...(r.station && { station: r.station }),
+        ...(r.physics && { physics: r.physics }),
+        ...(r.propKind && { propKind: r.propKind }),
+        ...(r.buildingKind && { buildingKind: r.buildingKind }),
+        ...(r.rot !== undefined && { rot: r.rot }),
+        ...(r.dismantled && { dismantled: true }),
       });
     }
     // v2.4: sync ground items, physical containers, and incident evidence from Yjs
@@ -1508,6 +1546,45 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         }
         return;
       }
+      case 'start_haul': {
+        const artifactId = String(payload.artifactId ?? '');
+        const found = findArtifact(artifactId);
+        if (found?.pos) {
+          daemonHauls.set(artifactId, {
+            artifactId, leaderId: fromPeerId, helperIds: [], x: found.pos.x, z: found.pos.z, rot: found.rot ?? 0,
+            strain01: 0, canMove: true, speedMultiplier: 1, totalForce: 0, loadRatio: 0,
+          });
+        }
+        return;
+      }
+      case 'assist_haul': {
+        const haul = daemonHauls.get(String(payload.artifactId ?? ''));
+        if (haul && haul.leaderId !== fromPeerId && !haul.helperIds.includes(fromPeerId)) haul.helperIds.push(fromPeerId);
+        return;
+      }
+      case 'leave_haul':
+      case 'finish_haul': {
+        daemonHauls.delete(String(payload.artifactId ?? ''));
+        return;
+      }
+      case 'haul_pose': {
+        const artifactId = String(payload.artifactId ?? '');
+        const prev = daemonHauls.get(artifactId);
+        daemonHauls.set(artifactId, {
+          artifactId,
+          leaderId: String(payload.leaderId ?? fromPeerId),
+          helperIds: Array.isArray(payload.helperIds) ? payload.helperIds.map(String) : [],
+          x: Number(payload.x) || 0,
+          z: Number(payload.z) || 0,
+          rot: Number(payload.rot) || 0,
+          strain01: Number(payload.strain01) || 0,
+          canMove: (Number(payload.strain01) || 0) < 1,
+          speedMultiplier: prev?.speedMultiplier ?? 0,
+          totalForce: prev?.totalForce ?? 0,
+          loadRatio: prev?.loadRatio ?? 0,
+        });
+        return;
+      }
       case 'animal_waypoints': {
         if (payload.shepherdPeerId !== fromPeerId || !Array.isArray(payload.points)) return;
         for (const pt of payload.points as Array<{ id?: string; x?: number; z?: number }>) {
@@ -1693,6 +1770,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             smallvilleSummary: formatSmallvilleObjectLine(a, now()),
             stationSummary: summarizeStationForAgents(a.station ? a : { ...a, ...(stationForCatalog(a.catalogId, now()) ? { station: stationForCatalog(a.catalogId, now()) } : {}) }, now()),
             ...(a.station && { station: a.station }),
+            physics: resolveArtifactPhysics(a),
+            ...(a.propKind && { propKind: a.propKind }),
+            ...(a.buildingKind && { buildingKind: a.buildingKind }),
+            activeHaul: daemonHauls.get(a.artifactId) ? {
+              leaderId: daemonHauls.get(a.artifactId)!.leaderId,
+              helperCount: daemonHauls.get(a.artifactId)!.helperIds.length,
+              totalForce: daemonHauls.get(a.artifactId)!.totalForce,
+              loadRatio: daemonHauls.get(a.artifactId)!.loadRatio,
+              canMove: daemonHauls.get(a.artifactId)!.canMove,
+              speedMultiplier: daemonHauls.get(a.artifactId)!.speedMultiplier,
+            } : null,
             ...microDetails(a),
             ...fenced,
           };
@@ -1720,7 +1808,20 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           delegatedPolicyPeers,
         };
       case 'town://world-map':
-        return { chunks, currentChunk, peers: opts.transport.peers().length, props: [...props.values()].map((p) => ({ id: p.id, kind: p.kind, chunk: p.chunk, activationState: p.activationState })) };
+        return {
+          chunks,
+          currentChunk,
+          peers: opts.transport.peers().length,
+          props: [
+            ...[...props.values()].map((p) => ({ id: p.id, kind: p.kind, chunk: p.chunk, activationState: p.activationState })),
+            ...visibleArtifacts().filter((a) => a.propKind && a.pos && !a.dismantled).map((a) => ({
+              id: a.artifactId,
+              kind: a.propKind,
+              chunk: a.parentKind === 'chunk_ground' ? a.parentId : currentChunk,
+              activationState: 'active' as const,
+            })),
+          ],
+        };
       case 'town://checkpoint':
         return {
           chunk: currentChunk,
@@ -3018,6 +3119,291 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (isWebRtc) writeChunkRecord(copy.chunkKey, 'relics', copy);
         emit({ type: 'copy_relic', sourceRelicId, newRelic: copy, chunk: copy.chunkKey });
         return { ok: true, data: { relic: copy } };
+      }
+      case 'start_haul':
+      case 'assist_haul':
+      case 'leave_haul':
+      case 'finish_haul':
+      case 'damage_artifact':
+      case 'repair_artifact':
+      case 'remove_artifact':
+      case 'gramophone_insert':
+      case 'gramophone_eject':
+      case 'gramophone_toggle':
+      case 'shelf_insert':
+      case 'shelf_take':
+      case 'pickup_relic_artifact':
+      case 'place_relic_artifact': {
+        settleVitals();
+        if (vitals.state === 'downed') return { ok: false, error: 'downed' };
+        const artifactId = String(args.artifactId ?? '');
+        const found = artifactId ? findArtifact(artifactId) : undefined;
+        if (name !== 'place_relic_artifact' && !found) return { ok: false, error: 'artifact_not_found' };
+        const art = found ? withResolvedPhysics(found) : undefined;
+        const physics = art ? resolveArtifactPhysics(art) : null;
+        const dist = art ? artifactDistance(art, peerId) : 0;
+        if (name === 'start_haul') {
+          if (!art || !physics || !canMoveArtifact(art, peerId)) return { ok: false, error: 'forbidden' };
+          if (dist > physics.footprintRadiusM + 2.4) return { ok: false, error: 'too_far' };
+          const haul = evaluateHaulPhysics({
+            massKg: physics.massKg,
+            participants: [{ vitals }],
+            surface: 'plaza',
+            slopeTan: 0,
+          });
+          daemonHauls.set(art.artifactId, {
+            artifactId: art.artifactId, leaderId: peerId, helperIds: [], x: art.pos?.x ?? pos.x, z: art.pos?.z ?? pos.z, rot: art.rot ?? 0,
+            strain01: haul.strain01, canMove: haul.canMove, speedMultiplier: haul.speedMultiplier, totalForce: haul.totalForce, loadRatio: haul.loadRatio,
+          });
+          const env = emit({ type: 'start_haul', artifactId: art.artifactId, chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { haul: daemonHauls.get(art.artifactId) } };
+        }
+        if (name === 'assist_haul') {
+          const haul = daemonHauls.get(artifactId);
+          if (!haul) return { ok: false, error: 'no_haul' };
+          if (!physics || dist > physics.footprintRadiusM + 3) return { ok: false, error: 'too_far' };
+          if (haul.leaderId !== peerId && !haul.helperIds.includes(peerId)) haul.helperIds.push(peerId);
+          const helpers = haul.helperIds.length;
+          const evaled = evaluateHaulPhysics({
+            massKg: physics?.massKg ?? 1,
+            participants: Array.from({ length: helpers + 1 }, () => ({ vitals })),
+            surface: 'plaza',
+            slopeTan: 0,
+          });
+          haul.totalForce = evaled.totalForce;
+          haul.loadRatio = evaled.loadRatio;
+          haul.canMove = evaled.canMove;
+          haul.speedMultiplier = evaled.speedMultiplier;
+          haul.strain01 = evaled.strain01;
+          const env = emit({ type: 'assist_haul', artifactId, chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { haul } };
+        }
+        if (name === 'leave_haul' || name === 'finish_haul') {
+          const haul = daemonHauls.get(artifactId);
+          if (!haul) return { ok: false, error: 'no_haul' };
+          if (name === 'finish_haul' && haul.leaderId !== peerId) return { ok: false, error: 'not_leader' };
+          const x = typeof args.x === 'number' ? args.x : haul.x;
+          const z = typeof args.z === 'number' ? args.z : haul.z;
+          const rot = typeof args.rot === 'number' ? args.rot : haul.rot;
+          daemonHauls.delete(artifactId);
+          if (art && (name === 'finish_haul' || haul.leaderId === peerId)) {
+            const next = { ...art, pos: { x, y: 0, z }, rot, lastMutatedAt: now() };
+            artifacts.set(artifactId, next);
+            writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(next, peerId));
+          }
+          const env = emit({ type: name === 'finish_haul' ? 'finish_haul' : 'leave_haul', artifactId, ...(name === 'finish_haul' ? { x, z, rot } : {}), chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { x, z, rot } };
+        }
+        if (name === 'damage_artifact') {
+          if (!art || !physics) return { ok: false, error: 'artifact_not_found' };
+          if (now() - lastArtifactDamageAt < DAMAGE_COOLDOWN_MS) return { ok: false, error: 'cooldown' };
+          if (dist > physics.footprintRadiusM + 2.4) return { ok: false, error: 'too_far' };
+          lastArtifactDamageAt = now();
+          const tool = typeof args.toolItemId === 'string' ? args.toolItemId : heldItemIdOf(inventory) ?? undefined;
+          const dmg = computeArtifactDamage({ attackerVitals: vitals, toolItemId: tool, hardness: physics.hardness });
+          const hit = applyArtifactDamage(art, dmg, now());
+          artifacts.set(artifactId, hit.artifact);
+          writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(hit.artifact, peerId));
+          if (hit.destroyed) {
+            for (const relic of hit.ejected) {
+              const loose = withResolvedPhysics({
+                ...art,
+                artifactId: `eject_${relic.id}`.slice(0, 64),
+                name: relic.title.slice(0, 32),
+                catalogId: 'media_relic',
+                relic,
+                portable: true,
+                station: undefined,
+                creatorPeerId: peerId,
+                holderPeerId: peerId,
+                pos: { x: (art.pos?.x ?? pos.x) + 0.7, y: 0, z: art.pos?.z ?? pos.z },
+                lastMutatedAt: now(),
+              });
+              artifacts.set(loose.artifactId, loose);
+              writeChunkRecord(currentChunk, 'artifacts', { ...loose, id: loose.artifactId });
+            }
+            for (const drop of computeSalvageDrops(physics.massKg, physics.hardness)) {
+              const added = addSlotToInventory(inventory, { kind: 'item', itemId: drop.itemId, qty: drop.qty });
+              if (added.ok) inventory = added.inventory;
+            }
+          }
+          const env = emit({ type: 'damage_artifact', artifactId, ...(tool && { toolItemId: tool }), chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { durability: hit.artifact.physics?.durability, destroyed: hit.destroyed, ejected: hit.ejected } };
+        }
+        if (name === 'repair_artifact') {
+          if (!art || !physics) return { ok: false, error: 'artifact_not_found' };
+          if (dist > physics.footprintRadiusM + 2.4) return { ok: false, error: 'too_far' };
+          const itemId = String(args.itemId ?? 'timber');
+          const repaired = applyArtifactRepair(art, itemId, now());
+          if (!repaired.ok) return { ok: false, error: repaired.error };
+          const nextInv = consumeItemCount(inventory, itemId as never, 1);
+          if (!nextInv) return { ok: false, error: 'missing_item' };
+          inventory = nextInv;
+          artifacts.set(artifactId, repaired.artifact);
+          writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(repaired.artifact, peerId));
+          const env = emit({ type: 'repair_artifact', artifactId, itemId, chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { durability: repaired.artifact.physics?.durability } };
+        }
+        if (name === 'remove_artifact') {
+          if (!art) return { ok: false, error: 'artifact_not_found' };
+          if (art.creatorPeerId !== peerId && art.holderPeerId !== peerId) return { ok: false, error: 'not_owner' };
+          const gone = { ...art, dismantled: true, lastMutatedAt: now(), physics: { ...resolveArtifactPhysics(art), durability: 0 } };
+          artifacts.set(artifactId, gone);
+          writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(gone, peerId));
+          const env = emit({ type: 'remove_artifact', artifactId, chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq };
+        }
+        if (name === 'gramophone_insert') {
+          if (!art || art.station?.kind !== 'gramophone') return { ok: false, error: 'not_gramophone' };
+          if (art.station.gramophone.disc) return { ok: false, error: 'gramophone_occupied' };
+          if (dist > (physics?.footprintRadiusM ?? 0.7) + 2.4) return { ok: false, error: 'too_far' };
+          const slotIndex = Number(args.slotIndex ?? 0);
+          const slot = inventory.slots[slotIndex];
+          if (!slot || slot.kind !== 'item' || slot.itemId !== 'disc_relic' || !slot.relic || slot.relic.kind !== 'midi') {
+            return { ok: false, error: 'need_midi_disc' };
+          }
+          const removed = removeSlotFromInventory(inventory, slotIndex, 1);
+          if (!removed.ok) return { ok: false, error: 'missing_item' };
+          inventory = removed.inventory;
+          const durationSec = Number(args.durationSec ?? 8.4);
+          const updated = withResolvedPhysics({
+            ...art,
+            lastMutatedAt: now(),
+            lastActorName: displayName.slice(0, 24),
+            station: { kind: 'gramophone', gramophone: { disc: slot.relic, playing: true, startedAt: now(), durationSec: Number.isFinite(durationSec) ? Math.max(0, Math.min(600, durationSec)) : 8.4, loop: true } },
+          });
+          artifacts.set(updated.artifactId, updated);
+          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
+          const env = emit({ type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc: slot.relic, durationSec: updated.station?.kind === 'gramophone' ? updated.station.gramophone.durationSec : 8.4, chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { artifactId, station: updated.station } };
+        }
+        if (name === 'gramophone_eject') {
+          if (!art || art.station?.kind !== 'gramophone' || !art.station.gramophone.disc) return { ok: false, error: 'gramophone_empty' };
+          if (dist > (physics?.footprintRadiusM ?? 0.7) + 2.4) return { ok: false, error: 'too_far' };
+          const disc = art.station.gramophone.disc;
+          const added = addSlotToInventory(inventory, { kind: 'item', itemId: 'disc_relic', qty: 1, label: disc.title.slice(0, 32), relic: disc });
+          if (!added.ok) return { ok: false, error: 'inventory_full' };
+          inventory = added.inventory;
+          const updated = withResolvedPhysics({ ...art, lastMutatedAt: now(), station: { kind: 'gramophone', gramophone: emptyGramophone() } });
+          artifacts.set(updated.artifactId, updated);
+          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
+          const env = emit({ type: 'gramophone_eject', artifactId, chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { artifactId, disc } };
+        }
+        if (name === 'gramophone_toggle') {
+          if (!art || art.station?.kind !== 'gramophone' || !art.station.gramophone.disc) return { ok: false, error: 'gramophone_empty' };
+          if (dist > (physics?.footprintRadiusM ?? 0.7) + 2.4) return { ok: false, error: 'too_far' };
+          const g = art.station.gramophone;
+          const view = evaluateGramophoneState(g, now());
+          const playing = !view.isPlaying;
+          const updated = withResolvedPhysics({
+            ...art,
+            lastMutatedAt: now(),
+            station: { kind: 'gramophone', gramophone: { ...g, playing, startedAt: playing ? now() - view.offsetSec * 1000 : null } },
+          });
+          artifacts.set(updated.artifactId, updated);
+          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
+          const env = emit({ type: 'gramophone_toggle', artifactId, chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { playing } };
+        }
+        if (name === 'shelf_insert') {
+          if (!art || (art.station?.kind !== 'bookshelf' && art.station?.kind !== 'lectern')) return { ok: false, error: 'not_shelf' };
+          if (dist > (physics?.footprintRadiusM ?? 0.9) + 2.4) return { ok: false, error: 'too_far' };
+          const backpackSlotIndex = Number(args.backpackSlotIndex ?? 0);
+          const slot = inventory.slots[backpackSlotIndex];
+          if (!slot || slot.kind !== 'item' || !slot.relic) return { ok: false, error: 'need_relic' };
+          let updated: SemanticArtifact;
+          if (art.station.kind === 'lectern') {
+            if (slot.itemId === 'disc_relic') return { ok: false, error: 'lectern_rejects_disc' };
+            if (art.station.lectern.relic) return { ok: false, error: 'lectern_occupied' };
+            updated = withResolvedPhysics({ ...art, lastMutatedAt: now(), station: { kind: 'lectern', lectern: { relic: slot.relic } } });
+          } else {
+            const slots = [...(art.station.bookshelf.slots.length === BOOKSHELF_CAPACITY ? art.station.bookshelf.slots : emptyBookshelf().slots)];
+            const target = typeof args.targetSlotIndex === 'number' && slots[args.targetSlotIndex] === null ? args.targetSlotIndex : slots.findIndex((s) => s === null);
+            if (target < 0) return { ok: false, error: 'shelf_full' };
+            slots[target] = slot.relic;
+            updated = withResolvedPhysics({ ...art, lastMutatedAt: now(), station: { kind: 'bookshelf', bookshelf: { slots } } });
+          }
+          const removed = removeSlotFromInventory(inventory, backpackSlotIndex, 1);
+          if (!removed.ok) return { ok: false, error: 'missing_item' };
+          inventory = removed.inventory;
+          artifacts.set(updated.artifactId, updated);
+          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
+          const env = emit({ type: 'shelf_insert', artifactId, backpackSlotIndex, ...(typeof args.targetSlotIndex === 'number' ? { targetSlotIndex: args.targetSlotIndex } : {}), relic: slot.relic, chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { artifactId, station: updated.station } };
+        }
+        if (name === 'shelf_take') {
+          if (!art || (art.station?.kind !== 'bookshelf' && art.station?.kind !== 'lectern')) return { ok: false, error: 'not_shelf' };
+          if (dist > (physics?.footprintRadiusM ?? 0.9) + 2.4) return { ok: false, error: 'too_far' };
+          const sourceSlotIndex = Number(args.sourceSlotIndex ?? 0);
+          let relic = null as MediaRelicMeta | null;
+          let updated: SemanticArtifact;
+          if (art.station.kind === 'lectern') {
+            relic = art.station.lectern.relic;
+            if (!relic) return { ok: false, error: 'slot_empty' };
+            updated = withResolvedPhysics({ ...art, lastMutatedAt: now(), station: { kind: 'lectern', lectern: emptyLectern() } });
+          } else {
+            const slots = [...art.station.bookshelf.slots];
+            relic = slots[sourceSlotIndex] ?? null;
+            if (!relic) return { ok: false, error: 'slot_empty' };
+            slots[sourceSlotIndex] = null;
+            updated = withResolvedPhysics({ ...art, lastMutatedAt: now(), station: { kind: 'bookshelf', bookshelf: { slots } } });
+          }
+          const added = addSlotToInventory(inventory, { kind: 'item', itemId: itemIdForRelicForm(relic.form), qty: 1, label: relic.title.slice(0, 32), relic });
+          if (!added.ok) return { ok: false, error: 'inventory_full' };
+          inventory = added.inventory;
+          artifacts.set(updated.artifactId, updated);
+          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
+          const env = emit({ type: 'shelf_take', artifactId, sourceSlotIndex, chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { relic } };
+        }
+        if (name === 'pickup_relic_artifact') {
+          if (!art?.relic) return { ok: false, error: 'not_loose_relic' };
+          if (dist > (physics?.footprintRadiusM ?? 0.35) + 2.4) return { ok: false, error: 'too_far' };
+          const added = addSlotToInventory(inventory, { kind: 'item', itemId: itemIdForRelicForm(art.relic.form), qty: 1, label: art.relic.title.slice(0, 32), relic: art.relic });
+          if (!added.ok) return { ok: false, error: 'inventory_full' };
+          inventory = added.inventory;
+          const gone = withResolvedPhysics({ ...art, dismantled: true, lastMutatedAt: now(), physics: { ...resolveArtifactPhysics(art), durability: 0 } });
+          artifacts.set(artifactId, gone);
+          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(gone, peerId));
+          const env = emit({ type: 'pickup_relic_artifact', artifactId, chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { relic: art.relic } };
+        }
+        if (name === 'place_relic_artifact') {
+          const slotIndex = Number(args.slotIndex ?? 0);
+          const slot = inventory.slots[slotIndex];
+          if (!slot || slot.kind !== 'item' || !slot.relic) return { ok: false, error: 'need_relic' };
+          const x = Number(args.x ?? pos.x);
+          const z = Number(args.z ?? pos.z);
+          if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 850 || Math.abs(z) > 850) return { ok: false, error: 'bad_pose' };
+          const removed = removeSlotFromInventory(inventory, slotIndex, 1);
+          if (!removed.ok) return { ok: false, error: 'missing_item' };
+          inventory = removed.inventory;
+          const placed = withResolvedPhysics({
+            artifactId: `relic_${slot.relic.id}`.slice(0, 64),
+            name: slot.relic.title.slice(0, 32),
+            catalogId: 'media_relic',
+            parentKind: 'chunk_ground',
+            parentId: currentChunk,
+            pos: { x, y: 0, z },
+            creatorPeerId: peerId,
+            holderPeerId: peerId,
+            stateText: slot.relic.title.slice(0, 120),
+            accessRule: 'public',
+            portable: true,
+            createdAt: now(),
+            lastMutatedAt: now(),
+            lastWitnessedAt: now(),
+            recentWitnesses: [],
+            historyTail: [],
+            relic: { ...slot.relic, x, z },
+          });
+          artifacts.set(placed.artifactId, placed);
+          if (isWebRtc) writeChunkRecord(currentChunk, 'artifacts', { ...placed, id: placed.artifactId });
+          const env = emit({ type: 'place_relic_artifact', slotIndex, x, z, chunk: currentChunk });
+          return { ok: true, eventSeq: env.seq, data: { artifactId: placed.artifactId } };
+        }
+        return { ok: false, error: `unknown_tool:${name}` };
       }
       default:
         return { ok: false, error: `unknown_tool:${name}` };

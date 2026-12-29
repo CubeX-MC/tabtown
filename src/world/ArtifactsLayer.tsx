@@ -193,7 +193,7 @@ const GramophoneNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: num
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
         e.stopPropagation();
-        patchTown({ inspectedArtifactId: artifact.artifactId, inspectedRelicId: null, inspectedId: null });
+        patchTown({ mediaStationId: artifact.artifactId, inspectedArtifactId: null, inspectedRelicId: null, inspectedId: null });
       }}
     >
       <mesh geometry={baseGeo} castShadow receiveShadow>
@@ -241,7 +241,7 @@ const LecternNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
         e.stopPropagation();
-        patchTown({ inspectedArtifactId: artifact.artifactId, inspectedRelicId: null, inspectedId: null });
+        patchTown({ mediaStationId: artifact.artifactId, inspectedArtifactId: null, inspectedRelicId: null, inspectedId: null });
       }}
     >
       <mesh geometry={geo} castShadow receiveShadow>
@@ -274,7 +274,7 @@ const BookshelfNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: numb
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
         e.stopPropagation();
-        patchTown({ inspectedArtifactId: artifact.artifactId, inspectedRelicId: null, inspectedId: null });
+        patchTown({ mediaStationId: artifact.artifactId, inspectedArtifactId: null, inspectedRelicId: null, inspectedId: null });
       }}
     >
       <mesh geometry={geo} castShadow receiveShadow>
@@ -588,6 +588,7 @@ export const ArtifactsLayer = () => {
         if (a.relic) {
           return <LooseRelicNode key={a.artifactId} artifact={a} relic={a.relic} x={x} z={spot.z} />;
         }
+        if (a.buildingKind || a.propKind) return null;
         if (a.microGeo) {
           return <MicroArtifactNode key={a.artifactId} artifact={a} x={x} z={spot.z} />;
         }

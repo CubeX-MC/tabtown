@@ -307,11 +307,29 @@ const pushOut = (x: number, z: number, c: Collider, radius: number): [number, nu
 
 const clampWorld = (v: number) => Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, v));
 
+export interface LiveColliderPatch {
+  skipFootprints: ReadonlyArray<{ x: number; z: number; r: number }>;
+  extras: Collider[];
+}
+
+let liveColliderPatch: (chunk: ChunkKey) => LiveColliderPatch = () => ({ skipFootprints: [], extras: [] });
+
+export const setLiveColliderProvider = (provider: (chunk: ChunkKey) => LiveColliderPatch): void => {
+  liveColliderPatch = provider;
+};
+
 /** 把目标位置推出障碍物并夹在世界边界内；沿墙滑动自然成立 */
 export const resolveCollisions = (x: number, z: number, radius = PLAYER_RADIUS, feet = 0): { x: number; z: number } => {
   const key = chunkAt({ x, z });
   const center = chunkCenter(key);
-  const colliders = [...layoutOf(key).colliders, ...wallsNear(key, x - center.x, z - center.z, feet)];
+  const layout = layoutOf(key);
+  const live = liveColliderPatch(key);
+  const staticColliders = layout.colliders.filter((c) =>
+    live.skipFootprints.every((foot) => Math.hypot(c.x - foot.x, c.z - foot.z) > foot.r));
+  const extras = live.extras.map((c) => c.type === 'circle'
+    ? { ...c, x: c.x - center.x, z: c.z - center.z }
+    : { ...c, x: c.x - center.x, z: c.z - center.z });
+  const colliders = [...staticColliders, ...extras, ...wallsNear(key, x - center.x, z - center.z, feet)];
   const [lx, lz] = colliders.reduce<[number, number]>(([px, pz], c) => pushOut(px, pz, c, radius), [x - center.x, z - center.z]);
   return { x: clampWorld(lx + center.x), z: clampWorld(lz + center.z) };
 };

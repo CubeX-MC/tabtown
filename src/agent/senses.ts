@@ -1,6 +1,7 @@
 import { summarizeMicroGeometry } from '../../packages/core/src/protocol/microGeometry';
 import { gardenStateAt } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { summarizeStationForAgents } from '../../packages/core/src/protocol/stations';
+import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { evaluateCropStage } from '../../packages/core/src/protocol/farming';
 import { isAnimalAdult, yieldReady } from '../../packages/core/src/protocol/ecology';
 import { poseOf } from '../world/ecologyRuntime';
@@ -118,6 +119,7 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
           x: spot.x,
           z: spot.z,
           dist,
+          durabilityRatio: resolveArtifactPhysics(a).durability / resolveArtifactPhysics(a).maxDurability,
           ...(summarizeStationForAgents(a, Date.now()) && { stationSummary: summarizeStationForAgents(a, Date.now()) }),
         }] : [];
       })
@@ -136,6 +138,15 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
       .slice(0, MAX_BRIEFS),
     notes: around.notes, questions: around.questions, knowledge: around.cards, ruins: around.ruins, blueprints: around.blueprints,
     artifacts: artifactBriefs(actor),
+    activeHauls: useTownStore.getState().activeHauls.map((haul) => ({
+      artifactId: haul.artifactId,
+      leaderId: haul.leaderId,
+      x: haul.x,
+      z: haul.z,
+      strain01: haul.strain01,
+      canMove: haul.canMove,
+      dist: Math.hypot(haul.x - actor.pos.x, haul.z - actor.pos.z),
+    })),
     furniture: furnitureFor(actor, around.props),
     ...(around.blocks && { blocks: around.blocks }),
     timeLabel: clockLabel(zone.clock.seconds()), weatherLabel: WEATHER_LABEL[zone.clock.weather()],

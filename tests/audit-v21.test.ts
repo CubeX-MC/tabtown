@@ -115,8 +115,8 @@ describe('体检 5：语义物件', () => {
   });
 
   test('绕过创建校验塞进来的物件，读取时仍受挂载上限约束', () => {
-    const many = Array.from({ length: 90 }, (_, i) => ({ ...make(), artifactId: `g${i}`, createdAt: i }));
-    expect(enforceArtifactCaps(many)).toHaveLength(64);
+    const many = Array.from({ length: 140 }, (_, i) => ({ ...make(), artifactId: `g${i}`, createdAt: i }));
+    expect(enforceArtifactCaps(many)).toHaveLength(128);
     const onProp = many.map((a) => ({ ...a, parentKind: 'prop' as const, parentId: 'p' }));
     expect(enforceArtifactCaps(onProp)).toHaveLength(6);
   });

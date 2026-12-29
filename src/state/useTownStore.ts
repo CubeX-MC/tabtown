@@ -170,7 +170,7 @@ export interface TownState {
   postcard: PostcardDelivery | null;
   /** 星光指引线的终点 */
   lead: Vec3 | null;
-  nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | 'turing' | 'notebox' | 'seat' | 'sign' | 'artifact' | 'pickup' | 'gather' | 'container' | 'revive' | 'crop' | 'animal' | 'plant' | 'relic' | 'archive_desk' | null;
+  nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | 'turing' | 'notebox' | 'seat' | 'sign' | 'artifact' | 'pickup' | 'gather' | 'container' | 'revive' | 'crop' | 'animal' | 'plant' | 'relic' | 'archive_desk' | 'haul' | null;
   /** nearby 为 landmark / gate / ruin 时对应的摆件或锚点 */
   nearbyId: string | null;
   /** 自己的公开发言可以匿名用作图灵摊位的题目；默认不同意，只在本次打开有效 */
@@ -254,6 +254,10 @@ export interface TownState {
   thoughtTraces: Record<string, ThoughtTracePayload[]>;
   artifacts: SemanticArtifact[];
   inspectedArtifactId: string | null;
+  mediaStationId: string | null;
+  stationModalId: string | null;
+  activeHauls: import('../app/haulRuntime').HaulSession[];
+  hiddenArtifactIds: string[];
   inventory: ActorInventory;
   groundItems: GroundItemRecord[];
   containers: PhysicalContainer[];
@@ -389,6 +393,10 @@ export const useTownStore = create<TownState>(() => ({
   thoughtTraces: {},
   artifacts: [],
   inspectedArtifactId: null,
+  mediaStationId: null,
+  stationModalId: null,
+  activeHauls: [],
+  hiddenArtifactIds: [],
   inventory: emptyInventory(BACKPACK_SLOTS),
   groundItems: [],
   containers: [],

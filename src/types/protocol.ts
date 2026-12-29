@@ -243,6 +243,11 @@ export interface SemanticArtifact {
   historyTail: ArtifactHistoryEntry[];
   station?: import('../../packages/core/src/protocol/stations').ArtifactStationState;
   relic?: import('../../packages/core/src/protocol/mediaRelic').MediaRelicMeta;
+  physics?: import('../../packages/core/src/protocol/physics').ArtifactPhysics;
+  propKind?: string;
+  buildingKind?: string;
+  rot?: number;
+  dismantled?: boolean;
 }
 
 /** Survival, revive, and workstation actions. Discrete transitions only. */
@@ -400,7 +405,18 @@ export type LostMediaPayload =
   | { type: 'shelf_insert'; artifactId: string; backpackSlotIndex: number; targetSlotIndex?: number; relic: import('../../packages/core/src/protocol/mediaRelic').MediaRelicMeta; chunk: ChunkKey }
   | { type: 'shelf_take'; artifactId: string; sourceSlotIndex: number; chunk: ChunkKey };
 
-export type LinkPayload = TownEventPayload | LinkControlPayload | NativeLinkPayload | HardeningPayload | LostMediaPayload;
+/** v3.7 cooperative haul, damage, repair. haul_pose is ephemeral and never written to Yjs. */
+export type PhysicsPayload =
+  | { type: 'start_haul'; artifactId: string; chunk: ChunkKey }
+  | { type: 'assist_haul'; artifactId: string; chunk: ChunkKey }
+  | { type: 'leave_haul'; artifactId: string; chunk: ChunkKey }
+  | { type: 'finish_haul'; artifactId: string; x: number; z: number; rot: number; chunk: ChunkKey }
+  | { type: 'haul_pose'; artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number }
+  | { type: 'damage_artifact'; artifactId: string; toolItemId?: string; chunk: ChunkKey }
+  | { type: 'repair_artifact'; artifactId: string; itemId: string; chunk: ChunkKey }
+  | { type: 'remove_artifact'; artifactId: string; chunk: ChunkKey };
+
+export type LinkPayload = TownEventPayload | LinkControlPayload | NativeLinkPayload | HardeningPayload | LostMediaPayload | PhysicsPayload;
 
 /** 全局脉冲：由各区块仲裁者经信令中介极低频广播，不建立 WebRTC 连接 */
 export interface GlobalPulsePayload {

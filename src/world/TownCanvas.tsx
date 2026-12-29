@@ -5,6 +5,8 @@ import { patchTown, useTownStore } from '../state/useTownStore';
 import { AmbientMotes } from './AmbientMotes';
 import { AnimalsLayer } from './AnimalsLayer';
 import { ArtifactsLayer } from './ArtifactsLayer';
+import { BuildingsLayer } from './BuildingsLayer';
+import { UnifiedPropsLayer } from './UnifiedPropsLayer';
 import { FarmingLayer } from './FarmingLayer';
 import { setFinish } from './atmosphere';
 import { ActorsLayer } from './ActorMesh';
@@ -71,6 +73,8 @@ export const TownCanvas = () => {
       {profile.motes > 0 && <AmbientMotes count={profile.motes} />}
       {profile.hasPost && <PostPipeline />}
       <LampLight />
+      <BuildingsLayer />
+      <UnifiedPropsLayer />
       <PlacedPropsLayer />
       <WorldItemsLayer />
       <FarmingLayer />
