@@ -13,6 +13,7 @@ import { heightAt } from '../relief';
 import { VOXEL_PALETTE } from '../voxel';
 import { clampPitch, type Rig } from './cameraRig';
 import type { LockedMouse } from './lockedMouse';
+import { beginReply } from '../../app/reply';
 import { isCatalogPlacing, isMasonry, type Picker } from './picker';
 import { t } from '../../i18n';
 
@@ -188,6 +189,8 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     const ground = picker.aimAt(e);
     const { isBuilding, buildRotY } = useTownStore.getState();
     if (isCatalogPlacing() && ground) return void placeCatalogAt(town, ground.x, ground.z);
+    const speaking = isBuilding ? null : picker.bubble();
+    if (speaking) return beginReply(speaking);
     const picked = isBuilding ? null : picker.actor();
     if (picked) return patchTown({ inspectedId: picked, inspectedArtifactId: null });
     if (!ground) return;

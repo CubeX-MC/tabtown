@@ -261,6 +261,8 @@ export const EN_2: Readonly<Record<string, string>> = {
   '使用、坐下，': 'to use or sit, ',
   '动作，': 'for poses, ',
   '建造，回车聊天': 'to build, Enter to chat',
+  '点气泡': 'Click a bubble',
+  '回复正在说话的人': 'to reply to whoever is speaking',
   '右下角摇杆走动，拖动画面转视角，双指缩放。': 'Walk with the joystick at the lower right, drag the view to look around, pinch to zoom.',
   '画笔': 'Brush',
   '填充': 'Fill',

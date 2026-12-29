@@ -57,6 +57,7 @@ export const StatusCard = () => {
         <dt>{t('区块')}</dt><dd data-testid="chunk">{chunk.replace('_', ', ')}{isArbiter && <em title={t('你正在为本区块报时')}>{t('报时人')}</em>}</dd>
         <dt>{t('算力')}</dt><dd>{TIER_LABEL[tier]}</dd>
       </dl>
+      {isOpen && <button type="button" className="link" onClick={() => patchTown((s) => ({ panel: s.panel === 'debug' ? 'none' : 'debug' }))}>{t('调试')}</button>}
       {ownDevices > 0 && !isAfk && (
         <p className="hint" data-testid="own-device-notice">
           {t('你的另一台设备也在小镇里。')}<button type="button" className="link" onClick={() => town.setAfk(true)}>{t('把这边交给分身')}</button>
