@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTown } from '../app/context';
-import { useTownStore, type ChatEntry } from '../state/useTownStore';
+import { actors } from '../state/actors';
+import { chatScopeAt, isInputFocused, QUICK_CHAT_CHIPS } from '../state/ux';
+import { patchTown, useTownStore, type ChatEntry } from '../state/useTownStore';
 import { MAX_CHAT_LENGTH, PROXIMITY_RADIUS } from '../types/world';
 import { KIND_LABEL } from '../world/ActorMesh';
 import { t } from '../i18n';
@@ -8,15 +10,12 @@ import { t } from '../i18n';
 type Mode = 'proximity' | 'agent' | 'swarm';
 
 const ECHO_WINDOW_MS = 10_000;
-/** 最近有人说话时每秒刷新一次，让“附议”按时消失 */
+const IDLE_FADE_MS = 15_000;
+
 const useRecentClock = (latest: number): number => {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
-    if (Date.now() - latest > ECHO_WINDOW_MS) return undefined;
-    const timer = setInterval(() => {
-      setNow(Date.now());
-      if (Date.now() - latest > ECHO_WINDOW_MS) clearInterval(timer);
-    }, 1_000);
+    const timer = setInterval(() => setNow(Date.now()), 1_000);
     return () => clearInterval(timer);
   }, [latest]);
   return Math.max(now, latest);
@@ -37,20 +36,37 @@ export const ChatPanel = () => {
   const town = useTown();
   const chat = useTownStore((s) => s.chat);
   const isTuring = useTownStore((s) => s.isTuring);
+  const artifacts = useTownStore((s) => s.artifacts);
+  const isSheetOpen = useTownStore((s) => s.isChatSheetOpen);
   const [text, setText] = useState('');
   const [chosen, setMode] = useState<Mode>('proximity');
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [isFocused, setFocused] = useState(false);
+  const [isHovered, setHovered] = useState(false);
   const agents = useTownStore((s) => s.nearbyAgents);
   const nearest = agents[0];
   const modes: Mode[] = ['proximity', ...(nearest ? ['agent' as const] : []), ...(agents.length > 1 ? ['swarm' as const] : [])];
   const mode = modes.includes(chosen) ? chosen : 'proximity';
   const now = useRecentClock(chat.at(-1)?.at ?? 0);
+  const scope = chatScopeAt(town.self.pos, artifacts, now);
   const canEcho = (m: ChatEntry) => !m.isSelf && m.peerId !== town.peerId && m.channel === 'proximity' && !m.isAmplified && now - m.at < ECHO_WINDOW_MS;
-  const label = { proximity: t('附近'), agent: t('问{0}', nearest?.name ?? ''), swarm: t('群议') }[mode];
+  const label = mode === 'proximity'
+    ? (scope.isMic ? `🎙 ${t('全区')}` : t('附近 15m'))
+    : { agent: t('问{0}', nearest?.name ?? ''), swarm: t('群议') }[mode];
   const input = useRef<HTMLInputElement>(null);
   const log = useRef<HTMLOListElement>(null);
 
-  /** 将距离玩家 >15m 的纯 AI 互聊折叠为可展开摘要，消除刷屏干扰而不禁言 AI */
+  const nearbyPeople = useMemo(() => {
+    const out: { id: string; name: string }[] = [];
+    for (const a of actors.values()) {
+      if (a.id === town.self.id || a.kind === 'sprite' || town.isHidden(a.ownerPeerId)) continue;
+      if (Math.hypot(a.pos.x - town.self.pos.x, a.pos.z - town.self.pos.z) <= PROXIMITY_RADIUS) {
+        out.push({ id: a.id, name: a.name });
+      }
+    }
+    return out.slice(0, 4);
+  }, [town, town.self.pos.x, town.self.pos.z, chat.length, agents.length]);
+
   const items = useMemo<DisplayItem[]>(() => {
     const out: DisplayItem[] = [];
     for (const m of chat) {
@@ -74,9 +90,16 @@ export const ChatPanel = () => {
   }, [chat]);
 
   useEffect(() => {
+    if (isSheetOpen) setTimeout(() => input.current?.focus(), 60);
+  }, [isSheetOpen]);
+
+  // Enter or / anywhere (when not inside input/modal) focuses Quick Chat instantly.
+  useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const isIdle = document.activeElement === document.body || document.activeElement?.tagName === 'CANVAS';
-      if (e.key === 'Enter' && isIdle && !e.isComposing) {
+      const { panel } = useTownStore.getState();
+      if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (isInputFocused(e.target, document.activeElement, panel)) return;
+      if (e.key === 'Enter' || e.key === '/') {
         e.preventDefault();
         input.current?.focus();
       }
@@ -89,30 +112,63 @@ export const ChatPanel = () => {
     setText(value);
     town.setTyping(value.length > 0);
   };
+  const submitText = (raw: string) => {
+    if (!raw.trim()) return;
+    if (mode === 'agent' && nearest) town.ask(nearest, raw);
+    else if (mode === 'swarm') town.askSwarm(raw);
+    else town.say(raw, scope.channel);
+    change('');
+  };
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!text.trim()) return;
-    if (mode === 'agent' && nearest) town.ask(nearest, text);
-    else if (mode === 'swarm') town.askSwarm(text);
-    else town.say(text, 'proximity');
-    change('');
+    submitText(text);
     input.current?.blur();
+    if (isSheetOpen) patchTown({ isChatSheetOpen: false });
+  };
+  const sendChip = (chip: typeof QUICK_CHAT_CHIPS[number]) => {
+    town.self.anim = chip.anim;
+    const pickedAnim = chip.anim;
+    setTimeout(() => {
+      if (town.self.anim === pickedAnim) town.self.anim = 'idle';
+    }, 2400);
+    submitText(chip.text());
+  };
+  const mention = (name: string) => {
+    const next = text ? `${text.trimEnd()} @${name} ` : `@${name} `;
+    change(next.slice(0, MAX_CHAT_LENGTH));
+    input.current?.focus();
   };
 
-  const renderRow = (m: ChatEntry) => (
-    <li key={m.id} className={[m.isSelf && 'self', m.isAmplified && 'amplified'].filter(Boolean).join(' ') || undefined}>
-      <b>{m.name}</b>
-      {!isTuring && m.kind !== 'human' && <i className={`kind ${m.kind}`}>{m.actorId.startsWith('native:') ? 'WORLD-NATIVE' : KIND_LABEL[m.kind]}</i>}
-      {m.channel === 'chunk' && <i className="kind">{t('全区')}</i>}
-      <span>{m.text}</span>
-      {canEcho(m) && <button type="button" className="echo" disabled={m.isEchoed} title={t('10 秒内两人附议，这句话会传遍全区')} onClick={() => town.echo(m)}>{m.isEchoed ? t('已附议') : t('附议')}</button>}
-    </li>
-  );
+  const renderRow = (m: ChatEntry) => {
+    const isIdle = !isFocused && !isHovered && !isSheetOpen && now - m.at > IDLE_FADE_MS;
+    return (
+      <li key={m.id} className={[m.isSelf && 'self', m.isAmplified && 'amplified', isIdle && 'idle-fade'].filter(Boolean).join(' ') || undefined}>
+        <b>{m.name}</b>
+        {!isTuring && m.kind !== 'human' && <i className={`kind ${m.kind}`}>{m.actorId.startsWith('native:') ? 'WORLD-NATIVE' : KIND_LABEL[m.kind]}</i>}
+        {m.channel === 'chunk' && <i className="kind">{t('全区')}</i>}
+        <span>{m.text}</span>
+        {canEcho(m) && <button type="button" className="echo" disabled={m.isEchoed} title={t('10 秒内两人附议，这句话会传遍全区')} onClick={() => town.echo(m)}>{m.isEchoed ? t('已附议') : t('附议')}</button>}
+      </li>
+    );
+  };
 
+  const showChips = isFocused || isSheetOpen || isHovered;
   return (
-    <section className="card chat" aria-label={t('聊天')}>
+    <section
+      className={`card chat ${isFocused || isHovered || isSheetOpen ? 'active' : 'calm'} ${isSheetOpen ? 'sheet-open' : ''}`}
+      aria-label={t('聊天')}
+      onMouseEnter={() => setHovered(true)}
+      onMouseLeave={() => setHovered(false)}
+    >
+      {isSheetOpen && (
+        <div className="sheet-grabber-row">
+          <i className="sheet-grabber" aria-hidden="true" />
+          <strong>{t('聊天')}</strong>
+          <button type="button" className="link" onClick={() => patchTown({ isChatSheetOpen: false })}>{t('关闭')}</button>
+        </div>
+      )}
       <ol ref={log} aria-live="polite">
-        {chat.length === 0 && <li className="empty">{t('走近别人，说句话吧。')}</li>}
+        {chat.length === 0 && (showChips || isSheetOpen) && <li className="empty">{t('走近别人，说句话吧。')}</li>}
         {items.map((item) => {
           if (item.kind === 'single') return renderRow(item.entries[0]!);
           if (expanded[item.key]) return item.entries.map(renderRow);
@@ -125,11 +181,25 @@ export const ChatPanel = () => {
           );
         })}
       </ol>
+      {showChips && (
+        <div className="quick-chips" role="group" aria-label={t('快捷发言')}>
+          {QUICK_CHAT_CHIPS.map((chip) => (
+            <button key={chip.id} type="button" className="chip-btn" onMouseDown={(e) => e.preventDefault()} onClick={() => sendChip(chip)}>
+              {chip.emoji} {chip.label()}
+            </button>
+          ))}
+          {nearbyPeople.map((p) => (
+            <button key={p.id} type="button" className="chip-btn mention" onMouseDown={(e) => e.preventDefault()} onClick={() => mention(p.name)}>
+              @{p.name}
+            </button>
+          ))}
+        </div>
+      )}
       <form onSubmit={submit}>
         <button
           type="button"
-          className="channel"
-          title={t('近场 15 米内可见；敲响广场钟楼或获两人附议可传遍全区')}
+          className={`channel ${scope.isMic ? 'mic-live' : ''}`}
+          title={scope.isMic ? t('正在广场麦克风旁：发言传遍全区') : t('近场 15 米内可见；使用广场麦克风或获两人附议可传遍全区')}
           onClick={() => setMode(modes[(modes.indexOf(mode) + 1) % modes.length]!)}
         >
           {label}
@@ -139,10 +209,17 @@ export const ChatPanel = () => {
           value={text}
           maxLength={MAX_CHAT_LENGTH}
           aria-label={t('聊天内容')}
-          placeholder={t('说点什么（近场 15m）')}
+          placeholder={scope.isMic ? t('广播到全区…') : t('按 Enter 或 / 发言…')}
+          onFocus={() => setFocused(true)}
           onChange={(e) => change(e.target.value)}
-          onBlur={() => town.setTyping(false)}
-          onKeyDown={(e) => e.key === 'Escape' && input.current?.blur()}
+          onBlur={() => { setFocused(false); town.setTyping(false); }}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              e.preventDefault();
+              input.current?.blur();
+              if (isSheetOpen) patchTown({ isChatSheetOpen: false });
+            }
+          }}
         />
         <button type="submit">{t('发送')}</button>
       </form>

@@ -154,6 +154,12 @@ const MicroArtifactNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: 
       }}
     >
       <MicroGeometryMesh spec={artifact.microGeo!} />
+      {(hovered || isSelected) && (
+        <mesh position={[0, 0.025, 0]} rotation-x={-Math.PI / 2} renderOrder={1}>
+          <ringGeometry args={[0.62, 0.7, 32]} />
+          <meshBasicMaterial color={isSelected ? '#ffd26a' : '#fff8e8'} transparent opacity={isSelected ? 0.85 : 0.6} depthWrite={false} toneMapped={false} />
+        </mesh>
+      )}
       {(isActive || isCampfire) && <ArtifactActivityFx kind={kind} isCampfire={isCampfire} />}
       <ArtifactStatusPill text={pillText} visible={showPill} />
     </group>

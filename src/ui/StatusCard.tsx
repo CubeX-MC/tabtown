@@ -40,7 +40,7 @@ export const StatusCard = () => {
   const isAfk = useTownStore((s) => s.isAfk);
   const alive = network.relays.filter((r) => r.alive).length;
   return (
-    <section className="card status" aria-label={t('连接状态')}>
+    <section className="card status desktop-only-bar" aria-label={t('连接状态')}>
       <button type="button" className="status-head" aria-expanded={isOpen} title={t('连接与运行详情')} onClick={() => setOpen(!isOpen)}>
         <i className={`dot ${alive ? 'up' : ''}`} />
         <strong>TabTown</strong>

@@ -38,8 +38,8 @@ const lampOf = (p: PlacedProp): Lamp[] => {
 const GLOW_VERTEX = `uniform float power; varying float fade; void main(){
   vec4 mv = modelViewMatrix * vec4(position, 1.0); mv.xyz += normalize(-mv.xyz) * 0.6;
   fade = power * smoothstep(90.0, 30.0, -mv.z); gl_Position = projectionMatrix * mv; gl_PointSize = min(900.0 / -mv.z, 190.0); }`;
-const GLOW_FRAGMENT = `varying float fade; void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; float a = pow(max(0.0, 1.0 - d), 2.6);
-  gl_FragColor = vec4(vec3(1.0, 0.72, 0.36) * a * fade * 0.55, 1.0); }`;
+const GLOW_FRAGMENT = `varying float fade; void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; float a = pow(max(0.0, 1.0 - d), 2.5);
+  gl_FragColor = vec4(vec3(1.0, 0.745, 0.42) * a * fade * 0.6, 1.0); }`;
 
 /** 夜里的灯：挑最近的几盏照亮四周，另画一层柔光晕。不用真实光源，也不加后期通道 */
 export const LampLight = () => {

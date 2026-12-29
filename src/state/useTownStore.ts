@@ -4,6 +4,7 @@ import type { ComputeRentalConfig, NativeSwarmHarness } from '../../packages/cor
 import { loadRental } from './rental';
 import { loadFog, saveFog } from './fog';
 import { loadCasting, type Casting } from './cast';
+import { loadTouchPref, type TouchControlsPref } from './ux';
 import { create } from 'zustand';
 import type { PlotView } from './voxelSync';
 import type { Identity } from '../crypto/identity';
@@ -163,7 +164,7 @@ export interface TownState {
   postcard: PostcardDelivery | null;
   /** 星光指引线的终点 */
   lead: Vec3 | null;
-  nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | 'turing' | 'notebox' | 'seat' | 'sign' | 'artifact' | null;
+  nearby: 'bulletin' | 'library' | 'portal' | 'landmark' | 'gate' | 'bell' | 'ruin' | 'turing' | 'notebox' | 'seat' | 'sign' | 'artifact' | 'pickup' | 'gather' | 'container' | null;
   /** nearby 为 landmark / gate / ruin 时对应的摆件或锚点 */
   nearbyId: string | null;
   /** 自己的公开发言可以匿名用作图灵摊位的题目；默认不同意，只在本次打开有效 */
@@ -186,6 +187,12 @@ export interface TownState {
   isMeshVisible: boolean;
   isBuilding: boolean;
   buildPrefab: PrefabId | 'remove' | 'nudge' | 'voxel';
+  buildCategory: 'blocks' | 'objects' | 'sculpt';
+  buildCatalogId: string | null;
+  buildRotY: number;
+  buildMicroName: string;
+  buildMicroSpec: SemanticArtifact['microGeo'] | null;
+  buildMicroPortable: boolean;
   /** 体素材质编号（0=拆除，见 VOXEL_PALETTE） */
   buildMaterial: number;
   buildBrush: BuildBrush;
@@ -219,6 +226,10 @@ export interface TownState {
   isLocked: boolean;
   isFirstPerson: boolean;
   viewMode: ViewMode;
+  touchPref: TouchControlsPref;
+  isChatSheetOpen: boolean;
+  isCraftOpen: boolean;
+  engineBackend: 'none' | 'local' | 'bridge';
   sovereignPeerId: PeerId | null;
   thoughtsPerMinute: number;
   plannerEnabled: boolean;
@@ -299,6 +310,12 @@ export const useTownStore = create<TownState>(() => ({
   isMeshVisible: false,
   isBuilding: false,
   buildPrefab: 'bench',
+  buildCategory: 'objects',
+  buildCatalogId: null,
+  buildRotY: 0,
+  buildMicroName: '',
+  buildMicroSpec: null,
+  buildMicroPortable: false,
   buildMaterial: 1,
   buildBrush: 'single',
   buildTag: '',
@@ -321,6 +338,10 @@ export const useTownStore = create<TownState>(() => ({
   isLocked: false,
   isFirstPerson: false,
   viewMode: 'iso25d',
+  touchPref: loadTouchPref(),
+  isChatSheetOpen: false,
+  isCraftOpen: false,
+  engineBackend: 'none',
   sovereignPeerId: null,
   thoughtsPerMinute: loadThoughtsPerMinute(),
   plannerEnabled: loadPlannerEnabled(),
