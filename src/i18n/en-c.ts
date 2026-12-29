@@ -608,4 +608,6 @@ export const EN_3: Readonly<Record<string, string>> = {
   '向世界原住民出租空闲算力': 'Lend Idle Compute to World Natives',
   '把富余推理次数借给街区文档里的世界原住民，不控制你的角色，也不动用主权公民密钥。': 'Lends spare inference cycles to shared World-Native agents in district docs. Does not control your avatar or use your Sovereign Citizen key.',
   '（{0}）{1}': '({0}) {1}',
+  '最近使用：{0}': 'last used by {0}',
+  '小镇互动设施（Smallville 目录）': 'Smallville Interactive Objects Catalog',
 };

@@ -67,6 +67,11 @@ export interface BlueprintBrief {
 export interface ArtifactBrief {
   artifactId: string;
   name: string;
+  catalogId?: string;
+  arena?: string;
+  activityKind?: string;
+  lastActorName?: string;
+  lastMutatedAt?: number;
   stateText: string;
   microSummary?: string;
   lastActionVerb?: string;

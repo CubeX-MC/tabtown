@@ -10,13 +10,14 @@ import { BELL_REACH_M } from './voice';
 
 const INTERACT_RADIUS = 4;
 const SIGN_RADIUS = 2.6;
+const ARTIFACT_RADIUS = 2.6;
 
 export type NearbyState = Pick<ReturnType<typeof useTownStore.getState>, 'nearby' | 'nearbyId'>;
 
 /** 身边可以按 E 使用的东西；快要消失的旧物优先 */
 export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKeeper): NearbyState => {
   const near = (p: { x: number; z: number }, radius = INTERACT_RADIUS) => Math.hypot(self.pos.x - p.x, self.pos.z - p.z) < radius;
-  const { portals, props } = useTownStore.getState();
+  const { portals, props, artifacts } = useTownStore.getState();
   const ruin = keeper.decayingNear(self.pos);
   if (ruin) return { nearby: 'ruin', nearbyId: ruin.id };
   if (near(portalPosition(chunk))) return { nearby: 'portal', nearbyId: null };
@@ -31,6 +32,11 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
   if (landmark) return { nearby: 'landmark', nearbyId: landmark.id };
   const sign = props.find((p) => p.prefabId === 'signpost' && p.creatorPeerId === self.ownerPeerId && stageOf(p) !== 'forgotten' && near(p.pos, SIGN_RADIUS));
   if (sign) return { nearby: 'sign', nearbyId: sign.id };
+  const nearestArt = artifacts
+    .filter((a) => a.parentKind === 'chunk_ground' && a.pos && near(a.pos, ARTIFACT_RADIUS))
+    .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) }))
+    .sort((x, y) => x.d - y.d)[0]?.a;
+  if (nearestArt) return { nearby: 'artifact', nearbyId: nearestArt.artifactId };
   return { nearby: self.pose !== 'sit' && seatNear(self) ? 'seat' : null, nearbyId: null };
 };
 

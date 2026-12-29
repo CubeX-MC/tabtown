@@ -10,6 +10,7 @@ import { chunkAt, chunkDistance, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '
 import { fromBase64, toBase64 } from './base64';
 import { DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, writeCold } from './coldStore';
 import { seedBuildingArtifacts } from '../world/townBuildings';
+import { generateSeedSmallvilleArtifacts } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { composeArtifacts, isArtifactStateRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
 import { composeNotes, composePortals, composeProps } from './overlays';
 import { createRecordVerifier, enforceBuildLimits, isFromFuture, readRecords } from './records';
@@ -138,7 +139,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
           verifier,
         ),
         readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier),
-        seedBuildingArtifacts(chunk, new Set()),
+        [...seedBuildingArtifacts(chunk, new Set()), ...generateSeedSmallvilleArtifacts(chunk, new Set())],
       ),
       groundItems: readRecords(entries('groundItems'), isGroundItemRecord, (g) => g.droppedByPeerId, verifier),
       containers: readRecords(entries('containers'), isPhysicalContainer, (c) => c.creatorPeerId, verifier),

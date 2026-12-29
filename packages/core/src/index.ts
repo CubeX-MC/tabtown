@@ -171,3 +171,4 @@ export * from './thinking.js';
 export * from './protocol/items.js';
 export * from './protocol/conflict.js';
 export * from './protocol/microGeometry.js';
+export * from './protocol/smallvilleCatalog.js';

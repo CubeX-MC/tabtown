@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { gardenStateAt } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { useTown } from '../app/context';
 import { interact } from '../app/interact';
 import { stageOf, STAGE_LABEL } from '../state/decay';
@@ -61,13 +62,19 @@ export const NearbyPrompt = () => {
   const town = useTown();
   const nearby = useTownStore((s) => s.nearby);
   const ruin = useTownStore((s) => (s.nearby === 'ruin' ? s.props.find((p) => p.id === s.nearbyId) : undefined));
-  if (!nearby || (nearby === 'ruin' && !ruin)) return null;
+  const artifact = useTownStore((s) => (s.nearby === 'artifact' ? s.artifacts.find((a) => a.artifactId === s.nearbyId) : undefined));
+  if (!nearby || (nearby === 'ruin' && !ruin) || (nearby === 'artifact' && !artifact)) return null;
   const stage = ruin && stageOf(ruin);
+  const artState = artifact
+    ? (artifact.catalogId === 'garden_bed' ? gardenStateAt(artifact.stateText, artifact.lastMutatedAt, Date.now()) : artifact.stateText) || 'idle'
+    : '';
   return (
     <button type="button" className="nearby primary" onClick={() => interact(town)}>
-      <kbd>E</kbd> {ruin && stage
-        ? <>{stage === 'forgotten' ? t('考古复原') : t('铭记')}{t('：')}{ruin.label || PREFABS[ruin.prefabId].name}{stage === 'phantom' ? t('，正在从集体记忆中淡出') : t('（{0}）', STAGE_LABEL[stage])}</>
-        : NEARBY_LABEL[nearby as keyof typeof NEARBY_LABEL]}
+      <kbd>E</kbd> {artifact
+        ? <>{artifact.name} — {artState.slice(0, 36)}</>
+        : ruin && stage
+          ? <>{stage === 'forgotten' ? t('考古复原') : t('铭记')}{t('：')}{ruin.label || PREFABS[ruin.prefabId].name}{stage === 'phantom' ? t('，正在从集体记忆中淡出') : t('（{0}）', STAGE_LABEL[stage])}</>
+          : NEARBY_LABEL[nearby as keyof typeof NEARBY_LABEL]}
     </button>
   );
 };
