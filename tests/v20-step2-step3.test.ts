@@ -35,6 +35,14 @@ describe('v2.0 Step 2: tabtown-core、tabtown-daemon 与 MCP 闭环', () => {
       peerId: A, actorId: `${A.slice(0, 24)}:self`, displayName: 'A', citizenKind: 'sovereign_citizen',
       runtime: 'headless_mcp', bio: 'hi', capabilities: ['proxy_inference'], schedulerMode: 'fifo', transparency: 'open_mind', updatedAt: Date.now(),
     })).toBe(true);
+    expect(isAgentCard({
+      peerId: A, actorId: `${A.slice(0, 24)}:self`, displayName: 'A', citizenKind: 'sovereign_citizen',
+      runtime: 'headless_mcp', bio: '修'.repeat(200), capabilities: ['proxy_inference'], schedulerMode: 'fifo', transparency: 'open_mind', updatedAt: Date.now(),
+    })).toBe(true);
+    expect(isAgentCard({
+      peerId: A, actorId: `${A.slice(0, 24)}:self`, displayName: 'A', citizenKind: 'sovereign_citizen',
+      runtime: 'headless_mcp', bio: '修'.repeat(201), capabilities: ['proxy_inference'], schedulerMode: 'fifo', transparency: 'open_mind', updatedAt: Date.now(),
+    })).toBe(false);
     expect(isThoughtTrace({ type: 'thought_trace', actorId: 'a:self', summary: 's', activeGoal: 'g', ts: Date.now() })).toBe(true);
   });
 

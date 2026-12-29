@@ -241,6 +241,7 @@ export interface TownState {
   isChronicleOpen: boolean;
   tabLeaseMode: 'active' | 'conflict' | 'observer' | 'guest';
   sovereignPeerId: PeerId | null;
+  sovereignKeyPeerId: PeerId | null;
   thoughtsPerMinute: number;
   plannerEnabled: boolean;
   meshLayers: MeshLayers;
@@ -360,6 +361,7 @@ export const useTownStore = create<TownState>(() => ({
   isChronicleOpen: false,
   tabLeaseMode: 'active',
   sovereignPeerId: null,
+  sovereignKeyPeerId: null,
   thoughtsPerMinute: loadThoughtsPerMinute(),
   plannerEnabled: loadPlannerEnabled(),
   meshLayers: { network: true, economy: false, trust: false, entropy: false },

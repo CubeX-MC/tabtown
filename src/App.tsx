@@ -11,7 +11,7 @@ import { loadMutes } from './app/social';
 import { sessionDeviceId } from './crypto/device';
 import { decodeDeviceCode, takeDeviceCode } from './crypto/deviceCode';
 import { loadOrCreateGuestIdentity, loadOrCreateMasterIdentity, saveIdentity, type Identity } from './crypto/identity';
-import { loadSovereignIdentity } from './crypto/sovereign';
+import { loadSovereignIdentity, readStoredSovereignPeerId } from './crypto/sovereign';
 import { acquireTabLease, isGuestUrlParam, type TabLeaseHandle } from './crypto/tabLease';
 import { loadRelayConfig } from './net/relays';
 import { resolveTurn } from './net/turn';
@@ -84,14 +84,14 @@ export const App = () => {
       } else {
         patchTown({ tabLeaseMode: 'guest' });
       }
-      const [relays, mutes, reputation, isSeeding, delegation, devices, materials, claims, sovereign] = await Promise.all([
-        loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(), loadMaterials(), loadExchange(), loadSovereignIdentity(),
+      const [relays, mutes, reputation, isSeeding, delegation, devices, materials, claims, sovereign, sovereignKeyPeerId] = await Promise.all([
+        loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(), loadMaterials(), loadExchange(), loadSovereignIdentity(), readStoredSovereignPeerId(),
       ]);
       const turn = await resolveTurn(relays);
       if (isDisposed) return;
       const rawRoom = new URLSearchParams(window.location.search).get('room')?.trim();
       const roomId = rawRoom && /^[a-zA-Z0-9_-]{1,64}$/.test(rawRoom) ? rawRoom : undefined;
-      client = createTownClient(identity, relays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn, materials, claims, sovereign, ...(roomId && { roomId }) });
+      client = createTownClient(identity, relays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn, materials, claims, sovereign, sovereignKeyPeerId, ...(roomId && { roomId }) });
       window.__town = client;
       setTown(client);
     };
