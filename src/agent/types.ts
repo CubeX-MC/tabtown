@@ -82,6 +82,7 @@ export interface ArtifactBrief {
   z: number;
   dist: number;
   stationSummary?: string;
+  durabilityRatio?: number;
 }
 
 export interface Perception {
@@ -122,6 +123,7 @@ export interface Perception {
   crops?: Array<{ id: string; cropType: string; x: number; z: number; dist: number; ripe: boolean; dry: boolean; progress01: number }>;
   fauna?: Array<{ id: string; species: string; x: number; z: number; dist: number; adult: boolean; love: boolean; yieldReady: boolean }>;
   fadedRelics?: Array<{ id: string; title: string; x: number; z: number; dist: number; tier: 'faded' | 'forgotten' }>;
+  activeHauls?: Array<{ artifactId: string; leaderId: string; x: number; z: number; strain01: number; canMove: boolean; dist: number }>;
 }
 
 export type AgentAction =
@@ -158,7 +160,9 @@ export type AgentAction =
   | { type: 'feed_animal'; animalId: string; itemId: string }
   | { type: 'collect_animal'; animalId: string }
   | { type: 'hunt_animal'; animalId: string }
-  | { type: 'restore_relic'; relicId: string; x: number; z: number };
+  | { type: 'restore_relic'; relicId: string; x: number; z: number }
+  | { type: 'assist_haul'; artifactId: string; x: number; z: number }
+  | { type: 'repair_artifact'; artifactId: string; itemId: string; x: number; z: number };
 
 export type Gesture = Extract<ActorAnim, 'beckon' | 'clap' | 'sit' | 'inspect'>;
 

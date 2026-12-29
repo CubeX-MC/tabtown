@@ -26,7 +26,7 @@ const TIER_ZH = {
 
 export const MediaStationModal = () => {
   const town = useTown();
-  const inspectedArtifactId = useTownStore((s) => s.inspectedArtifactId);
+  const inspectedArtifactId = useTownStore((s) => s.mediaStationId ?? s.inspectedArtifactId);
   const artifacts = useTownStore((s) => s.artifacts);
   const inv = useTownStore((s) => s.inventory);
   const seedersMap = useTownStore((s) => s.mediaSeedersByCid);
@@ -47,7 +47,7 @@ export const MediaStationModal = () => {
   }, [kind]);
 
   if (!artifact || !kind) return null;
-  const close = () => patchTown({ inspectedArtifactId: null });
+  const close = () => patchTown({ inspectedArtifactId: null, mediaStationId: null });
 
   const act = (err: string | null | undefined, okMsg?: string) => {
     if (err) showToast(err);
@@ -74,6 +74,10 @@ export const MediaStationModal = () => {
         onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') close(); }}
       >
         <div className="relic-modal media-station-modal">
+          <div className="artifact-actions">
+            <button type="button" onClick={() => { const err = town.startHaul(artifact.artifactId); if (err) showToast(err); }}>{t('搬运 / 推动')}</button>
+            <button type="button" onClick={() => { const err = town.damageArtifact(artifact.artifactId); if (err) showToast(err); }}>{t('敲击 / 破坏')}</button>
+          </div>
           <div className="relic-header">
             <div className="relic-title-row">
               <span className="relic-icon" aria-hidden="true">📻</span>
@@ -203,6 +207,10 @@ export const MediaStationModal = () => {
         onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') close(); }}
       >
         <div className="relic-modal media-station-modal">
+          <div className="artifact-actions">
+            <button type="button" onClick={() => { const err = town.startHaul(artifact.artifactId); if (err) showToast(err); }}>{t('搬运 / 推动')}</button>
+            <button type="button" onClick={() => { const err = town.damageArtifact(artifact.artifactId); if (err) showToast(err); }}>{t('敲击 / 破坏')}</button>
+          </div>
           <div className="relic-header">
             <div className="relic-title-row">
               <span className="relic-icon" aria-hidden="true">📖</span>
@@ -294,6 +302,10 @@ export const MediaStationModal = () => {
       onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') close(); }}
     >
       <div className="relic-modal media-station-modal">
+        <div className="artifact-actions">
+          <button type="button" onClick={() => { const err = town.startHaul(artifact.artifactId); if (err) showToast(err); }}>{t('搬运 / 推动')}</button>
+          <button type="button" onClick={() => { const err = town.damageArtifact(artifact.artifactId); if (err) showToast(err); }}>{t('敲击 / 破坏')}</button>
+        </div>
         <div className="relic-header">
           <div className="relic-title-row">
             <span className="relic-icon" aria-hidden="true">📚</span>

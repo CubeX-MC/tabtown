@@ -317,6 +317,14 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
     isChunkKey(p.chunk) && isId(p.artifactId) && isIntUpTo(p.backpackSlotIndex, 7) &&
     (p.targetSlotIndex === undefined || isIntUpTo(p.targetSlotIndex, 5)) && isMediaRelicMeta(p.relic),
   shelf_take: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && isIntUpTo(p.sourceSlotIndex, 5),
+  start_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId),
+  assist_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId),
+  leave_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId),
+  finish_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && isNum(p.x) && isNum(p.z) && Math.abs(p.x as number) <= 850 && Math.abs(p.z as number) <= 850 && isNum(p.rot),
+  haul_pose: (p, s) => isId(p.artifactId) && p.leaderId === s && Array.isArray(p.helperIds) && (p.helperIds as unknown[]).length <= 64 && (p.helperIds as unknown[]).every((id) => isPeerId(id)) && isNum(p.x) && isNum(p.z) && isNum(p.rot) && isNum(p.strain01),
+  damage_artifact: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && (p.toolItemId === undefined || isStr(p.toolItemId, 32)),
+  repair_artifact: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && isStr(p.itemId, 32, 1),
+  remove_artifact: (p) => isChunkKey(p.chunk) && isId(p.artifactId),
 };
 
 export { isAnimalRecord, MAX_ANIMALS_PER_CHUNK };

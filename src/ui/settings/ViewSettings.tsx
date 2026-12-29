@@ -4,6 +4,7 @@ import { saveTouchPref, type TouchControlsPref } from '../../state/ux';
 import { chooseControls, chooseFog, chooseQuality, patchTown, showToast, useTownStore } from '../../state/useTownStore';
 import type { QualityChoice } from '../../world/quality';
 import { LANGS, lang, saveLang, t, type Lang } from '../../i18n';
+import { unhideAllArtifacts } from '../../state/hiddenArtifacts';
 
 const LEVEL_LABEL = { low: t('低'), normal: t('一般'), ultra: t('超高') } as const;
 const QUALITIES: readonly { id: QualityChoice; name: string; detail: string }[] = [
@@ -34,6 +35,7 @@ export const ViewSettings = () => {
   const isTuring = useTownStore((s) => s.isTuring);
   const [hasSound, setHasSound] = useState(isSoundOn);
   const [hasAmbience, setHasAmbience] = useState(isAmbienceOn);
+  const hiddenCount = useTownStore((s) => s.hiddenArtifactIds.length);
   return (
     <div className="stack">
       <h3>{t('语言')}</h3>
@@ -79,6 +81,9 @@ export const ViewSettings = () => {
         {t('在名字后标明“主权公民”和“模型代玩”')}
       </label>
       <p className="hint">{t('默认不标，留给你自己猜。猜过并揭晓的人，名片上会写明是谁在操作。')}</p>
+      {hiddenCount > 0 && (
+        <button type="button" onClick={() => { unhideAllArtifacts(); patchTown({ hiddenArtifactIds: [] }); }}>{t('取消隐藏物件（{0}）', hiddenCount)}</button>
+      )}
       <h3>{t('声音')}</h3>
       <label className="check">
         <input type="checkbox" checked={hasSound} onChange={(e) => { setSoundOn(e.target.checked); setHasSound(e.target.checked); }} />

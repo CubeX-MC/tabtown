@@ -31,6 +31,11 @@ export interface ArtifactStateRecord {
   attachedClaim?: SignedClaim;
   station?: SemanticArtifact['station'];
   relic?: SemanticArtifact['relic'];
+  physics?: SemanticArtifact['physics'];
+  propKind?: string;
+  buildingKind?: string;
+  rot?: number;
+  dismantled?: boolean;
 }
 
 export type ArtifactRecord = SemanticArtifact & { id: string };
@@ -57,6 +62,11 @@ export const toStateRecord = (a: SemanticArtifact, actor: PeerId, attachedClaim?
   ...(attachedClaim && { attachedClaim }),
   ...(a.station && { station: a.station }),
   ...(a.relic && { relic: a.relic }),
+  ...(a.physics && { physics: a.physics }),
+  ...(a.propKind && { propKind: a.propKind }),
+  ...(a.buildingKind && { buildingKind: a.buildingKind }),
+  ...(a.rot !== undefined && { rot: a.rot }),
+  ...(a.dismantled && { dismantled: true }),
 });
 
 export const isArtifactStateRecord = (v: unknown): v is ArtifactStateRecord => {
@@ -111,6 +121,11 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
     historyTail: unique,
     ...(record.station && { station: record.station }),
     ...(record.relic && { relic: record.relic }),
+    ...(record.physics && { physics: record.physics }),
+    ...(record.propKind && { propKind: record.propKind }),
+    ...(record.buildingKind && { buildingKind: record.buildingKind }),
+    ...(record.rot !== undefined && { rot: record.rot }),
+    ...(record.dismantled && { dismantled: true }),
   };
 };
 

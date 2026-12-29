@@ -185,3 +185,5 @@ export * from './protocol/fading.js';
 export * from './protocol/midiParser.js';
 export * from './protocol/mediaRelic.js';
 export * from './protocol/safeMarkdown.js';
+export * from './protocol/physics.js';
+export * from './protocol/townWorldSeeds.js';

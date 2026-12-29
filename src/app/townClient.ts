@@ -66,6 +66,24 @@ import { buildChronicleEntries } from '../state/chronicle';
 import { kvGet } from '../crypto/idb';
 import { mountedMicroGroups } from '../world/microTransforms';
 import { heightAt } from '../world/relief';
+import { generateSeedWorldArtifacts } from '../world/worldSeeds';
+import { filterHiddenArtifacts, hiddenArtifactIds, hideArtifactLocally } from '../state/hiddenArtifacts';
+import { evaluateSession, type HaulSession } from './haulRuntime';
+import {
+  applyArtifactDamage,
+  applyArtifactRepair,
+  canPocketArtifact,
+  computeArtifactDamage,
+  computeSalvageDrops,
+  DAMAGE_COOLDOWN_MS,
+  HAUL_POSE_INTERVAL_MS,
+  isCivicLandmark,
+  resolveArtifactPhysics,
+  slottedRelicsOf,
+  withResolvedPhysics,
+} from '../../packages/core/src/protocol/physics';
+import { setLiveColliderProvider } from '../world/layout';
+import { buildingsOfChunk } from '../world/townBuildings';
 import { createAgentController } from '../agent/agentController';
 import type { EngineConfig } from '../agent/types';
 import { stripThinking } from '../../packages/core/src/thinking';
@@ -396,16 +414,18 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   });
 
   const syncWorldView = () => {
+    world.flushView();
     const town = world.view(TOWN_CHUNK);
     const visible = (n: BulletinNote) => !social.isHidden(n.authorPeerId);
     const crdtArtifacts = world.allArtifacts().filter((a) => !social.isHidden(a.creatorPeerId));
-    const currentArtifacts = useTownStore.getState().artifacts;
+    const destroyedIds = new Set(crdtArtifacts.filter((a) => a.dismantled || (a.physics?.durability ?? 1) <= 0).map((a) => a.artifactId));
     const mergedMap = new Map<string, typeof crdtArtifacts[number]>();
-    for (const a of [...crdtArtifacts, ...currentArtifacts]) {
+    for (const a of crdtArtifacts) {
+      if (destroyedIds.has(a.artifactId)) continue;
       const prev = mergedMap.get(a.artifactId);
       if (!prev || a.lastMutatedAt >= prev.lastMutatedAt) mergedMap.set(a.artifactId, a);
     }
-    const existingIds = new Set(mergedMap.keys());
+    const existingIds = new Set([...mergedMap.keys(), ...destroyedIds]);
     for (const chunkKey of aoi.window()) {
       for (const seeded of seedBuildingArtifacts(chunkKey, existingIds)) {
         mergedMap.set(seeded.artifactId, seeded);
@@ -414,6 +434,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       for (const sv of generateSeedSmallvilleArtifacts(chunkKey, existingIds)) {
         mergedMap.set(sv.artifactId, sv);
         existingIds.add(sv.artifactId);
+      }
+      for (const seeded of generateSeedWorldArtifacts(chunkKey, existingIds)) {
+        mergedMap.set(seeded.artifactId, seeded);
+        existingIds.add(seeded.artifactId);
       }
       if (chunkKey === '0_0') {
         for (const sm of starterMediaArtifacts) {
@@ -442,7 +466,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       knowledge: town.knowledge.filter(visible),
       portals: effectivePortals(world.portals().filter((a) => !social.isHidden(a.creatorPeerId))),
       worldLog: world.view(curChunk).log.filter((e) => !social.isHidden(e.authorPeerId)),
-      artifacts: [...mergedMap.values()],
+      artifacts: filterHiddenArtifacts([...mergedMap.values()].map(withResolvedPhysics).filter((a) => !a.dismantled)).map((artifact) => {
+        const haul = useTownStore.getState().activeHauls.find((h) => h.artifactId === artifact.artifactId);
+        return haul && artifact.pos ? { ...artifact, pos: { ...artifact.pos, x: haul.x, z: haul.z }, rot: haul.rot } : artifact;
+      }),
+      activeHauls: useTownStore.getState().activeHauls,
+      hiddenArtifactIds: hiddenArtifactIds(),
       groundItems: nextGround,
       containers: nextContainers,
       incidents: world.allIncidents().slice(-60),
@@ -453,6 +482,261 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     mason.sync();
     natives.sync();
     if (aoi.window().includes(TOWN_CHUNK)) exchange.onDisputes(town.disputes);
+  };
+
+  const hauls = new Map<string, HaulSession>();
+  let lastHaulPoseAt = 0;
+  let haulYjsWrites = 0;
+  let haulFollow = { x: 0, z: 0 };
+  let lastDamageAt = 0;
+  const publishHauls = () => patchTown({ activeHauls: [...hauls.values()] });
+  const artifactOf = (artifactId: string) => useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
+  const vitalsOf = (actor: { hp?: number; hunger?: number; vitalState?: string }) => ({
+    hp: actor.hp ?? 100,
+    hunger: actor.hunger ?? 100,
+    state: (actor.vitalState === 'downed' || actor.vitalState === 'weakened' ? actor.vitalState : 'healthy') as 'healthy' | 'weakened' | 'downed',
+    lastVitalSyncAt: Date.now(),
+  });
+  const crewOf = () => [...actors.values()].map((actor) => ({
+    peerId: actor.ownerPeerId,
+    vitals: vitalsOf(actor),
+    posture: actor.pose === 'crouch' ? 'crouch' : 'stand',
+    x: actor.pos.x,
+    z: actor.pos.z,
+  }));
+  const chunkOfArtifact = (artifact: SemanticArtifact) =>
+    (artifact.parentKind === 'chunk_ground' ? artifact.parentId : chunkAt(artifact.pos ?? self.pos)) as ChunkKey;
+
+  const startHaul = (artifactId: string): string | null => {
+    if (self.vitalState === 'downed') return t('倒下时没法动手');
+    const artifact = artifactOf(artifactId);
+    if (!artifact?.pos) return t('找不到这件东西');
+    if (artifact.accessRule !== 'public' && artifact.holderPeerId !== peerId) return t('现在搬不动');
+    const physics = resolveArtifactPhysics(artifact);
+    if (Math.hypot(self.pos.x - artifact.pos.x, self.pos.z - artifact.pos.z) > physics.footprintRadiusM + 2.4) return t('再走近一点');
+    if ([...hauls.values()].some((h) => h.leaderId === peerId)) return t('你已经在搬运了');
+    if (canPocketArtifact(artifact)) return pickupArtifactSafe(artifactId);
+    const session: HaulSession = {
+      artifactId, leaderId: peerId, helperIds: [], x: artifact.pos.x, z: artifact.pos.z, rot: artifact.rot ?? 0,
+      strain01: 0, speedMultiplier: 1, canMove: true, totalForce: 0, loadRatio: 0, massKg: physics.massKg, hungerDrainPerMin: 0,
+    };
+    haulFollow = { x: self.pos.x, z: self.pos.z };
+    hauls.set(artifactId, evaluateSession(artifact, session, crewOf(), session.x, session.z));
+    publishHauls();
+    broadcast({ type: 'start_haul', artifactId, chunk: chunkOfArtifact(artifact) });
+    return null;
+  };
+
+  const pickupArtifactSafe = (artifactId: string): string | null => {
+    const api = liveClient;
+    return api ? api.pickupArtifact(artifactId) : t('找不到这件东西');
+  };
+
+  const assistHaul = (artifactId: string, actor = self): string | null => {
+    if ((actor.vitalState ?? 'healthy') === 'downed') return t('倒下时没法动手');
+    const session = hauls.get(artifactId);
+    const artifact = artifactOf(artifactId);
+    if (!session || !artifact) return t('没有正在进行的搬运');
+    const physics = resolveArtifactPhysics(artifact);
+    if (Math.hypot(actor.pos.x - session.x, actor.pos.z - session.z) > physics.footprintRadiusM + 3) return t('再走近一点');
+    const helperId = actor.ownerPeerId;
+    if (session.leaderId !== helperId && !session.helperIds.includes(helperId)) session.helperIds.push(helperId);
+    hauls.set(artifactId, session);
+    publishHauls();
+    broadcast({ type: 'assist_haul', artifactId, chunk: chunkOfArtifact(artifact) });
+    return null;
+  };
+
+  const finishHaul = (artifactId: string): string | null => {
+    const session = hauls.get(artifactId);
+    if (!session) return t('没有正在进行的搬运');
+    if (session.leaderId !== peerId) {
+      session.helperIds = session.helperIds.filter((id) => id !== peerId);
+      publishHauls();
+      broadcast({ type: 'leave_haul', artifactId, chunk: aoi.current() });
+      return null;
+    }
+    const artifact = artifactOf(artifactId);
+    hauls.delete(artifactId);
+    publishHauls();
+    if (artifact) {
+      const next = { ...artifact, pos: { x: session.x, y: 0, z: session.z }, rot: session.rot, lastMutatedAt: Date.now() };
+      world.putArtifact(chunkOfArtifact(artifact), next);
+      haulYjsWrites += 1;
+      broadcast({ type: 'finish_haul', artifactId, x: session.x, z: session.z, rot: session.rot, chunk: chunkOfArtifact(artifact) });
+      syncWorldView();
+    }
+    return null;
+  };
+
+  const tickHauls = (dt: number) => {
+    const now = Date.now();
+    if (self.vitalState === 'downed') {
+      const leading = [...hauls.values()].find((h) => h.leaderId === peerId);
+      if (leading) finishHaul(leading.artifactId);
+      return;
+    }
+    for (const [id, session] of [...hauls]) {
+      const artifact = artifactOf(id);
+      if (!artifact) { hauls.delete(id); continue; }
+      if (session.leaderId !== peerId) continue;
+      const live = hauls.get(id) ?? session;
+      const merged = { ...live, helperIds: [...new Set([...session.helperIds, ...live.helperIds])] };
+      const dx = self.pos.x - haulFollow.x;
+      const dz = self.pos.z - haulFollow.z;
+      const probe = evaluateSession(artifact, merged, crewOf(), merged.x, merged.z);
+      let evaluated = probe;
+      if (!probe.canMove) {
+        self.pos.x = haulFollow.x;
+        self.pos.z = haulFollow.z;
+        evaluated = { ...probe, x: session.x, z: session.z };
+      } else {
+        const step = probe.speedMultiplier;
+        evaluated = evaluateSession(artifact, session, crewOf(), session.x + dx * step, session.z + dz * step);
+        if (Math.hypot(dx, dz) > 0) {
+          self.pos.x = haulFollow.x + dx * step;
+          self.pos.z = haulFollow.z + dz * step;
+        }
+        haulFollow = { x: self.pos.x, z: self.pos.z };
+      }
+      hauls.set(id, evaluated);
+      const hunger = Math.max(0, (self.hunger ?? 100) - evaluated.hungerDrainPerMin * dt / 60);
+      self.hunger = hunger;
+      patchTown({ hunger });
+      if (now - lastHaulPoseAt >= HAUL_POSE_INTERVAL_MS) {
+        lastHaulPoseAt = now;
+        for (const link of transport.links()) {
+          transport.send(link, {
+            type: 'haul_pose', artifactId: id, leaderId: peerId, helperIds: evaluated.helperIds,
+            x: evaluated.x, z: evaluated.z, rot: evaluated.rot, strain01: evaluated.strain01,
+          });
+        }
+      }
+    }
+    publishHauls();
+    syncWorldView();
+  };
+
+  setLiveColliderProvider((chunk) => {
+    const center = chunkCenter(chunk);
+    const skipFootprints: { x: number; z: number; r: number }[] = [];
+    const extras: { type: 'circle'; x: number; z: number; r: number }[] = [];
+    for (const artifact of useTownStore.getState().artifacts) {
+      if (!artifact.pos || (!artifact.buildingKind && !artifact.propKind)) continue;
+      if (artifact.parentKind === 'chunk_ground' && artifact.parentId !== chunk && chunkAt(artifact.pos) !== chunk) continue;
+      const physics = resolveArtifactPhysics(artifact);
+      const haul = hauls.get(artifact.artifactId);
+      const x = haul?.x ?? artifact.pos.x;
+      const z = haul?.z ?? artifact.pos.z;
+      const origin = artifact.artifactId.startsWith('bldg_')
+        ? buildingsOfChunk(chunk).find((b) => `bldg_${b.id}` === artifact.artifactId)
+        : null;
+      const ox = origin ? center.x + origin.x : artifact.pos.x;
+      const oz = origin ? center.z + origin.z : artifact.pos.z;
+      const moved = Math.hypot(x - ox, z - oz) > 0.15 || !!artifact.dismantled || physics.durability <= 0;
+      if (moved) {
+        skipFootprints.push({ x: ox - center.x, z: oz - center.z, r: physics.footprintRadiusM + 0.8 });
+        if (!artifact.dismantled && physics.durability > 0) extras.push({ type: 'circle', x, z, r: Math.min(physics.footprintRadiusM, artifact.buildingKind ? 2.4 : physics.footprintRadiusM) });
+      } else if (artifact.propKind && artifact.artifactId.startsWith('prop_')) {
+        extras.push({ type: 'circle', x, z, r: physics.footprintRadiusM * 0.6 });
+      }
+    }
+    return { skipFootprints, extras };
+  });
+
+  const ejectRelics = (artifact: SemanticArtifact, relicsToDrop: ReturnType<typeof slottedRelicsOf>) => {
+    const base = artifact.pos ?? self.pos;
+    relicsToDrop.forEach((relic, index) => {
+      const loose: SemanticArtifact = {
+        artifactId: `eject_${relic.id}_${index}`.slice(0, 64),
+        name: relic.title.slice(0, 32),
+        catalogId: 'media_relic',
+        parentKind: 'chunk_ground',
+        parentId: chunkOfArtifact(artifact),
+        pos: { x: base.x + 0.6 + index * 0.4, y: 0, z: base.z + 0.4 },
+        creatorPeerId: peerId,
+        holderPeerId: peerId,
+        stateText: relic.title.slice(0, 120),
+        accessRule: 'public',
+        portable: true,
+        createdAt: Date.now(),
+        lastMutatedAt: Date.now(),
+        lastWitnessedAt: Date.now(),
+        recentWitnesses: [],
+        historyTail: [],
+        relic: { ...relic, x: base.x + 0.6, z: base.z + 0.4 },
+      };
+      world.putArtifact(chunkOfArtifact(artifact), loose);
+      world.putRelic(chunkOfArtifact(artifact), loose.relic!);
+    });
+  };
+
+  const damageArtifact = (artifactId: string, toolItemId?: string): string | null => {
+    if (self.vitalState === 'downed') return t('倒下时没法动手');
+    const now = Date.now();
+    if (now - lastDamageAt < DAMAGE_COOLDOWN_MS) return t('敲得太快了，歇一下');
+    const artifact = artifactOf(artifactId);
+    if (!artifact?.pos) return t('找不到这件东西');
+    const physics = resolveArtifactPhysics(artifact);
+    if (Math.hypot(self.pos.x - artifact.pos.x, self.pos.z - artifact.pos.z) > physics.footprintRadiusM + 2.4) return t('再走近一点');
+    lastDamageAt = now;
+    const held = toolItemId ?? heldItemIdOf(useTownStore.getState().inventory) ?? undefined;
+    const damage = computeArtifactDamage({ attackerVitals: vitalsOf(self), toolItemId: held, hardness: physics.hardness });
+    const result = applyArtifactDamage(withResolvedPhysics(artifact), damage, now);
+    world.putArtifact(chunkOfArtifact(artifact), result.artifact);
+    haulYjsWrites += 1;
+    broadcast({ type: 'damage_artifact', artifactId, ...(held && { toolItemId: held }), chunk: chunkOfArtifact(artifact) });
+    if (result.destroyed) {
+      ejectRelics(artifact, result.ejected);
+      for (const drop of computeSalvageDrops(physics.massKg, physics.hardness)) {
+        const added = addSlotToInventory(useTownStore.getState().inventory, { kind: 'item', itemId: drop.itemId, qty: drop.qty });
+        if (added.ok) patchTown({ inventory: added.inventory });
+        else dropToGround({ kind: 'item', itemId: drop.itemId, qty: drop.qty }, artifact.pos);
+      }
+      const owner = artifact.creatorPeerId === peerId || artifact.holderPeerId === peerId;
+      if (!owner || isCivicLandmark(artifact)) {
+        const env = publish({ type: 'damage_artifact', artifactId, chunk: chunkOfArtifact(artifact) });
+        logIncident(buildIncidentEvidence({
+          id: `dmg:${artifactId}:${now}`, kind: 'damage_prop', perpetratorPeerId: peerId, targetId: artifactId,
+          chunk: chunkOfArtifact(artifact), pos: { ...artifact.pos }, eventSeq: env.seq, eventSignature: env.signature,
+          detail: `damage_artifact dmg=${Math.round(damage)}`, ts: now,
+        }));
+      }
+      world.addLog(chunkOfArtifact(artifact), { id: `chr:${artifactId}:${now}`, text: `${self.name} ${t('损坏了')} ${artifact.name}`.slice(0, 120), authorPeerId: peerId, createdAt: now });
+    }
+    syncWorldView();
+    return null;
+  };
+
+  const repairArtifact = (artifactId: string, itemId: string): string | null => {
+    const artifact = artifactOf(artifactId);
+    if (!artifact?.pos) return t('找不到这件东西');
+    const physics = resolveArtifactPhysics(artifact);
+    if (Math.hypot(self.pos.x - artifact.pos.x, self.pos.z - artifact.pos.z) > physics.footprintRadiusM + 2.4) return t('再走近一点');
+    const repaired = applyArtifactRepair(withResolvedPhysics(artifact), itemId, Date.now());
+    if (!repaired.ok) return t('材料不够');
+    const nextInv = consumeItemCount(useTownStore.getState().inventory, itemId as never, 1);
+    if (!nextInv) return t('材料不够');
+    patchTown({ inventory: nextInv });
+    world.putArtifact(chunkOfArtifact(artifact), repaired.artifact);
+    haulYjsWrites += 1;
+    broadcast({ type: 'repair_artifact', artifactId, itemId, chunk: chunkOfArtifact(artifact) });
+    syncWorldView();
+    return null;
+  };
+
+  const removeArtifactClean = (artifactId: string): string | null => {
+    const artifact = artifactOf(artifactId);
+    if (!artifact) return t('找不到这件东西');
+    if (artifact.creatorPeerId !== peerId && artifact.holderPeerId !== peerId) return t('只能拆除自己的东西');
+    const physics = resolveArtifactPhysics(artifact);
+    const gone = { ...withResolvedPhysics(artifact), dismantled: true, lastMutatedAt: Date.now(), physics: { ...physics, durability: 0 } };
+    world.putArtifact(chunkOfArtifact(artifact), gone);
+    haulYjsWrites += 1;
+    ejectRelics(artifact, slottedRelicsOf(artifact));
+    broadcast({ type: 'remove_artifact', artifactId, chunk: chunkOfArtifact(artifact) });
+    syncWorldView();
+    return null;
   };
 
   // Deterministic starter relics placed beside the Town Archive Desk in 0_0
@@ -1308,6 +1592,68 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         for (const pt of payload.points) setWaypoint(pt.id, pt.x, pt.z);
         return undefined;
       }
+      case 'start_haul': {
+        const artifact = artifactOf(payload.artifactId);
+        if (artifact?.pos && !hauls.has(payload.artifactId)) {
+          const physics = resolveArtifactPhysics(artifact);
+          hauls.set(payload.artifactId, {
+            artifactId: payload.artifactId, leaderId: env.senderPeerId, helperIds: [],
+            x: artifact.pos.x, z: artifact.pos.z, rot: artifact.rot ?? 0,
+            strain01: 0, speedMultiplier: 1, canMove: true, totalForce: 0, loadRatio: 0, massKg: physics.massKg, hungerDrainPerMin: 0,
+          });
+          publishHauls();
+        }
+        return undefined;
+      }
+      case 'assist_haul': {
+        const session = hauls.get(payload.artifactId);
+        if (session && !session.helperIds.includes(env.senderPeerId) && session.leaderId !== env.senderPeerId) {
+          session.helperIds.push(env.senderPeerId);
+          hauls.set(payload.artifactId, { ...session, helperIds: [...session.helperIds] });
+          publishHauls();
+        }
+        return undefined;
+      }
+      case 'leave_haul': {
+        const session = hauls.get(payload.artifactId);
+        if (session?.leaderId === env.senderPeerId) hauls.delete(payload.artifactId);
+        else if (session) session.helperIds = session.helperIds.filter((id) => id !== env.senderPeerId);
+        publishHauls();
+        syncWorldView();
+        return undefined;
+      }
+      case 'finish_haul': {
+        hauls.delete(payload.artifactId);
+        publishHauls();
+        syncWorldView();
+        return undefined;
+      }
+      case 'haul_pose': {
+        const prev = hauls.get(payload.artifactId);
+        hauls.set(payload.artifactId, {
+          artifactId: payload.artifactId,
+          leaderId: payload.leaderId,
+          helperIds: payload.helperIds,
+          x: payload.x,
+          z: payload.z,
+          rot: payload.rot,
+          strain01: payload.strain01,
+          speedMultiplier: prev?.speedMultiplier ?? 0,
+          canMove: payload.strain01 < 1,
+          totalForce: prev?.totalForce ?? 0,
+          loadRatio: prev?.loadRatio ?? 0,
+          massKg: prev?.massKg ?? 0,
+          hungerDrainPerMin: prev?.hungerDrainPerMin ?? 0,
+        });
+        publishHauls();
+        syncWorldView();
+        return undefined;
+      }
+      case 'damage_artifact':
+      case 'repair_artifact':
+      case 'remove_artifact':
+        syncWorldView();
+        return undefined;
       case 'damage_prop': {
         logIncident(buildIncidentEvidence({
           id: `dmg:${env.seq}:${senderPeerId.slice(0, 8)}`,
@@ -1524,6 +1870,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     placeVoxelAs: (_actor, x, y, z, material) => {
       mason.placeVoxelAt(aoi.current(), x, y, z, material);
     },
+    physicsAs: (actor, action) => {
+      if (action.type === 'assist_haul') assistHaul(action.artifactId, actor);
+      if (action.type === 'repair_artifact') repairArtifact(action.artifactId, action.itemId);
+    },
     survivalAs: (actor, action) => {
       const api = liveClient;
       if (!api || actor.id !== self.id) return;
@@ -1619,6 +1969,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   // ---------- 模拟主循环 ----------
   const stepSelf = (dt: number, now: number) => {
     if (body.step(dt)) self.anim = 'walk';
+    if ([...hauls.values()].some((h) => h.leaderId === peerId)) tickHauls(dt);
     else if (now < beckonUntil) self.anim = 'beckon';
     else self.anim = isTyping ? 'think' : now < self.bubbleUntil ? 'talk' : 'idle';
   };
@@ -1980,6 +2331,22 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       return !!arbiter && actor.id === actorIdFor(arbiter.peerId, 'self', arbiter.device);
     },
     buildAt: (x: number, z: number, rotY: number) => {
+      if (useTownStore.getState().buildPrefab === 'nudge') {
+        const nearest = useTownStore.getState().artifacts
+          .filter((a) => a.pos && Math.hypot(a.pos.x - x, a.pos.z - z) < 2.2)
+          .sort((a, b) => Math.hypot(a.pos!.x - x, a.pos!.z - z) - Math.hypot(b.pos!.x - x, b.pos!.z - z))[0];
+        if (nearest) return void startHaul(nearest.artifactId);
+      }
+      if (useTownStore.getState().buildPrefab === 'remove') {
+        const nearest = useTownStore.getState().artifacts
+          .filter((a) => a.pos && (a.propKind || a.buildingKind) && Math.hypot(a.pos.x - x, a.pos.z - z) < 2.2)
+          .sort((a, b) => Math.hypot(a.pos!.x - x, a.pos!.z - z) - Math.hypot(b.pos!.x - x, b.pos!.z - z))[0];
+        if (nearest) {
+          const err = removeArtifactClean(nearest.artifactId);
+          if (err) showToast(err);
+          return;
+        }
+      }
       if (useTownStore.getState().buildPrefab !== 'voxel') return builder.click(self, x, z, rotY);
       const problem = mason.stackAt(x, z);
       if (problem) showToast(problem);
@@ -2308,6 +2675,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       regenVitals(at);
       if (useTownStore.getState().stamina < DAMAGE_PROP_STAMINA_COST) return t('体力不足');
       const dmg = propDamageFor(self.heldItemId);
+      const struck = useTownStore.getState().artifacts
+        .filter((a) => a.pos && Math.hypot(self.pos.x - a.pos.x, self.pos.z - a.pos.z) <= resolveArtifactPhysics(a).footprintRadiusM + 2.4)
+        .sort((a, b) => Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) - Math.hypot(self.pos.x - b.pos!.x, self.pos.z - b.pos!.z))[0];
+      if (struck) return damageArtifact(struck.artifactId, self.heldItemId ?? undefined);
       const cont = useTownStore.getState().containers
         .map((c) => ({ c, d: Math.hypot(self.pos.x - c.pos.x, self.pos.z - c.pos.z) }))
         .filter((x) => x.d <= DAMAGE_PROP_RANGE_M && x.c.durability > 0)
@@ -3020,6 +3391,23 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       }
       return null;
     },
+    startHaul,
+    assistHaul,
+    finishHaul,
+    assistOrFinishHaul: (artifactId: string) => {
+      const leading = [...hauls.values()].find((h) => h.leaderId === peerId);
+      if (leading) return finishHaul(leading.artifactId);
+      return assistHaul(artifactId);
+    },
+    damageArtifact,
+    repairArtifact,
+    removeArtifact: removeArtifactClean,
+    hideArtifact: (artifactId: string) => {
+      hideArtifactLocally(artifactId);
+      syncWorldView();
+      return null;
+    },
+    haulYjsWrites: () => haulYjsWrites,
     debug: () => ({
       peerId,
       selfId: self.id,
@@ -3027,6 +3415,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       openDocs: world.openChunks(),
       carried: backpack.carriedChunks(),
       heightAt,
+      haulYjsWrites,
+      activeHauls: [...hauls.values()],
       gardenStateAt,
       formatSmallvilleObjectLine,
       syncedArtifact: (id:string) => world.allArtifacts().find(a => a.artifactId===id),
