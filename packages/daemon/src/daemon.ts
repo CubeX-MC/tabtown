@@ -9,54 +9,26 @@ import {
   buildIncidentEvidence,
   bytesToBase64,
   canOpenContainer,
-  chunkLocalVoxelToWorld,
-  compileCarveMacro,
-  compileFillMacro,
-  compileHollowBoxMacro,
-  computeDeltaOverride,
   computeMetabolicSnapshot,
   computeSelfRestoreTimestamp,
   computeSpatialContext,
-  computeSubjectiveNames,
-  consumeItemCount,
   CONTAINER_BASE_DURABILITY,
   CONTAINER_RANGE_M,
   coreActorIdFor,
-  countItemInInventory,
   CRAFT_RECIPES,
   craftItemInInventory,
   createPoiseTracker,
   createSigner,
   DAMAGE_PROP_RANGE_M,
   DAMAGE_PROP_STAMINA_COST,
-  decodeSubchunkOverrides,
-  detectVoxelClusters,
-  dropItemForVoxel,
   effectiveDurability,
   emptyInventory,
-  encodeSubchunkOverrides,
   endorseCoreClaim,
   equipInventorySlot,
-  escapeUntrustedWorldText,
   evictOverflowGroundItems,
   findCoreClaimConflict,
   GATHER_RANGE_M,
   generateSecretKeyHex,
-  generateSeedVoxels,
-  generateSeedPrimitiveGrid,
-  compilePrimitiveBlueprint,
-  decodeSubchunkPrimitives,
-  encodeSubchunkPrimitives,
-  isPrimCoordInChunk,
-  paintCost,
-  PRIMITIVE_BLUEPRINTS,
-  primitiveCraftCost,
-  resolveColorId,
-  resolveFinishId,
-  resolveShapeId,
-  subchunkFormatOf,
-  unpackVox3Key,
-  vox3Key,
   GIVE_RANGE_M,
   HEAR_COMBAT_RADIUS_M,
   HEAR_PILFER_RADIUS_M,
@@ -73,15 +45,10 @@ import {
   isPeerId,
   isPhysicalContainer,
   isThoughtTrace,
-  isVoxelCoordInChunk,
   issueCoreClaim,
-  MAX_CHUNK_VOXEL_OVERRIDES,
-  MAX_PLACE_NAME_LEN,
   MAX_POISE,
   MAX_STAMINA,
-  mergeSeedAndOverrides,
   mutateArtifactIfAllowed,
-  parseSubchunkKey,
   pickKoDrops,
   PICKUP_RANGE_M,
   PILFER_RANGE_M,
@@ -101,19 +68,10 @@ import {
   STRIKE_STAMINA_COST,
   strikeDamageFor,
   stripThinking,
-  SUBCHUNK_SIZE,
-  subchunkKeyOf,
-  sumVoxelCosts,
   transferArtifactIfAllowed,
-  unpackVoxelIndexKey,
-  upsertPlaceNameEntry,
   validateAndCreateArtifact,
   validateSchedulerMode,
   verifyEnvelope,
-  VOXEL_HEAR_RADIUS_M,
-  VOXEL_INTERACT_RANGE_M,
-  voxelIndexKey,
-  worldToChunkLocalVoxel,
   wrapUntrustedArtifactText,
   type ActorInventory,
   type ComputeRentalConfig,
@@ -122,17 +80,9 @@ import {
   type CoreTransformPacket,
   type GroundItemRecord,
   type IncidentEvidence,
-  type ItemId,
   type ItemSlot,
-  type LocalVoxelCoord,
   type PhysicalContainer,
-  type PlaceNameEntry,
-  type PrimitiveBlueprintId,
-  type PrimitiveEntry,
-  type PrimitiveValue,
   type PromptMessage,
-  type VoxelEntry,
-  type VoxelMatId,
   type AgentCapability,
   type AgentCard,
   type ArtifactAccessRule,
@@ -144,6 +94,7 @@ import {
   type PeerId,
   type SchedulerMode,
   type SemanticArtifact,
+  MICRO_PRESETS, isWireMicroGeometry, summarizeMicroGeometry, computeMicroBounds,
   type SignedEnvelope,
   type StorageAdapter,
   type TapToolResult,
@@ -316,101 +267,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const seenSeq = new Map<PeerId, Set<number>>();
   const artifacts = new Map<string, SemanticArtifact>();
   const voxels = new Map<string, { material: number; ownerPeerId: PeerId }>();
-  const voxelSeeds = new Map<ChunkKey, Map<number, VoxelMatId>>();
-  const voxelOverridesByChunk = new Map<ChunkKey, Map<number, VoxelMatId>>();
-  const voxelBuildersByChunk = new Map<ChunkKey, Map<number, PeerId>>();
-  const placeNamesByChunk = new Map<ChunkKey, Map<string, PlaceNameEntry[]>>();
-  const seedOfChunk = (chunk: ChunkKey): Map<number, VoxelMatId> => {
-    let s = voxelSeeds.get(chunk);
-    if (!s) { s = generateSeedVoxels(chunk); voxelSeeds.set(chunk, s); }
-    return s;
-  };
-  const overridesOfChunk = (chunk: ChunkKey): Map<number, VoxelMatId> => {
-    let o = voxelOverridesByChunk.get(chunk);
-    if (!o) { o = new Map(); voxelOverridesByChunk.set(chunk, o); }
-    return o;
-  };
-  const buildersOfChunk = (chunk: ChunkKey): Map<number, PeerId> => {
-    let b = voxelBuildersByChunk.get(chunk);
-    if (!b) { b = new Map(); voxelBuildersByChunk.set(chunk, b); }
-    return b;
-  };
-  const namesOfChunk = (chunk: ChunkKey): Map<string, PlaceNameEntry[]> => {
-    let m = placeNamesByChunk.get(chunk);
-    if (!m) { m = new Map(); placeNamesByChunk.set(chunk, m); }
-    return m;
-  };
-  const mergedVoxelGrid = (chunk: ChunkKey): Map<number, VoxelMatId> =>
-    mergeSeedAndOverrides(seedOfChunk(chunk), overridesOfChunk(chunk));
-  const primOverridesByChunk = new Map<ChunkKey, Map<number, PrimitiveValue>>();
-  const primSeedsByChunk = new Map<ChunkKey, Map<number, PrimitiveValue>>();
-  const primOverridesOf = (chunk: ChunkKey): Map<number, PrimitiveValue> => {
-    let m = primOverridesByChunk.get(chunk);
-    if (!m) { m = new Map(); primOverridesByChunk.set(chunk, m); }
-    return m;
-  };
-  const primSeedOf = (chunk: ChunkKey): Map<number, PrimitiveValue> => {
-    let s = primSeedsByChunk.get(chunk);
-    if (!s) { s = generateSeedPrimitiveGrid(chunk); primSeedsByChunk.set(chunk, s); }
-    return s;
-  };
-  const flushPrimSubchunks = (chunk: ChunkKey, dirtySubchunks: ReadonlySet<string>) => {
-    if (!dirtySubchunks.size) return;
-    const ov = primOverridesOf(chunk);
-    const doc = ensureChunkDoc(chunk);
-    const map = doc.getMap<Uint8Array>('yPrimSubchunks');
-    doc.transact(() => {
-      for (const sk of dirtySubchunks) {
-        const parsed = parseSubchunkKey(sk);
-        if (!parsed) continue;
-        const bx = parsed.sx * SUBCHUNK_SIZE;
-        const bz = parsed.sz * SUBCHUNK_SIZE;
-        const bucket: PrimitiveEntry[] = [];
-        for (const [k, val] of ov) {
-          const c = unpackVox3Key(k);
-          if (c.x >= bx && c.x < bx + SUBCHUNK_SIZE && c.z >= bz && c.z < bz + SUBCHUNK_SIZE) {
-            bucket.push({ x: c.x & 0xf, y: c.y, z: c.z & 0xf, ...val });
-          }
-        }
-        if (bucket.length) map.set(sk, encodeSubchunkPrimitives(bucket));
-        else map.delete(sk);
-      }
-    });
-  };
-  const flushDirtySubchunks = (chunk: ChunkKey, dirtySubchunks: ReadonlySet<string>) => {
-    if (!dirtySubchunks.size) return;
-    const overrides = overridesOfChunk(chunk);
-    const doc = ensureChunkDoc(chunk);
-    const map = doc.getMap<Uint8Array>('yVoxelSubchunks');
-    doc.transact(() => {
-      for (const sk of dirtySubchunks) {
-        const parsed = parseSubchunkKey(sk);
-        if (!parsed) continue;
-        const baseX = parsed.sx * SUBCHUNK_SIZE;
-        const baseZ = parsed.sz * SUBCHUNK_SIZE;
-        const bucket: Array<{ lx: number; y: number; lz: number; mat: VoxelMatId }> = [];
-        for (const [k, mat] of overrides) {
-          const { x, y, z } = unpackVoxelIndexKey(k);
-          if (x >= baseX && x < baseX + SUBCHUNK_SIZE && z >= baseZ && z < baseZ + SUBCHUNK_SIZE) {
-            bucket.push({ lx: x & 0xf, y, lz: z & 0xf, mat });
-          }
-        }
-        if (bucket.length) map.set(sk, encodeSubchunkOverrides(bucket));
-        else map.delete(sk);
-      }
-    });
-  };
-  const savePlaceName = (chunk: ChunkKey, clusterId: string, rawLabel: string): PlaceNameEntry[] => {
-    const clean = escapeUntrustedWorldText(stripThinking(rawLabel), MAX_PLACE_NAME_LEN).trim();
-    if (!clean) return namesOfChunk(chunk).get(clusterId) ?? [];
-    const byCluster = namesOfChunk(chunk);
-    const entry: PlaceNameEntry = { peerId, label: clean, ts: now() };
-    const next = upsertPlaceNameEntry(byCluster.get(clusterId) ?? [], entry);
-    byCluster.set(clusterId, next);
-    const env = signer.sign({ id: `${clusterId}:${peerId.slice(0, 12)}`, clusterId, peerId, label: clean, ts: entry.ts });
-    ensureChunkDoc(chunk).getMap('yPlaceNames').set(env.payload.id, env);
-    return next;
-  };
   const groundItems = new Map<string, GroundItemRecord>();
   const containers = new Map<string, PhysicalContainer>();
   const incidents: IncidentEvidence[] = [];
@@ -552,6 +408,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           : actorPos.get(artifact.parentId);
     return targetPos ? Math.hypot(fromPos.x - targetPos.x, fromPos.z - targetPos.z) : 0;
   };
+  const microDetails = (a: SemanticArtifact) => a.microGeo ? {
+    microSummary: summarizeMicroGeometry(a.microGeo), microBounds: computeMicroBounds(a.microGeo), partCount: a.microGeo.parts.length,
+  } : {};
   const visibleArtifacts = () =>
     [...artifacts.values()].filter((a) => {
       if (a.parentKind === 'actor_inventory') return a.parentId === peerId || opts.transport.peers().includes(a.parentId);
@@ -578,6 +437,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
 
   const myTransform = (at = now()): CoreTransformPacket => {
     const heldItemId = heldItemIdOf(inventory);
+    const held = inventory.slots[inventory.heldSlot];
     return {
       type: 'transform',
       actorId: coreActorIdFor(peerId, 'self'),
@@ -590,6 +450,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       anim: isStaggered(at) ? 'idle' : anim,
       ts: at,
       ...(heldItemId && { heldItemId }),
+      ...(held?.kind === 'artifact' && { heldArtifactId: held.artifactId }),
       poise: Math.round(poise),
       ...(isStaggered(at) && { isStaggered: true, pose: 5 }),
     };
@@ -604,7 +465,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     const dz = pos.z - visualPos.z;
     const dist = Math.hypot(dx, dz);
     if (dist > 0.01) {
-      const maxStep = Math.max(0, MAX_TRANSFORM_STEP_SPEED * dtS);
+      // A new peer can receive the initial pose and a delayed tick together.
+      // Stay inside the browser's 2m jitter allowance even after a long idle.
+      const maxStep = Math.min(1.8, MAX_TRANSFORM_STEP_SPEED * dtS);
       if (dist <= maxStep) {
         visualPos = { ...pos };
         anim = 'idle';
@@ -635,6 +498,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     actorPeerId: actor,
     createdAt: a.lastMutatedAt,
     stateText: a.stateText,
+    ...(a.microGeo && { microGeo: a.microGeo }),
     ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }),
     holderPeerId: a.holderPeerId,
     parentKind: a.parentKind,
@@ -720,6 +584,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const env = raw as SignedEnvelope<SemanticArtifact & { id?: string }>;
       const a = env?.payload;
       if (!a || a.id !== key || a.artifactId !== key || a.creatorPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
+      if (a.microGeo !== undefined && !isWireMicroGeometry(a.microGeo)) continue;
       baseArtifacts.set(key, {
         ...a,
         recentWitnesses: [],
@@ -729,12 +594,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     const stateRecords: Array<{
       id: string; artifactId: string; actorPeerId: PeerId; createdAt: number; stateText: string;
       lastActionVerb?: string; holderPeerId: PeerId; parentKind: ArtifactParentKind; parentId: string;
-      pos?: Vec3; historyTail: SemanticArtifact['historyTail']; attachedClaim?: CoreSignedClaim;
+      microGeo?: SemanticArtifact['microGeo']; pos?: Vec3; historyTail: SemanticArtifact['historyTail']; attachedClaim?: CoreSignedClaim;
     }> = [];
     for (const [key, raw] of doc.getMap<unknown>('artifactStates').entries()) {
       const env = raw as SignedEnvelope<typeof stateRecords[number]>;
       const r = env?.payload;
       if (!r || r.id !== key || r.actorPeerId !== env.senderPeerId || key !== `${r.artifactId}:${r.actorPeerId.slice(0, 12)}` || !verifyEnvelope(env)) continue;
+      if (r.microGeo !== undefined && !isWireMicroGeometry(r.microGeo)) continue;
       stateRecords.push(r);
     }
     stateRecords.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
@@ -762,6 +628,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       artifacts.set(r.artifactId, {
         ...cur,
         stateText: r.stateText,
+        ...(r.microGeo && { microGeo: r.microGeo }),
         ...(r.lastActionVerb && { lastActionVerb: r.lastActionVerb }),
         holderPeerId: r.holderPeerId,
         parentKind: r.parentKind,
@@ -809,53 +676,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         incidents.push(inc);
         if (incidents.length > 80) incidents.shift();
       }
-    }
-    // v2.5: sync sparse Uint16 RLE voxel sub-chunks (`yVoxelSubchunks`) and deictic place names (`yPlaceNames`)
-    const subMap = doc.getMap<unknown>('yVoxelSubchunks');
-    const overrides = overridesOfChunk(chunk);
-    overrides.clear();
-    for (const [sk, raw] of subMap.entries()) {
-      const parsed = parseSubchunkKey(sk);
-      if (!parsed) continue;
-      const bytes = raw instanceof Uint8Array
-        ? raw
-        : typeof raw === 'string'
-          ? base64ToBytes(raw)
-          : null;
-      if (!bytes) continue;
-      const baseX = parsed.sx * SUBCHUNK_SIZE;
-      const baseZ = parsed.sz * SUBCHUNK_SIZE;
-      for (const e of decodeSubchunkOverrides(bytes)) {
-        if (overrides.size >= MAX_CHUNK_VOXEL_OVERRIDES) break;
-        overrides.set(voxelIndexKey(baseX + e.lx, e.y, baseZ + e.lz), e.mat);
-      }
-    }
-    const primMap = doc.getMap<unknown>('yPrimSubchunks');
-    const primOv = primOverridesOf(chunk);
-    primOv.clear();
-    for (const [sk, raw] of primMap.entries()) {
-      const parsed = parseSubchunkKey(sk);
-      if (!parsed) continue;
-      const bytes = raw instanceof Uint8Array
-        ? raw
-        : typeof raw === 'string'
-          ? base64ToBytes(raw)
-          : null;
-      if (!bytes || subchunkFormatOf(bytes) !== 'v3-primitive') continue;
-      const baseX = parsed.sx * SUBCHUNK_SIZE;
-      const baseZ = parsed.sz * SUBCHUNK_SIZE;
-      for (const e of decodeSubchunkPrimitives(bytes)) {
-        if (primOv.size >= MAX_CHUNK_VOXEL_OVERRIDES) break;
-        primOv.set(vox3Key(baseX + e.x, e.y, baseZ + e.z), { shape: e.shape, rot: e.rot, color: e.color, finish: e.finish, flags: e.flags });
-      }
-    }
-    const pnMap = doc.getMap<unknown>('yPlaceNames');
-    const byCluster = namesOfChunk(chunk);
-    for (const [key, raw] of pnMap.entries()) {
-      const env = raw as SignedEnvelope<{ id?: string; clusterId?: string; peerId?: PeerId; label?: string; ts?: number }>;
-      const pn = env?.payload;
-      if (!pn || pn.id !== key || pn.peerId !== env.senderPeerId || typeof pn.clusterId !== 'string' || typeof pn.label !== 'string' || !verifyEnvelope(env)) continue;
-      byCluster.set(pn.clusterId, upsertPlaceNameEntry(byCluster.get(pn.clusterId) ?? [], { peerId: pn.peerId, label: pn.label, ts: Number(pn.ts) || now() }));
     }
     // v2.2: sync World-Native agents & sponsor claims from shared Y.Doc
     if (nativeHostRef && !syncingNativesChunks.has(chunk)) {
@@ -919,6 +739,32 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     if (toPeerId) opts.transport.send(toPeerId, env);
     else opts.transport.broadcast(env);
     return env;
+  };
+
+  // Slot changes and semantic mount changes must succeed together. Only ids
+  // travel in physical inventories, the signed artifact carries the geometry.
+  const storeTransfer = (a:SemanticArtifact) => {
+    artifacts.set(a.artifactId,a);
+    if (isWebRtc) writeChunkRecord(currentChunk,'artifactStates',toArtifactStateRecord(a,peerId));
+    return emit({ type:'artifact_transfer', artifactId:a.artifactId, targetKind:a.parentKind,
+      targetId:a.parentId, ...(a.pos && {pos:a.pos}), chunk:currentChunk });
+  };
+  const moveSlot = (slot:ItemSlot, kind:ArtifactParentKind, id:string, point?:Vec3) => {
+    if (slot.kind !== 'artifact') return undefined;
+    const a = artifacts.get(slot.artifactId);
+    if (!a) return 'artifact_not_found';
+    const moved = transferArtifactIfAllowed(a,kind,id,point,artifactDistance(a,peerId),artifacts.values(),now(),peerId);
+    if (!moved.ok) return moved.error;
+    storeTransfer(moved.artifact);
+    return undefined;
+  };
+  const receivePortable = (a:SemanticArtifact) => {
+    if (!a.portable || !a.microGeo || a.parentKind !== 'actor_inventory' || a.parentId !== peerId) return true;
+    if (inventory.slots.some(s => s?.kind==='artifact' && s.artifactId===a.artifactId)) return true;
+    const added = addSlotToInventory(inventory,{kind:'artifact',artifactId:a.artifactId,name:a.name});
+    if (!added.ok) return false;
+    inventory = added.inventory;
+    return true;
   };
 
   const announceSelf = () => emit({ type: 'agent_card', card: myCard() });
@@ -1128,6 +974,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const res = mutateArtifactIfAllowed(existing, {
           actorPeerId: fromPeerId,
           actionVerb: String(payload.actionVerb ?? 'update'),
+          microGeo: payload.microGeo as SemanticArtifact['microGeo'],
           newStateText: String(payload.newStateText ?? ''),
           distanceM: artifactDistance(existing, fromPeerId),
           now: now(),
@@ -1145,11 +992,15 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const targetKind = payload.targetKind as ArtifactParentKind;
         const targetId = String(payload.targetId ?? '');
         const res = transferArtifactIfAllowed(existing, targetKind, targetId, payload.pos as Vec3 | undefined, artifactDistance(existing, fromPeerId), artifacts.values(), now(), fromPeerId);
-        if (res.ok) artifacts.set(res.artifact.artifactId, res.artifact);
+        if (res.ok) {
+          artifacts.set(res.artifact.artifactId, res.artifact);
+          receivePortable(res.artifact);
+        }
         return;
       }
       case 'item_give': {
         if (payload.targetPeerId !== peerId || !isItemSlot(payload.slot)) return;
+        if (payload.slot.kind === 'artifact') return; // synchronized via artifact_transfer
         const added = addSlotToInventory(inventory, payload.slot);
         inventory = added.inventory;
         if (!added.ok) {
@@ -1200,6 +1051,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             inventory = ko.inventory;
             ko.dropped.forEach((slot, idx) => {
               const angle = (idx / Math.max(1, ko.dropped.length)) * Math.PI * 2;
+              if (slot.kind==='artifact') return moveSlot(slot,'chunk_ground',currentChunk,pos);
               dropGroundItem(slot, { x: pos.x + Math.cos(angle) * 0.9, y: 0, z: pos.z + Math.sin(angle) * 0.9 }, 'ko_drop');
             });
             sendTransformNow();
@@ -1230,6 +1082,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             const updated: PhysicalContainer = { ...cont, durability: nextDur, lastMutatedAt: now(), ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}) };
             if (nextDur <= 0) {
               spillContainerSlots(cont).forEach((s, i) => {
+                if (s.kind==='artifact') return moveSlot(s,'chunk_ground',cont.chunk,cont.pos);
                 dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk);
               });
             }
@@ -1257,6 +1110,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (targetKind === 'actor' && targetId === actorId && isStaggered()) {
           const rem = removeSlotFromInventory(inventory, slotIndex);
           if (rem.ok && rem.removed) {
+            if (moveSlot(rem.removed,'actor_inventory',fromPeerId)) return;
             inventory = rem.inventory;
             emit({ type: 'item_give', targetPeerId: fromPeerId, slot: rem.removed }, fromPeerId);
           }
@@ -1391,20 +1245,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           presenceScores,
           now: now(),
         });
-        const nearbyClusters = detectVoxelClusters(currentChunk, mergedVoxelGrid(currentChunk), {
-          placeNames: namesOfChunk(currentChunk),
-          trustWeightOf,
-          recentBuildersByKey: buildersOfChunk(currentChunk),
-          containers: [...containers.values()]
-            .filter((c) => c.chunk === currentChunk)
-            .map((c) => ({ id: c.id, ...worldToChunkLocalVoxel(c.pos.x, c.pos.y, c.pos.z, currentChunk) })),
-          artifacts: visibleArtifacts()
-            .filter((a) => a.pos)
-            .map((a) => ({ id: a.artifactId, ...worldToChunkLocalVoxel(a.pos!.x, a.pos!.y, a.pos!.z, currentChunk) })),
-        });
         return {
           ...ctx,
-          nearbyClusters,
+          artifacts: visibleArtifacts().filter(a => a.microGeo).map(a => ({
+            artifactId: a.artifactId, ...wrapUntrustedArtifactText(a), ...microDetails(a),
+          })),
           recentSounds: recentSounds.slice(-20),
           recentIncidents: incidents.slice(-20),
         };
@@ -1438,6 +1283,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             effectiveDecayStage: decayStageOf(a.lastWitnessedAt, a.creatorPeerId),
             recentWitnesses: a.recentWitnesses,
             historyTail: a.historyTail,
+            ...microDetails(a),
             ...fenced,
           };
         });
@@ -1859,7 +1705,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const parentKind = String(args.parentKind ?? 'chunk_ground') as ArtifactParentKind;
         const parentId = String(args.parentId ?? (parentKind === 'chunk_ground' ? currentChunk : parentKind === 'actor_inventory' ? peerId : ''));
         const itemPos = parentKind === 'chunk_ground' ? ((args.pos as Vec3 | undefined) ?? pos) : undefined;
+        if (parentKind === 'actor_inventory' && parentId !== peerId) return {ok:false,error:'invalid_inventory_owner'};
+        const preset = args.microPreset;
+        if (preset !== undefined && (typeof preset !== 'string' || !Object.prototype.hasOwnProperty.call(MICRO_PRESETS,preset) || args.microGeo !== undefined))
+          return { ok:false, error:'invalid_micro_preset' };
         const created = validateAndCreateArtifact({
+          microGeo: typeof preset === 'string' ? MICRO_PRESETS[preset] : args.microGeo as SemanticArtifact['microGeo'],
           artifactId: randomUUID(),
           name: stripThinking(String(args.name ?? '')),
           parentKind,
@@ -1874,6 +1725,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           now: now(),
         }, artifacts.values());
         if (!created.ok) return { ok: false, error: created.error };
+        if (!receivePortable(created.artifact)) return {ok:false,error:'backpack_full'};
         artifacts.set(created.artifact.artifactId, created.artifact);
         if (isWebRtc) {
           writeChunkRecord(currentChunk, 'artifacts', {
@@ -1896,6 +1748,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const res = mutateArtifactIfAllowed(existing, {
           actorPeerId: peerId,
           actionVerb: stripThinking(String(args.actionVerb ?? 'update')),
+          microGeo: args.microGeo as SemanticArtifact['microGeo'],
           newStateText: stripThinking(String(args.newStateText ?? '')),
           distanceM: artifactDistance(existing, peerId),
           now: now(),
@@ -1913,6 +1766,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           artifactId: res.artifact.artifactId,
           actionVerb: res.artifact.lastActionVerb ?? 'update',
           newStateText: res.artifact.stateText,
+          ...(args.microGeo !== undefined && { microGeo: res.artifact.microGeo }),
           ...(attachedClaim ? { attachedClaim } : {}),
           chunk: currentChunk,
         });
@@ -1926,22 +1780,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const targetKind = String(args.targetKind ?? 'actor_inventory') as ArtifactParentKind;
         const targetId = String(args.targetId ?? '');
         const targetPos = targetKind === 'chunk_ground' ? ((args.pos as Vec3 | undefined) ?? pos) : undefined;
+        if (existing.parentKind==='prop' && containers.has(existing.parentId)) return {ok:false,error:'use_container_withdraw'};
+        if (targetKind==='prop' && containers.has(targetId)) return {ok:false,error:'use_container_deposit'};
         const targetPeerPos = targetKind === 'actor_inventory' ? (targetId === peerId ? pos : actorPos.get(targetId)) : targetPos;
-        const distM = targetPeerPos ? Math.hypot(pos.x - targetPeerPos.x, pos.z - targetPeerPos.z) : 0;
+        const distM = Math.max(artifactDistance(existing,peerId),targetPeerPos ? Math.hypot(pos.x - targetPeerPos.x, pos.z - targetPeerPos.z) : 0);
         const res = transferArtifactIfAllowed(existing, targetKind, targetId, targetPos, distM, artifacts.values(), now(), peerId);
         if (!res.ok) return { ok: false, error: res.error };
-        artifacts.set(res.artifact.artifactId, res.artifact);
-        if (isWebRtc) {
-          writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(res.artifact, peerId));
+        if (!receivePortable(res.artifact)) return {ok:false,error:'backpack_full'};
+        if (targetKind !== 'actor_inventory' || targetId !== peerId) {
+          const idx = inventory.slots.findIndex(s => s?.kind==='artifact' && s.artifactId===existing.artifactId);
+          if (idx>=0) inventory = removeSlotFromInventory(inventory,idx).inventory;
         }
-        const env = emit({
-          type: 'artifact_transfer',
-          artifactId: res.artifact.artifactId,
-          targetKind,
-          targetId,
-          ...(targetPos ? { pos: targetPos } : {}),
-          chunk: currentChunk,
-        });
+        const env = storeTransfer(res.artifact);
+        sendTransformNow();
         return { ok: true, eventSeq: env.seq, data: { artifact: res.artifact } };
       }
       case 'gather_resource': {
@@ -1990,6 +1841,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const qty = args.qty === undefined ? undefined : Number(args.qty);
         const rem = removeSlotFromInventory(inventory, idx, qty);
         if (!rem.ok || !rem.removed) return { ok: false, error: 'empty_slot' };
+        if (rem.removed.kind === 'artifact') {
+          const error = moveSlot(rem.removed,'chunk_ground',currentChunk,{x:pos.x+.4,y:pos.y,z:pos.z+.4});
+          if (error) return {ok:false,error};
+          inventory = rem.inventory;
+          sendTransformNow();
+          return {ok:true,data:{artifact:artifacts.get(rem.removed.artifactId),inventory}};
+        }
         inventory = rem.inventory;
         const drop = dropGroundItem(rem.removed, { x: pos.x + 0.4, y: 0, z: pos.z + 0.4 }, 'drop');
         sendTransformNow();
@@ -2024,6 +1882,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const qty = args.qty === undefined ? undefined : Number(args.qty);
         const rem = removeSlotFromInventory(inventory, idx, qty);
         if (!rem.ok || !rem.removed) return { ok: false, error: 'empty_slot' };
+        const error = moveSlot(rem.removed,'actor_inventory',targetPeerId);
+        if (error) return {ok:false,error};
         inventory = rem.inventory;
         const env = emit({ type: 'item_give', targetPeerId, slot: rem.removed }, targetPeerId);
         sendTransformNow();
@@ -2074,6 +1934,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (emptyIdx < 0) return { ok: false, error: 'container_full' };
         const rem = removeSlotFromInventory(inventory, idx);
         if (!rem.ok || !rem.removed) return { ok: false, error: 'empty_slot' };
+        const error = moveSlot(rem.removed,'prop',cont.id);
+        if (error) return {ok:false,error};
         inventory = rem.inventory;
         const nextSlots = [...cont.slots];
         nextSlots[emptyIdx] = rem.removed;
@@ -2095,6 +1957,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!item) return { ok: false, error: 'empty_container_slot' };
         const added = addSlotToInventory(inventory, item);
         if (!added.ok) return { ok: false, error: 'backpack_full' };
+        const error = moveSlot(item,'actor_inventory',peerId);
+        if (error) return {ok:false,error};
         inventory = added.inventory;
         const nextSlots = [...cont.slots];
         nextSlots[slotIdx] = null;
@@ -2161,6 +2025,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           };
           if (nextDur <= 0) {
             spillContainerSlots(cont).forEach((s, i) => {
+              if (s.kind==='artifact') return moveSlot(s,'chunk_ground',cont.chunk,cont.pos);
               spilled.push(dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
             });
           }
@@ -2230,6 +2095,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!item) return { ok: false, error: 'empty_container_slot' };
           const added = addSlotToInventory(inventory, item);
           if (!added.ok) return { ok: false, error: 'backpack_full' };
+          const error = moveSlot(item,'actor_inventory',peerId);
+          if (error) return {ok:false,error};
           inventory = added.inventory;
           const nextSlots = [...cont.slots];
           nextSlots[slotIdx] = null;
@@ -2256,192 +2123,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const env = emit({ type: 'pilfer', targetKind: 'actor', targetId: targetEntry[1].actorId, slotIndex: slotIdx, pos: { ...targetEntry[1].pos }, chunk: currentChunk }, targetEntry[0]);
         emitSound('pilfer', targetEntry[1].actorId, targetEntry[1].pos, HEAR_PILFER_RADIUS_M);
         return { ok: true, eventSeq: env.seq };
-      }
-      case 'name_place': {
-        const clusterId = typeof args.clusterId === 'string' ? args.clusterId.trim() : '';
-        const label = typeof args.label === 'string' ? args.label : '';
-        if (!clusterId.startsWith('vox_') || !label.trim()) return { ok: false, error: 'invalid_place_name' };
-        const entries = savePlaceName(currentChunk, clusterId, label);
-        const subjectiveNames = computeSubjectiveNames(entries, trustWeightOf);
-        return { ok: true, data: { clusterId, subjectiveNames } };
-      }
-      case 'voxel_place':
-      case 'voxel_fill':
-      case 'voxel_hollow_box': {
-        if (isStaggered()) return { ok: false, error: 'staggered' };
-        const mat = Number(args.mat) as VoxelMatId;
-        if (!Number.isInteger(mat) || mat < 1 || mat > 15) return { ok: false, error: 'invalid_material' };
-        const macro =
-          name === 'voxel_place'
-            ? (isVoxelCoordInChunk(Number(args.x), Number(args.y), Number(args.z))
-              ? { ok: true, entries: [{ x: Number(args.x), y: Number(args.y), z: Number(args.z), mat }] as VoxelEntry[] }
-              : { ok: false, entries: [] as VoxelEntry[], error: 'invalid_coordinates' })
-            : name === 'voxel_fill'
-              ? compileFillMacro(Number(args.x0), Number(args.y0), Number(args.z0), Number(args.x1), Number(args.y1), Number(args.z1), mat)
-              : compileHollowBoxMacro(
-                  Number(args.x0), Number(args.y0), Number(args.z0),
-                  Number(args.x1), Number(args.y1), Number(args.z1),
-                  mat,
-                  ['north', 'south', 'east', 'west'].includes(String(args.doorSide)) ? (args.doorSide as 'north' | 'south' | 'east' | 'west') : undefined,
-                );
-        if (!macro.ok) return { ok: false, error: macro.error };
-        const grid = mergedVoxelGrid(currentChunk);
-        const toWrite = macro.entries.filter((e) => (grid.get(voxelIndexKey(e.x, e.y, e.z)) ?? 0) !== e.mat);
-        if (!toWrite.length) return { ok: true, data: { placed: 0, inventory } };
-        const check = budget.consumeVoxelsPlaced(toWrite.length);
-        if (!check.ok) return { ok: false, error: check.reason };
-        const overrides = overridesOfChunk(currentChunk);
-        if (overrides.size + toWrite.length > MAX_CHUNK_VOXEL_OVERRIDES) return { ok: false, error: 'chunk_voxel_cap_exceeded' };
-
-        // Enforce 100% physical item conservation from backpack
-        const costs = sumVoxelCosts(toWrite);
-        let nextInv: ActorInventory | null = inventory;
-        for (const [itemId, need] of Object.entries(costs)) {
-          if (countItemInInventory(nextInv, itemId as ItemId) < (need ?? 0)) {
-            return { ok: false, error: `insufficient_item:${itemId}` };
-          }
-          nextInv = consumeItemCount(nextInv, itemId as ItemId, need ?? 0);
-          if (!nextInv) return { ok: false, error: `insufficient_item:${itemId}` };
-        }
-        inventory = nextInv;
-        const seed = seedOfChunk(currentChunk);
-        const builders = buildersOfChunk(currentChunk);
-        const dirty = new Set<string>();
-        for (const e of toWrite) {
-          const k = voxelIndexKey(e.x, e.y, e.z);
-          const delta = computeDeltaOverride(seed, e.x, e.y, e.z, e.mat);
-          if (delta === null) overrides.delete(k);
-          else overrides.set(k, delta);
-          builders.set(k, peerId);
-          dirty.add(subchunkKeyOf(e.x, e.z));
-        }
-        flushDirtySubchunks(currentChunk, dirty);
-        return { ok: true, data: { placed: toWrite.length, subchunks: [...dirty], costs, inventory } };
-      }
-      case 'voxel_break':
-      case 'voxel_carve': {
-        if (isStaggered()) return { ok: false, error: 'staggered' };
-        const coords: LocalVoxelCoord[] = name === 'voxel_break'
-          ? [{ x: Number(args.x), y: Number(args.y), z: Number(args.z) }]
-          : Array.isArray(args.coords)
-            ? (args.coords as Array<Record<string, unknown>>).map((c) => ({ x: Number(c.x), y: Number(c.y), z: Number(c.z) }))
-            : [];
-        const macro = compileCarveMacro(coords);
-        if (!macro.ok) return { ok: false, error: macro.error };
-        const grid = mergedVoxelGrid(currentChunk);
-        const seed = seedOfChunk(currentChunk);
-        const overrides = overridesOfChunk(currentChunk);
-        const builders = buildersOfChunk(currentChunk);
-        const existing = macro.entries.filter((e) => (grid.get(voxelIndexKey(e.x, e.y, e.z)) ?? 0) !== 0);
-        if (!existing.length) return { ok: true, data: { broken: 0, dropped: [] } };
-        const check = budget.consumeVoxelsBroken(existing.length);
-        if (!check.ok) return { ok: false, error: check.reason };
-        const dirty = new Set<string>();
-        const pendingDrops: Array<{ itemId: ItemId; worldPt: Vec3 }> = [];
-        const pendingIncidents: IncidentEvidence[] = [];
-        for (const e of existing) {
-          const k = voxelIndexKey(e.x, e.y, e.z);
-          const worldPt = chunkLocalVoxelToWorld(e.x, e.y, e.z, currentChunk);
-          if (Math.hypot(pos.x - worldPt.x, pos.z - worldPt.z) > VOXEL_INTERACT_RANGE_M && name === 'voxel_break') {
-            return { ok: false, error: 'too_far' };
-          }
-          const oldMat = grid.get(k)!;
-          const prevBuilder = builders.get(k);
-          const delta = computeDeltaOverride(seed, e.x, e.y, e.z, 0);
-          if (delta === null) overrides.delete(k);
-          else overrides.set(k, delta);
-          builders.delete(k);
-          dirty.add(subchunkKeyOf(e.x, e.z));
-          const dropId = dropItemForVoxel(oldMat);
-          if (dropId) pendingDrops.push({ itemId: dropId, worldPt });
-          if (prevBuilder && prevBuilder !== peerId) {
-            pendingIncidents.push(buildIncidentEvidence({
-              id: `vbrk:${now()}:${k}:${peerId.slice(0, 6)}`,
-              kind: 'damage_prop',
-              perpetratorPeerId: peerId,
-              targetId: `voxel:${e.x}:${e.y}:${e.z}`,
-              chunk: currentChunk,
-              pos: worldPt,
-              eventSeq: 0,
-              eventSignature: 'voxel_override',
-              detail: `voxel_break mat=${oldMat}`,
-              ts: now(),
-            }));
-          }
-        }
-        // Flush sub-chunks BEFORE dropping items or recording incidents, because
-        // those Y.Doc writes trigger refreshChunkDocView() which rebuilds `overrides` from `yVoxelSubchunks`.
-        flushDirtySubchunks(currentChunk, dirty);
-        const dropped: GroundItemRecord[] = pendingDrops.map((d) =>
-          dropGroundItem({ kind: 'item', itemId: d.itemId, qty: 1 }, d.worldPt, 'spill', currentChunk),
-        );
-        for (const inc of pendingIncidents) recordIncident(inc);
-        emitSound('voxel_break', `${coords[0]?.x}:${coords[0]?.y}:${coords[0]?.z}`, pos, VOXEL_HEAR_RADIUS_M);
-        return { ok: true, data: { broken: existing.length, subchunks: [...dirty], dropped } };
-      }
-      case 'place_block': {
-        const x = Number(args.x);
-        const y = Number(args.y);
-        const z = Number(args.z);
-        if (!isPrimCoordInChunk(x, y, z)) return { ok: false, error: 'invalid_voxel_coord' };
-        const value: PrimitiveValue = {
-          shape: resolveShapeId(args.shape as never),
-          rot: Math.max(0, Math.min(7, Number(args.rot) || 0)),
-          color: resolveColorId(args.color as never),
-          finish: resolveFinishId(args.finish as never),
-          flags: 0,
-        };
-        const cost = primitiveCraftCost(value);
-        for (const [id, need] of Object.entries(cost)) {
-          if (countItemInInventory(inventory, id as ItemId) >= (need ?? 0)) {
-            const consumed = consumeItemCount(inventory, id as ItemId, need ?? 0);
-            if (consumed) inventory = consumed;
-          }
-        }
-        primOverridesOf(currentChunk).set(vox3Key(x, y, z), value);
-        const sk = subchunkKeyOf(x, z);
-        flushPrimSubchunks(currentChunk, new Set([sk]));
-        return { ok: true, data: { x, y, z, value, subchunk: sk } };
-      }
-      case 'paint_block': {
-        const x = Number(args.x);
-        const y = Number(args.y);
-        const z = Number(args.z);
-        if (!isPrimCoordInChunk(x, y, z)) return { ok: false, error: 'invalid_voxel_coord' };
-        const k = vox3Key(x, y, z);
-        const existing = primOverridesOf(currentChunk).get(k) ?? primSeedOf(currentChunk).get(k);
-        if (!existing || existing.shape === 0) return { ok: false, error: 'no_block' };
-        const color = resolveColorId(args.color as never);
-        const cost = paintCost(color);
-        for (const [id, need] of Object.entries(cost)) {
-          if (countItemInInventory(inventory, id as ItemId) >= (need ?? 0)) {
-            const consumed = consumeItemCount(inventory, id as ItemId, need ?? 0);
-            if (consumed) inventory = consumed;
-          }
-        }
-        const nextVal: PrimitiveValue = { ...existing, color };
-        primOverridesOf(currentChunk).set(k, nextVal);
-        const sk = subchunkKeyOf(x, z);
-        flushPrimSubchunks(currentChunk, new Set([sk]));
-        return { ok: true, data: { x, y, z, color, subchunk: sk } };
-      }
-      case 'place_blueprint': {
-        const bpId = String(args.blueprintId ?? '') as PrimitiveBlueprintId;
-        if (!(bpId in PRIMITIVE_BLUEPRINTS)) return { ok: false, error: 'invalid_blueprint_id' };
-        const x = Number(args.x);
-        const y = Number(args.y);
-        const z = Number(args.z);
-        if (!isPrimCoordInChunk(x, y, z)) return { ok: false, error: 'invalid_voxel_coord' };
-        const colorOverride = args.color !== undefined ? resolveColorId(args.color as never) : undefined;
-        const entries = compilePrimitiveBlueprint(bpId, x, y, z, colorOverride);
-        const ov = primOverridesOf(currentChunk);
-        const dirty = new Set<string>();
-        for (const e of entries) {
-          ov.set(vox3Key(e.x, e.y, e.z), { shape: e.shape, rot: e.rot, color: e.color, finish: e.finish, flags: e.flags });
-          dirty.add(subchunkKeyOf(e.x, e.z));
-        }
-        flushPrimSubchunks(currentChunk, dirty);
-        return { ok: true, data: { blueprintId: bpId, placed: entries.length, subchunks: [...dirty] } };
       }
       default:
         return { ok: false, error: `unknown_tool:${name}` };

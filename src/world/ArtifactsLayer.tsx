@@ -3,6 +3,8 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import type { ArtifactAccessRule, SemanticArtifact } from '../types/protocol';
+import { MicroGeometryMesh } from './MicroGeometryMesh';
+import { mountedMicroGroups } from './microTransforms';
 import { heightAt } from './relief';
 
 const RULE_COLOR: Readonly<Record<ArtifactAccessRule, string>> = {
@@ -80,7 +82,27 @@ export const ArtifactsLayer = () => {
             ? props.find((p) => p.id === a.parentId)?.pos
             : undefined;
         if (!spot) return null;
-        return <ArtifactTotem key={a.artifactId} artifact={a} x={spot.x + (a.parentKind === 'prop' ? 0.9 : 0)} z={spot.z} />;
+        const x = spot.x + (a.parentKind === 'prop' ? 0.9 : 0);
+        if (a.microGeo) {
+          return (
+            <group
+              key={a.artifactId}
+              name={`micro:${a.artifactId}`}
+              ref={(group) => {
+                if (group) mountedMicroGroups.set(a.artifactId, group);
+                else mountedMicroGroups.delete(a.artifactId);
+              }}
+              position={[x, heightAt(x, spot.z), spot.z]}
+              onClick={(e) => {
+                e.stopPropagation();
+                patchTown({ inspectedArtifactId: a.artifactId, inspectedId: null });
+              }}
+            >
+              <MicroGeometryMesh spec={a.microGeo} />
+            </group>
+          );
+        }
+        return <ArtifactTotem key={a.artifactId} artifact={a} x={x} z={spot.z} />;
       })}
     </>
   );

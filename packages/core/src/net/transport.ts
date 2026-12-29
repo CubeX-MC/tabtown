@@ -65,6 +65,7 @@ export interface CoreTransformPacket {
   emote?: string;
   pose?: number;
   heldItemId?: string;
+  heldArtifactId?: string;
   poise?: number;
   isStaggered?: boolean;
 }
@@ -150,6 +151,7 @@ const defaultParseTransform = (raw: unknown, peerId: PeerId): CoreTransformPacke
   if (
     !p || p.type !== 'transform' || p.ownerPeerId !== peerId ||
     typeof p.actorId !== 'string' || !p.actorId.startsWith(`${peerId.slice(0, 24)}:`) ||
+    (p.heldArtifactId !== undefined && (typeof p.heldArtifactId !== 'string' || p.heldArtifactId.length > 64)) ||
     typeof p.kind !== 'string' || typeof p.anim !== 'string' ||
     typeof p.displayName !== 'string' || p.displayName.length < 1 || p.displayName.length > 20 ||
     !Number.isSafeInteger(p.avatarSeed) ||

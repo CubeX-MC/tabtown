@@ -27,6 +27,7 @@ export interface ActorRuntime {
   restingSince: number | null;
   /** v2.4: 当前手持物理物品、韧性、失衡倒地与挥击动画 */
   heldItemId?: ItemId;
+  heldArtifactId?: string;
   poise?: number;
   isStaggered?: boolean;
   lastSwingAt?: number;
@@ -71,6 +72,7 @@ export const applyTransform = (actor: ActorRuntime, packet: EphemeralTransformPa
   actor.lastSeen = now;
   actor.restingSince = packet.kind === 'hybrid_afk' ? packet.restingSince ?? null : null;
   actor.heldItemId = packet.heldItemId;
+  actor.heldArtifactId = packet.heldArtifactId;
   actor.poise = packet.poise;
   actor.isStaggered = packet.isStaggered;
   if (packet.emote) Object.assign(actor, { emote: packet.emote, emoteUntil: now + EMOTE_LINGER_MS });
@@ -104,7 +106,8 @@ export const toPacket = (actor: ActorRuntime, ts: number): EphemeralTransformPac
   ...(actor.pose !== 'none' && { pose: poseCode(actor.pose) }),
   ...(actor.restingSince && { restingSince: actor.restingSince }),
   ...(actor.emote && ts < actor.emoteUntil && { emote: actor.emote }),
-  ...(actor.heldItemId && { heldItemId: actor.heldItemId }),
+  ...(actor.heldArtifactId && { heldArtifactId: actor.heldArtifactId }),
+    ...(actor.heldItemId && { heldItemId: actor.heldItemId }),
   ...(actor.poise !== undefined && { poise: Math.round(actor.poise) }),
   ...(actor.isStaggered && { isStaggered: true }),
 });

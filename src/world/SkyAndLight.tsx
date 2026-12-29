@@ -57,7 +57,7 @@ export const SkyAndLight = ({ shadow }: { shadow: number }) => {
   const skyTint = useMemo(() => ({ color: new THREE.Color('#cfe6ea'), mix: 0 }), []);
   const mix = useMemo(() => new THREE.Color(), []);
   const drops = useMemo(rainGeometry, []);
-  const fog = useMemo(() => new THREE.FogExp2('#dcebe6', 0.0085), []);
+  const fog = useMemo(() => new THREE.Fog('#dcebe6', 54, 140), []);
   const stars = useRef<THREE.Points>(null);
   const starGeo = useMemo(() => { const rng = mulberry32(42); const pts = Array.from({ length: 420 }, () => { const a = rng() * Math.PI * 2; const e = Math.asin(rng() * 0.95); const r = 140; return [Math.cos(a) * Math.cos(e) * r, Math.sin(e) * r + 4, Math.sin(a) * Math.cos(e) * r]; }).flat(); return new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts, 3)); }, []);
 
@@ -88,7 +88,8 @@ export const SkyAndLight = ({ shadow }: { shadow: number }) => {
     const glow = THREE.MathUtils.lerp(from.glow, to.glow, k);
     fog.color.copy(uniforms.horizon.value);
     const isIso = useTownStore.getState().viewMode === 'iso25d';
-    fog.density = isIso ? 0.0052 : 0.0092;
+    fog.near = isIso ? 82 : 52;
+    fog.far = isIso ? 190 : 128;
     uniforms.aurora.value += (biome.snow - uniforms.aurora.value) * ease;
     air.wet.value += (Number(isRaining) - air.wet.value) * Math.min(1, dt * (isRaining ? SOAK_RATE : DRY_RATE));
     glowMaterial.color.setScalar(0.68 + glow * 0.44);

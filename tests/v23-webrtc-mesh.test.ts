@@ -69,7 +69,6 @@ import {
   chooseFog,
   choosePlannerEnabled,
   chooseQuality,
-  chooseRenderMode,
   chooseThoughtsPerMinute,
   hasLiveModel,
   patchIfChanged,
@@ -996,7 +995,6 @@ describe('v2.3 post-audit: v2.1/v2.2 wire parity, stdio EOF, glare hardening & c
     chooseFog(true);
     chooseQuality('low');
     chooseControls('drag');
-    chooseRenderMode('pixel2d');
     chooseThoughtsPerMinute(99);
     expect(useTownStore.getState().thoughtsPerMinute).toBe(12);
     chooseThoughtsPerMinute(0);

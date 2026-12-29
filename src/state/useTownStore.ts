@@ -12,7 +12,6 @@ import type { NetworkStats } from '../net/transport';
 import { EMPTY_TURING, type TuringState } from './turingScore';
 import { EMPTY_EXCHANGE, type ExchangeView } from '../app/exchangeView';
 import type { PostcardDelivery } from '../app/postcards';
-import type { VoxelClusterSummary } from '../../packages/core/src/world/clusters';
 import { BACKPACK_SLOTS, emptyInventory, type ActorInventory } from '../../packages/core/src/protocol/items';
 import { MAX_POISE, MAX_STAMINA } from '../../packages/core/src/protocol/conflict';
 import type { ActorKind, AgentCard, BulletinNote, ChunkKey, CreditTag, GroundItemRecord, IncidentEvidence, MetabolicSnapshot, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PrefabId, SemanticArtifact, ThoughtTracePayload, Vec3, Weather, WorldLogEntry } from '../types/protocol';
@@ -21,7 +20,6 @@ import { loadControls, saveControls, type ControlScheme } from './controls';
 import { BUILD_QUOTA } from '../types/world';
 
 export type AgentTier = 0 | 1 | 2 | 3;
-export type RenderMode = 'pixel2d' | '3d';
 export type ViewMode = 'visitor' | 'iso25d' | 'observer';
 
 const PLANNER_KEY = 'tabtown-planner';
@@ -39,14 +37,6 @@ const loadThoughtsPerMinute = (): number => {
     return Number.isFinite(n) && n >= 1 && n <= 12 ? Math.round(n) : 4;
   } catch {
     return 4;
-  }
-};
-const RENDER_KEY = 'tabtown-render';
-const loadRenderMode = (): RenderMode => {
-  try {
-    return localStorage.getItem(RENDER_KEY) === '3d' ? '3d' : 'pixel2d';
-  } catch {
-    return 'pixel2d';
   }
 };
 export interface MeshLayers {
@@ -198,10 +188,6 @@ export interface TownState {
   buildPrefab: PrefabId | 'remove' | 'nudge' | 'voxel';
   /** 体素材质编号（0=拆除，见 VOXEL_PALETTE） */
   buildMaterial: number;
-  buildShape: number;
-  buildRot: number;
-  buildPaintColor: number;
-  buildFinish: number;
   buildBrush: BuildBrush;
   /** 方块标签的草稿 */
   buildTag: string;
@@ -232,7 +218,6 @@ export interface TownState {
   /** 鼠标已锁定在画面里 */
   isLocked: boolean;
   isFirstPerson: boolean;
-  renderMode: RenderMode;
   viewMode: ViewMode;
   sovereignPeerId: PeerId | null;
   thoughtsPerMinute: number;
@@ -250,9 +235,6 @@ export interface TownState {
   poise: number;
   staggeredUntil: number;
   soundEvents: { kind: string; actorPeerId: PeerId; pos: Vec3; radiusM: number; ts: number }[];
-  voxelRev: number;
-  voxelElevation: number;
-  voxelClusters: VoxelClusterSummary[];
   witnessLinks: { witnessPeerId: string; targetPeerId: string; targetPos?: Vec3; ts: number }[];
   metabolicByPeer: Record<string, MetabolicSnapshot>;
   isPoseMenuOpen: boolean;
@@ -318,10 +300,6 @@ export const useTownStore = create<TownState>(() => ({
   isBuilding: false,
   buildPrefab: 'bench',
   buildMaterial: 1,
-  buildShape: 1,
-  buildRot: 0,
-  buildPaintColor: 0,
-  buildFinish: 0,
   buildBrush: 'single',
   buildTag: '',
   buildColor: '#c8553d',
@@ -342,7 +320,6 @@ export const useTownStore = create<TownState>(() => ({
   controls: loadControls(),
   isLocked: false,
   isFirstPerson: false,
-  renderMode: loadRenderMode(),
   viewMode: 'iso25d',
   sovereignPeerId: null,
   thoughtsPerMinute: loadThoughtsPerMinute(),
@@ -360,9 +337,6 @@ export const useTownStore = create<TownState>(() => ({
   poise: MAX_POISE,
   staggeredUntil: 0,
   soundEvents: [],
-  voxelRev: 0,
-  voxelElevation: 0,
-  voxelClusters: [],
   witnessLinks: [],
   metabolicByPeer: {},
   isPoseMenuOpen: false,
@@ -407,11 +381,6 @@ export const chooseQuality = (choice: QualityChoice): void => {
 export const chooseControls = (controls: ControlScheme): void => {
   saveControls(controls);
   patchTown({ controls });
-};
-
-export const chooseRenderMode = (renderMode: RenderMode): void => {
-  try { localStorage.setItem(RENDER_KEY, renderMode); } catch { /* 隐私模式下只在本次有效 */ }
-  patchTown({ renderMode });
 };
 
 export const chooseThoughtsPerMinute = (value: number): void => {

@@ -1,5 +1,5 @@
 import type { TownClient } from '../../app/townClient';
-import { chooseRenderMode, patchTown, useTownStore } from '../../state/useTownStore';
+import { patchTown, useTownStore } from '../../state/useTownStore';
 
 export const isTypingTarget = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
@@ -33,18 +33,13 @@ export const toggleObserver = (): void =>
     isFirstPerson: false,
   }));
 
-/** 单按钮循环切换三大渲染视角：2D 像素小镇 → 2.5D 等距箱庭 → 3D 自由视角 */
+/** 单按钮切换 2.5D 固定视角箱庭与 3D 自由视角 */
 export const cycleRenderView = (): void => {
-  const { renderMode, viewMode } = useTownStore.getState();
-  if (renderMode === 'pixel2d') {
-    chooseRenderMode('3d');
-    patchTown({ viewMode: 'iso25d', isFirstPerson: false });
-  } else if (viewMode === 'iso25d') {
-    patchTown({ viewMode: 'visitor', isFirstPerson: false });
-  } else {
-    chooseRenderMode('pixel2d');
-    patchTown({ viewMode: 'visitor', isFirstPerson: false });
-  }
+  const { viewMode } = useTownStore.getState();
+  patchTown({
+    viewMode: viewMode === 'iso25d' ? 'visitor' : 'iso25d',
+    isFirstPerson: false,
+  });
 };
 
 /** 键盘：移动、连按两下前进奔跑、Shift 蹲、空格跳（空中按住滑翔）、V 换视角（含上帝观测）、O 直达观测、X 动作 */

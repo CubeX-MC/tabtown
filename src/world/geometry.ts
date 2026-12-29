@@ -129,25 +129,7 @@ export const ground = (geometry: THREE.BufferGeometry): THREE.BufferGeometry => 
   return shade(geometry, (i) => 0.7 + 0.3 * Math.min(1, Math.max(0, at.getY(i)) / GROUNDING_M));
 };
 
-/** Chamfered / beveled low-poly box for cozy diorama furniture, props & crates. */
-export const beveledBox = (w: number, h: number, d: number, color: string, place?: Placement, bevel = 0.06): THREE.BufferGeometry => {
-  const b = Math.min(bevel, w * 0.2, h * 0.2);
-  const shape = new THREE.Shape();
-  shape.moveTo(-w / 2 + b, -h / 2);
-  shape.lineTo(w / 2 - b, -h / 2);
-  shape.lineTo(w / 2, -h / 2 + b);
-  shape.lineTo(w / 2, h / 2 - b);
-  shape.lineTo(w / 2 - b, h / 2);
-  shape.lineTo(-w / 2 + b, h / 2);
-  shape.lineTo(-w / 2, h / 2 - b);
-  shape.lineTo(-w / 2, -h / 2 + b);
-  shape.closePath();
-  const geo = new THREE.ExtrudeGeometry(shape, { depth: Math.max(0.02, d - b * 2), bevelEnabled: true, bevelThickness: b, bevelSize: b, bevelSegments: 1 });
-  geo.center();
-  return paint(geo, color, place);
-};
-
-const surface = () => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.04 });
+const surface = () => new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 6, specular: new THREE.Color('#1c1814') });
 /** 角色与小物件共用材质：颜色全部来自顶点色 */
 export const flatMaterial = breathe(surface(), { look: 'matter' });
 const faceted = () => Object.assign(surface(), { flatShading: true });

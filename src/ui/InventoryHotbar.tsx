@@ -40,7 +40,7 @@ export const InventoryHotbar = () => {
   };
 
   return (
-    <div className="inventory-dock" style={{ position: 'fixed', bottom: 14, left: '50%', transform: 'translateX(-50%)', zIndex: 25, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6, pointerEvents: 'auto' }}>
+    <div className="inventory-dock" style={{ position: 'fixed', bottom: 14, right: 14, zIndex: 25, display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, pointerEvents: 'auto' }}>
       {craftOpen && (
         <div className="card" style={{ display: 'flex', flexWrap: 'wrap', gap: 4, padding: 6, maxWidth: 420 }}>
           {CRAFT_LIST.map((id) => {

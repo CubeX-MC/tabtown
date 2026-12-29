@@ -170,7 +170,4 @@ export * from './net/index.js';
 export * from './thinking.js';
 export * from './protocol/items.js';
 export * from './protocol/conflict.js';
-export * from './protocol/voxels.js';
-export * from './protocol/primitives.js';
-export * from './world/clusters.js';
-export * from './world/seedWorld.js';
+export * from './protocol/microGeometry.js';

@@ -77,14 +77,12 @@ describe('MBTI GLB 角色模型与 2.5D 模式', () => {
     expect(useTownStore.getState().viewMode).toBe('visitor');
   });
 
-  test('cycleRenderView 单按钮循环切换 2D → 2.5D → 3D → 2D', () => {
-    useTownStore.setState({ renderMode: 'pixel2d', viewMode: 'visitor', isFirstPerson: false });
+  test('cycleRenderView 单按钮切换 2.5D ↔ 3D', () => {
+    useTownStore.setState({ viewMode: 'iso25d', isFirstPerson: false });
     cycleRenderView();
-    expect(useTownStore.getState()).toMatchObject({ renderMode: '3d', viewMode: 'iso25d' });
+    expect(useTownStore.getState()).toMatchObject({ viewMode: 'visitor', isFirstPerson: false });
     cycleRenderView();
-    expect(useTownStore.getState()).toMatchObject({ renderMode: '3d', viewMode: 'visitor' });
-    cycleRenderView();
-    expect(useTownStore.getState()).toMatchObject({ renderMode: 'pixel2d', viewMode: 'visitor' });
+    expect(useTownStore.getState()).toMatchObject({ viewMode: 'iso25d', isFirstPerson: false });
   });
 
   test('textSprite 支持窄 FOV 缩放、描边气泡与换行裁剪', () => {

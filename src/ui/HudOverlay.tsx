@@ -39,8 +39,6 @@ const useHotkeys = () => {
       else if (e.code === 'KeyB') toggleBuild();
       else if (e.code === 'KeyG') town.beckon();
       else if (e.code === 'Tab') toggleMesh();
-      else if (e.code === 'BracketLeft') patchTown((s) => ({ voxelElevation: Math.max(0, s.voxelElevation - 1) }));
-      else if (e.code === 'BracketRight') patchTown((s) => ({ voxelElevation: Math.min(15, s.voxelElevation + 1) }));
       else if (e.code === 'Escape' && isPoseMenuOpen) togglePoseMenu();
       else if (e.code === 'Escape' && isBuilding) toggleBuild();
       else return;

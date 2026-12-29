@@ -1,3 +1,4 @@
+import { isWireMicroGeometry } from '../../packages/core/src/protocol/microGeometry';
 import { isEnvelopeShape, isPeerId, verifyEnvelope } from '../crypto/signing';
 import { isSignedClaim, REJECT_REASONS } from './claimShape';
 import { isGenesisCore } from '../../packages/core/src/native/harness';
@@ -75,7 +76,7 @@ const isVec3 = (v: unknown): v is Vec3 => {
   const p = v as Partial<Vec3> | null;
   return (
     !!p && isNum(p.x) && isNum(p.y) && isNum(p.z) &&
-    Math.abs(p.x) <= WORLD_LIMIT + 1 && Math.abs(p.z) <= WORLD_LIMIT + 1 && p.y >= -1 && p.y <= 30
+    Math.abs(p.x) <= WORLD_LIMIT + 1 && Math.abs(p.z) <= WORLD_LIMIT + 1 && p.y >= -4 && p.y <= 30
   );
 };
 
@@ -101,6 +102,7 @@ export const parseTransform = (raw: unknown, peerId: PeerId): EphemeralTransform
     !Number.isSafeInteger(p.avatarSeed) || !isVec3(p.pos) || !isNum(p.rotY) || !isNum(p.ts) ||
     !EMOTES.includes(p.emote) || (p.restingSince !== undefined && !isNum(p.restingSince)) ||
     (p.pose !== undefined && !isIntUpTo(p.pose, MAX_POSE_CODE)) ||
+    (p.heldArtifactId !== undefined && !isId(p.heldArtifactId)) ||
     (p.heldItemId !== undefined && !isItemId(p.heldItemId)) ||
     (p.poise !== undefined && (!isNum(p.poise) || p.poise < 0 || p.poise > 100)) ||
     (p.isStaggered !== undefined && typeof p.isStaggered !== 'boolean')
@@ -197,7 +199,7 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   citizen_hello: (p) => isId(p.from) && isId(p.to) && isPeerId(p.hostPeerId) && isChunkKey(p.chunk),
   artifact_create: (p, s) => {
     const a = p.artifact as Record<string, unknown> | null;
-    return !!a && isChunkKey(p.chunk) && isId(a.artifactId) && isStr(a.name, 32, 1) && isStr(a.stateText, 120) &&
+    return !!a && isChunkKey(p.chunk) && isId(a.artifactId) && (a.microGeo === undefined || isWireMicroGeometry(a.microGeo)) && isStr(a.name, 32, 1) && isStr(a.stateText, 120) &&
       (a.parentKind === 'prop' || a.parentKind === 'chunk_ground' || a.parentKind === 'actor_inventory') &&
       isId(a.parentId) && (a.pos === undefined || isVec3(a.pos)) && a.creatorPeerId === s && isPeerId(a.holderPeerId) &&
       (a.accessRule === 'public' || a.accessRule === 'holder_only' || a.accessRule === 'claim_gated' || a.accessRule === 'trust_gated') &&
@@ -205,7 +207,7 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
       (a.constraint === undefined || isConstraintShape(a.constraint)) && typeof a.portable === 'boolean';
   },
   artifact_mutate: (p) =>
-    isChunkKey(p.chunk) && isId(p.artifactId) && isStr(p.actionVerb, 24, 1) && isStr(p.newStateText, 120) &&
+    isChunkKey(p.chunk) && isId(p.artifactId) && isStr(p.actionVerb, 24, 1) && isStr(p.newStateText, 120) && (p.microGeo === undefined || isWireMicroGeometry(p.microGeo)) &&
     (p.attachedClaim === undefined || isSignedClaim(p.attachedClaim)),
   artifact_transfer: (p) =>
     isChunkKey(p.chunk) && isId(p.artifactId) &&
@@ -218,7 +220,7 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   strike: (p, s) =>
     isActorOf(p.actorId, s) && isId(p.targetActorId) && isNum(p.damage) && p.damage > 0 && p.damage <= 60 && isVec3(p.pos) && isChunkKey(p.chunk),
   damage_prop: (p) =>
-    (p.targetKind === 'prop' || p.targetKind === 'container' || p.targetKind === 'voxel') &&
+    (p.targetKind === 'prop' || p.targetKind === 'container') &&
     isId(p.targetId) && isNum(p.damage) && p.damage > 0 && p.damage <= 80 && isVec3(p.pos) && isChunkKey(p.chunk),
   pilfer: (p) =>
     (p.targetKind === 'actor' || p.targetKind === 'container') &&
@@ -282,7 +284,7 @@ export const isHistoryEntry = (v: unknown): boolean => {
 export const isSemanticArtifact = (v: unknown): v is SemanticArtifact => {
   const a = v as Partial<SemanticArtifact> | null;
   return (
-    !!a && isId(a.artifactId) && isStr(a.name, 32, 1) && isStr(a.stateText, 120) &&
+    !!a && isId(a.artifactId) && (a.microGeo === undefined || isWireMicroGeometry(a.microGeo)) && isStr(a.name, 32, 1) && isStr(a.stateText, 120) &&
     (a.parentKind === 'prop' || a.parentKind === 'chunk_ground' || a.parentKind === 'actor_inventory') &&
     isId(a.parentId) && (a.pos === undefined || isVec3(a.pos)) &&
     isPeerId(a.creatorPeerId) && isPeerId(a.holderPeerId) &&

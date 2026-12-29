@@ -1,3 +1,5 @@
+import { mountedMicroGroups } from '../world/microTransforms';
+import { heightAt } from '../world/relief';
 import { createAgentController } from '../agent/agentController';
 import type { EngineConfig } from '../agent/types';
 import { stripThinking } from '../../packages/core/src/thinking';
@@ -48,42 +50,6 @@ import {
   type PhysicalContainer,
 } from '../../packages/core/src/protocol/items';
 import {
-  compileHollowBoxMacro,
-  computeDeltaOverride,
-  dropItemForVoxel,
-  encodeSubchunkOverrides,
-  isVoxelCoordInChunk,
-  parseSubchunkKey,
-  SUBCHUNK_SIZE,
-  subchunkKeyOf,
-  sumVoxelCosts,
-  unpackVoxelIndexKey,
-  VOXEL_HEAR_RADIUS_M,
-  VOXEL_INTERACT_RANGE_M,
-  voxelIndexKey,
-  worldToChunkLocalVoxel,
-  chunkLocalVoxelToWorld,
-  type VoxelEntry,
-  type VoxelMatId,
-} from '../../packages/core/src/protocol/voxels';
-import { countItemInInventory, consumeItemCount } from '../../packages/core/src/protocol/items';
-import {
-  AIR_PRIMITIVE,
-  compilePrimitiveBlueprint,
-  encodeSubchunkPrimitives,
-  findDetachedFloatingCells,
-  isPrimCoordInChunk,
-  paintCost,
-  primitiveCraftCost,
-  unpackVox3Key,
-  vox3Key,
-  type PrimitiveBlueprintId,
-  type PrimitiveEntry,
-  type PrimitiveValue,
-} from '../../packages/core/src/protocol/primitives';
-import { detectVoxelClusters, upsertPlaceNameEntry } from '../../packages/core/src/world/clusters';
-import { clustersOf, mergedPrimitiveGridOf, mergedVoxelGridOf, placeNamesOf, primitiveOverridesOf, seedVoxelsOf, setChunkClusters, setChunkPlaceNames, setChunkPrimitiveOverrides, setChunkVoxelOverrides, setPrimitiveAtLocal, voxelOverridesOf } from '../state/voxelWorld';
-import {
   buildIncidentEvidence,
   createPoiseTracker,
   DAMAGE_PROP_RANGE_M,
@@ -107,7 +73,7 @@ import {
   type IncidentEvidence,
 } from '../../packages/core/src/protocol/conflict';
 import { BLUEPRINT_SPECS, blueprintCells } from '../../packages/core/src/protocol/blueprints';
-import type { AgentCard, ArtifactAccessRule, ArtifactParentKind, BeckonIntent, BulletinNote, ChatPayload, ChunkKey, EphemeralTransformPacket, LinkPayload, MetabolicSnapshot, PeerId, PortalTransit, SignedEnvelope, Vec3 } from '../types/protocol';
+import type { SemanticArtifact, AgentCard, ArtifactAccessRule, ArtifactParentKind, BeckonIntent, BulletinNote, ChatPayload, ChunkKey, EphemeralTransformPacket, LinkPayload, MetabolicSnapshot, PeerId, PortalTransit, SignedEnvelope, Vec3 } from '../types/protocol';
 import {
   ACTOR_TIMEOUT_MS,
   BUBBLE_MS,
@@ -288,26 +254,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const nextGround = world.allGroundItems();
     const nextContainers = world.allContainers();
     const curChunk = aoi.current();
-    let clusterList = [] as ReturnType<typeof detectVoxelClusters>;
-    for (const ck of aoi.window()) {
-      const view = world.view(ck);
-      setChunkVoxelOverrides(ck, view.voxelOverrides);
-      setChunkPrimitiveOverrides(ck, view.primitiveOverrides);
-      setChunkPlaceNames(ck, view.placeNames);
-      const cls = detectVoxelClusters(ck, mergedVoxelGridOf(ck), {
-        placeNames: view.placeNames,
-        trustWeightOf: (pid) => (pid === peerId ? 1 : 0),
-        containers: nextContainers
-          .filter((c) => c.chunk === ck)
-          .map((c) => ({ id: c.id, ...worldToChunkLocalVoxel(c.pos.x, c.pos.y, c.pos.z, ck) })),
-        artifacts: [...mergedMap.values()]
-          .filter((a) => a.pos && chunkAt(a.pos) === ck)
-          .map((a) => ({ id: a.artifactId, ...worldToChunkLocalVoxel(a.pos!.x, a.pos!.y, a.pos!.z, ck) })),
-      });
-      setChunkClusters(ck, cls);
-      if (ck === curChunk) clusterList = cls;
-    }
-    patchTown((s) => ({
+    patchTown({
       props: world.allProps().filter((p) => !social.isHidden(p.creatorPeerId)),
       notes: town.notes.filter(visible),
       knowledge: town.knowledge.filter(visible),
@@ -317,9 +264,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       groundItems: nextGround,
       containers: nextContainers,
       incidents: world.allIncidents().slice(-60),
-      voxelClusters: clusterList,
-      voxelRev: s.voxelRev + 1,
-    }));
+    });
     mason.sync();
     natives.sync();
     if (aoi.window().includes(TOWN_CHUNK)) exchange.onDisputes(town.disputes);
@@ -353,6 +298,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   const syncSelfHeld = () => {
     const inv = useTownStore.getState().inventory;
     self.heldItemId = heldItemIdOf(inv);
+    const held = inv.slots[inv.heldSlot];
+    self.heldArtifactId = held?.kind === 'artifact' ? held.artifactId : undefined;
     self.poise = Math.round(useTownStore.getState().poise);
     self.isStaggered = Date.now() < useTownStore.getState().staggeredUntil;
   };
@@ -370,7 +317,35 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     }
     syncSelfHeld();
   };
+  // Physical slots retain only the signed artifact id. A container is a prop mount.
+  const moveArtifact = (id:string, targetKind:ArtifactParentKind, targetId:string, pos?:Vec3):string|null => {
+    const state = useTownStore.getState();
+    const a = state.artifacts.find(item => item.artifactId === id);
+    if (!a) return t('找不到这个物件');
+    const spot = a.pos ?? state.containers.find(c => c.id === a.parentId)?.pos ?? state.props.find(p => p.id === a.parentId)?.pos;
+    const distance = spot ? Math.hypot(spot.x-self.pos.x,spot.y-self.pos.y,spot.z-self.pos.z) : 0;
+    const result = transferArtifactIfAllowed(a,targetKind,targetId,pos,distance,state.artifacts,Date.now(),peerId);
+    if (!result.ok) return result.error;
+    world.putArtifact(aoi.current(),result.artifact);
+    patchTown(s => ({ artifacts:s.artifacts.map(old => old.artifactId === id ? result.artifact : old) }));
+    broadcast({ type:'artifact_transfer', artifactId:id, targetKind, targetId, ...(pos && {pos}), chunk:aoi.current() });
+    return null;
+  };
+  const pickupArtifact = (id:string):string|null => {
+    const {artifacts,inventory,staggeredUntil} = useTownStore.getState();
+    if (Date.now()<staggeredUntil) return t('失衡中，无法行动');
+    const a = artifacts.find(item => item.artifactId === id && item.parentKind === 'chunk_ground');
+    if (!a?.pos) return t('找不到这个物件');
+    const added = addSlotToInventory(inventory,{kind:'artifact',artifactId:id,name:a.name});
+    if (!added.ok) return t('背包已满');
+    const err = moveArtifact(id,'actor_inventory',peerId);
+    if (err) return err;
+    patchTown({inventory:{...added.inventory,heldSlot:added.slotIndex}});
+    syncSelfHeld();
+    return null;
+  };
   const dropToGround = (slot: ItemSlot, dropPos: Vec3, reason: GroundItemRecord['reason'] = 'drop', chunk = chunkAt(dropPos)) => {
+    if (slot.kind === 'artifact') return moveArtifact(slot.artifactId,'chunk_ground',chunk,dropPos);
     const rec: GroundItemRecord = {
       id: crypto.randomUUID(),
       chunk,
@@ -393,83 +368,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       patchTown((s) => ({ soundEvents: [...s.soundEvents, evt].slice(-30) }));
       broadcast({ type: 'sensory_sound', ...evt });
     };
-    const commitVoxelBatch = (chunk: ChunkKey, entries: readonly VoxelEntry[]): string | null => {
-      if (!entries.length) return null;
-      const valid = entries.filter((e) => isVoxelCoordInChunk(e.x, e.y, e.z) && e.mat >= 1 && e.mat <= 15);
-      if (!valid.length) return t('体素坐标或材质无效');
-      const costs = sumVoxelCosts(valid);
-      let nextInv = useTownStore.getState().inventory;
-      for (const [id, need] of Object.entries(costs)) {
-        if (countItemInInventory(nextInv, id as never) < (need ?? 0)) return t('材料不足');
-        const consumed = consumeItemCount(nextInv, id as never, need ?? 0);
-        if (!consumed) return t('材料不足');
-        nextInv = consumed;
-      }
-      const overrides = voxelOverridesOf(chunk);
-      const seed = seedVoxelsOf(chunk);
-      const dirtySubs = new Set<string>();
-      for (const e of valid) {
-        const k = voxelIndexKey(e.x, e.y, e.z);
-        const delta = computeDeltaOverride(seed, e.x, e.y, e.z, e.mat);
-        if (delta === null) overrides.delete(k);
-        else overrides.set(k, delta);
-        dirtySubs.add(subchunkKeyOf(e.x, e.z));
-      }
-      setChunkVoxelOverrides(chunk, overrides);
-      for (const sk of dirtySubs) {
-        const parsed = parseSubchunkKey(sk)!;
-        const bucket = [...overrides.entries()]
-          .map(([ek, em]) => ({ ...unpackVoxelIndexKey(ek), mat: em }))
-          .filter((e) => e.x >= parsed.sx * SUBCHUNK_SIZE && e.x < (parsed.sx + 1) * SUBCHUNK_SIZE && e.z >= parsed.sz * SUBCHUNK_SIZE && e.z < (parsed.sz + 1) * SUBCHUNK_SIZE)
-          .map((e) => ({ lx: e.x & 0xf, y: e.y, lz: e.z & 0xf, mat: e.mat }));
-        world.putVoxelSubchunk(chunk, sk, bucket.length ? encodeSubchunkOverrides(bucket) : null);
-      }
-      const cls = detectVoxelClusters(chunk, mergedVoxelGridOf(chunk), { placeNames: placeNamesOf(chunk), trustWeightOf: (pid) => (pid === peerId ? 1 : 0) });
-      setChunkClusters(chunk, cls);
-      patchTown((s) => ({ inventory: nextInv, voxelClusters: chunk === aoi.current() ? cls : s.voxelClusters, voxelRev: s.voxelRev + 1 }));
-      syncSelfHeld();
-      return null;
-    };
-    const namePlaceLocal = (clusterId: string, label: string): string | null => {
-      const clean = stripThinking(label).trim().slice(0, 28);
-      if (!clusterId.startsWith('vox_') || !clean) return t('地名不能为空');
-      const chunk = aoi.current();
-      const map = placeNamesOf(chunk);
-      map.set(clusterId, upsertPlaceNameEntry(map.get(clusterId) ?? [], { peerId, label: clean, ts: Date.now() }));
-      setChunkPlaceNames(chunk, map);
-      const cls = detectVoxelClusters(chunk, mergedVoxelGridOf(chunk), { placeNames: map, trustWeightOf: (pid) => (pid === peerId ? 1 : 0) });
-      setChunkClusters(chunk, cls);
-      world.putPlaceName(chunk, clusterId, clean);
-      patchTown((s) => ({ voxelClusters: cls, voxelRev: s.voxelRev + 1 }));
-      return null;
-    };
-    const flushPrimSubchunks = (chunk: ChunkKey, dirtySubs: ReadonlySet<string>) => {
-      const ov = primitiveOverridesOf(chunk);
-      for (const sk of dirtySubs) {
-        const parsed = parseSubchunkKey(sk);
-        if (!parsed) continue;
-        const bucket: PrimitiveEntry[] = [];
-        for (const [ek, val] of ov) {
-          const c = unpackVox3Key(ek);
-          if (c.x >= parsed.sx * SUBCHUNK_SIZE && c.x < (parsed.sx + 1) * SUBCHUNK_SIZE && c.z >= parsed.sz * SUBCHUNK_SIZE && c.z < (parsed.sz + 1) * SUBCHUNK_SIZE) {
-            bucket.push({ x: c.x & 0xf, y: c.y, z: c.z & 0xf, ...val });
-          }
-        }
-        world.putPrimSubchunk(chunk, sk, bucket.length ? encodeSubchunkPrimitives(bucket) : null);
-      }
-    };
-    const placePrimitiveBatch = (chunk: ChunkKey, entries: readonly PrimitiveEntry[]): string | null => {
-      const valid = entries.filter((e) => isPrimCoordInChunk(e.x, e.y, e.z));
-      if (!valid.length) return t('体素坐标或材质无效');
-      const dirty = new Set<string>();
-      for (const e of valid) {
-        setPrimitiveAtLocal(chunk, e.x, e.y, e.z, { shape: e.shape, rot: e.rot, color: e.color, finish: e.finish, flags: e.flags });
-        dirty.add(subchunkKeyOf(e.x, e.z));
-      }
-      flushPrimSubchunks(chunk, dirty);
-      patchTown((s) => ({ voxelRev: s.voxelRev + 1 }));
-      return null;
-    };
     const withdrawFromContainer = (containerId: string, slotIndex: number): string | null => {
       const cont = useTownStore.getState().containers.find((c) => c.id === containerId);
       if (!cont) return t('找不到容器');
@@ -480,6 +378,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (!item) return t('空槽位');
       const added = addSlotToInventory(inv, item);
       if (!added.ok) return t('背包已满');
+      if (item.kind === 'artifact') {
+        const err = moveArtifact(item.artifactId,'actor_inventory',peerId);
+        if (err) return err;
+      }
       const nextSlots = [...cont.slots];
       nextSlots[slotIndex] = null;
       const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: Date.now() };
@@ -785,7 +687,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         const actor = actors.get(actorIdFor(senderPeerId, 'self', link.device));
         const distM = propPos && actor ? Math.hypot(actor.pos.x - propPos.x, actor.pos.z - propPos.z) : 0;
         const res = mutateArtifactIfAllowed(existing, {
-          actorPeerId: senderPeerId, actionVerb: payload.actionVerb, newStateText: payload.newStateText,
+          actorPeerId: senderPeerId, actionVerb: payload.actionVerb, newStateText: payload.newStateText, microGeo: payload.microGeo,
           distanceM: distM, now: Date.now(), attachedClaim: payload.attachedClaim as never,
           holderPositiveTrust: delegation.trustedBy(existing.holderPeerId),
         });
@@ -798,7 +700,17 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (!existing) return undefined;
         const res = transferArtifactIfAllowed(existing, payload.targetKind, payload.targetId, payload.pos, 0, useTownStore.getState().artifacts, Date.now(), senderPeerId);
         if (!res.ok) return undefined;
-        return patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === res.artifact.artifactId ? res.artifact : a)) }));
+        const a = res.artifact;
+        patchTown(s => ({artifacts:s.artifacts.map(old => old.artifactId===a.artifactId ? a : old)}));
+        if (a.parentKind==='actor_inventory' && a.parentId===peerId && a.portable) {
+          const inv = useTownStore.getState().inventory;
+          if (inv.slots.some(slot => slot?.kind==='artifact' && slot.artifactId===a.artifactId)) return undefined;
+          const added = addSlotToInventory(inv,{kind:'artifact',artifactId:a.artifactId,name:a.name});
+          if (added.ok) patchTown({inventory:added.inventory});
+          else moveArtifact(a.artifactId,'chunk_ground',aoi.current(),self.pos);
+          syncSelfHeld();
+        }
+        return undefined;
       }
       case 'gesture_beckon': return onBeckon(payload.actorId, payload.intent);
       case 'actor_leave': return removeActor(payload.actorId);
@@ -844,12 +756,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'native_cosign_request':
       case 'native_cosign': return natives.receive(env as never, link);
       case 'item_give': {
-        if (payload.targetPeerId !== peerId) return undefined;
+        if (payload.targetPeerId !== peerId || payload.slot.kind==='artifact') return undefined;
         const added = addSlotToInventory(useTownStore.getState().inventory, payload.slot);
         patchTown({ inventory: added.inventory });
         syncSelfHeld();
         if (!added.ok) dropToGround(payload.slot, self.pos, 'drop');
-        showToast(t('收到物品：{0}', payload.slot.kind === 'item' ? payload.slot.itemId : payload.slot.name));
+        showToast(t('收到物品：{0}', payload.slot.itemId));
         return undefined;
       }
       case 'sensory_sound': {
@@ -924,6 +836,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (payload.targetKind === 'actor' && payload.targetId === self.id && Date.now() < useTownStore.getState().staggeredUntil) {
           const rem = removeSlotFromInventory(useTownStore.getState().inventory, payload.slotIndex);
           if (rem.ok && rem.removed) {
+            if (rem.removed.kind === 'artifact' && moveArtifact(rem.removed.artifactId,'actor_inventory',senderPeerId)) return undefined;
             patchTown({ inventory: rem.inventory });
             syncSelfHeld();
             transport.send(link, { type: 'item_give', targetPeerId: senderPeerId, slot: rem.removed });
@@ -1115,33 +1028,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     placeVoxelAs: (_actor, x, y, z, material) => {
       mason.placeVoxelAt(aoi.current(), x, y, z, material);
-    },
-    buildVoxelShelterAs: (_actor, x, z) => {
-      const chunk = aoi.current();
-      const origin = worldToChunkLocalVoxel(x, 0, z, chunk);
-      const macro = compileHollowBoxMacro(origin.x, 0, origin.z, origin.x + 3, 2, origin.z + 3, 1, 'south');
-      if (!macro.ok) return;
-      commitVoxelBatch(chunk, macro.entries);
-    },
-    patchVoxelWallAs: (_actor, clusterId) => {
-      const chunk = aoi.current();
-      const cluster = clustersOf(chunk).find((c) => c.clusterId === clusterId);
-      if (!cluster) return;
-      const grid = mergedVoxelGridOf(chunk);
-      const patches: VoxelEntry[] = [];
-      const { minX, minY, minZ, maxX, maxZ } = cluster.bounds;
-      for (let gz = minZ; gz <= maxZ && patches.length < 4; gz += 1) {
-        for (let gx = minX; gx <= maxX && patches.length < 4; gx += 1) {
-          if (gx !== minX && gx !== maxX && gz !== minZ && gz !== maxZ) continue;
-          if ((grid.get(voxelIndexKey(gx, minY, gz)) ?? 0) === 0) {
-            patches.push({ x: gx, y: minY, z: gz, mat: 3 });
-          }
-        }
-      }
-      if (patches.length) commitVoxelBatch(chunk, patches);
-    },
-    namePlaceAs: (_actor, clusterId, label) => {
-      namePlaceLocal(clusterId, label);
     },
     onThoughtTrace: (actor, trace) => {
       const summary = stripThinking(trace.summary).trim().slice(0, 280);
@@ -1475,15 +1361,16 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     echo: voice.echo,
     playMelody: recital.perform,
     /** 人类与 AI 平权：在前端直接创建 / 操作 / 移交可变语义物件 */
-    createArtifact: (draft: { name: string; stateText: string; accessRule: ArtifactAccessRule; portable?: boolean; parentKind?: ArtifactParentKind; parentId?: string; gateIssuerPeerId?: PeerId }): string | null => {
+    createArtifact: (draft: { pos?: Vec3; microGeo?: SemanticArtifact['microGeo']; name: string; stateText: string; accessRule: ArtifactAccessRule; portable?: boolean; parentKind?: ArtifactParentKind; parentId?: string; gateIssuerPeerId?: PeerId }): string | null => {
       const parentKind = draft.parentKind ?? 'chunk_ground';
       const parentId = draft.parentId ?? (parentKind === 'chunk_ground' ? aoi.current() : peerId);
       const created = validateAndCreateArtifact({
         artifactId: crypto.randomUUID(),
         name: draft.name,
+        microGeo: draft.microGeo,
         parentKind,
         parentId,
-        ...(parentKind === 'chunk_ground' ? { pos: { ...self.pos } } : {}),
+        ...(parentKind === 'chunk_ground' ? { pos: { ...(draft.pos ?? self.pos) } } : {}),
         creatorPeerId: peerId,
         stateText: draft.stateText,
         accessRule: draft.accessRule,
@@ -1498,18 +1385,18 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       broadcast({ type: 'artifact_create', artifact: wire, chunk: aoi.current() });
       return null;
     },
-    mutateArtifact: (artifactId: string, actionVerb: string, newStateText: string): string | null => {
+    mutateArtifact: (artifactId: string, actionVerb: string, newStateText: string, microGeo?: SemanticArtifact['microGeo']): string | null => {
       const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
       if (!existing) return t('找不到这个物件');
       const spot = existing.pos ?? (existing.parentKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === existing.parentId)?.pos : undefined);
       const distM = spot ? Math.hypot(self.pos.x - spot.x, self.pos.z - spot.z) : 0;
       const attachedClaim = existing.accessRule === 'claim_gated' ? exchange.claimFrom(existing.gateIssuerPeerId) : undefined;
-      const res = mutateArtifactIfAllowed(existing, { actorPeerId: peerId, actionVerb, newStateText, distanceM: distM, now: Date.now(), attachedClaim: attachedClaim as never });
+      const res = mutateArtifactIfAllowed(existing, { actorPeerId: peerId, actionVerb, newStateText, microGeo, distanceM: distM, now: Date.now(), attachedClaim: attachedClaim as never });
       if (!res.ok) return res.error;
       world.putArtifact(aoi.current(), res.artifact, signer, attachedClaim);
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? res.artifact : a)) }));
       if (res.witnessed) recordWitnessLink(peerId, res.artifact.creatorPeerId, spot);
-      broadcast({ type: 'artifact_mutate', artifactId, actionVerb: res.artifact.lastActionVerb ?? 'update', newStateText: res.artifact.stateText, ...(attachedClaim && { attachedClaim }), chunk: aoi.current() });
+      broadcast({ type: 'artifact_mutate', artifactId, actionVerb: res.artifact.lastActionVerb ?? 'update', newStateText: res.artifact.stateText, ...(microGeo && { microGeo: res.artifact.microGeo }), ...(attachedClaim && { attachedClaim }), chunk: aoi.current() });
       return null;
     },
     /** v2.4: 采集、合成、装备、丢弃、拾取、赠与、容器、自然冲突 */
@@ -1552,17 +1439,24 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
       const rem = removeSlotFromInventory(useTownStore.getState().inventory, slotIndex, qty);
       if (!rem.ok || !rem.removed) return t('该格为空');
+      const point = { x:self.pos.x+Math.sin(self.rotY)*.9,y:self.pos.y,z:self.pos.z+Math.cos(self.rotY)*.9 };
+      const drop = dropToGround(rem.removed,point,'drop');
+      if (typeof drop === 'string') return drop;
       patchTown({ inventory: rem.inventory });
       syncSelfHeld();
-      dropToGround(rem.removed, { x: self.pos.x + Math.sin(self.rotY) * 0.9, y: 0, z: self.pos.z + Math.cos(self.rotY) * 0.9 }, 'drop');
       return null;
     },
+    pickupArtifact,
     pickupNearest: (): string | null => {
       if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
       const item = useTownStore.getState().groundItems
         .map((g) => ({ g, d: Math.hypot(self.pos.x - g.pos.x, self.pos.z - g.pos.z) }))
         .filter((x) => x.d <= PICKUP_RANGE_M)
         .sort((a, b) => a.d - b.d)[0]?.g;
+      const nearby = useTownStore.getState().artifacts.filter(a => a.portable && a.parentKind==='chunk_ground' && a.pos)
+        .map(a => ({a,d:Math.hypot(a.pos!.x-self.pos.x,a.pos!.y-self.pos.y,a.pos!.z-self.pos.z)}))
+        .filter(v => v.d<=PICKUP_RANGE_M).sort((a,b) => a.d-b.d)[0];
+      if (nearby && (!item || nearby.d<=Math.hypot(item.pos.x-self.pos.x,item.pos.z-self.pos.z))) return pickupArtifact(nearby.a.artifactId);
       if (!item) return t('脚边没有可拾取的物品');
       const added = addSlotToInventory(useTownStore.getState().inventory, item.slot);
       if (added.slotIndex < 0) return t('背包已满');
@@ -1586,6 +1480,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (!rem.ok || !rem.removed) return t('该格为空');
       const link = transport.links().find((l) => l.peerId === targetPeerId);
       if (!link) return t('未连接到对方');
+      if (rem.removed.kind === 'artifact') {
+        const err = moveArtifact(rem.removed.artifactId,'actor_inventory',targetPeerId);
+        if (err) return err;
+      }
       patchTown({ inventory: rem.inventory });
       syncSelfHeld();
       transport.send(link, { type: 'item_give', targetPeerId, slot: rem.removed });
@@ -1630,6 +1528,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (emptyIdx < 0) return t('容器已满');
       const rem = removeSlotFromInventory(inv, slotIndex);
       if (!rem.ok || !rem.removed) return t('该格为空');
+      if (rem.removed.kind === 'artifact') {
+        const err = moveArtifact(rem.removed.artifactId,'prop',cont.id);
+        if (err) return err;
+      }
       const nextSlots = [...cont.slots];
       nextSlots[emptyIdx] = rem.removed;
       const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: Date.now() };
@@ -1740,106 +1642,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       emitSound('pilfer', targetId, target.pos, HEAR_PILFER_RADIUS_M);
       return null;
     },
-    /** v2.5: 全区块体素建造、挖掘、主观命名与层高切换 */
-    placeVoxel: (x: number, y: number, z: number, mat: VoxelMatId): string | null => {
-      if (!isVoxelCoordInChunk(x, y, z) || mat < 1 || mat > 15) return t('体素坐标或材质无效');
-      return commitVoxelBatch(aoi.current(), [{ x, y, z, mat }]);
-    },
-    breakVoxel: (x: number, y: number, z: number): string | null => {
-      if (!isVoxelCoordInChunk(x, y, z)) return t('体素坐标或材质无效');
-      const chunk = aoi.current();
-      const worldPt = chunkLocalVoxelToWorld(x, y, z, chunk);
-      if (Math.hypot(self.pos.x - worldPt.x, self.pos.z - worldPt.z) > VOXEL_INTERACT_RANGE_M) return t('距离太远');
-      const grid = mergedVoxelGridOf(chunk);
-      const k = voxelIndexKey(x, y, z);
-      const oldMat = grid.get(k) ?? 0;
-      if (oldMat === 0) return t('此处没有方块');
-      const overrides = voxelOverridesOf(chunk);
-      const seed = seedVoxelsOf(chunk);
-      const delta = computeDeltaOverride(seed, x, y, z, 0);
-      if (delta === null) overrides.delete(k);
-      else overrides.set(k, delta);
-      setChunkVoxelOverrides(chunk, overrides);
-      const sk = subchunkKeyOf(x, z);
-      const parsed = parseSubchunkKey(sk)!;
-      const bucket = [...overrides.entries()]
-        .map(([ek, em]) => ({ ...unpackVoxelIndexKey(ek), mat: em }))
-        .filter((e) => e.x >= parsed.sx * SUBCHUNK_SIZE && e.x < (parsed.sx + 1) * SUBCHUNK_SIZE && e.z >= parsed.sz * SUBCHUNK_SIZE && e.z < (parsed.sz + 1) * SUBCHUNK_SIZE)
-        .map((e) => ({ lx: e.x & 0xf, y: e.y, lz: e.z & 0xf, mat: e.mat }));
-      world.putVoxelSubchunk(chunk, sk, bucket.length ? encodeSubchunkOverrides(bucket) : null);
-      const dropId = dropItemForVoxel(oldMat);
-      if (dropId) dropToGround({ kind: 'item', itemId: dropId, qty: 1 }, worldPt, 'spill', chunk);
-      emitSound('voxel_break', `${x}:${y}:${z}`, worldPt, VOXEL_HEAR_RADIUS_M);
-      patchTown((s) => ({ voxelRev: s.voxelRev + 1 }));
-      return null;
-    },
-    namePlace: namePlaceLocal,
-    /** v3: 纯几何体素建造、挖掘（含承重失稳坍塌）、刷漆与组合家具蓝图 */
-    placePrimitive: (x: number, y: number, z: number, value: PrimitiveValue): string | null => {
-      if (!isPrimCoordInChunk(x, y, z) || value.shape < 1 || value.shape > 15) return t('体素坐标或材质无效');
-      const cost = primitiveCraftCost(value);
-      let nextInv = useTownStore.getState().inventory;
-      for (const [id, need] of Object.entries(cost)) {
-        if (countItemInInventory(nextInv, id as never) >= (need ?? 0)) {
-          const consumed = consumeItemCount(nextInv, id as never, need ?? 0);
-          if (consumed) nextInv = consumed;
-        }
-      }
-      const err = placePrimitiveBatch(aoi.current(), [{ x, y, z, ...value }]);
-      if (!err) {
-        patchTown({ inventory: nextInv });
-        syncSelfHeld();
-      }
-      return err;
-    },
-    breakPrimitive: (x: number, y: number, z: number): string | null => {
-      if (!isPrimCoordInChunk(x, y, z)) return t('体素坐标或材质无效');
-      const chunk = aoi.current();
-      const grid = mergedPrimitiveGridOf(chunk);
-      const old = grid.get(vox3Key(x, y, z));
-      if (!old || old.shape === 0) return t('此处没有方块');
-      const dirty = new Set<string>([subchunkKeyOf(x, z)]);
-      setPrimitiveAtLocal(chunk, x, y, z, AIR_PRIMITIVE);
-      // Deterministic structural collapse: drop detached floating pieces cleanly!
-      const detached = findDetachedFloatingCells(mergedPrimitiveGridOf(chunk), [{ x, y, z }], 24);
-      for (const d of detached) {
-        setPrimitiveAtLocal(chunk, d.x, d.y, d.z, AIR_PRIMITIVE);
-        dirty.add(subchunkKeyOf(d.x, d.z));
-      }
-      flushPrimSubchunks(chunk, dirty);
-      const worldPt = chunkLocalVoxelToWorld(x, y, z, chunk);
-      emitSound('voxel_break', `${x}:${y}:${z}`, worldPt, VOXEL_HEAR_RADIUS_M);
-      patchTown((s) => ({ voxelRev: s.voxelRev + 1 }));
-      return null;
-    },
-    paintBlock: (x: number, y: number, z: number, colorId: number): string | null => {
-      if (!isPrimCoordInChunk(x, y, z)) return t('体素坐标或材质无效');
-      const chunk = aoi.current();
-      const old = mergedPrimitiveGridOf(chunk).get(vox3Key(x, y, z));
-      if (!old || old.shape === 0) return t('此处没有方块');
-      const cleanColor = Math.max(0, Math.min(31, colorId));
-      const cost = paintCost(cleanColor);
-      let nextInv = useTownStore.getState().inventory;
-      for (const [id, need] of Object.entries(cost)) {
-        if (countItemInInventory(nextInv, id as never) >= (need ?? 0)) {
-          const consumed = consumeItemCount(nextInv, id as never, need ?? 0);
-          if (consumed) nextInv = consumed;
-        }
-      }
-      const err = placePrimitiveBatch(chunk, [{ x, y, z, ...old, color: cleanColor }]);
-      if (!err) {
-        patchTown({ inventory: nextInv });
-        syncSelfHeld();
-      }
-      return err;
-    },
-    placePrimitiveBlueprint: (blueprintId: PrimitiveBlueprintId, worldX: number, worldY: number, worldZ: number, colorOverride?: number): string | null => {
-      const chunk = aoi.current();
-      const local = worldToChunkLocalVoxel(worldX, Math.max(0, worldY), worldZ, chunk);
-      const entries = compilePrimitiveBlueprint(blueprintId, local.x, local.y, local.z, colorOverride);
-      return placePrimitiveBatch(chunk, entries);
-    },
-    setVoxelElevation: (y: number) => patchTown({ voxelElevation: Math.max(0, Math.min(15, Math.floor(y))) }),
     setThoughtsPerMinute: (n: number) => agents.setThoughtsPerMinute(n),
     setSovereignEnabled,
     rotateSovereignKey: async () => {
@@ -1889,7 +1691,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       chunk: aoi.current(),
       openDocs: world.openChunks(),
       carried: backpack.carriedChunks(),
-      voxelAt: (x: number, y: number, z: number) => mergedVoxelGridOf(aoi.current()).get(voxelIndexKey(x, y, z)) ?? 0,
+      heightAt,
+      syncedArtifact: (id:string) => world.allArtifacts().find(a => a.artifactId===id),
+      microY: (id:string) => mountedMicroGroups.get(id)?.position.y,
       links: transport.links().map((l) => ({ peerId: l.peerId, device: l.device, chunk: l.chunk, fast: l.fast?.readyState })),
       actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pose: a.pose, pos: { ...a.pos }, bubble: a.bubble, emote: Date.now() < a.emoteUntil ? a.emote : null, restingSince: a.restingSince })),
       state: useTownStore.getState(),
