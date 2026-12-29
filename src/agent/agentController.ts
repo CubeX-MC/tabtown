@@ -86,6 +86,7 @@ export interface AgentDeps {
   patchVoxelWallAs?: (actor: ActorRuntime, clusterId: string) => void;
   namePlaceAs?: (actor: ActorRuntime, clusterId: string, label: string) => void;
   onThoughtTrace?: (actor: ActorRuntime, trace: Extract<AgentAction, { type: 'thought_trace' }>) => void;
+  survivalAs?: (actor: ActorRuntime, action: AgentAction) => void;
   /** 一次代理推理完成 */
   onProxyReply: (request: ProxyRequest) => void;
   onProxyFailed: (request: ProxyRequest) => void;
@@ -321,6 +322,20 @@ export const createAgentController = (deps: AgentDeps) => {
         return void deps.placeVoxelAs?.(actor, action.x, action.y, action.z, action.material);
       case 'thought_trace':
         return void deps.onThoughtTrace?.(actor, action);
+      case 'consume_item':
+      case 'revive_actor':
+      case 'gather_node':
+      case 'station_insert':
+      case 'station_take':
+      case 'craft_recipe':
+      case 'distress_call':
+      case 'plant_crop':
+      case 'water_crop':
+      case 'harvest_crop':
+      case 'feed_animal':
+      case 'collect_animal':
+      case 'hunt_animal':
+        return void deps.survivalAs?.(actor, action);
     }
   };
 

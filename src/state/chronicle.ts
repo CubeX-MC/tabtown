@@ -18,6 +18,8 @@ export interface ChronicleSourceState {
   incidents: readonly IncidentEvidence[];
   ballots: readonly { poll: BallotPoll; tally?: BallotTally }[];
   checkpoints: readonly ChunkCheckpoint[];
+  crops?: readonly { id: string; lastHarvestedAt?: number; cropType: string }[];
+  animals?: readonly { id: string; species: string; bornAt: number; chunkKey: string; adultAt: number }[];
 }
 
 export const buildChronicleEntries = (source: ChronicleSourceState, maxEntries = 200): ChronicleEntry[] => {
@@ -117,6 +119,34 @@ export const buildChronicleEntries = (source: ChronicleSourceState, maxEntries =
       summary: `${cp.chunkKey} epoch #${cp.epoch} · ${cp.itemCount} items · ${cp.merkleRoot.slice(0, 12)}…`,
       verified: sigCount > 0,
       refId: cp.merkleRoot,
+    });
+  }
+
+  for (const crop of source.crops ?? []) {
+    if (!crop.lastHarvestedAt) continue;
+    entries.push({
+      id: `crop:${crop.id}:${crop.lastHarvestedAt}`,
+      ts: crop.lastHarvestedAt,
+      category: 'creations',
+      actorMasterId: 'ecology',
+      actorName: 'Ecology',
+      summary: crop.cropType === 'wheat' ? 'Bountiful wheat harvest' : `Harvested ${crop.cropType}`,
+      verified: true,
+      refId: crop.id,
+    });
+  }
+  for (const animal of source.animals ?? []) {
+    if (animal.bornAt < 1_000) continue;
+    if (animal.adultAt - animal.bornAt < 1_000) continue;
+    entries.push({
+      id: `birth:${animal.id}`,
+      ts: animal.bornAt,
+      category: 'social',
+      actorMasterId: 'ecology',
+      actorName: 'Ecology',
+      summary: `A baby ${animal.species} was born in the ${animal.chunkKey} meadow`,
+      verified: true,
+      refId: animal.id,
     });
   }
 

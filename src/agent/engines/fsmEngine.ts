@@ -1,6 +1,7 @@
 import type { AgentAction, ArtifactBrief, BlueprintBrief, HeardLine, NoteBrief, Perception, RuinBrief } from '../types';
 import { escapeUntrustedWorldText } from '../../../packages/core/src/protocol/v2_1';
 import { getSmallvilleTemplate } from '../../../packages/core/src/protocol/smallvilleCatalog';
+import { ANIMAL_SPECS, isAnimalSpecies } from '../../../packages/core/src/protocol/ecology';
 import { t } from '../../i18n';
 
 /**
@@ -291,7 +292,103 @@ const wander = (me: Perception, mind: Mind, now: number, rng: Rng): Decision => 
   };
 };
 
+const survival = (me: Perception, mind: Mind): Decision | null => {
+  if (me.vitalState === 'downed' || (me.hp ?? 100) <= 0) {
+    return { mind, actions: [{ type: 'distress_call' }], speech: null };
+  }
+  const fallen = me.nearby.find((n) => n.vitalState === 'downed');
+  if (fallen) {
+    const food = (me.pack ?? []).find((id) => id === 'bandage' || id === 'cooked_meat' || id === 'bread' || id === 'herb_tea' || id === 'cooked_egg') ?? 'cooked_meat';
+    return {
+      mind: { ...mind, restUntil: 0 },
+      actions: fallen.dist > 2.2 ? [{ type: 'goto', x: fallen.pos.x, z: fallen.pos.z }] : [{ type: 'revive_actor', targetId: fallen.id, itemId: food }],
+      speech: null,
+    };
+  }
+  if ((me.hunger ?? 100) < 40) {
+    const food = (me.pack ?? []).find((id) => id === 'cooked_meat' || id === 'bread' || id === 'berry' || id === 'cooked_egg' || id === 'herb_tea');
+    if (food) return { mind, actions: [{ type: 'consume_item', itemId: food }], speech: null };
+    const stove = me.artifacts?.find((a) => a.catalogId === 'cooking_stove');
+    if (stove?.stationSummary?.includes('output=cooked_meat') || stove?.stationSummary?.includes('output=bread')) {
+      return { mind, actions: [...(stove.dist > 2.4 ? [{ type: 'goto' as const, x: stove.x, z: stove.z }] : []), { type: 'station_take', artifactId: stove.artifactId, slot: 'output' }], speech: null };
+    }
+    const raw = (me.pack ?? []).find((id) => id === 'raw_meat' || id === 'wheat' || id === 'egg');
+    const fuel = (me.pack ?? []).find((id) => id === 'timber' || id === 'charcoal' || id === 'stick');
+    if (stove && raw && fuel) {
+      return {
+        mind,
+        actions: stove.dist > 2.4
+          ? [{ type: 'goto', x: stove.x, z: stove.z }]
+          : [
+            { type: 'station_insert', artifactId: stove.artifactId, slot: 'input', itemId: raw, qty: 1 },
+            { type: 'station_insert', artifactId: stove.artifactId, slot: 'fuel', itemId: fuel, qty: 1 },
+          ],
+        speech: null,
+      };
+    }
+    const bush = me.artifacts?.find((a) => a.catalogId === 'garden_bed');
+    if (bush) return { mind, actions: [{ type: 'goto', x: bush.x, z: bush.z }, { type: 'gather_node', nodeId: 'berry', x: bush.x, z: bush.z }], speech: null };
+  }
+  return null;
+};
+
+const ecology = (me: Perception, mind: Mind): Decision | null => {
+  const ripe = me.crops?.find((c) => c.ripe);
+  if (ripe) {
+    return { mind, actions: ripe.dist > 2.4 ? [{ type: 'goto', x: ripe.x, z: ripe.z }] : [{ type: 'harvest_crop', plotId: ripe.id }], speech: null };
+  }
+  const dry = me.crops?.find((c) => c.dry);
+  if (dry) {
+    return { mind, actions: dry.dist > 2.4 ? [{ type: 'goto', x: dry.x, z: dry.z }] : [{ type: 'water_crop', plotId: dry.id }], speech: null };
+  }
+  const seed = (me.pack ?? []).find((id) => id === 'wheat_seed' || id === 'herb_seed' || id === 'berry');
+  if (seed && me.isTownSquare) {
+    const cropType = seed === 'wheat_seed' ? 'wheat' as const : seed === 'herb_seed' ? 'herb' as const : 'berry' as const;
+    return { mind, actions: [{ type: 'plant_crop', x: me.pos.x + 1.2, z: me.pos.z + 0.4, cropType }], speech: null };
+  }
+  const hungryBeast = me.fauna?.find((a) => a.adult && !a.love);
+  const food = hungryBeast && isAnimalSpecies(hungryBeast.species) && (me.pack ?? []).find((id) =>
+    (ANIMAL_SPECS[hungryBeast.species as keyof typeof ANIMAL_SPECS].favoriteFood as readonly string[]).includes(id));
+  if (hungryBeast && food) {
+    return { mind, actions: hungryBeast.dist > 2.6 ? [{ type: 'goto', x: hungryBeast.x, z: hungryBeast.z }] : [{ type: 'feed_animal', animalId: hungryBeast.id, itemId: food }], speech: null };
+  }
+  const yieldBeast = me.fauna?.find((a) => a.yieldReady);
+  if (yieldBeast) {
+    return { mind, actions: yieldBeast.dist > 2.4 ? [{ type: 'goto', x: yieldBeast.x, z: yieldBeast.z }] : [{ type: 'collect_animal', animalId: yieldBeast.id }], speech: null };
+  }
+  if ((me.hunger ?? 100) < 55) {
+    const prey = me.fauna?.find((a) => a.adult);
+    if (prey) return { mind, actions: prey.dist > 2.2 ? [{ type: 'goto', x: prey.x, z: prey.z }] : [{ type: 'hunt_animal', animalId: prey.id }], speech: null };
+  }
+  const stove = me.artifacts?.find((a) => a.catalogId === 'cooking_stove');
+  const raw = (me.pack ?? []).find((id) => id === 'raw_meat' || id === 'wheat' || id === 'egg');
+  const fuel = (me.pack ?? []).find((id) => id === 'timber' || id === 'charcoal' || id === 'stick');
+  if (stove && raw && fuel && (me.hunger ?? 100) < 70) {
+    return {
+      mind,
+      actions: stove.dist > 2.4 ? [{ type: 'goto', x: stove.x, z: stove.z }] : [
+        { type: 'station_insert', artifactId: stove.artifactId, slot: 'input', itemId: raw, qty: 1 },
+        { type: 'station_insert', artifactId: stove.artifactId, slot: 'fuel', itemId: fuel, qty: 1 },
+      ],
+      speech: null,
+    };
+  }
+  const bench = me.artifacts?.find((a) => a.catalogId === 'craft_workbench');
+  const pack = me.pack ?? [];
+  const woolCount = pack.filter((id) => id === 'wool').length;
+  const herbCount = pack.filter((id) => id === 'herb').length;
+  if (bench && (woolCount >= 2 || herbCount >= 3)) {
+    const recipeId = herbCount >= 3 ? 'bandage_herbs' : 'cloth';
+    return { mind, actions: bench.dist > 2.4 ? [{ type: 'goto', x: bench.x, z: bench.z }] : [{ type: 'craft_recipe', artifactId: bench.artifactId, recipeId, count: 1 }], speech: null };
+  }
+  return null;
+};
+
 export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): Decision => {
+  const care = survival(me, mind);
+  if (care) return care;
+  const farm = ecology(me, mind);
+  if (farm && (me.hunger ?? 100) < 80) return farm;
   const urgent = decideReply(me, mind, now) ?? finishErrand(me, mind, now) ?? decideGreeting(me, mind, now);
   if (urgent) return urgent;
   if (me.isMoving || now < mind.restUntil) return { mind, actions: [], speech: null };

@@ -9,6 +9,8 @@ export interface NearbyActor {
   dist: number;
   pos: Vec3;
   anim?: ActorAnim;
+  vitalState?: 'healthy' | 'weakened' | 'downed';
+  pose?: string;
 }
 
 export interface HeardLine {
@@ -79,6 +81,7 @@ export interface ArtifactBrief {
   x: number;
   z: number;
   dist: number;
+  stationSummary?: string;
 }
 
 export interface Perception {
@@ -111,6 +114,13 @@ export interface Perception {
   activity: string;
   timeLabel: string;
   weatherLabel: string;
+  hp?: number;
+  hunger?: number;
+  vitalState?: 'healthy' | 'weakened' | 'downed';
+  vitalsLine?: string;
+  pack?: string[];
+  crops?: Array<{ id: string; cropType: string; x: number; z: number; dist: number; ripe: boolean; dry: boolean; progress01: number }>;
+  fauna?: Array<{ id: string; species: string; x: number; z: number; dist: number; adult: boolean; love: boolean; yieldReady: boolean }>;
 }
 
 export type AgentAction =
@@ -133,7 +143,20 @@ export type AgentAction =
   | { type: 'create_artifact'; name: string; stateText: string; accessRule: 'public' | 'holder_only' | 'claim_gated' | 'trust_gated'; portable?: boolean; gateIssuerPeerId?: string }
   | { type: 'build_blueprint'; blueprintId: 'hut' | 'tower' | 'pavilion' | 'plaza_arch' | 'lighthouse' | 'portal_gate' | 'signpost'; x: number; z: number; palette?: string; label?: string }
   | { type: 'place_voxel'; x: number; y: number; z: number; material: number }
-  | { type: 'thought_trace'; summary: string; activeGoal: string; recalledMemoryIds?: string[]; choices?: string[] };
+  | { type: 'thought_trace'; summary: string; activeGoal: string; recalledMemoryIds?: string[]; choices?: string[] }
+  | { type: 'consume_item'; itemId: string }
+  | { type: 'revive_actor'; targetId: string; itemId: string }
+  | { type: 'gather_node'; nodeId: string; x: number; z: number }
+  | { type: 'station_insert'; artifactId: string; slot: 'input' | 'fuel'; itemId: string; qty: number }
+  | { type: 'station_take'; artifactId: string; slot: 'input' | 'fuel' | 'output' }
+  | { type: 'craft_recipe'; artifactId: string; recipeId: string; count: number }
+  | { type: 'distress_call' }
+  | { type: 'plant_crop'; x: number; z: number; cropType: 'wheat' | 'herb' | 'berry' }
+  | { type: 'water_crop'; plotId: string }
+  | { type: 'harvest_crop'; plotId: string }
+  | { type: 'feed_animal'; animalId: string; itemId: string }
+  | { type: 'collect_animal'; animalId: string }
+  | { type: 'hunt_animal'; animalId: string };
 
 export type Gesture = Extract<ActorAnim, 'beckon' | 'clap' | 'sit' | 'inspect'>;
 

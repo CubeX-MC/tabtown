@@ -45,6 +45,10 @@ export interface EphemeralTransformPacket {
   /** v2.4: 韧性值 0..100 与失衡倒地标记 */
   poise?: number;
   isStaggered?: boolean;
+  /** Survival vitals. Optional so older peers still parse. */
+  hp?: number;
+  hunger?: number;
+  vitalState?: 'healthy' | 'weakened' | 'downed';
 }
 
 /** 签名信封：所有可靠业务事件必须封装签名 */
@@ -99,7 +103,8 @@ export type TownEventPayload =
   | TownEventPayloadV1_3
   | TownEventPayloadV2_0
   | TownEventPayloadV2_1
-  | TownEventPayloadV2_4;
+  | TownEventPayloadV2_4
+  | TownEventPayloadV2_5;
 
 /** v2.4 实体物品、自然冲突与感官事件 */
 export type TownEventPayloadV2_4 =
@@ -236,7 +241,24 @@ export interface SemanticArtifact {
   lastWitnessedAt: number;
   recentWitnesses: WitnessReceipt[];
   historyTail: ArtifactHistoryEntry[];
+  station?: import('../../packages/core/src/protocol/stations').ArtifactStationState;
 }
+
+/** Survival, revive, and workstation actions. Discrete transitions only. */
+export type TownEventPayloadV2_5 =
+  | { type: 'consume_item'; actorId: string; itemId: ItemId }
+  | { type: 'revive_actor'; actorId: string; targetActorId: string; itemId: ItemId; pos: Vec3; chunk: ChunkKey }
+  | { type: 'distress_call'; actorId: string; pos: Vec3; chunk: ChunkKey }
+  | { type: 'station_insert'; actorId: string; artifactId: string; slot: 'input' | 'fuel'; itemId: ItemId; qty: number; chunk: ChunkKey }
+  | { type: 'station_take'; actorId: string; artifactId: string; slot: 'input' | 'fuel' | 'output'; chunk: ChunkKey }
+  | { type: 'craft_recipe'; actorId: string; artifactId: string; recipeId: string; count: number; chunk: ChunkKey }
+  | { type: 'plant_crop'; actorId: string; x: number; z: number; cropType: 'wheat' | 'herb' | 'berry'; chunk: ChunkKey }
+  | { type: 'water_crop'; actorId: string; plotId: string; chunk: ChunkKey }
+  | { type: 'harvest_crop'; actorId: string; plotId: string; chunk: ChunkKey }
+  | { type: 'feed_animal'; actorId: string; animalId: string; itemId: ItemId; chunk: ChunkKey }
+  | { type: 'collect_animal'; actorId: string; animalId: string; chunk: ChunkKey }
+  | { type: 'hunt_animal'; actorId: string; animalId: string; chunk: ChunkKey }
+  | { type: 'animal_waypoints'; chunk: ChunkKey; ts: number; shepherdPeerId: PeerId; points: Array<{ id: string; x: number; z: number }> };
 
 export interface MetabolicSnapshot {
   tier: MetabolicTier;

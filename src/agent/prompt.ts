@@ -90,6 +90,11 @@ export const buildPrompt = (
       content: [
         t('我是{0}，TabTown 的居民。人设：{1}。', me.name, me.persona),
         t('现在小镇时间 {0}，{1}。附近有：{2}。', me.timeLabel, me.weatherLabel, me.nearby.map((n) => n.name).join(t('、')) || t('没有别人')),
+        ...(me.vitalsLine ? [me.vitalsLine] : []),
+        ...(me.crops?.length ? [`Crops: ${me.crops.slice(0, 4).map((c) => `${c.cropType}${c.ripe ? ' ripe' : c.dry ? ' dry' : ''} ${c.dist.toFixed(1)}m`).join(', ')}`] : []),
+        ...(me.fauna?.length ? [`Animals: ${me.fauna.slice(0, 4).map((a) => `${a.species}${a.adult ? '' : ' baby'}${a.love ? ' love' : ''}${a.yieldReady ? ' yield' : ''} ${a.dist.toFixed(1)}m`).join(', ')}`] : []),
+        ...me.nearby.filter((n) => n.vitalState === 'downed').map((n) => `DOWNED ${n.dist.toFixed(1)}m away: ${n.name}`),
+        ...(me.artifacts?.some((a) => a.stationSummary) ? [me.artifacts.filter((a) => a.stationSummary).map((a) => a.stationSummary).join('\n')] : []),
         ...(me.activity ? [t('你此刻正{0}，说话时优先提到手上的事。', me.activity)] : []),
         ...(me.ruins?.length ? [t('附近有 {0} 处褪色遗迹需要铭记。', me.ruins.length)] : []),
         isSpoken
