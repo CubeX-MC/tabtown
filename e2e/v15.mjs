@@ -1,5 +1,5 @@
 // v1.4 续：承诺函的签发、转让、兑付与举证，以及没有模型时的小镇（休息态、小精灵、环境生物）。
-import { connectModel, createReport, debug, frameStats, launch, mockLlm, openTown, OUTPUT, readKv, serveDist, sleep, until } from './harness.mjs';
+import { connectResident, createReport, debug, frameStats, launch, mockLlm, openTown, OUTPUT, readKv, serveDist, sleep, until } from './harness.mjs';
 const only = process.argv[2];
 const r = createReport(`v1.4：交换与生态${only ? `（${only}）` : ''}`);
 const [server, chrome, edge] = await Promise.all([serveDist(), launch(), launch('edge')]);
@@ -34,7 +34,7 @@ const exchange = async () => {
   const llm = await mockLlm('茶馆在喷泉东边。'); await a.page.evaluate((to) => window.__town.exchange.issue({ to, kind: 'proxy_inference', amount: 1, description: '', isTransferable: true, isOneTime: true, days: 7 }), (await debug(b)).peerId); await holdings(b, 2);
   const id = (await state(b)).exchange.holdings.at(-1).claim.signature; const ask = () => b.page.evaluate((x) => window.__town.exchange.redeem(x, '茶馆在哪？'), id);
   await ask(); await until(b, () => window.__town.debug().state.exchange.holdings.at(-1).rejected === 'unavailable', null, 8000); r.check('甲没有模型：如实说办不到，函不作废', true);
-  await connectModel(a, llm); await ask(); await holdings(b, 1); r.check('甲接上模型：作答后函即作废', llm.prompts.some((p) => p.includes('茶馆在哪'))); llm.close();
+  await connectResident(a, llm); await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 15_000); await meet(a, 2); await meet(b, 2); await ask(); await holdings(b, 1); r.check('甲的居民到场：作答后函即作废', llm.prompts.some((p) => p.includes('茶馆在哪'))); llm.close();
   const saved = await readKv(b, 'claims'); r.check('账簿只存本机', saved.holdings.length === 1); return all;
 };
 

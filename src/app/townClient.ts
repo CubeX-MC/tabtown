@@ -44,15 +44,16 @@ import { stripThinking } from '../../packages/core/src/thinking';
 import { kvSet } from '../crypto/idb';
 import { sanitizeName, saveIdentity, type Identity } from '../crypto/identity';
 import { createSigner } from '../crypto/signing';
-import { createSovereignIdentity, saveSovereignIdentity, type SovereignIdentity } from '../crypto/sovereign';
+import { createSovereignIdentity, saveSovereignIdentity, setSovereignDeployment, type SovereignIdentity } from '../crypto/sovereign';
 import { createAoiManager, type AoiChange } from '../net/aoiManager';
-import { serveModeToScheduler, type ServeMode } from '../net/policy';
+import { type ServeMode } from '../net/policy';
 import type { RelayConfig } from '../net/relays';
 import { probeReach } from '../net/reach';
 import type { TurnServer } from '../net/turn';
 import { createTransport, type AuthedLink } from '../net/transport';
 import type { ReputationState } from '../net/reputation';
-import { actorIdFor, isActorOn, createMovementValidator, createRateLimiter, isValidTransit, RATE_RULES } from '../net/validator';
+import { buildAgentCard } from './agentCard';
+import { actorIdFor, isActorOn, speaksFor, createMovementValidator, createRateLimiter, isValidTransit, RATE_RULES } from '../net/validator';
 import { actors, applyTransform, createActor, interpolateRemotes, toPacket, type ActorRuntime } from '../state/actors';
 import { pushArc } from '../state/arcs';
 import { hasLiveModel, patchIfChanged, patchTown, pushChat, showToast, useTownStore, type ChatEntry } from '../state/useTownStore';
@@ -441,9 +442,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   });
   const mason = createMason({ world, peerId, self, isHidden: social.isHidden, materials });
 
-  const broadcast = (payload: LinkPayload) => void transport.broadcast(payload);
   /** 独立主权公民的动作用它自己的密钥签名，其余用主人的 */
   const signerFor = (owner: PeerId) => (sovereignSigner?.peerId === owner ? sovereignSigner : signer);
+  const publish = (payload: LinkPayload) => transport.broadcast(payload, undefined,
+    sovereignSigner && speaksFor(payload, sovereignSigner.peerId) ? sovereignSigner : signer);
+  const broadcast = (payload: LinkPayload) => void publish(payload);
+  /** 主人或自家居民：居民用自己的密钥发言，但对主人来说不是外人 */
+  const isOwnPeer = (id: PeerId) => id === peerId || id === sovereignSigner?.peerId;
   const keeper = createMemoryKeeper({ world, peerId, self, broadcast, onKept: () => materials.earn('remember') });
   const ritual = createRitual({ world, peerId, broadcast, isHidden: social.isHidden, onLit: (prop, present) => {
     agents.celebrate(prop, present);
@@ -605,7 +610,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (chat.channel === 'proximity' && chunkAt(chat.pos) === aoi.current()) voice.record(env.senderPeerId, env.seq, { entry, pos: chat.pos, at: Date.now() });
     const clarity = isMyAnswer ? 1 : clarityOf(chat);
     if (clarity <= 0) return;
-    if (chat.isQuizzable && !entry.isSelf && env.senderPeerId !== peerId && clarity === 1 && actor) {
+    if (chat.isQuizzable && !entry.isSelf && !isOwnPeer(env.senderPeerId) && clarity === 1 && actor) {
       quiz.offer({ id: eventId, peerId: env.senderPeerId, kind: actor.kind, text: chat.text, names: [...actors.values()].map((a) => a.name) });
     }
     if (actor) say(actor, chat.text); // 头顶气泡由渲染层按实时距离处理
@@ -626,7 +631,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const finalChannel: ChatPayload['channel'] = onMic ? 'chunk' : channel;
     const finalText = onMic && !text.startsWith('🎙') ? `🎙 ${text}`.slice(0, MAX_CHAT_LENGTH) : text;
     const payload: ChatPayload = { type: 'chat', actorId: actor.id, channel: finalChannel, text: finalText, pos: { ...actor.pos }, ...(replyToEventId && { replyToEventId }), ...(useTownStore.getState().isQuizzable && { isQuizzable: true as const }) };
-    receiveChat(payload, transport.broadcast(payload));
+    receiveChat(payload, publish(payload));
     say(actor, finalText);
   };
 
@@ -1013,19 +1018,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   };
   const aoi = createAoiManager(onChunkChange);
 
-  const buildLocalCard = (actor: ActorRuntime): AgentCard => ({
-    peerId: actor.ownerPeerId,
-    actorId: actor.id,
-    displayName: actor.name,
-    citizenKind: actor.kind === 'human' ? 'human' : 'sovereign_citizen',
-    runtime: actor.kind === 'human' ? 'human_client' : engineConfig.tier === 3 && engineConfig.backend === 'bridge' ? 'bridge_api' : 'browser_webgpu',
-    modelLabel: engineConfig.tier === 0 ? undefined : engineConfig.backend === 'bridge' ? engineConfig.model : engineConfig.modelId,
-    bio: actor === self ? identity.persona : useTownStore.getState().casting.persona || actor.name,
-    capabilities: engineConfig.tier > 0 ? ['proxy_inference', 'explorer'] : ['explorer'],
-    schedulerMode: serveModeToScheduler(useTownStore.getState().serveMode),
-    transparency: useTownStore.getState().isTuring ? 'fog' : 'open_mind',
-    updatedAt: Date.now(),
-  });
+  const buildLocalCard = (actor: ActorRuntime): AgentCard =>
+    buildAgentCard(actor, { isSelf: actor === self, selfBio: identity.persona, engine: engineConfig });
   const publishCards = () => {
     for (const actor of actors.values()) {
       if (!actor.isLocal || actor.kind === 'sprite') continue;
@@ -1178,8 +1172,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
   });
   const setSovereignEnabled = async (enabled: boolean) => {
-    sovereign = enabled ? (sovereign ?? createSovereignIdentity()) : null;
-    await saveSovereignIdentity(sovereign);
+    sovereign = await setSovereignDeployment(enabled);
     patchTown({ sovereignPeerId: sovereign?.peerId ?? null });
     showToast(enabled ? t('已启用独立主权身份，刷新后生效') : t('已停用独立主权身份，刷新后生效'));
   };
@@ -1746,6 +1739,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     setThoughtsPerMinute: (n: number) => agents.setThoughtsPerMinute(n),
     setSovereignEnabled,
+    isOwnPeer,
     rotateSovereignKey: async () => {
       sovereign = createSovereignIdentity();
       await saveSovereignIdentity(sovereign);

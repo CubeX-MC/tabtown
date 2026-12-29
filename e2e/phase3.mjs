@@ -1,5 +1,5 @@
 // Phase 3 验收：居民自动活跃并对话、AFK 托管与摘要、Mesh 透视、Tier 3 本机桥接、Tier 1 优雅降级。
-import { connectModel, createReport, debug, frameStats, launch, mockLlm, openTown, OUTPUT, serveDist, sleep, until, untilKv } from './harness.mjs';
+import { connectModel, connectResident, createReport, debug, frameStats, launch, mockLlm, openTown, OUTPUT, serveDist, sleep, until, untilKv } from './harness.mjs';
 const r = createReport('Phase 3：共生智能体');
 const llm = await mockLlm('<think>略</think>“桥接模型在此。”');
 const [server, chrome, edge] = await Promise.all([serveDist(), launch(), launch('edge')]);
@@ -9,8 +9,8 @@ try {
   a.page.on('request', (q) => { if (/huggingface|raw\.github|\.wasm/.test(q.url())) downloads.push(q.url()); });
   await sleep(5000);
   r.check('没有真模型时不出现假居民', !(await debug(a)).actors.some((x) => x.kind === 'agent'));
-  await connectModel(a, llm);
-  await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 5000);
+  await connectResident(a, llm);
+  await until(a, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 15_000);
   r.check('接上模型后居民到来', true, (await debug(a)).actors.find((x) => x.kind === 'agent').name);
   await until(a, () => window.__town.debug().state.chat.some((c) => c.kind === 'agent'), null, 50_000); // 搭话时机带随机性，实测偶尔要三十多秒
   r.check('居民主动与玩家打招呼', true);
@@ -52,7 +52,7 @@ try {
   await b.page.screenshot({ path: `${OUTPUT}/phase3-summary.png` });
 
   await sleep(2600);
-  await a.page.evaluate(() => { const t = window.__town; const n = t.debug().actors.find((x) => x.kind === 'agent' && x.id.startsWith(t.peerId.slice(0, 24))); t.self.pos.x = n.pos.x + 1; t.self.pos.z = n.pos.z; t.say(`${n.name}，聊聊天气`, 'proximity'); });
+  await a.page.evaluate(() => { const t = window.__town; const n = t.debug().actors.find((x) => x.kind === 'agent' && x.id.startsWith(t.debug().state.sovereignPeerId.slice(0, 24))); t.self.pos.x = n.pos.x + 1; t.self.pos.z = n.pos.z; t.say(`${n.name}，聊聊天气`, 'proximity'); });
   await until(a, () => window.__town.debug().state.chat.some((c) => c.text === '桥接模型在此。'), null, 15_000);
   r.check('Tier 3 本机桥接驱动居民发言', true);
   await a.page.evaluate(() => window.__town.setEngine({ tier: 3, backend: 'bridge', baseUrl: 'https://evil.example/v1', model: 'x' }));
