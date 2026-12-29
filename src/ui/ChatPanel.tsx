@@ -51,7 +51,7 @@ export const ChatPanel = () => {
   const mode = modes.includes(chosen) ? chosen : 'proximity';
   const now = useRecentClock(chat.at(-1)?.at ?? 0);
   const scope = chatScopeAt(town.self.pos, artifacts, now);
-  const canEcho = (m: ChatEntry) => !m.isSelf && m.peerId !== town.peerId && m.channel === 'proximity' && !m.isAmplified && !isAfk && now - m.at < ECHO_WINDOW_MS;
+  const canEcho = (m: ChatEntry) => !m.isSelf && !town.isOwnPeer(m.peerId) && m.channel === 'proximity' && !m.isAmplified && !isAfk && now - m.at < ECHO_WINDOW_MS;
   const label = mode === 'proximity'
     ? (scope.isMic ? `🎙 ${t('全区')}` : t('附近 15m'))
     : { agent: t('问{0}', nearest?.name ?? ''), swarm: t('群议') }[mode];

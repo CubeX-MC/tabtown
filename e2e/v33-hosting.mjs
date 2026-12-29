@@ -45,7 +45,7 @@ try {
   await postcard.waitFor({ timeout: 8000 }).then(() => a.page.keyboard.press('Escape'), () => {});
   await a.page.getByLabel('聊天内容').fill('本人回来了');
   await a.page.getByRole('button', { name: '发送' }).click();
-  await sleep(500);
+  await until(a, () => window.__town.debug().state.chat.some((c) => c.text === '本人回来了'), null, 5000).catch(() => {});
   r.check('收回控制后可以发言', (await chatTexts(a)).includes('本人回来了'));
 
   // 本机另起的居民：走到它身上再点画面正中
@@ -57,10 +57,14 @@ try {
   await b.page.waitForFunction(() => window.__town, null, { timeout: 20_000 });
   await connectModel(b, llm);
   await until(b, () => window.__town.debug().actors.some((x) => x.kind === 'agent'), null, 10_000);
-  await b.page.evaluate(() => { const t = window.__town; const npc = t.debug().actors.find((x) => x.kind === 'agent'); t.self.pos.x = npc.pos.x; t.self.pos.z = npc.pos.z; });
-  await sleep(1500);
-  await b.page.mouse.click(width / 2, height / 2 + 8);
   const npcCard = b.page.getByRole('region', { name: '名片' });
+  // 居民会走动：每次重新走到它身上、等镜头跟上再点
+  for (let i = 0; i < 8 && !(await npcCard.isVisible()); i += 1) {
+    await b.page.evaluate(() => { const t = window.__town; const npc = t.debug().actors.find((x) => x.kind === 'agent'); t.self.pos.x = npc.pos.x; t.self.pos.z = npc.pos.z; });
+    await sleep(700);
+    await b.page.mouse.click(width / 2, height / 2 + 8);
+    await sleep(200);
+  }
   r.check('点击居民能打开名片', await npcCard.isVisible().catch(() => false));
 } catch (err) {
   r.check('脚本跑完', false, err.message.split('\n')[0]);

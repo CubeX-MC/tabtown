@@ -42,7 +42,7 @@ try {
   }
   report.check('六种设施的面板都看过', seen.size === 6, [...seen].join('、'));
   await page.getByRole('button', { name: 'Build' }).click(); await look('build');
-  await page.getByRole('button', { name: 'Blocks', exact: true }).click(); await look('blocks');
+  await page.getByRole('tab', { name: 'Plot Blocks', exact: true }).click(); await look('blocks');
   await page.keyboard.press('Escape');
   await page.keyboard.press('x'); await look('poses'); await page.keyboard.press('Escape');
   report.check('英文界面没有残留中文', left.size === 0, [...left].slice(0, 12).join(' | '));

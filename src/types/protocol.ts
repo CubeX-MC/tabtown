@@ -154,6 +154,8 @@ export type TownEventPayloadV1_3 =
   | { type: 'claim_redeem_ack'; claimId: string; requestId: string; accepted: boolean; rejectReason?: ClaimRejectReason; counter?: SignedClaim };
 
 /** v2.0 开放去中心化 AI 社会协议（TAP）增量事件 */
+/** 名片简介的长度上限，超出的名片会被接收方整张丢弃 */
+export const MAX_BIO_LENGTH = 140;
 export interface AgentCard {
   peerId: PeerId;
   actorId: string;

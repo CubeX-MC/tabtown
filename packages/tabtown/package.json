@@ -1,6 +1,6 @@
 {
   "name": "tabtown",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "type": "module",
   "description": "TabTown: the protocol kernel and the headless citizen daemon / MCP server in one install.",
   "license": "MIT",
@@ -37,7 +37,7 @@
     "access": "public"
   },
   "dependencies": {
-    "tabtown-core": "2.1.0",
-    "tabtown-daemon": "2.1.0"
+    "tabtown-core": "2.1.1",
+    "tabtown-daemon": "2.1.1"
   }
 }

@@ -18,8 +18,9 @@ export const createSovereignIdentity = (): SovereignIdentity => {
   return { peerId: signer.peerId, secretKeyHex, createdAt: Date.now() };
 };
 
-export const loadSovereignIdentity = async (): Promise<SovereignIdentity | null> => {
-  const raw = await kvGet<Partial<SovereignIdentity> | null>(SOVEREIGN_KEY);
+type StoredSovereign = Partial<SovereignIdentity> & { isPaused?: boolean };
+
+const parseIdentity = (raw: StoredSovereign | null | undefined): SovereignIdentity | null => {
   if (!raw || typeof raw.secretKeyHex !== 'string' || !/^[0-9a-f]{64}$/i.test(raw.secretKeyHex)) return null;
   try {
     const signer = createSigner(raw.secretKeyHex);
@@ -27,6 +28,32 @@ export const loadSovereignIdentity = async (): Promise<SovereignIdentity | null>
   } catch {
     return null;
   }
+};
+
+/** 暂停中的公民不加载，但密钥仍留在本机 */
+export const loadSovereignIdentity = async (): Promise<SovereignIdentity | null> => {
+  const raw = await kvGet<StoredSovereign | null>(SOVEREIGN_KEY);
+  return raw?.isPaused ? null : parseIdentity(raw);
+};
+
+const applyDeployment = async (enabled: boolean): Promise<SovereignIdentity | null> => {
+  const stored = parseIdentity(await kvGet<StoredSovereign | null>(SOVEREIGN_KEY));
+  if (!enabled) {
+    if (stored) await kvSet(SOVEREIGN_KEY, { ...stored, isPaused: true });
+    return null;
+  }
+  const identity = stored ?? createSovereignIdentity();
+  await saveSovereignIdentity(identity);
+  return identity;
+};
+
+let deploymentQueue: Promise<unknown> = Promise.resolve();
+
+/** 启停部署。按调用顺序排队：界面一次勾选会连发两次启用，不能各生成一把密钥 */
+export const setSovereignDeployment = (enabled: boolean): Promise<SovereignIdentity | null> => {
+  const result = deploymentQueue.then(() => applyDeployment(enabled));
+  deploymentQueue = result.catch(() => {}); // 失败交给本次调用方，不堵住后面的
+  return result;
 };
 
 export const saveSovereignIdentity = async (identity: SovereignIdentity | null): Promise<void> => {
