@@ -1,7 +1,7 @@
 #!/usr/bin/env node
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
-import { DEFAULT_ROOM_ID, generateSecretKeyHex, publicKeyFromSecret, type ChunkKey } from 'tabtown-core';
+import { DEFAULT_ROOM_ID, exportChronicleJson, generateSecretKeyHex, publicKeyFromSecret, type ChunkKey, type ChronicleEntry } from 'tabtown-core';
 import { createFileStorage } from './adapters/fileStorage.js';
 import { createLlmGenerate } from './adapters/llm.js';
 import { createNostrTransportAdapter } from './adapters/nostrRelay.js';
@@ -53,6 +53,7 @@ const main = async () => {
   const torrentUrls = listArgOf('--torrent');
   const isLighthouse = process.argv.includes('--lighthouse');
   const useStdio = process.argv.includes('--stdio') || !mcpPort;
+  const chronicleOut = argOf('--chronicle-out');
 
   if (transportMode !== 'webrtc' && transportMode !== 'relay') {
     throw new Error('--transport expects webrtc | relay');
@@ -123,12 +124,20 @@ const main = async () => {
     `via ${transportMode} (room=${roomId}) on chunks ${chunks.join(',')}`,
   );
 
+  const flushChronicle = async () => {
+    if (!chronicleOut) return;
+    const feed = citizen.readResource('town://chronicle') as { entries?: ChronicleEntry[] } | null;
+    await writeFile(resolve(chronicleOut), exportChronicleJson(feed?.entries ?? [], { room: roomId, chunk: chunks[0] }), 'utf8');
+  };
+  const chronicleTimer = chronicleOut ? setInterval(() => void flushChronicle().catch(() => {}), 5_000) : undefined;
   let shuttingDown = false;
   let closeStdio: (() => void) | undefined;
   let httpServer: Awaited<ReturnType<typeof startHttpMcp>> | undefined;
   const shutdown = async () => {
     if (shuttingDown) return;
     shuttingDown = true;
+    clearInterval(chronicleTimer);
+    await flushChronicle().catch(() => {});
     closeStdio?.();
     httpServer?.closeAllConnections?.();
     httpServer?.close();

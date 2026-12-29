@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { TownContext } from './app/context';
 import { loadReputation } from './app/mutualAid';
 import { createTownClient, SEEDING_KEY, type TownClient } from './app/townClient';
@@ -10,14 +10,16 @@ import { loadMaterials } from './app/materials';
 import { loadMutes } from './app/social';
 import { sessionDeviceId } from './crypto/device';
 import { decodeDeviceCode, takeDeviceCode } from './crypto/deviceCode';
-import { loadOrCreateIdentity, saveIdentity, type Identity } from './crypto/identity';
+import { loadOrCreateGuestIdentity, loadOrCreateMasterIdentity, saveIdentity, type Identity } from './crypto/identity';
 import { loadSovereignIdentity } from './crypto/sovereign';
+import { acquireTabLease, isGuestUrlParam, type TabLeaseHandle } from './crypto/tabLease';
 import { loadRelayConfig } from './net/relays';
 import { resolveTurn } from './net/turn';
 import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { AmbientSound } from './ui/AmbientSound';
 import { CradleInviteCard } from './ui/CradleInviteCard';
 import { HudOverlay } from './ui/HudOverlay';
+import { TabLeaseModal } from './ui/TabLeaseModal';
 import { TownCanvas } from './world/TownCanvas';
 import { t } from './i18n';
 
@@ -55,6 +57,7 @@ const adoptDeviceCode = async (current: Identity): Promise<Identity> => {
 
 export const App = () => {
   const [town, setTown] = useState<TownClient | null>(null);
+  const leaseRef = useRef<TabLeaseHandle | null>(null);
   const status = useTownStore((s) => s.status);
   const error = useTownStore((s) => s.error);
 
@@ -62,11 +65,25 @@ export const App = () => {
     let client: TownClient | null = null;
     let isDisposed = false;
     const start = async () => {
-      const stored = await loadOrCreateIdentity();
-      const identity = await adoptDeviceCode(stored).catch((err: unknown) => {
+      const isGuest = isGuestUrlParam();
+      const stored = isGuest ? loadOrCreateGuestIdentity() : await loadOrCreateMasterIdentity();
+      const identity = isGuest ? stored : await adoptDeviceCode(stored).catch((err: unknown) => {
         showToast(err instanceof Error ? err.message : t('没能读取身份密钥串'));
         return stored;
       });
+      if (!isGuest) {
+        const lease = await acquireTabLease({
+          masterId: identity.peerId,
+          onTakenOver: () => {
+            patchTown({ tabLeaseMode: 'observer', viewMode: 'observer', isFirstPerson: false });
+            showToast(t('另一个标签页已接管角色，当前窗口已切为观察者'));
+          },
+        });
+        leaseRef.current = lease.handle;
+        patchTown({ tabLeaseMode: lease.conflict ? 'conflict' : 'active' });
+      } else {
+        patchTown({ tabLeaseMode: 'guest' });
+      }
       const [relays, mutes, reputation, isSeeding, delegation, devices, materials, claims, sovereign] = await Promise.all([
         loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(), loadMaterials(), loadExchange(), loadSovereignIdentity(),
       ]);
@@ -84,6 +101,8 @@ export const App = () => {
     });
     return () => {
       isDisposed = true;
+      leaseRef.current?.close();
+      leaseRef.current = null;
       void client?.close();
     };
   }, []);
@@ -102,6 +121,15 @@ export const App = () => {
     <TownContext.Provider value={town}>
       <TownCanvas />
       <HudOverlay />
+      <TabLeaseModal
+        onTakeOver={() => leaseRef.current?.takeOver()}
+        onWatchObserver={() => leaseRef.current?.release()}
+        onJoinGuest={() => {
+          const url = new URL(window.location.href);
+          url.searchParams.set('guest', '1');
+          window.location.href = url.toString();
+        }}
+      />
       <CradleInviteCard />
       <AmbientSound />
     </TownContext.Provider>
