@@ -106,8 +106,12 @@ export const SkyAndLight = ({ shadow }: { shadow: number }) => {
     if (stars.current) { stars.current.position.copy(camera.position); const m = stars.current.material as THREE.PointsMaterial; m.opacity = Math.max(0, THREE.MathUtils.lerp(from.glow, to.glow, k) - 0.55) * (isRaining ? 0.2 : 1); }
     if (hemi.current) {
       hemi.current.intensity = THREE.MathUtils.lerp(from.ambient, to.ambient, k);
-      // 天光偏向天顶的冷色，和太阳的暖色拉开
+      // 天光偏向天顶的冷色，和太阳的暖色拉开；地面反光随昼夜柔和过渡，避免死黑阴影
       hemi.current.color.set(from.fill).lerp(mix.set(to.fill), k);
+      hemi.current.groundColor
+        .set(COZY_PALETTE.lighting.hemiGroundBounce)
+        .lerp(mix.set('#8f7564'), THREE.MathUtils.clamp(glow - 0.25, 0, 0.55) * 0.65)
+        .lerp(mix.set('#3d4360'), night * 0.72);
     }
     const { x, z } = town.self.pos;
     if (sun.current) {
@@ -139,8 +143,8 @@ export const SkyAndLight = ({ shadow }: { shadow: number }) => {
         ref={sun}
         castShadow={shadow > 0}
         shadow-mapSize={[shadow || 1024, shadow || 1024]}
-        shadow-bias={-0.0004}
-        shadow-normalBias={0.03}
+        shadow-bias={-0.00035}
+        shadow-normalBias={0.035}
         shadow-camera-left={-SHADOW_RANGE}
         shadow-camera-right={SHADOW_RANGE}
         shadow-camera-top={SHADOW_RANGE}

@@ -22,8 +22,8 @@ const KIND_BADGE: Record<ActorKind, string> = { human: '#c8553d', agent: '#4f8a8
 export const KIND_LABEL: Record<ActorKind, string> = { human: t('真人'), agent: t('主权公民'), hybrid_afk: t('模型代玩'), sprite: t('小精灵') };
 
 const LEG_X = 0.088;
-const NAME_Y = 2.04;
-const BUBBLE_Y = 2.42;
+const NAME_Y = 2.08;
+const BUBBLE_Y = 2.48;
 
 let cachedContactTex: THREE.CanvasTexture | null = null;
 const contactShadowTexture = (): THREE.CanvasTexture | null => {
@@ -36,9 +36,9 @@ const contactShadowTexture = (): THREE.CanvasTexture | null => {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
   const grad = ctx.createRadialGradient(size / 2, size / 2, 2, size / 2, size / 2, size / 2);
-  grad.addColorStop(0, 'rgba(26, 22, 18, 0.42)');
-  grad.addColorStop(0.55, 'rgba(26, 22, 18, 0.16)');
-  grad.addColorStop(1, 'rgba(26, 22, 18, 0)');
+  grad.addColorStop(0, 'rgba(59, 45, 35, 0.42)');
+  grad.addColorStop(0.55, 'rgba(59, 45, 35, 0.16)');
+  grad.addColorStop(1, 'rgba(59, 45, 35, 0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
   cachedContactTex = new THREE.CanvasTexture(canvas);
@@ -177,7 +177,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
           </mesh>
         ))}
       </group>
-      <group ref={handArtifact} position={[0.38, 0.88, 0.28]} visible={false}>
+      <group ref={handArtifact} position={[0.34, 0.84, 0.24]} visible={false}>
         {artifacts
           .filter((a) => a.microGeo && a.portable && a.parentKind === 'actor_inventory')
           .map((a) => (

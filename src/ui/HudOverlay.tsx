@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { t } from '../i18n';
 import { useTown } from '../app/context';
 import { interact } from '../app/interact';
+import { isInputFocused, stepBuildRotation } from '../state/ux';
 import { patchTown, useTownStore, type MeshLayers } from '../state/useTownStore';
 import { ActorCard } from './ActorCard';
 import { BellModal } from './BellModal';
@@ -11,13 +12,13 @@ import { ChatPanel } from './ChatPanel';
 import { ClaimsModal } from './ClaimsModal';
 import { DebugPanel } from './DebugPanel';
 import { InventoryHotbar } from './InventoryHotbar';
-import { Joystick } from './Joystick';
 import { LandmarkModal } from './LandmarkModal';
 import { LibraryModal } from './LibraryModal';
+import { MobileControls } from './MobileControls';
 import { NoteBoxModal } from './NoteBoxModal';
 import { Onboarding } from './Onboarding';
 import { PixelBoardModal } from './PixelBoardModal';
-import { Crosshair, Hotbar, NearbyPrompt, RegionTitle, TouchActions } from './PlayOverlay';
+import { Crosshair, Hotbar, NearbyPrompt, RegionTitle } from './PlayOverlay';
 import { PortalModal } from './PortalModal';
 import { PoseMenu } from './PoseMenu';
 import { PostcardModal } from './PostcardModal';
@@ -32,13 +33,14 @@ const useHotkeys = () => {
   const town = useTown();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const { panel, nearby, isBuilding, isPoseMenuOpen } = useTownStore.getState();
-      const isTyping = document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement;
-      if (isTyping || (panel !== 'none' && panel !== 'debug') || e.ctrlKey || e.metaKey || e.altKey) return;
+      const { panel, nearby, isBuilding, isPoseMenuOpen, isChatSheetOpen } = useTownStore.getState();
+      if (isInputFocused(e.target, document.activeElement, panel) || e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.code === 'KeyE' && nearby) interact(town);
       else if (e.code === 'KeyB') toggleBuild();
+      else if (e.code === 'KeyR' && isBuilding) patchTown((s) => ({ buildRotY: stepBuildRotation(s.buildRotY, 45) }));
       else if (e.code === 'KeyG') town.beckon();
       else if (e.code === 'Tab') toggleMesh();
+      else if (e.code === 'Escape' && isChatSheetOpen) patchTown({ isChatSheetOpen: false });
       else if (e.code === 'Escape' && isPoseMenuOpen) togglePoseMenu();
       else if (e.code === 'Escape' && isBuilding) toggleBuild();
       else return;
@@ -87,8 +89,7 @@ export const HudOverlay = () => {
       <Toolbar />
       <NearbyPrompt />
       <ChatPanel />
-      <Joystick />
-      <TouchActions />
+      <MobileControls />
       <PoseMenu />
       <Hotbar />
       <InventoryHotbar />
