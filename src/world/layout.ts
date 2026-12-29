@@ -316,6 +316,20 @@ export const resolveCollisions = (x: number, z: number, radius = PLAYER_RADIUS, 
   return { x: clampWorld(lx + center.x), z: clampWorld(lz + center.z) };
 };
 
+/** Garden plots may sit on plaza lawn, but never inside buildings, trees, or the fountain. */
+export const isPlantableGround = (x: number, z: number, radius = 0.45): boolean => {
+  const key = chunkAt({ x, z });
+  const { footprints } = layoutOf(key);
+  const center = chunkCenter(key);
+  const lx = x - center.x;
+  const lz = z - center.z;
+  if (Math.hypot(lx, lz) < 4.2 + radius) return false;
+  return footprints.every((c) => {
+    const [px, pz] = pushOut(lx, lz, c, radius);
+    return px === lx && pz === lz;
+  });
+};
+
 /** 可建造：不压住建筑、道路与广场 */
 export const isBuildable = (x: number, z: number, radius: number): boolean => {
   const key = chunkAt({ x, z });

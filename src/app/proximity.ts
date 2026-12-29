@@ -1,4 +1,7 @@
-import { resourceNodesForChunk } from '../../packages/core/src/protocol/items';
+import { resourceNodesForChunk, heldItemIdOf } from '../../packages/core/src/protocol/items';
+import { cropTypeForSeed } from '../../packages/core/src/protocol/farming';
+import { isPlantableGround } from '../world/layout';
+import { poseOf } from '../world/ecologyRuntime';
 import { actors, type ActorRuntime } from '../state/actors';
 import { stageOf } from '../state/decay';
 import { useTownStore } from '../state/useTownStore';
@@ -21,7 +24,20 @@ export type NearbyState = Pick<ReturnType<typeof useTownStore.getState>, 'nearby
 /** 身边可以按 E 使用的东西；快要消失的旧物优先 */
 export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKeeper): NearbyState => {
   const near = (p: { x: number; z: number }, radius = INTERACT_RADIUS) => Math.hypot(self.pos.x - p.x, self.pos.z - p.z) < radius;
-  const { portals, props, artifacts, groundItems, containers } = useTownStore.getState();
+  const { portals, props, artifacts, groundItems, containers, crops, animals, inventory } = useTownStore.getState();
+  const heldId = heldItemIdOf(inventory);
+  const crop = crops
+    .map((c) => ({ c, d: Math.hypot(self.pos.x - c.x, self.pos.z - c.z) }))
+    .filter((x) => x.d <= 2.8)
+    .sort((a, b) => a.d - b.d)[0]?.c;
+  const beast = animals
+    .filter((a) => a.alive)
+    .map((a) => {
+      const p = poseOf(a);
+      return { a, d: Math.hypot(self.pos.x - p.x, self.pos.z - p.z) };
+    })
+    .filter((x) => x.d <= 3.0)
+    .sort((a, b) => a.d - b.d)[0]?.a;
   const ruin = keeper.decayingNear(self.pos);
   if (ruin) return { nearby: 'ruin', nearbyId: ruin.id };
   if (near(portalPosition(chunk))) return { nearby: 'portal', nearbyId: null };
@@ -30,12 +46,28 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
   if (near(LANDMARKS.board)) return { nearby: 'bulletin', nearbyId: null };
   if (near(LANDMARKS.libraryDoor)) return { nearby: 'library', nearbyId: null };
   if (near(LANDMARKS.bell, BELL_REACH_M)) return { nearby: 'bell', nearbyId: null };
+  // Unified v3.6 media stations (Gramophone, Lectern, Bookshelf, Archive Desk) & loose relics take priority over broad 4m landmarks
+  const mediaArt = artifacts
+    .filter((a) => (a.station?.kind === 'gramophone' || a.station?.kind === 'lectern' || a.station?.kind === 'bookshelf' || a.station?.kind === 'archive_desk' || a.relic) && a.pos && near(a.pos, ARTIFACT_RADIUS))
+    .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) }))
+    .sort((x, y) => x.d - y.d)[0]?.a;
+  if (mediaArt) return { nearby: 'artifact', nearbyId: mediaArt.artifactId };
   if (near(LANDMARKS.stall)) return { nearby: 'turing', nearbyId: null };
   if (near(LANDMARKS.noteBox)) return { nearby: 'notebox', nearbyId: null };
+  const nearestArt = artifacts
+    .filter((a) => a.parentKind === 'chunk_ground' && a.pos && near(a.pos, ARTIFACT_RADIUS))
+    .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) }))
+    .sort((x, y) => x.d - y.d)[0]?.a;
+  const stationNear = nearestArt && (nearestArt.station?.kind === 'smelter' || nearestArt.station?.kind === 'workbench' || nearestArt.catalogId === 'cooking_stove' || nearestArt.catalogId === 'craft_workbench');
+  if (stationNear && nearestArt) return { nearby: 'artifact', nearbyId: nearestArt.artifactId };
   const landmark = props.find((p) => (p.prefabId === 'lighthouse' || p.prefabId === 'knowledge_pavilion') && p.activationState !== 'blueprint' && stageOf(p) !== 'forgotten' && near(p.pos));
   if (landmark) return { nearby: 'landmark', nearbyId: landmark.id };
   const sign = props.find((p) => p.prefabId === 'signpost' && p.creatorPeerId === self.ownerPeerId && stageOf(p) !== 'forgotten' && near(p.pos, SIGN_RADIUS));
   if (sign) return { nearby: 'sign', nearbyId: sign.id };
+  const downed = [...actors.values()]
+    .filter((a) => a.id !== self.id && (a.vitalState === 'downed' || a.hp === 0) && near(a.pos, 2.6))
+    .sort((a, b) => Math.hypot(self.pos.x - a.pos.x, self.pos.z - a.pos.z) - Math.hypot(self.pos.x - b.pos.x, self.pos.z - b.pos.z))[0];
+  if (downed && self.vitalState !== 'downed') return { nearby: 'revive', nearbyId: downed.id };
   const drop = groundItems
     .filter((g) => near(g.pos, PICKUP_RADIUS))
     .map((g) => ({ g, d: Math.hypot(self.pos.x - g.pos.x, self.pos.z - g.pos.z) }))
@@ -46,15 +78,20 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
     .map((c) => ({ c, d: Math.hypot(self.pos.x - c.pos.x, self.pos.z - c.pos.z) }))
     .sort((x, y) => x.d - y.d)[0]?.c;
   if (box) return { nearby: 'container', nearbyId: box.id };
-  const nearestArt = artifacts
-    .filter((a) => a.parentKind === 'chunk_ground' && a.pos && near(a.pos, ARTIFACT_RADIUS))
-    .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) }))
-    .sort((x, y) => x.d - y.d)[0]?.a;
   if (nearestArt) return { nearby: 'artifact', nearbyId: nearestArt.artifactId };
   const node = resourceNodesForChunk(chunk)
     .filter((n) => near(n.pos, GATHER_RADIUS))
     .map((n) => ({ n, d: Math.hypot(self.pos.x - n.pos.x, self.pos.z - n.pos.z) }))
     .sort((x, y) => x.d - y.d)[0]?.n;
+  if (crop) return { nearby: 'crop', nearbyId: crop.id };
+  if (beast) return { nearby: 'animal', nearbyId: beast.id };
+  if (heldId && cropTypeForSeed(heldId)) {
+    const px = self.pos.x + Math.sin(self.rotY) * 1.4;
+    const pz = self.pos.z + Math.cos(self.rotY) * 1.4;
+    if (isPlantableGround(px, pz) && !crops.some((c) => Math.hypot(c.x - px, c.z - pz) < 0.9)) {
+      return { nearby: 'plant', nearbyId: heldId };
+    }
+  }
   if (node) return { nearby: 'gather', nearbyId: node.itemId };
   return { nearby: self.pose !== 'sit' && seatNear(self) ? 'seat' : null, nearbyId: null };
 };

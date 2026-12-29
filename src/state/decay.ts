@@ -4,6 +4,7 @@
  * 开发调试时可以快进虚拟时间。快进只影响本机的观感：
  * 虚拟时钟是真实时间的分段线性函数，因此快进之后发生的铭记仍会被正确视为“刚刚”。
  */
+import { computeFade, FADE_HALF_LIFE } from '../../packages/core/src/protocol/fading';
 import { t } from '../i18n';
 export const HOUR_MS = 3_600_000;
 const FRESH_MS = 24 * HOUR_MS;
@@ -59,7 +60,13 @@ export const stageAt = (ageMs: number): DecayStage => {
 };
 export const stageOf = (item: Perishable, now?: number): DecayStage => stageAt(ageOf(item, now));
 
-/** 风化程度：24 小时为 0，72 小时为 1，其间线性 */
-export const wearAt = (ageMs: number): number => Math.min(1, Math.max(0, (ageMs - FRESH_MS) / (PHANTOM_MS - FRESH_MS)));
+/** 风化程度：统一复用纯时间戳衰减引擎（与 Lost Media 归档共享公式） */
+export const wearAt = (ageMs: number): number => {
+  if (ageMs <= FRESH_MS) return 0;
+  return computeFade(0, ageMs - FRESH_MS, FADE_HALF_LIFE.environment).fade01;
+};
+
+export const environmentFadeOf = (item: Perishable, now = virtualNow()) =>
+  computeFade(toVirtual(Math.max(item.createdAt, item.lastWitnessedAt ?? 0)), now, FADE_HALF_LIFE.environment);
 
 export const canWitness = (item: Perishable): boolean => ageOf(item) >= WITNESS_INTERVAL_MS;

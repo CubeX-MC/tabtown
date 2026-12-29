@@ -6,6 +6,11 @@ import { isEnvelopeShape, isPeerId } from '../crypto/signing';
 import { isSignedClaim, REJECT_REASONS } from './claimShape';
 import { isGenesisCore } from '../../packages/core/src/native/harness';
 import { isGroundItemRecord, isItemId, isItemSlot, isPhysicalContainer } from '../../packages/core/src/protocol/items';
+import { isArtifactStation, recipeById } from '../../packages/core/src/protocol/stations';
+import { isCropType } from '../../packages/core/src/protocol/farming';
+import { isAnimalRecord, MAX_ANIMALS_PER_CHUNK } from '../../packages/core/src/protocol/ecology';
+import { isCidHex, isMediaRelicMeta, MAX_RELIC_BYTES, MEDIA_CHUNK_SLICE_BYTES } from '../../packages/core/src/protocol/mediaRelic';
+import { canReviveItem, REVIVE_RANGE_SLACK_M } from '../../packages/core/src/protocol/vitals';
 import { isIncidentEvidence } from '../../packages/core/src/protocol/conflict';
 import { MAX_POSE_CODE } from '../state/pose';
 import type {
@@ -111,7 +116,10 @@ export const parseTransform = (raw: unknown, peerId: PeerId): EphemeralTransform
     (p.heldArtifactId !== undefined && !isId(p.heldArtifactId)) ||
     (p.heldItemId !== undefined && !isItemId(p.heldItemId)) ||
     (p.poise !== undefined && (!isNum(p.poise) || p.poise < 0 || p.poise > 100)) ||
-    (p.isStaggered !== undefined && typeof p.isStaggered !== 'boolean')
+    (p.isStaggered !== undefined && typeof p.isStaggered !== 'boolean') ||
+    (p.hp !== undefined && (!isNum(p.hp) || p.hp < 0 || p.hp > 100)) ||
+    (p.hunger !== undefined && (!isNum(p.hunger) || p.hunger < 0 || p.hunger > 100)) ||
+    (p.vitalState !== undefined && p.vitalState !== 'healthy' && p.vitalState !== 'weakened' && p.vitalState !== 'downed')
   ) {
     return null;
   }
@@ -150,7 +158,9 @@ const isArtifactMeta = (a: Record<string, unknown>): boolean =>
   (a.catalogId === undefined || isStr(a.catalogId, 40, 1)) &&
   (a.arena === undefined || SMALLVILLE_ARENAS.includes(a.arena as typeof SMALLVILLE_ARENAS[number])) &&
   (a.activityKind === undefined || ACTIVITY_KINDS.includes(a.activityKind as typeof ACTIVITY_KINDS[number])) &&
-  (a.lastActorName === undefined || isStr(a.lastActorName, 24));
+  (a.lastActorName === undefined || isStr(a.lastActorName, 24)) &&
+  (a.station === undefined || isArtifactStation(a.station)) &&
+  (a.relic === undefined || isMediaRelicMeta(a.relic));
 
 const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) => boolean } = {
   native_lease_bid: (p, s) =>
@@ -246,9 +256,73 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
     (p.targetKind === 'actor' || p.targetKind === 'container') &&
     isId(p.targetId) && isIntUpTo(p.slotIndex, 11) && isVec3(p.pos) && isChunkKey(p.chunk),
   incident_evidence: (p) => isIncidentEvidence(p.incident),
+  consume_item: (p, s) => isActorOf(p.actorId, s) && isItemId(p.itemId),
+  revive_actor: (p, s) =>
+    isActorOf(p.actorId, s) && isId(p.targetActorId) && p.targetActorId !== p.actorId &&
+    canReviveItem(p.itemId) && isVec3(p.pos) && isChunkKey(p.chunk),
+  distress_call: (p, s) => isActorOf(p.actorId, s) && isVec3(p.pos) && isChunkKey(p.chunk),
+  station_insert: (p, s) =>
+    isActorOf(p.actorId, s) && isId(p.artifactId) && (p.slot === 'input' || p.slot === 'fuel') &&
+    isItemId(p.itemId) && Number.isInteger(p.qty) && (p.qty as number) >= 1 && (p.qty as number) <= 16 && isChunkKey(p.chunk),
+  station_take: (p, s) =>
+    isActorOf(p.actorId, s) && isId(p.artifactId) && (p.slot === 'input' || p.slot === 'fuel' || p.slot === 'output') && isChunkKey(p.chunk),
+  craft_recipe: (p, s) =>
+    isActorOf(p.actorId, s) && isId(p.artifactId) && typeof p.recipeId === 'string' && !!recipeById(p.recipeId) &&
+    Number.isInteger(p.count) && (p.count as number) >= 1 && (p.count as number) <= 8 && isChunkKey(p.chunk),
+  plant_crop: (p, s) =>
+    isActorOf(p.actorId, s) && isNum(p.x) && isNum(p.z) && Math.abs(p.x as number) <= 850 && Math.abs(p.z as number) <= 850 &&
+    isCropType(p.cropType) && isChunkKey(p.chunk),
+  water_crop: (p, s) => isActorOf(p.actorId, s) && isId(p.plotId) && isChunkKey(p.chunk),
+  harvest_crop: (p, s) => isActorOf(p.actorId, s) && isId(p.plotId) && isChunkKey(p.chunk),
+  feed_animal: (p, s) => isActorOf(p.actorId, s) && isId(p.animalId) && isItemId(p.itemId) && isChunkKey(p.chunk),
+  collect_animal: (p, s) => isActorOf(p.actorId, s) && isId(p.animalId) && isChunkKey(p.chunk),
+  hunt_animal: (p, s) => isActorOf(p.actorId, s) && isId(p.animalId) && isChunkKey(p.chunk),
+  animal_waypoints: (p, s) =>
+    isChunkKey(p.chunk) && isNum(p.ts) && p.shepherdPeerId === s && Array.isArray(p.points) && p.points.length <= MAX_ANIMALS_PER_CHUNK &&
+    p.points.every((pt) => {
+      const w = pt as { id?: unknown; x?: unknown; z?: unknown };
+      return isId(w.id) && isNum(w.x) && isNum(w.z);
+    }),
+  // v3.5 Lost Media Archive: strict CID, 64 KB cap, slice cap, and pointer whitelist
+  media_probe: (p) => isCidHex(p.cid),
+  media_have: (p) =>
+    isCidHex(p.cid) && Number.isInteger(p.byteLength) && (p.byteLength as number) > 0 && (p.byteLength as number) <= MAX_RELIC_BYTES,
+  media_want: (p) => isCidHex(p.cid) && isId(p.requestId),
+  media_chunk: (p) => {
+    const maxSliceB64 = Math.ceil((MEDIA_CHUNK_SLICE_BYTES * 4) / 3) + 8;
+    return isCidHex(p.cid) && isId(p.requestId) &&
+      Number.isInteger(p.index) && Number.isInteger(p.total) &&
+      (p.total as number) >= 1 && (p.total as number) <= 8 &&
+      (p.index as number) >= 0 && (p.index as number) < (p.total as number) &&
+      isStr(p.dataBase64, maxSliceB64, 1);
+  },
+  mint_relic: (p, s) =>
+    isChunkKey(p.chunk) && isMediaRelicMeta(p.relic) && p.relic.chunkKey === p.chunk && p.relic.authorId === s,
+  restore_relic: (p) =>
+    isChunkKey(p.chunk) && isId(p.relicId) && (p.verifyPointer === undefined || typeof p.verifyPointer === 'boolean'),
+  copy_relic: (p, s) =>
+    isChunkKey(p.chunk) && isId(p.sourceRelicId) && isMediaRelicMeta(p.newRelic) &&
+    p.newRelic.chunkKey === p.chunk && p.newRelic.authorId === s && p.newRelic.copyOfId === p.sourceRelicId,
+  // v3.6 unified physical media actions (strict disc_relic gate on gramophone_insert!)
+  place_relic_artifact: (p) =>
+    isChunkKey(p.chunk) && isIntUpTo(p.slotIndex, 7) && isNum(p.x) && isNum(p.z) && Math.abs(p.x as number) <= 850 && Math.abs(p.z as number) <= 850,
+  pickup_relic_artifact: (p) => isChunkKey(p.chunk) && isId(p.artifactId),
+  gramophone_insert: (p) =>
+    isChunkKey(p.chunk) && isId(p.artifactId) && isIntUpTo(p.slotIndex, 7) &&
+    p.itemId === 'disc_relic' && isMediaRelicMeta(p.disc) && p.disc.kind === 'midi' &&
+    isNum(p.durationSec) && (p.durationSec as number) >= 0 && (p.durationSec as number) <= 600,
+  gramophone_eject: (p) => isChunkKey(p.chunk) && isId(p.artifactId),
+  gramophone_toggle: (p) => isChunkKey(p.chunk) && isId(p.artifactId),
+  shelf_insert: (p) =>
+    isChunkKey(p.chunk) && isId(p.artifactId) && isIntUpTo(p.backpackSlotIndex, 7) &&
+    (p.targetSlotIndex === undefined || isIntUpTo(p.targetSlotIndex, 5)) && isMediaRelicMeta(p.relic),
+  shelf_take: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && isIntUpTo(p.sourceSlotIndex, 5),
 };
 
+export { isAnimalRecord, MAX_ANIMALS_PER_CHUNK };
+
 export { isGroundItemRecord, isIncidentEvidence, isPhysicalContainer };
+export { REVIVE_RANGE_SLACK_M };
 
 export const isLinkPayload = (payload: unknown, sender: PeerId): payload is LinkPayload => {
   const p = payload as Loose | null;
@@ -398,6 +472,10 @@ export const RATE_RULES = {
   meta: { limit: 20, windowMs: 10_000 },
   /** 连接级粗粒度防洪上限（多个独立主权 AI 共享同一连接时不会互相误伤） */
   linkFlood: { limit: 400, windowMs: 10_000 },
+  /** v3.5 Lost Media mint burst cap: max 5 mints per 5 min per peer */
+  relicMint: { limit: 5, windowMs: 5 * 60_000 },
+  /** v3.5 on-demand media chunk/probe exchange */
+  media: { limit: 120, windowMs: 10_000 },
 } as const satisfies Record<string, RateRule>;
 
 export const createRateLimiter = (now: () => number = Date.now) => {
@@ -431,15 +509,19 @@ export const createMovementValidator = (now: () => number = Date.now) => {
   const last = new Map<string, { x: number; z: number; at: number }>();
   const teleports = new Map<string, { x: number; z: number; until: number }>();
   return {
-    accept: (actorId: string, pos: Vec3): boolean => {
+    accept: (actorId: string, pos: Vec3, motion?: { downed?: boolean; sprinting?: boolean; canSprint?: boolean }): boolean => {
       const t = now();
       const prev = last.get(actorId);
       if (prev) {
-        const reach = (MAX_SPEED * (t - prev.at)) / 1000 + JITTER_SLACK_M;
+        const moved = Math.hypot(pos.x - prev.x, pos.z - prev.z);
+        if (motion?.downed && moved > 0.45) return false;
+        const sprintCap = motion?.sprinting && motion.canSprint === false;
+        const cap = sprintCap ? MAX_ALLOWED_SPEED * 1.15 : MAX_SPEED;
+        const reach = (cap * (t - prev.at)) / 1000 + JITTER_SLACK_M;
         const portal = teleports.get(actorId);
         const isArriving =
           !!portal && t < portal.until && Math.hypot(pos.x - portal.x, pos.z - portal.z) < TELEPORT_RADIUS_M;
-        if (Math.hypot(pos.x - prev.x, pos.z - prev.z) > reach && !isArriving) return false;
+        if (moved > reach && !isArriving) return false;
         if (isArriving) teleports.delete(actorId);
       }
       last.set(actorId, { x: pos.x, z: pos.z, at: t });

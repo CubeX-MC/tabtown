@@ -70,6 +70,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   const limbs = useRef<Limbs>({ armL: null, armR: null, legL: null, legR: null, shinL: null, shinR: null, foreL: null, foreR: null, cape: null });
   const gait = useRef(createGait());
   const veil = useRef<THREE.Mesh>(null);
+  const sos = useRef<THREE.Mesh>(null);
   const seed = useTownStore((s) => s.avatarSeeds[id]) ?? actors.get(id)?.avatarSeed ?? 0;
   const mbtiType = mbtiForSeed(seed);
   const avatar = useMemo(() => buildAvatar(seed), [seed]);
@@ -141,6 +142,12 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     labels.name.sprite.visible = isShown && name !== '';
     labels.bubble.sprite.visible = isShown && overhead !== '';
     labels.bubble.sprite.position.y = BUBBLE_Y + bubbleLift(actor, Date.now());
+    if (sos.current) {
+      const down = actor.vitalState === 'downed' || actor.hp === 0 || actor.pose === 'down';
+      sos.current.visible = down;
+      const pulse = 1 + Math.sin(clock.elapsedTime * 4) * 0.12;
+      sos.current.scale.setScalar(pulse);
+    }
     if (selfRing.current) {
       const isResonant = viewMode === 'observer' && tier === 'resonant';
       selfRing.current.visible = isResonant || (isSelf && !isFirstPerson && !isLocked && actor.pose !== 'lie' && actor.pose !== 'belly');
@@ -201,6 +208,10 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
           <meshBasicMaterial map={shadowTex} transparent depthWrite={false} />
         </mesh>
       )}
+      <mesh ref={sos} position={[0, 1.15, 0]} rotation-x={-Math.PI / 2} visible={false}>
+        <ringGeometry args={[0.28, 0.4, 24]} />
+        <meshBasicMaterial color="#ff6a4a" transparent opacity={0.85} depthWrite={false} toneMapped={false} />
+      </mesh>
       <mesh ref={selfRing} position={[0, 0.05, 0]} rotation-x={-Math.PI / 2} visible={false}>
         <ringGeometry args={[0.56, 0.625, 48]} />
         <meshBasicMaterial color="#ffe3a8" transparent opacity={0.72} depthWrite={false} toneMapped={false} />

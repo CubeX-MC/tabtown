@@ -1,5 +1,9 @@
 import { summarizeMicroGeometry } from '../../packages/core/src/protocol/microGeometry';
 import { gardenStateAt } from '../../packages/core/src/protocol/smallvilleCatalog';
+import { summarizeStationForAgents } from '../../packages/core/src/protocol/stations';
+import { evaluateCropStage } from '../../packages/core/src/protocol/farming';
+import { isAnimalAdult, yieldReady } from '../../packages/core/src/protocol/ecology';
+import { poseOf } from '../world/ecologyRuntime';
 import { TOWN_CHUNK } from '../app/builder';
 import type { Zone } from '../app/zone';
 import { actors, type ActorRuntime } from '../state/actors';
@@ -114,6 +118,7 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
           x: spot.x,
           z: spot.z,
           dist,
+          ...(summarizeStationForAgents(a, Date.now()) && { stationSummary: summarizeStationForAgents(a, Date.now()) }),
         }] : [];
       })
       .sort((a, b) => a.dist - b.dist)
@@ -125,8 +130,8 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
     isTownSquare: chunk() === TOWN_CHUNK, heard, chunk: chunkAt(actor.pos), activity, isHushed: isHushed(),
     nearby: [...actors.values()]
       .filter((a) => a.id !== actor.id && a.kind !== 'sprite' && !isHidden(a.ownerPeerId))
-      .map((a) => ({ id: a.id, peerId: a.ownerPeerId, name: a.name, kind: a.kind, pos: { ...a.pos }, anim: a.anim, dist: Math.hypot(a.pos.x - actor.pos.x, a.pos.z - actor.pos.z) }))
-      .filter((a) => a.dist < PROXIMITY_RADIUS)
+      .map((a) => ({ id: a.id, peerId: a.ownerPeerId, name: a.name, kind: a.kind, pos: { ...a.pos }, anim: a.anim, dist: Math.hypot(a.pos.x - actor.pos.x, a.pos.z - actor.pos.z), vitalState: a.vitalState, pose: a.pose }))
+      .filter((a) => a.dist < (a.pose === 'crouch' ? 3.5 : PROXIMITY_RADIUS))
       .sort((a, b) => a.dist - b.dist)
       .slice(0, MAX_BRIEFS),
     notes: around.notes, questions: around.questions, knowledge: around.cards, ruins: around.ruins, blueprints: around.blueprints,
@@ -134,6 +139,30 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
     furniture: furnitureFor(actor, around.props),
     ...(around.blocks && { blocks: around.blocks }),
     timeLabel: clockLabel(zone.clock.seconds()), weatherLabel: WEATHER_LABEL[zone.clock.weather()],
+    hp: actor.hp ?? 100,
+    hunger: actor.hunger ?? 100,
+    vitalState: actor.vitalState ?? 'healthy',
+    vitalsLine: `HP: ${Math.round(actor.hp ?? 100)}/100, Hunger: ${Math.round(actor.hunger ?? 100)}/100${(actor.hunger ?? 100) < 30 || (actor.hp ?? 100) < 30 ? ' [LOW - cannot sprint]' : ''}`,
+    pack: actor.isLocal && actor.id.endsWith(':self')
+      ? useTownStore.getState().inventory.slots.flatMap((slot) => (slot?.kind === 'item' ? [slot.itemId] : []))
+      : [],
+    crops: useTownStore.getState().crops
+      .map((c) => {
+        const view = evaluateCropStage(c, Date.now());
+        return { id: c.id, cropType: c.cropType, x: c.x, z: c.z, dist: Math.hypot(c.x - actor.pos.x, c.z - actor.pos.z), ripe: view.isRipe, dry: !view.isWatered && !view.isRipe, progress01: view.progress01 };
+      })
+      .filter((c) => c.dist <= 18)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 8),
+    fauna: useTownStore.getState().animals
+      .filter((a) => a.alive)
+      .map((a) => {
+        const p = poseOf(a);
+        return { id: a.id, species: a.species, x: p.x, z: p.z, dist: Math.hypot(p.x - actor.pos.x, p.z - actor.pos.z), adult: isAnimalAdult(a, Date.now()), love: (a.loveUntil ?? 0) > Date.now(), yieldReady: yieldReady(a, Date.now()) };
+      })
+      .filter((a) => a.dist <= 18)
+      .sort((a, b) => a.dist - b.dist)
+      .slice(0, 8),
   });
 
   return { survey, perceive, furnitureFor };
