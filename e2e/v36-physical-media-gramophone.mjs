@@ -169,20 +169,20 @@ try {
   const emptyBefore = await w.page.evaluate(() => window.__town.debug().state.inventory.slots.findIndex((s) => s === null));
   await w.page.evaluate((idx) => { window.__town.equipSlot(idx >= 0 ? idx : 7); }, emptyBefore);
   await sleep(150);
-  await w.page.keyboard.press('KeyE');
+  await w.page.keyboard.press('KeyF');
   const afterStarterEject = await waitFor(async () => {
     const snap = await w.page.evaluate(() => {
       const g = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_gramophone');
       return { disc: g?.station?.gramophone?.disc?.title ?? null, modal: window.__town.debug().state.mediaStationId };
     });
     return snap.disc === null ? snap : null;
-  }, 'starter disc ejected via [E]', 5_000, 100);
-  report.check('direct [E] ejected starter disc with zero modal', afterStarterEject.modal === null, JSON.stringify(afterStarterEject));
+  }, 'starter disc ejected via [F]', 5_000, 100);
+  report.check('direct [F] ejected starter disc with zero modal', afterStarterEject.modal === null, JSON.stringify(afterStarterEject));
 
-  // Case A: Equip the newly minted Format 1 disc and press [E]
+  // Case A: Equip the newly minted Format 1 disc and press [F]
   await w.page.evaluate((idx) => { window.__town.equipSlot(idx); }, minted.discIdx);
   await sleep(150);
-  await w.page.keyboard.press('KeyE');
+  await w.page.keyboard.press('KeyF');
   const inserted = await waitFor(async () => {
     const snap = await w.page.evaluate(() => {
       const g = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_gramophone');
@@ -200,18 +200,18 @@ try {
       };
     });
     return snap.title === 'Format1 Groove' && snap.noteCount >= 6 ? snap : null;
-  }, 'Format 1 disc inserted & playing via [E]', 8_000, 150);
+  }, 'Format 1 disc inserted & playing via [F]', 8_000, 150);
   report.check(
-    'direct [E] inserted Format 1 MIDI, computed real duration (>0s), parsed real notes, zero modal',
+    'direct [F] inserted Format 1 MIDI, computed real duration (>0s), parsed real notes, zero modal',
     inserted.playing === true && inserted.durationSec > 2 && inserted.noteCount === 6 && inserted.mediaStationId === null && inserted.modalCount === 0 && !inserted.lastError,
     JSON.stringify({ ...inserted, moveNear }),
   );
 
-  // Case C: Switch to an empty slot and press [E] again -> ejects Format 1 disc cleanly back to backpack
+  // Case C: Switch to an empty slot and press [F] again -> ejects Format 1 disc cleanly back to backpack
   const emptyIdx = await w.page.evaluate(() => window.__town.debug().state.inventory.slots.findIndex((s) => s === null));
   await w.page.evaluate((idx) => { window.__town.equipSlot(idx >= 0 ? idx : 7); }, emptyIdx);
   await sleep(150);
-  await w.page.keyboard.press('KeyE');
+  await w.page.keyboard.press('KeyF');
   const ejected = await waitFor(async () => {
     const snap = await w.page.evaluate(() => {
       const g = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_gramophone');
@@ -223,8 +223,8 @@ try {
       };
     });
     return snap.disc === null && snap.backInPack ? snap : null;
-  }, 'Format 1 disc ejected back to backpack via [E]', 5_000, 100);
-  report.check('second [E] ejected Format 1 disc cleanly back to backpack with zero modal', ejected.modalCount === 0, JSON.stringify(ejected));
+  }, 'Format 1 disc ejected back to backpack via [F]', 5_000, 100);
+  report.check('second [F] ejected Format 1 disc cleanly back to backpack with zero modal', ejected.modalCount === 0, JSON.stringify(ejected));
 
   // 3. Place book onto Lectern & Bookshelf
   const shelfRes = await w.page.evaluate(() => {

@@ -97,7 +97,7 @@ const Cat = ({ chunk }: { chunk: ChunkKey }) => {
   });
   return (
     <group ref={root}>
-      <mesh ref={body} geometry={parts.body} material={flatMaterial} castShadow />
+      <mesh ref={body} geometry={parts.body} material={flatMaterial} />
       <mesh ref={tail} geometry={parts.tail} material={flatMaterial} position={[0, 0.28, -0.3]} />
       {LEGS.map(([x, z], i) => <mesh key={i} ref={(m) => void (legs.current[i] = m)} geometry={parts.leg} material={flatMaterial} position={[x, 0.2, z]} />)}
     </group>

@@ -53,7 +53,7 @@ const GroundDropMesh = ({ item }: { item: GroundItemRecord }) => {
         <meshBasicMaterial color={spec?.ringColor ?? '#86d1cc'} transparent opacity={0.75} depthWrite={false} />
       </mesh>
       <group ref={ref}>
-        <mesh castShadow>
+        <mesh>
           {spec?.silhouette === 'crystal' ? <octahedronGeometry args={[0.18, 0]} /> : <dodecahedronGeometry args={[0.17, 0]} />}
           <meshStandardMaterial
             color={color}

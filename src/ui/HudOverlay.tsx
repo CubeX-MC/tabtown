@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
 import { t } from '../i18n';
 import { useTown } from '../app/context';
-import { executeDirectDismantle, executeDirectHaul, executeDirectInspect, interact } from '../app/interact';
+import { executeDirectDismantle, executeDirectHaul, executeDirectInspect, executeDropHeld, interact } from '../app/interact';
+import { decideGlobalKeyEAction, decideGlobalKeyFAction } from '../world/directActions';
 import { pointer } from '../world/pointer';
 import { isInputFocused, stepBuildRotation } from '../state/ux';
 import { patchTown, showToast, useTownStore, type MeshLayers } from '../state/useTownStore';
@@ -46,6 +47,7 @@ const useHotkeys = () => {
         isBuilding,
         isPoseMenuOpen,
         isChatSheetOpen,
+        isCraftOpen,
         inspectedRelicId,
         inspectedArtifactId,
         mediaStationId,
@@ -69,15 +71,31 @@ const useHotkeys = () => {
       const isSeated = town.body.isSeated();
       const hasCrosshairArt = pointer.crosshair?.kind === 'artifact';
       if (e.code === 'KeyH' && useTownStore.getState().vitalState === 'downed') { const err = town.distressCall(); if (err) showToast(err); }
-      else if (e.code === 'KeyF' && !isLeadingHaul) { const err = town.consumeHeld(); if (err) showToast(err); }
+      else if (e.code === 'KeyF' && !isLeadingHaul) {
+        const action = decideGlobalKeyFAction({
+          isLeadingHaul,
+          hasInteractTarget: Boolean(nearby || isSeated || hasCrosshairArt),
+        });
+        if (action === 'interact') interact(town, { shiftKey: e.shiftKey });
+        else if (action === 'consume_held') { const err = town.consumeHeld(); if (err) showToast(err); }
+      }
       else if (e.ctrlKey) return;
-      else if (e.code === 'KeyE' && (nearby || isLeadingHaul || isSeated || hasCrosshairArt)) interact(town, { shiftKey: e.shiftKey });
+      else if (e.code === 'KeyE') {
+        const action = decideGlobalKeyEAction({ isCraftOpen, isLeadingHaul });
+        if (action === 'close_craft') patchTown({ isCraftOpen: false });
+        else if (action === 'finish_haul') interact(town, { shiftKey: e.shiftKey });
+        else patchTown({ isCraftOpen: true });
+      }
+      else if (e.code === 'KeyQ' && !isLeadingHaul) {
+        if (!executeDropHeld(town, { wholeStack: e.shiftKey })) return;
+      }
       else if (e.code === 'KeyG') executeDirectHaul(town);
       else if (e.code === 'KeyI') executeDirectInspect(town);
       else if (e.code === 'Delete' || e.code === 'Backspace') executeDirectDismantle(town);
       else if (e.code === 'KeyB') toggleBuild();
       else if (e.code === 'KeyR' && isBuilding && !isLeadingHaul) patchTown((s) => ({ buildRotY: stepBuildRotation(s.buildRotY, 45) }));
       else if (e.code === 'Tab') toggleMesh();
+      else if (e.code === 'Escape' && isCraftOpen) patchTown({ isCraftOpen: false });
       else if (e.code === 'Escape' && isChatSheetOpen) patchTown({ isChatSheetOpen: false });
       else if (e.code === 'Escape' && isPoseMenuOpen) togglePoseMenu();
       else if (e.code === 'Escape' && isBuilding) toggleBuild();

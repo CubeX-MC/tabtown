@@ -27,7 +27,7 @@ Natural terrain (`relief.ts`), wilderness harvest nodes, timestamped crops (`Far
 
 ## 4. Survival, Workstations & Ecology
 
-- **Vitals (`vitals.ts`)**: `hp`, `hunger`, `state` (`healthy`/`weakened`/`downed`), `stamina`, `poise`. Sprint requires `hp >= 30` and `hunger >= 30`. Downed actors stay down (no auto-respawn) and broadcast `[H]` SOS `distress_call` (`24m`). Reloads freeze offline decay (`playerPersistence.ts`).
+- **Vitals (`vitals.ts`)**: `hp`, `hunger`, `state` (`healthy`/`weakened`/`downed`), `stamina`, `poise`. Sprint requires `hp >= 30` and `hunger >= 30`. Downed actors stay down (no auto-respawn) and broadcast `[H]` SOS `distress_call` (`45m`). Reloads freeze offline decay (`playerPersistence.ts`).
 - **Workstations (`stations.ts`)**: `cooking_stove` (smelter) and `craft_workbench` settle strictly from `settledAt` timestamps.
 - **Farming & fauna (`farming.ts`, `ecology.ts`)**: Timestamped `wheat`/`herb`/`berry` plots; chunk fauna (`chicken`, `sheep`, `rabbit`, `boar`) respects `MAX_ANIMALS_PER_CHUNK` and follows elected-shepherd waypoints.
 

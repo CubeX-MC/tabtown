@@ -161,7 +161,7 @@ describe('TabTown v3.8 unified agent perception, action & memory loop', () => {
       relics: [disc, fadedBook],
       activeHauls: [],
       mediaSeedersByCid: { [disc.cid!]: 1 },
-      soundEvents: [{ kind: 'distress', actorPeerId: B, actorName: 'Bob', pos: { x: 6, y: 0, z: 0 }, radiusM: 24, ts: now - 1_000 }],
+      soundEvents: [{ kind: 'distress', actorPeerId: B, actorName: 'Bob', pos: { x: 6, y: 0, z: 0 }, radiusM: 45, ts: now - 1_000 }],
     });
 
     const senses = createSenses({
@@ -402,6 +402,9 @@ describe('TabTown v3.8 unified agent perception, action & memory loop', () => {
       'Host B continued cleanly.',
     ]);
     expect(collectHeardSounds({ observerPos: { x: 0, z: 0 }, artifacts: [], soundEvents: [{ kind: 'piano', actorPeerId: B, pos: { x: 3, z: 0 }, radiusM: 18, ts: now }], nowMs: now + 1_000 })).toHaveLength(1);
+    // [H] SOS distress_call carries 45m: heard at 40m, filtered out at 50m
+    expect(collectHeardSounds({ observerPos: { x: 0, z: 0 }, artifacts: [], soundEvents: [{ kind: 'distress', actorPeerId: B, actorName: 'Bob', pos: { x: 40, z: 0 }, radiusM: 45, ts: now }], nowMs: now + 1_000 })).toHaveLength(1);
+    expect(collectHeardSounds({ observerPos: { x: 0, z: 0 }, artifacts: [], soundEvents: [{ kind: 'distress', actorPeerId: B, actorName: 'Bob', pos: { x: 50, z: 0 }, radiusM: 45, ts: now }], nowMs: now + 1_000 })).toHaveLength(0);
     expect(await computeCid(new Uint8Array([1, 2, 3]))).toMatch(/^[0-9a-f]{64}$/);
     expect(createMemoryStorage()).toBeDefined();
   });

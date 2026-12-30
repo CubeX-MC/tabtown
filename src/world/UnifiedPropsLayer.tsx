@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { lerpAngle } from '../app/haulRuntime';
@@ -89,21 +89,17 @@ const FountainLifeLocal = ({ lastWishAt }: { lastWishAt: number }) => {
   );
 };
 
-const PropMesh = ({ artifact }: { artifact: SemanticArtifact }) => {
-  const haul = useTownStore((s) => s.activeHauls.find((h) => h.artifactId === artifact.artifactId));
+const PROP_WEAR_FULL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#ffffff' });
+const PROP_WEAR_WORN = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#c8b8a4' });
+const PROP_WEAR_CRIT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#6a5848' });
+
+const PropMesh = memo(({ artifact }: { artifact: SemanticArtifact }) => {
   const groupRef = useRef<THREE.Group>(null);
-  const yawRef = useRef(haul?.rot ?? artifact.rot ?? 0);
+  const yawRef = useRef(artifact.rot ?? 0);
   const wasHauledRef = useRef(false);
   const dropAtRef = useRef(-1000);
   const kind = artifact.propKind ?? '';
 
-  useEffect(() => {
-    if (wasHauledRef.current && !haul && artifact.pos) {
-      dropAtRef.current = performance.now();
-      enqueueDropDust(artifact.pos.x, artifact.pos.z, artifact.physics?.footprintRadiusM ?? 0.85);
-    }
-    wasHauledRef.current = !!haul;
-  }, [haul, artifact.pos, artifact.physics?.footprintRadiusM]);
   const { geometry, glowGeo } = useMemo(() => {
     if (kind === 'fence') return { geometry: fenceGeo(artifact.artifactId.endsWith('_21') || artifact.artifactId.endsWith('_23') ? 9.8 : 21), glowGeo: null };
     if (kind === 'fountain') return { geometry: mergeLandmarkSolid(fountainParts()), glowGeo: null };
@@ -125,16 +121,20 @@ const PropMesh = ({ artifact }: { artifact: SemanticArtifact }) => {
     return { geometry: buildPrefab('bench', '#a8683f'), glowGeo: null };
   }, [artifact.artifactId, kind]);
 
-  const material = useMemo(() => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05 }), []);
   useEffect(() => () => {
     geometry.dispose();
     glowGeo?.dispose();
-    material.dispose();
-  }, [geometry, glowGeo, material]);
+  }, [geometry, glowGeo]);
 
   useFrame((_, dt) => {
     const g = groupRef.current;
     if (!g || !artifact.pos) return;
+    const haul = useTownStore.getState().activeHauls.find((h) => h.artifactId === artifact.artifactId);
+    if (wasHauledRef.current && !haul) {
+      dropAtRef.current = performance.now();
+      enqueueDropDust(artifact.pos.x, artifact.pos.z, artifact.physics?.footprintRadiusM ?? 0.85);
+    }
+    wasHauledRef.current = !!haul;
     const x = haul?.x ?? artifact.pos.x;
     const z = haul?.z ?? artifact.pos.z;
     const targetRot = haul?.rot ?? artifact.rot ?? 0;
@@ -149,12 +149,12 @@ const PropMesh = ({ artifact }: { artifact: SemanticArtifact }) => {
   });
 
   if (!artifact.pos || artifact.dismantled || resolveArtifactPhysics(artifact).durability <= 0) return null;
-  const x = haul?.x ?? artifact.pos.x;
-  const z = haul?.z ?? artifact.pos.z;
-  const rot = haul?.rot ?? artifact.rot ?? 0;
+  const x = artifact.pos.x;
+  const z = artifact.pos.z;
+  const rot = artifact.rot ?? 0;
   const physics = resolveArtifactPhysics(artifact);
   const wear = physics.durability / physics.maxDurability;
-  material.color.set(wear < 0.35 ? '#6a5848' : wear < 0.7 ? '#c8b8a4' : '#ffffff');
+  const material = wear < 0.35 ? PROP_WEAR_CRIT : wear < 0.7 ? PROP_WEAR_WORN : PROP_WEAR_FULL;
   const lampOff = kind === 'lamp' && (artifact.activityKind === 'off' || artifact.stateText === 'off');
   const y = heightAt(x, z);
 
@@ -169,8 +169,8 @@ const PropMesh = ({ artifact }: { artifact: SemanticArtifact }) => {
         patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null, mediaStationId: null });
       }}
     >
-      <mesh geometry={geometry} material={material} castShadow receiveShadow />
-      {glowGeo && <mesh geometry={glowGeo} material={glowMaterial} />}
+      <mesh geometry={geometry} material={material} castShadow={kind !== 'fence'} receiveShadow dispose={null} />
+      {glowGeo && <mesh geometry={glowGeo} material={glowMaterial} dispose={null} />}
       {kind === 'lamp' && !lampOff && (
         <mesh position={[0, 3.05, 0]}>
           <sphereGeometry args={[0.17, 10, 8]} />
@@ -186,7 +186,8 @@ const PropMesh = ({ artifact }: { artifact: SemanticArtifact }) => {
       {kind === 'bell' && <ResonanceBell x={0} z={0} />}
     </group>
   );
-};
+});
+PropMesh.displayName = 'PropMesh';
 
 export const UnifiedPropsLayer = () => {
   const artifacts = useTownStore((s) => s.artifacts);

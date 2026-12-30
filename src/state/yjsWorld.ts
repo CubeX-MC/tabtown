@@ -23,7 +23,9 @@ import { createRecordVerifier, enforceBuildLimits, isFromFuture, readRecords } f
 import { supersededEdits } from './voxelSync';
 import { t } from '../i18n';
 
-const REFRESH_DEBOUNCE_MS = 40;
+import { createCoalescedScheduler } from './syncCoalesce';
+
+const REFRESH_DEBOUNCE_MS = 64;
 const EMPTY_UPDATE_BYTES = 2;
 const RESTORE_SETTLE_MS = 800;
 /** 我已在场这么久之后才连上的人，才算“带着记忆回来的旅人” */
@@ -125,7 +127,6 @@ const createdAtOf = (env: unknown): number => {
  */
 export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onServed, onCold, roomId }: WorldDeps) => {
   const chunks = new Map<ChunkKey, ChunkDoc>();
-  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   const restoring = new Map<string, { link: AuthedLink; chunk: ChunkKey; ids: Set<string>; isCarrier: boolean }>();
   const asked = new Set<string>(); // 主动向“见闻”持有者索取过的 区块|节点
 
@@ -187,21 +188,17 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       entry.view = { ...view, props: view.props.filter((p) => chunkAt(p.pos) === key), portals: view.portals.filter((a) => a.sourceChunk === key || a.targetChunk === key) };
     }
   };
-  const refresh = () => {
-    refreshTimer = undefined;
+  const refreshScheduler = createCoalescedScheduler(REFRESH_DEBOUNCE_MS, () => {
     rebuildViews();
     onChange();
-  };
-  /** 本机刚写入后立刻重读视图，避免 40ms 防抖把刚放下的物件从界面上抹掉 */
+  });
+  /** 本机刚写入后立刻重读视图，避免防抖把刚放下的物件从界面上抹掉 */
   const flushView = () => {
-    if (refreshTimer !== undefined) {
-      clearTimeout(refreshTimer);
-      refreshTimer = undefined;
-    }
+    refreshScheduler.cancel();
     rebuildViews();
   };
   const scheduleRefresh = () => {
-    refreshTimer ??= setTimeout(refresh, REFRESH_DEBOUNCE_MS);
+    refreshScheduler.schedule();
   };
   const verifier = createRecordVerifier(scheduleRefresh);
 
@@ -492,7 +489,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     writeVoxelTag: (chunk: ChunkKey, record: VoxelTagRecord) => write(chunk, 'voxelTags', record),
     openChunks: (): ChunkKey[] => [...chunks.keys()],
     close: () => {
-      clearTimeout(refreshTimer);
+      refreshScheduler.cancel();
       [...chunks.keys()].forEach(close);
     },
   };

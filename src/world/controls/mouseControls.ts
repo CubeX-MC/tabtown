@@ -3,7 +3,13 @@ import { isFavoriteFood, yieldReady } from '../../../packages/core/src/protocol/
 import { evaluateCropStage } from '../../../packages/core/src/protocol/farming';
 import type { HaulSession } from '../../app/haulRuntime';
 import type { CrosshairTarget } from '../crosshairTarget';
-import { findHeldRepairMaterial, findPeerHaul, isArtifactDamaged, type RepairMaterialId } from '../directActions';
+import {
+  findHeldRepairMaterial,
+  findPeerHaul,
+  isArtifactDamaged,
+  isCustomInspectableArtifact,
+  type RepairMaterialId,
+} from '../directActions';
 
 export type McLmbAction =
   | { type: 'noop_hauling' }
@@ -27,6 +33,7 @@ export type McRmbAction =
   | { type: 'open_archive_desk' }
   | { type: 'open_media_station'; artifactId: string }
   | { type: 'open_station'; artifactId: string }
+  | { type: 'inspect_artifact'; artifactId: string }
   | { type: 'pickup_relic'; artifactId: string }
   | { type: 'harvest_crop'; plotId: string }
   | { type: 'water_crop'; plotId: string }
@@ -39,6 +46,7 @@ export type McRmbAction =
   | { type: 'consume_held' }
   | { type: 'open_held_relic'; relicId: string }
   | { type: 'place_held_relic'; slotIndex: number; x: number; z: number }
+  | { type: 'place_held_artifact'; slotIndex: number; x: number; z: number }
   | { type: 'fallback_interact' }
   | { type: 'noop' };
 
@@ -70,8 +78,8 @@ export const decideMcLmbAction = (input: {
 };
 
 /**
- * Pure decision function for MC Right-Click (Interact / Use / Repair / Assist Haul / Eat / Drop Haul).
- * Never opens `ArtifactStage` outside `2.5d` mode.
+ * Pure decision function for MC Right-Click (Interact / Use / Repair / Assist Haul / Inspect Custom Artifact / Eat / Drop Haul).
+ * Structural buildings and plain fences/planters stay RMB-silent unless damaged + holding repair material.
  */
 export const decideMcRmbAction = (input: {
   leadingHaulId: string | null;
@@ -125,6 +133,9 @@ export const decideMcRmbAction = (input: {
         if (a.propKind === 'bench' || a.propKind === 'chair' || a.catalogId === 'bench' || a.catalogId === 'chair' || a.catalogId === 'stool') {
           return { type: 'sit' };
         }
+        if (isCustomInspectableArtifact(a)) {
+          return { type: 'inspect_artifact', artifactId: a.artifactId };
+        }
         return { type: 'noop' };
       }
       case 'crop':
@@ -152,7 +163,13 @@ export const decideMcRmbAction = (input: {
     }
   }
 
-  // Empty/non-interactive aim: consume food/medicine, read held book/floppy, or place held media relic on clear ground
+  // Empty/non-interactive aim: consume food/medicine, read held book/floppy, or place held relic / carried 3D artifact on clear ground
+  if (held?.kind === 'artifact' && input.groundHit) {
+    const dist = Math.hypot(input.groundHit.x - input.playerPos.x, input.groundHit.z - input.playerPos.z);
+    if (dist <= 4.0) {
+      return { type: 'place_held_artifact', slotIndex: input.inventory.heldSlot, x: input.groundHit.x, z: input.groundHit.z };
+    }
+  }
   if (held?.kind === 'item') {
     const spec = ITEM_SPECS[held.itemId];
     if ((spec.foodValue !== undefined || spec.healValue !== undefined) && (input.hunger < 100 || input.hp < 100)) {

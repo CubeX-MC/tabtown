@@ -84,6 +84,9 @@ export const createReconnectingSocket = (
         onMessage(copy.buffer);
       }
     };
+    current.onerror = () => {
+      // Suppress unhandled error events; onclose handles silent exponential backoff.
+    };
     current.onclose = () => {
       if (closed) return;
       retryTimer = setTimeout(connect, retryMs * (0.5 + Math.random() / 2));

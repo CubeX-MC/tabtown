@@ -54,7 +54,7 @@ export const ChatPanel = () => {
   const scope = chatScopeAt(town.self.pos, artifacts, now);
   const canEcho = (m: ChatEntry) => !m.isSelf && !town.isOwnPeer(m.peerId) && m.channel === 'proximity' && !m.isAmplified && !isAfk && now - m.at < ECHO_WINDOW_MS;
   const label = mode === 'proximity'
-    ? (scope.isMic ? `🎙 ${t('全区')}` : t('附近 15m'))
+    ? (scope.isMic ? `🎙 ${t('全区')}` : t('附近 {0}m', PROXIMITY_RADIUS))
     : { agent: t('问{0}', nearest?.name ?? ''), swarm: t('群议') }[mode];
   const input = useRef<HTMLInputElement>(null);
   const log = useRef<HTMLOListElement>(null);
@@ -223,7 +223,7 @@ export const ChatPanel = () => {
         <button
           type="button"
           className={`channel ${scope.isMic ? 'mic-live' : ''}`}
-          title={scope.isMic ? t('正在广场麦克风旁：发言传遍全区') : t('近场 15 米内可见；使用广场麦克风或获两人附议可传遍全区')}
+          title={scope.isMic ? t('正在广场麦克风旁：发言传遍全区') : t('近场 {0} 米内可见；使用广场麦克风或获两人附议可传遍全区', PROXIMITY_RADIUS)}
           onClick={() => setMode(modes[(modes.indexOf(mode) + 1) % modes.length]!)}
         >
           {label}

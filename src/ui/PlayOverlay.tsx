@@ -205,7 +205,7 @@ export const useNearbyPrompt = () => {
       if (loaded) {
         return { icon: '⏏', shortLabel: t('弹唱片'), text: t('弹出唱片「{0}」', loaded.title) };
       }
-      return { icon: '📻', shortLabel: t('留声机'), text: t('留声机（手持黑胶唱片按 E 播放）') };
+      return { icon: '📻', shortLabel: t('留声机'), text: t('留声机（手持黑胶唱片按 F 或右键播放）') };
     }
     if (artifact.station?.kind === 'lectern' || artifact.catalogId === 'lectern') {
       return { icon: '📖', shortLabel: t('讲台'), text: t('打开讲台') };
@@ -330,7 +330,7 @@ export const NearbyPrompt = () => {
       onPointerLeave={stop}
     >
       {nearby === 'revive' && <i className="revive-ring" style={{ ['--p' as string]: hold }} />}
-      <kbd>E</kbd> <span>{prompt.text}</span>
+      <kbd>F</kbd> <span>{prompt.text}</span>
     </button>
   );
 };

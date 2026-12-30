@@ -1,6 +1,6 @@
 import { HEARING_LIMIT, MAX_AGENT_BUBBLE, PROXIMITY_RADIUS } from '../types/world';
 
-/** 15 米内为 1，15–25 米线性降到 0，之外听不见 */
+/** 32 米内为 1，32–38 米线性降到 0，之外听不见 */
 export const clarityAt = (dist: number): number =>
   Math.min(1, Math.max(0, (HEARING_LIMIT - dist) / (HEARING_LIMIT - PROXIMITY_RADIUS)));
 

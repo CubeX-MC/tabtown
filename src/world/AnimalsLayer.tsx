@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { isAnimalAdult, yieldReady, type AnimalRecord } from '../../packages/core/src/protocol/ecology';
 import { useTownStore } from '../state/useTownStore';
@@ -8,8 +8,9 @@ import { poseOf, stepPose, syncSeedPoses } from './ecologyRuntime';
 import { heightAt } from './relief';
 
 const SHARED_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05 });
+const ANIMAL_DETAIL_CULL_M = 45;
 
-const AnimalMesh = ({ animal, lib }: { animal: AnimalRecord; lib: AnimalModelLibrary }) => {
+const AnimalMesh = memo(({ animal, lib }: { animal: AnimalRecord; lib: AnimalModelLibrary }) => {
   const rootRef = useRef<THREE.Group>(null);
   const bodyRef = useRef<THREE.Group>(null);
   const headRef = useRef<THREE.Group>(null);
@@ -17,33 +18,53 @@ const AnimalMesh = ({ animal, lib }: { animal: AnimalRecord; lib: AnimalModelLib
   const earLRef = useRef<THREE.Group>(null);
   const earRRef = useRef<THREE.Group>(null);
   const legRefs = useRef<(THREE.Group | null)[]>([]);
-  const prevPosRef = useRef<{ x: number; z: number } | null>(null);
+  const prevXRef = useRef<number | null>(null);
+  const prevZRef = useRef<number | null>(null);
   const phaseRef = useRef(Math.abs(animal.homeX * 3.1 + animal.homeZ * 1.7));
+  const lastCheckAtRef = useRef(0);
 
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), 1_000);
-    return () => window.clearInterval(id);
-  }, []);
+  const [flags, setFlags] = useState(() => {
+    const now = Date.now();
+    return {
+      isAdult: isAnimalAdult(animal, now),
+      love: (animal.loveUntil ?? 0) > now,
+      ready: yieldReady(animal, now),
+    };
+  });
 
-  const isAdult = isAnimalAdult(animal, now);
   const model = lib.get(animal.species, animal.woolReady !== false);
   const { anchors } = model;
-  const love = (animal.loveUntil ?? 0) > now;
-  const ready = yieldReady(animal, now);
 
-  useFrame(({ clock }, dt) => {
+  useFrame(({ clock, camera }, dt) => {
     const clampedDt = Math.min(dt, 0.08);
     const pose = stepPose(animal.id, clampedDt, animal.species === 'rabbit' ? 1.85 : 1.25) ?? poseOf(animal);
     const root = rootRef.current;
     if (!root) return;
 
-    const prev = prevPosRef.current;
-    const speed = prev ? Math.hypot(pose.x - prev.x, pose.z - prev.z) / Math.max(0.008, clampedDt) : 0;
-    prevPosRef.current = { x: pose.x, z: pose.z };
-    const isMoving = speed > 0.06;
+    const nowMs = Date.now();
+    if (nowMs - lastCheckAtRef.current >= 1_000) {
+      lastCheckAtRef.current = nowMs;
+      const nextAdult = isAnimalAdult(animal, nowMs);
+      const nextLove = (animal.loveUntil ?? 0) > nowMs;
+      const nextReady = yieldReady(animal, nowMs);
+      if (nextAdult !== flags.isAdult || nextLove !== flags.love || nextReady !== flags.ready) {
+        setFlags({ isAdult: nextAdult, love: nextLove, ready: nextReady });
+      }
+    }
 
-    const adult = isAnimalAdult(animal, Date.now());
+    const prevX = prevXRef.current;
+    const prevZ = prevZRef.current;
+    const speed = prevX !== null && prevZ !== null ? Math.hypot(pose.x - prevX, pose.z - prevZ) / Math.max(0.008, clampedDt) : 0;
+    prevXRef.current = pose.x;
+    prevZRef.current = pose.z;
+
+    if (Math.hypot(pose.x - camera.position.x, pose.z - camera.position.z) > ANIMAL_DETAIL_CULL_M) {
+      root.position.set(pose.x, heightAt(pose.x, pose.z), pose.z);
+      return;
+    }
+
+    const isMoving = speed > 0.06;
+    const adult = flags.isAdult;
     const bScale = adult ? 1 : anchors.babyBodyScale;
     const hScale = adult ? 1 : anchors.babyHeadScale;
     const lScale = adult ? 1 : anchors.babyLegScale;
@@ -173,6 +194,7 @@ const AnimalMesh = ({ animal, lib }: { animal: AnimalRecord; lib: AnimalModelLib
     });
   });
 
+  const { isAdult, love, ready } = flags;
   const bodyScale = isAdult ? 1 : anchors.babyBodyScale;
   const headScale = isAdult ? 1 : anchors.babyHeadScale;
   const legScale = isAdult ? 1 : anchors.babyLegScale;
@@ -192,10 +214,10 @@ const AnimalMesh = ({ animal, lib }: { animal: AnimalRecord; lib: AnimalModelLib
         {anchors.hasEarPivots && model.earL && model.earR && anchors.earPositions && (
           <>
             <group ref={earLRef} position={[anchors.earPositions[0][0], anchors.earPositions[0][1], anchors.earPositions[0][2]]}>
-              <mesh geometry={model.earL} material={SHARED_MAT} castShadow dispose={null} />
+              <mesh geometry={model.earL} material={SHARED_MAT} dispose={null} />
             </group>
             <group ref={earRRef} position={[anchors.earPositions[1][0], anchors.earPositions[1][1], anchors.earPositions[1][2]]}>
-              <mesh geometry={model.earR} material={SHARED_MAT} castShadow dispose={null} />
+              <mesh geometry={model.earR} material={SHARED_MAT} dispose={null} />
             </group>
           </>
         )}
@@ -205,7 +227,7 @@ const AnimalMesh = ({ animal, lib }: { animal: AnimalRecord; lib: AnimalModelLib
         scale={tailScale}
         position={[anchors.tailPos[0] * bodyScale, anchors.tailPos[1] * bodyScale, anchors.tailPos[2] * bodyScale]}
       >
-        <mesh geometry={model.tail} material={SHARED_MAT} castShadow dispose={null} />
+        <mesh geometry={model.tail} material={SHARED_MAT} dispose={null} />
       </group>
       {model.legs.map((legGeo, i) => {
         const lp = anchors.legPositions[i]!;
@@ -240,7 +262,8 @@ const AnimalMesh = ({ animal, lib }: { animal: AnimalRecord; lib: AnimalModelLib
       )}
     </group>
   );
-};
+});
+AnimalMesh.displayName = 'AnimalMesh';
 
 export const AnimalsLayer = () => {
   const animals = useTownStore((s) => s.animals).filter((a) => a.alive);

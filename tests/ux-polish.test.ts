@@ -93,12 +93,12 @@ describe('TabTown UX Polish Helpers', () => {
     expect(chatScopeAt({ x: mic.pos!.x + 0.4, z: mic.pos!.z }, seeds)).toEqual({
       channel: 'chunk',
       isMic: true,
-      radiusM: 15,
+      radiusM: 32,
     });
     expect(chatScopeAt({ x: 25, z: 25 }, seeds)).toEqual({
       channel: 'proximity',
       isMic: false,
-      radiusM: 15,
+      radiusM: 32,
     });
     expect(QUICK_CHAT_CHIPS.length).toBeGreaterThanOrEqual(4);
   });

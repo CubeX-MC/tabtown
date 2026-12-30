@@ -98,6 +98,8 @@ export const AtmosphereLayer = () => {
     () => Array.from({ length: DUST_POOL }, () => ({ x: 0, y: -99, z: 0, vx: 0, vy: 0, vz: 0, life: 0, maxLife: 0.45, size: 0.12 })),
     [],
   );
+  const smokeSourcesRef = useRef<Array<{ x: number; y: number; z: number }>>([]);
+  const lastSmokeScanRef = useRef(0);
 
   const assets = useMemo(() => ({
     dotGeo: new THREE.OctahedronGeometry(0.055, 0),
@@ -228,19 +230,24 @@ export const AtmosphereLayer = () => {
       mistRef.current.instanceMatrix.needsUpdate = true;
     }
 
-    // 5. Warm rising smoke wisps from lit campfires & burning cooking stoves
+    // 5. Warm rising smoke wisps from lit campfires & burning cooking stoves (cached scan every 500ms, zero per-frame alloc)
     if (smokeRef.current) {
-      const arts = useTownStore.getState().artifacts;
       const nowMs = Date.now();
-      const sources: Array<{ x: number; y: number; z: number }> = [];
-      for (const a of arts) {
-        if (!a.pos || a.dismantled) continue;
-        if (a.catalogId === 'campfire_hearth') {
-          sources.push({ x: a.pos.x, y: heightAt(a.pos.x, a.pos.z) + 0.72, z: a.pos.z });
-        } else if (a.catalogId === 'cooking_stove') {
-          const st = a.station ?? stationForCatalog(a.catalogId, nowMs);
-          if (st?.kind === 'smelter' && evaluateSmelterState(st.smelter, nowMs).isBurning) {
-            sources.push({ x: a.pos.x + 0.24, y: heightAt(a.pos.x, a.pos.z) + 1.62, z: a.pos.z - 0.22 });
+      const sources = smokeSourcesRef.current;
+      if (level !== 'low' && nowMs - lastSmokeScanRef.current >= 500) {
+        lastSmokeScanRef.current = nowMs;
+        sources.length = 0;
+        const arts = useTownStore.getState().artifacts;
+        for (const a of arts) {
+          if (!a.pos || a.dismantled) continue;
+          if (Math.hypot(a.pos.x - px, a.pos.z - pz) > 45) continue;
+          if (a.catalogId === 'campfire_hearth') {
+            sources.push({ x: a.pos.x, y: heightAt(a.pos.x, a.pos.z) + 0.72, z: a.pos.z });
+          } else if (a.catalogId === 'cooking_stove') {
+            const st = a.station ?? stationForCatalog(a.catalogId, nowMs);
+            if (st?.kind === 'smelter' && evaluateSmelterState(st.smelter, nowMs).isBurning) {
+              sources.push({ x: a.pos.x + 0.24, y: heightAt(a.pos.x, a.pos.z) + 1.62, z: a.pos.z - 0.22 });
+            }
           }
         }
       }

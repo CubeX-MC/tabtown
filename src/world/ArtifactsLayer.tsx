@@ -8,7 +8,7 @@
  * and properly `.dispose()` memoized geometries.
  */
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { applyFadeTint, computeFadeForProfile, hexToCss } from '../../packages/core/src/protocol/fading';
 import { discLabelColor, normalizeRelicForm, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
@@ -60,25 +60,24 @@ const SPARK_GEO = new THREE.OctahedronGeometry(0.09, 0);
 const RING_GEO = new THREE.RingGeometry(0.42, 0.5, 28);
 const NOTE_GEO = new THREE.OctahedronGeometry(0.06, 0);
 
-/** Shared smooth live-haul transform + landing squash/stretch bounce & dust puff on drop. */
+const ARTIFACT_DETAIL_CULL_M = 45;
+
+/** Shared smooth live-haul transform + landing squash/stretch bounce & dust puff on drop (zero React re-render on haul ticks!). */
 const useHaulTransform = (artifact: SemanticArtifact, baseX: number, baseZ: number) => {
-  const haul = useTownStore((s) => s.activeHauls.find((h) => h.artifactId === artifact.artifactId));
   const groupRef = useRef<THREE.Group>(null);
-  const yawRef = useRef(haul?.rot ?? artifact.rot ?? 0);
+  const yawRef = useRef(artifact.rot ?? 0);
   const wasHauledRef = useRef(false);
   const dropAtRef = useRef(-1000);
 
-  useEffect(() => {
+  useFrame((_, dt) => {
+    const g = groupRef.current;
+    if (!g) return;
+    const haul = useTownStore.getState().activeHauls.find((h) => h.artifactId === artifact.artifactId);
     if (wasHauledRef.current && !haul) {
       dropAtRef.current = performance.now();
       enqueueDropDust(baseX, baseZ, artifact.physics?.footprintRadiusM ?? 0.75);
     }
     wasHauledRef.current = !!haul;
-  }, [haul, baseX, baseZ, artifact.physics?.footprintRadiusM]);
-
-  useFrame((_, dt) => {
-    const g = groupRef.current;
-    if (!g) return;
     const x = haul?.x ?? baseX;
     const z = haul?.z ?? baseZ;
     const targetRot = haul?.rot ?? artifact.rot ?? 0;
@@ -95,15 +94,15 @@ const useHaulTransform = (artifact: SemanticArtifact, baseX: number, baseZ: numb
 
   return {
     groupRef,
-    x: haul?.x ?? baseX,
-    z: haul?.z ?? baseZ,
-    rot: haul?.rot ?? artifact.rot ?? 0,
+    x: baseX,
+    z: baseZ,
+    rot: artifact.rot ?? 0,
   };
 };
 
 // ---------- 3D Media Furniture Components ----------
 
-const GramophoneNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
+const GramophoneNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
   const [hovered, setHovered] = useState(false);
   const discRef = useRef<THREE.Mesh>(null);
   const notesRef = useRef<(THREE.Mesh | null)[]>([]);
@@ -159,7 +158,7 @@ const GramophoneNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: num
       <mesh geometry={model.solid} material={MATTE_MAT} castShadow receiveShadow dispose={null} />
       {model.brass && <mesh geometry={model.brass} material={BRASS_MAT} castShadow dispose={null} />}
       {gState?.disc && (
-        <mesh ref={discRef} geometry={discGeo} material={MATTE_MAT} position={[0.02, 0.7, 0.04]} castShadow receiveShadow dispose={null} />
+        <mesh ref={discRef} geometry={discGeo} material={MATTE_MAT} position={[0.02, 0.7, 0.04]} receiveShadow dispose={null} />
       )}
       {isPlaying && [0, 1, 2].map((i) => (
         <mesh key={i} ref={(m) => { notesRef.current[i] = m; }} geometry={NOTE_GEO} dispose={null}>
@@ -174,9 +173,9 @@ const GramophoneNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: num
       )}
     </group>
   );
-};
+});
 
-const LecternNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
+const LecternNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
   const [hovered, setHovered] = useState(false);
   const { groupRef, x: liveX, z: liveZ, rot } = useHaulTransform(artifact, x, z);
   const relic = artifact.station?.kind === 'lectern' ? artifact.station.lectern.relic : null;
@@ -215,9 +214,9 @@ const LecternNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number
       )}
     </group>
   );
-};
+});
 
-const BookshelfNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
+const BookshelfNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
   const [hovered, setHovered] = useState(false);
   const { groupRef, x: liveX, z: liveZ, rot } = useHaulTransform(artifact, x, z);
   const count = artifact.station?.kind === 'bookshelf'
@@ -251,9 +250,9 @@ const BookshelfNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: numb
       )}
     </group>
   );
-};
+});
 
-const ArchiveDeskNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
+const ArchiveDeskNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
   const [hovered, setHovered] = useState(false);
   const { groupRef, x: liveX, z: liveZ, rot } = useHaulTransform(artifact, x, z);
   const model = useMemo(() => buildArchiveDeskModel(), []);
@@ -285,9 +284,9 @@ const ArchiveDeskNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: nu
       )}
     </group>
   );
-};
+});
 
-const LooseRelicNode = ({ artifact, relic, x, z }: { artifact: SemanticArtifact; relic: MediaRelicMeta; x: number; z: number }) => {
+const LooseRelicNode = memo(({ artifact, relic, x, z }: { artifact: SemanticArtifact; relic: MediaRelicMeta; x: number; z: number }) => {
   const [hovered, setHovered] = useState(false);
   const { groupRef, x: liveX, z: liveZ, rot } = useHaulTransform(artifact, x, z);
   const flashAt = useTownStore((s) => s.relicRestoreFlash[relic.id] ?? 0);
@@ -320,8 +319,8 @@ const LooseRelicNode = ({ artifact, relic, x, z }: { artifact: SemanticArtifact;
         patchTown({ inspectedRelicId: relic.id, inspectedArtifactId: null, inspectedId: null });
       }}
     >
-      <mesh geometry={model.solid} material={MATTE_MAT} castShadow receiveShadow dispose={null} />
-      {model.brass && <mesh geometry={model.brass} material={BRASS_MAT} castShadow dispose={null} />}
+      <mesh geometry={model.solid} material={MATTE_MAT} receiveShadow dispose={null} />
+      {model.brass && <mesh geometry={model.brass} material={BRASS_MAT} dispose={null} />}
       {(hovered || isRestoring) && (
         <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
           <ringGeometry args={[0.32, 0.4, 24]} />
@@ -330,7 +329,7 @@ const LooseRelicNode = ({ artifact, relic, x, z }: { artifact: SemanticArtifact;
       )}
     </group>
   );
-};
+});
 
 // ---------- Smallville Activity FX & Upgraded Hero Stations ----------
 
@@ -448,10 +447,9 @@ const ArtifactStatusPill = ({ text, visible }: { text: string; visible: boolean 
   return <primitive object={sprite.sprite} position={[0, 1.92, 0]} renderOrder={4} />;
 };
 
-const MicroArtifactNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
+const MicroArtifactNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
   const [hovered, setHovered] = useState(false);
-  const inspectedId = useTownStore((s) => s.inspectedArtifactId);
-  const isSelected = inspectedId === artifact.artifactId;
+  const isSelected = useTownStore((s) => s.inspectedArtifactId === artifact.artifactId);
   const { groupRef, x: liveX, z: liveZ, rot } = useHaulTransform(artifact, x, z);
 
   // Use bespoke handcrafted low-poly hero mesh when available; fall back to MicroGeometryMesh for custom sculpts.
@@ -512,9 +510,9 @@ const MicroArtifactNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: 
       <ArtifactStatusPill text={pillText} visible={showPill} />
     </group>
   );
-};
+});
 
-const ArtifactTotem = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
+const ArtifactTotem = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
   const groundY = heightAt(x, z);
   const floatY = groundY + (artifact.parentKind === 'prop' ? 1.9 : 0.92);
   const color = RULE_COLOR[artifact.accessRule];
@@ -528,7 +526,8 @@ const ArtifactTotem = ({ artifact, x, z }: { artifact: SemanticArtifact; x: numb
     stem: new THREE.CylinderGeometry(0.025, 0.09, 0.36, 8),
   }), []);
   useEffect(() => () => Object.values(geos).forEach((g) => g.dispose()), [geos]);
-  useFrame(({ clock }) => {
+  useFrame(({ clock, camera }) => {
+    if (Math.hypot(x - camera.position.x, z - camera.position.z) > ARTIFACT_DETAIL_CULL_M) return;
     const t = clock.elapsedTime + x * 0.7 + z * 0.3;
     if (crystal.current) {
       crystal.current.position.y = floatY + Math.sin(t * 2.1) * 0.07;
@@ -551,7 +550,7 @@ const ArtifactTotem = ({ artifact, x, z }: { artifact: SemanticArtifact; x: numb
     <group onClick={select}>
       {artifact.parentKind === 'chunk_ground' && (
         <>
-          <mesh geometry={geos.stem} position={[x, groundY + 0.18, z]} castShadow receiveShadow>
+          <mesh geometry={geos.stem} position={[x, groundY + 0.18, z]} receiveShadow>
             <meshStandardMaterial color="#5c5349" roughness={0.75} metalness={0.2} />
           </mesh>
           <mesh ref={sigil} geometry={geos.sigil} position={[x, groundY + 0.04, z]} rotation-x={-Math.PI / 2}>
@@ -567,7 +566,7 @@ const ArtifactTotem = ({ artifact, x, z }: { artifact: SemanticArtifact; x: numb
       </mesh>
     </group>
   );
-};
+});
 
 /** Unified 3D semantic artifacts, Archive Corner media furniture, hero fixtures, loose relics, and live haul preview. */
 export const ArtifactsLayer = () => {

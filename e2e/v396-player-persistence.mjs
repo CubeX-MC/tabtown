@@ -176,7 +176,7 @@ try {
     8_000,
     150,
   );
-  await w.page.keyboard.press('KeyE');
+  await w.page.keyboard.press('KeyF');
   const playing = await waitFor(async () => {
     const snap = await w.page.evaluate(() => {
       const g = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_gramophone');
@@ -192,9 +192,9 @@ try {
       };
     });
     return snap.cid === setup.cid && snap.noteCount === 6 ? snap : null;
-  }, 'reloaded disc playing on gramophone via [E]', 8_000, 150);
+  }, 'reloaded disc playing on gramophone via [F]', 8_000, 150);
   report.check(
-    'reloaded disc played directly on Plaza Gramophone via [E] with zero modal',
+    'reloaded disc played directly on Plaza Gramophone via [F] with zero modal',
     playing.playing && playing.title === 'Reload Persist Groove' && playing.durationSec > 2 && playing.modalCount === 0 && !playing.lastError,
     JSON.stringify(playing),
   );
