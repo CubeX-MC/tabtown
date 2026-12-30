@@ -5,12 +5,14 @@
  * Responsive: centered card on desktop, clean bottom sheet on mobile (<= 768px).
  */
 import { useEffect } from 'react';
+import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { BOOKSHELF_CAPACITY } from '../../packages/core/src/protocol/stations';
 import { useTown } from '../app/context';
 import { playPaperRustle } from '../audio/foley';
 import { t } from '../i18n';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
+import { decideMediaStationKey, isArtifactStageInputElement } from '../world/directActions';
 
 export const MediaStationModal = () => {
   const town = useTown();
@@ -29,8 +31,23 @@ export const MediaStationModal = () => {
     if (artifact && kind) playPaperRustle();
   }, [artifact?.artifactId, kind]);
 
+  useEffect(() => {
+    if (!artifact || !kind) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.repeat || e.metaKey || e.ctrlKey || e.altKey) return;
+      const isTyping = isArtifactStageInputElement(e.target) || isArtifactStageInputElement(document.activeElement);
+      if (decideMediaStationKey(e.code, isTyping) !== 'close') return;
+      e.preventDefault();
+      e.stopPropagation();
+      patchTown({ mediaStationId: null });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [artifact?.artifactId, kind]);
+
   if (!artifact || !kind) return null;
   const close = () => patchTown({ mediaStationId: null });
+  const physics = resolveArtifactPhysics(artifact);
 
   const act = (err: string | null | undefined, okMsg?: string) => {
     if (err) showToast(err);
@@ -46,24 +63,25 @@ export const MediaStationModal = () => {
         aria-modal="true"
         aria-label={t('讲台')}
         onClick={(e) => { if (e.target === e.currentTarget) close(); }}
-        onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') close(); }}
       >
         <div className="relic-modal media-station-modal">
-          <div className="artifact-actions">
-            <button type="button" onClick={() => { const err = town.startHaul(artifact.artifactId); if (err) showToast(err); }}>{t('搬运 / 推动')}</button>
-            <button type="button" onClick={() => { const err = town.damageArtifact(artifact.artifactId); if (err) showToast(err); }}>{t('敲击 / 破坏')}</button>
-          </div>
           <div className="relic-header">
             <div className="relic-title-row">
               <span className="relic-icon" aria-hidden="true">📖</span>
               <div>
-                <h2>{t('讲台')}</h2>
+                <div className="inspector-title">
+                  <h2>{t('讲台')}</h2>
+                  <em className="mini-pill">{Math.round(physics.durability)} / {Math.round(physics.maxDurability)}</em>
+                </div>
                 <div className="relic-sub">
                   <span>{relic ? relic.title : t('空置 · 可摆放书籍或软盘')}</span>
                 </div>
               </div>
             </div>
-            <button type="button" className="relic-close" onClick={close} aria-label={t('关闭')}>×</button>
+            <button type="button" className="panel-close-btn relic-close" onClick={close} aria-label={t('关闭')}>
+              <span className="close-x" aria-hidden="true">×</span>
+              <kbd>Esc</kbd>
+            </button>
           </div>
 
           {relic ? (
@@ -125,6 +143,10 @@ export const MediaStationModal = () => {
               })}
             </div>
           </div>
+
+          <p className="panel-key-hints">
+            <kbd>E / Esc</kbd>{t('关闭')}
+          </p>
         </div>
       </div>
     );
@@ -141,24 +163,25 @@ export const MediaStationModal = () => {
       aria-modal="true"
       aria-label={t('书架')}
       onClick={(e) => { if (e.target === e.currentTarget) close(); }}
-      onKeyDown={(e) => { e.stopPropagation(); if (e.key === 'Escape') close(); }}
     >
       <div className="relic-modal media-station-modal">
-        <div className="artifact-actions">
-          <button type="button" onClick={() => { const err = town.startHaul(artifact.artifactId); if (err) showToast(err); }}>{t('搬运 / 推动')}</button>
-          <button type="button" onClick={() => { const err = town.damageArtifact(artifact.artifactId); if (err) showToast(err); }}>{t('敲击 / 破坏')}</button>
-        </div>
         <div className="relic-header">
           <div className="relic-title-row">
             <span className="relic-icon" aria-hidden="true">📚</span>
             <div>
-              <h2>{t('书架')}</h2>
+              <div className="inspector-title">
+                <h2>{t('书架')}</h2>
+                <em className="mini-pill">{Math.round(physics.durability)} / {Math.round(physics.maxDurability)}</em>
+              </div>
               <div className="relic-sub">
                 <span>{t('已存放 {0}/{1} 件介质', slots.filter(Boolean).length, BOOKSHELF_CAPACITY)}</span>
               </div>
             </div>
           </div>
-          <button type="button" className="relic-close" onClick={close} aria-label={t('关闭')}>×</button>
+          <button type="button" className="panel-close-btn relic-close" onClick={close} aria-label={t('关闭')}>
+            <span className="close-x" aria-hidden="true">×</span>
+            <kbd>Esc</kbd>
+          </button>
         </div>
 
         <div className="bookshelf-grid">
@@ -222,6 +245,10 @@ export const MediaStationModal = () => {
             })}
           </div>
         </div>
+
+        <p className="panel-key-hints">
+          <kbd>E / Esc</kbd>{t('关闭')}
+        </p>
       </div>
     </div>
   );

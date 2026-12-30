@@ -1,0 +1,64 @@
+# Specification: Persistence, Cold/Hot Storage & P2P Transport
+
+Canonical code sources:
+- Core transport & net types: [`packages/core/src/net/`](../../packages/core/src/net/), [`packages/core/src/protocol/mediaRelic.ts`](../../packages/core/src/protocol/mediaRelic.ts), [`packages/core/src/protocol/farming.ts`](../../packages/core/src/protocol/farming.ts), [`packages/core/src/protocol/ecology.ts`](../../packages/core/src/protocol/ecology.ts), [`packages/core/src/protocol/stations.ts`](../../packages/core/src/protocol/stations.ts)
+- Receiver validation: [`src/net/validator.ts`](../../src/net/validator.ts)
+- Yjs world & cold store: [`src/state/yjsWorld.ts`](../../src/state/yjsWorld.ts), [`src/state/coldStore.ts`](../../src/state/coldStore.ts)
+- Human player persistence: [`src/state/playerPersistence.ts`](../../src/state/playerPersistence.ts)
+- Browser media blobs & Local Vault: [`src/state/mediaBlobStore.ts`](../../src/state/mediaBlobStore.ts), [`src/ui/ArchiveMintModal.tsx`](../../src/ui/ArchiveMintModal.tsx)
+- Daemon persistence & archive: [`packages/daemon/src/daemon.ts`](../../packages/daemon/src/daemon.ts), [`packages/daemon/src/adapters/fileStorage.ts`](../../packages/daemon/src/adapters/fileStorage.ts), [`packages/daemon/src/archiveStore.ts`](../../packages/daemon/src/archiveStore.ts), [`packages/daemon/src/cli.ts`](../../packages/daemon/src/cli.ts)
+
+---
+
+## 1. Three-Channel Transport Boundary
+
+Both browsers and `tabtown-daemon` default to a single unified WebRTC P2P mesh (`--transport webrtc`, using `node-datachannel` in Node). Public Nostr relays, WebTorrent trackers, and MQTT brokers serve solely as multiplexed signaling discovery sources; `--transport relay` remains a daemon fallback.
+
+| Channel | Reliability | Cadence | Permitted Payloads |
+| --- | --- | --- | --- |
+| **A — Transform** | Unreliable | `~15 Hz` (suppressed when idle) | `pos`, `rotY`, `anim`, `pose`, `heldItemId`, `hp`, `hunger`, `vitalState`, `poise` (never persisted) |
+| **B — Signed Events** | Reliable, Ed25519-signed | Event-driven | `chat`, `distress_call`, `sensory_sound`, `haul_pose` (`120 ms` ephemeral), `media_probe`/`have`/`want`/`chunk`, `ballot_*`, `checkpoint_publish`, `claim_*`, `trust_list`, `native_*` |
+| **C — Yjs CRDT** | State-vector anti-entropy | On mutation only | Signed envelopes in per-chunk `Y.Doc` maps (`props`, `notes`, `knowledge`, `log`, `portals`, `witness`, `activations`, `poses`, `voxels`, `voxelTags`, `disputes`, `artifacts`, `artifactStates`, `groundItems`, `containers`, `incidents`, `crops`, `animals`, `relics`, `nativeAgents`, `nativeSponsors`) |
+
+**Receiver-side verification (`src/net/validator.ts`)**: Receivers independently reject invalid records by checking Ed25519 signature, clock bounds (`isFromFuture`), per-type rate limits (`RATE_RULES`), replay `seq`, reach distance, speed cap (`createMovementValidator`), downed-actor movement freeze, and payload schema.
+
+## 2. Cold/Hot Separation & Timestamp-Driven State
+
+- **Zero raw bytes in Yjs**: `relics` stores only `MediaRelicMeta` (`<= MAX_RELIC_META_JSON_BYTES = 450 B`). `yjsWorld.putRelic()` enforces `isMediaRelicMeta()`.
+- **Blob validation (`mediaRelic.ts`)**:
+  - Hard size cap: `MAX_RELIC_BYTES = 65_536` (`64 KB`).
+  - Content-addressed ID: SHA-256 hex digest computed via WebCrypto (`computeCid`), re-verified on every `put()` in both `mediaBlobStore.ts` and `archiveStore.ts`.
+  - Format checks: `.mid`/`.midi` must pass `MThd` header check (`isMidiHeader`); text formats must be valid UTF-8 plain text; optional `pointerUri` must match `ALLOWED_POINTER_SCHEMES` (`https://`, `magnet:?xt=urn:btih:`, `ipfs://`, `nostr:`).
+- **On-demand slice streaming**: Missing blobs exchange over WebRTC in `MEDIA_CHUNK_SLICE_BYTES = 16 KB` slices (`media_probe` → `media_have` → `media_want` → `media_chunk`). Zero online seeders surfaces as **Lost Media** until a holder returns.
+- **Zero high-frequency Yjs writes**: Crop growth (`farming.ts`), animal breeding/yield cooldowns (`ecology.ts`), smelter burn progress (`stations.ts`), Gramophone playback offset (`evaluateGramophoneState`), and relic fade (`fading.ts`) MUST derive purely from stored timestamps (`settledAt`, `lastTouchedAt`, etc.).
+
+## 3. Browser Human-Player Persistence (`playerPersistence.ts`)
+
+Introduced in `v3.9.6` so returning players never lose items, media relics, vitals, or location across reloads:
+- **Dual storage**: Writes both IndexedDB (`kvSet` via `src/crypto/idb.ts`) and a synchronous `localStorage` mirror (survives abrupt tab close / reload races). On load, `loadPlayerState()` picks the valid snapshot with the newer `savedAt`.
+- **Keying & schema**: Key format `tabtown-player-v1:<normalizedRoom>:<stableActorId>` with `schemaVersion: 1` (`PLAYER_STATE_VERSION`). Debounced saves run at `PLAYER_SAVE_DEBOUNCE_MS = 150`, with explicit `flushNow()` on visibility/unload hooks and `dispose()` on shutdown.
+- **Hydration order**: `src/app/townClient.ts` calls `hydratePlayerState(stored.playerState ?? null, ...)` **before** any starter-pack/spawn initialization.
+- **Non-stackable relic protection**: `sanitizeItemSlot()` explicitly allowlists compact `MediaRelicMeta` fields (stripping unexpected bytes) and enforces `qty: 1` on non-stackable / `slot.relic` items.
+- **Offline vitals freeze**: `hydratePlayerState()` resets `lastVitalSyncAt = now` so offline elapsed time never starves or kills a returning player. Downed state persists cleanly with `downedReason`.
+- **Post-seed anti-trap**: Restored positions set `needsPostSeedAntiTrap = true` so players are pushed cleanly outward if new world geometry overlaps their saved coordinates.
+
+## 4. Browser Media Store & `Local Vault` (`mediaBlobStore.ts`, `ArchiveMintModal.tsx`)
+
+- Stored in dedicated IndexedDB database **`tabtown-media-blobs`** (stores `blobs` and `blocked`).
+- Enforces `MAX_UNPINNED_BLOB_BYTES = 20 MB` LRU eviction on unpinned blobs; **pinned** blobs are exempt from eviction.
+- Local sovereignty: `block(cid)` deletes local bytes and records the CID in `blocked` so the node refuses to store or seed it.
+- **`Local Vault` tab (`ArchiveMintModal.tsx`)**: Lists locally pinned and cached blobs (`listMeta()`), showing CID prefix, size, format, and pin status, with one-click **Re-mint to Backpack** recovery (`handleRemint`) even if an original world relic copy was lost or hidden.
+
+## 5. Room-Scoped Chunk IndexedDB (`yjsWorld.ts`, `coldStore.ts`)
+
+Chunk persistence IS room-scoped as of `v3.10`:
+- **Default / public main room** (`roomId` empty, `'main'`, or `'default'`): preserves backward-compatible prefix **`town-v1-chunk-<chunk>`** (`DB_PREFIX`).
+- **Custom `?room=<id>` rooms**: sanitized (`[a-zA-Z0-9_-]`, max 48 chars) and namespaced to **`town-v1-room-<safeId>-chunk-<chunk>`** (`ROOM_DB_PREFIX`).
+- Both live docs (`createYjsWorld`) and cold-store access (`readCold`, `writeCold`, `listStoredChunks`) take `roomId` and route through `chunkDbName(chunk, roomId)`.
+- `wipeLocalWorld(roomId?)` clears only the targeted room when `roomId` is passed, or all `DB_PREFIX` / `ROOM_DB_PREFIX` chunk DBs when omitted.
+
+## 6. Daemon Persistence (`daemon.ts`, `archiveStore.ts`)
+
+- **State file**: `createFileStorage(dirname(resolve(identityFile)))` persists JSON keys in **`state.json`** beside `--identity` (`state:citizen`, `state:creditLists`, `state:episodicMemory`, `state:budgetUsage`, `state:materials`, `state:firstSeen`, `state:natives`, `state:nativeRedeemed`).
+- **Clean flush**: `flushCitizenState()` runs debounced (`250 ms`), immediately after `record_memory`, after critical tool results, and unconditionally inside `stop()` before shutdown exits.
+- **Disk archive (`--archive-dir` / `TABTOWN_ARCHIVE_DIR`)**: When set, `createDaemonArchiveStore()` persists `<archiveDir>/<cid>.bin` plus `index.json`, re-verifying SHA-256 on every `put()` and enforcing `MAX_RELIC_BYTES`. When unset, it runs cleanly in memory.
