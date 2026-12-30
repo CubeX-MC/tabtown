@@ -8,6 +8,7 @@ import {
   findPeerHaul,
   isArtifactDamaged,
   isCustomInspectableArtifact,
+  isPortalArtifact,
   type RepairMaterialId,
 } from '../directActions';
 
@@ -31,6 +32,7 @@ export type McRmbAction =
   | { type: 'wish_fountain'; artifactId: string }
   | { type: 'play_piano'; artifactId: string }
   | { type: 'open_archive_desk' }
+  | { type: 'open_portal'; artifactId: string }
   | { type: 'open_media_station'; artifactId: string }
   | { type: 'open_station'; artifactId: string }
   | { type: 'inspect_artifact'; artifactId: string }
@@ -119,6 +121,9 @@ export const decideMcRmbAction = (input: {
         }
         if (a.station?.kind === 'archive_desk' || a.catalogId === 'archive_desk') {
           return { type: 'open_archive_desk' };
+        }
+        if (isPortalArtifact(a)) {
+          return { type: 'open_portal', artifactId: a.artifactId };
         }
         if (a.station?.kind === 'lectern' || a.station?.kind === 'bookshelf' || a.catalogId === 'lectern' || a.catalogId === 'bookshelf') {
           return { type: 'open_media_station', artifactId: a.artifactId };

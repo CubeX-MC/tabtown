@@ -40,7 +40,8 @@ export const createPicker = (canvas: HTMLCanvasElement, camera: THREE.Camera, to
     };
     for (const a of artifacts) {
       if (a.parentKind !== 'chunk_ground' || !a.pos) continue;
-      probe('artifact', a.artifactId, a.pos.x, heightAt(a.pos.x, a.pos.z) + 0.65, a.pos.z, 0.9);
+      const isPortal = a.propKind === 'portal_arch' || a.propKind === 'portal' || a.propKind === 'portal_gate' || a.catalogId === 'portal_arch' || a.catalogId === 'portal_gate';
+      probe('artifact', a.artifactId, a.pos.x, heightAt(a.pos.x, a.pos.z) + (isPortal ? 1.55 : 0.65), a.pos.z, isPortal ? 2.1 : 0.9);
     }
     for (const c of containers) {
       probe('container', c.id, c.pos.x, heightAt(c.pos.x, c.pos.z) + 0.45, c.pos.z, 0.8);

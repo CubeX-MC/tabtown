@@ -359,6 +359,7 @@ const EN_V35: Readonly<Record<string, string>> = {
   'DPR 1、仅接触阴影、精简粒子与草丛，帧率最稳': 'DPR 1, contact shadows only, minimal particles and grass for steadiest frame pacing.',
   'DPR ≤ 1.5、1024 柔和阴影与适中粒子，多人同屏流畅': 'DPR ≤ 1.5, 1024 soft shadows, moderate particles — smooth 60 FPS with 10+ peers.',
   'DPR ≤ 2、2048 阴影、高密草木与泛光，适合独立显卡': 'DPR ≤ 2, 2048 shadows, dense flora and bloom for dedicated GPUs.',
+  '开启传送门': 'Open Portal',
   '网络诊断': 'Connection Diagnostics',
   '正常': 'Healthy',
   '受限': 'Limited',

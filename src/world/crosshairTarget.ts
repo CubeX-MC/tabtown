@@ -58,6 +58,66 @@ const raySphereHitDist = (
   return clamped;
 };
 
+const rayObbHitDist = (
+  ray: Ray3,
+  cx: number,
+  cy: number,
+  cz: number,
+  hx: number,
+  hy: number,
+  hz: number,
+  rotY: number,
+  maxReach: number,
+): number | null => {
+  const lenSq = ray.direction.x ** 2 + ray.direction.y ** 2 + ray.direction.z ** 2;
+  if (lenSq < 1e-8) return null;
+  const invLen = 1 / Math.sqrt(lenSq);
+  const dx = ray.direction.x * invLen;
+  const dy = ray.direction.y * invLen;
+  const dz = ray.direction.z * invLen;
+  // Transform ray into portal local space (inverse Y rotation)
+  const cos = Math.cos(-rotY);
+  const sin = Math.sin(-rotY);
+  const rx = ray.origin.x - cx;
+  const ry = ray.origin.y - cy;
+  const rz = ray.origin.z - cz;
+  const ox = rx * cos - rz * sin;
+  const oy = ry;
+  const oz = rx * sin + rz * cos;
+  const ldx = dx * cos - dz * sin;
+  const ldy = dy;
+  const ldz = dx * sin + dz * cos;
+
+  const slabs: ReadonlyArray<[number, number, number]> = [
+    [ox, ldx, hx],
+    [oy, ldy, hy],
+    [oz, ldz, hz],
+  ];
+  let tMin = -Infinity;
+  let tMax = Infinity;
+  for (const [o, d, half] of slabs) {
+    if (Math.abs(d) < 1e-6) {
+      if (o < -half || o > half) return null;
+      continue;
+    }
+    const t1 = (-half - o) / d;
+    const t2 = (half - o) / d;
+    tMin = Math.max(tMin, Math.min(t1, t2));
+    tMax = Math.min(tMax, Math.max(t1, t2));
+    if (tMin > tMax) return null;
+  }
+  const hit = tMin >= 0 ? tMin : tMax >= 0 ? 0 : null;
+  if (hit === null || hit > maxReach) return null;
+  return hit;
+};
+
+const isPortalKind = (a: SemanticArtifact): boolean =>
+  a.propKind === 'portal_arch'
+  || a.propKind === 'portal'
+  || a.propKind === 'portal_gate'
+  || a.catalogId === 'portal_arch'
+  || a.catalogId === 'portal_gate';
+
 const artifactHitRadius = (a: SemanticArtifact): { r: number; midY: number } => {
   const key = a.buildingKind ?? a.propKind ?? a.station?.kind ?? a.catalogId ?? '';
   if (a.relic) return { r: 0.42, midY: 0.25 };
@@ -127,6 +187,22 @@ export const resolveCrosshairTarget = (input: {
   for (const a of input.artifacts) {
     if (a.dismantled || a.parentKind !== 'chunk_ground' || !a.pos) continue;
     const dPlayer = distFromPlayer(a.pos.x, a.pos.z);
+    if (isPortalKind(a)) {
+      if (dPlayer > maxReach + 2.2) continue;
+      const rayD = rayObbHitDist(
+        input.ray,
+        a.pos.x,
+        h(a.pos.x, a.pos.z) + 1.75,
+        a.pos.z,
+        2.15 + assist,
+        1.85 + assist,
+        0.95 + assist,
+        a.rot ?? 0,
+        camMax,
+      );
+      if (rayD !== null) consider({ kind: 'artifact', id: a.artifactId, artifact: a, dist: dPlayer }, rayD);
+      continue;
+    }
     const { r, midY } = artifactHitRadius(a);
     if (dPlayer > maxReach + r * 0.5) continue;
     const rayD = raySphereHitDist(input.ray, a.pos.x, h(a.pos.x, a.pos.z) + midY, a.pos.z, r + assist, camMax);
