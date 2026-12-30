@@ -1,7 +1,8 @@
 import { useEffect } from 'react';
 import { t } from '../i18n';
 import { useTown } from '../app/context';
-import { interact } from '../app/interact';
+import { executeDirectDismantle, executeDirectHaul, executeDirectInspect, interact } from '../app/interact';
+import { pointer } from '../world/pointer';
 import { isInputFocused, stepBuildRotation } from '../state/ux';
 import { patchTown, showToast, useTownStore, type MeshLayers } from '../state/useTownStore';
 import { ActorCard } from './ActorCard';
@@ -39,17 +40,43 @@ const useHotkeys = () => {
   const town = useTown();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const { panel, nearby, isBuilding, isPoseMenuOpen, isChatSheetOpen, inspectedRelicId, isArchiveMintOpen, activeHauls } = useTownStore.getState();
-      if (isInputFocused(e.target, document.activeElement, panel) || inspectedRelicId || isArchiveMintOpen || e.metaKey || e.altKey) return;
+      const {
+        panel,
+        nearby,
+        isBuilding,
+        isPoseMenuOpen,
+        isChatSheetOpen,
+        inspectedRelicId,
+        inspectedArtifactId,
+        mediaStationId,
+        stationModalId,
+        isChronicleOpen,
+        isArchiveMintOpen,
+        activeHauls,
+      } = useTownStore.getState();
+      if (
+        isInputFocused(e.target, document.activeElement, panel)
+        || inspectedRelicId
+        || inspectedArtifactId
+        || mediaStationId
+        || stationModalId
+        || isChronicleOpen
+        || isArchiveMintOpen
+        || e.metaKey
+        || e.altKey
+      ) return;
       const isLeadingHaul = activeHauls.some((h) => h.leaderId === town.peerId);
       const isSeated = town.body.isSeated();
+      const hasCrosshairArt = pointer.crosshair?.kind === 'artifact';
       if (e.code === 'KeyH' && useTownStore.getState().vitalState === 'downed') { const err = town.distressCall(); if (err) showToast(err); }
       else if (e.code === 'KeyF' && !isLeadingHaul) { const err = town.consumeHeld(); if (err) showToast(err); }
       else if (e.ctrlKey) return;
-      else if (e.code === 'KeyE' && (nearby || isLeadingHaul || isSeated)) interact(town, { shiftKey: e.shiftKey });
+      else if (e.code === 'KeyE' && (nearby || isLeadingHaul || isSeated || hasCrosshairArt)) interact(town, { shiftKey: e.shiftKey });
+      else if (e.code === 'KeyG') executeDirectHaul(town);
+      else if (e.code === 'KeyI') executeDirectInspect(town);
+      else if (e.code === 'Delete' || e.code === 'Backspace') executeDirectDismantle(town);
       else if (e.code === 'KeyB') toggleBuild();
       else if (e.code === 'KeyR' && isBuilding && !isLeadingHaul) patchTown((s) => ({ buildRotY: stepBuildRotation(s.buildRotY, 45) }));
-      else if (e.code === 'KeyG') town.beckon();
       else if (e.code === 'Tab') toggleMesh();
       else if (e.code === 'Escape' && isChatSheetOpen) patchTown({ isChatSheetOpen: false });
       else if (e.code === 'Escape' && isPoseMenuOpen) togglePoseMenu();

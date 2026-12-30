@@ -36,6 +36,8 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
   const pressed = new Set<string>();
   let crouchToggle = false;
   let ctrlHeld = false;
+  let shiftHeld = false;
+  let spaceHeld = false;
   const { controls } = town.body;
 
   const syncCrouch = () => {
@@ -45,6 +47,8 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
     pressed.clear();
     controls.isRunning = false;
     ctrlHeld = false;
+    shiftHeld = false;
+    spaceHeld = false;
     crouchToggle = false;
     controls.isCrouching = false;
     controls.isGliding = false;
@@ -83,7 +87,7 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
     }
     switch (e.code) {
       case 'Space':
-        if (useTownStore.getState().viewMode === 'observer') return true;
+        if (useTownStore.getState().cameraMode === 'overview') return true;
         town.touch();
         town.body.jump();
         controls.isGliding = true;
@@ -125,11 +129,24 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
       || isInputFocused(e.target, document.activeElement, panel)
     ) return;
     if (e.code.startsWith('Shift')) {
+      shiftHeld = true;
       const vitals = useTownStore.getState();
+      if (vitals.cameraMode === 'overview') {
+        controls.isRunning = false;
+        e.preventDefault();
+        return;
+      }
       const canSprint = vitals.hp >= 30 && vitals.hunger >= 30 && vitals.vitalState !== 'downed' && !controls.isCrouching;
       controls.isRunning = canSprint;
       if (!canSprint && !e.repeat) town.hintSprintLock?.();
       return;
+    }
+    if (e.code === 'Space' && !isKeyboardOnButton(e.target) && !e.metaKey && !e.altKey) {
+      spaceHeld = true;
+      if (useTownStore.getState().cameraMode === 'overview') {
+        e.preventDefault();
+        return;
+      }
     }
     if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
       ctrlHeld = true;
@@ -157,12 +174,18 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
   };
   const onUp = (e: KeyboardEvent) => {
     pressed.delete(e.code);
-    if (e.code.startsWith('Shift')) controls.isRunning = false;
+    if (e.code.startsWith('Shift')) {
+      shiftHeld = false;
+      controls.isRunning = false;
+    }
     if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
       ctrlHeld = false;
       syncCrouch();
     }
-    if (e.code === 'Space') controls.isGliding = false;
+    if (e.code === 'Space') {
+      spaceHeld = false;
+      controls.isGliding = false;
+    }
   };
 
   window.addEventListener('keydown', onDown);
@@ -177,6 +200,8 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
       return {
         right: moves.reduce((sum, [x]) => sum + x, 0) + town.joystick.x,
         forward: moves.reduce((sum, [, z]) => sum + z, 0) + town.joystick.y,
+        isSpaceHeld: spaceHeld,
+        isShiftHeld: shiftHeld,
         isRunning: (() => {
           const want = controls.isRunning || Math.hypot(town.joystick.x, town.joystick.y) > 0.97;
           if (!want) return false;

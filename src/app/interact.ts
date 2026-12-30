@@ -1,7 +1,21 @@
+import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import { playRepairChime } from '../audio/foley';
 import { t } from '../i18n';
+import { pushRestoration } from '../state/fx';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
+import {
+  createDismantleConfirmGuard,
+  decideHaulKeyAction,
+  findHeldRepairMaterial,
+  isArtifactDamaged,
+  resolveActiveTargetArtifact,
+} from '../world/directActions';
+import { pointer } from '../world/pointer';
+import { artifactTitle } from './artifactCopy';
 import type { TownClient } from './townClient';
+
+const dismantleGuard = createDismantleConfirmGuard();
 
 export const isGramophoneArtifact = (art: SemanticArtifact | undefined): boolean =>
   !!art && (art.station?.kind === 'gramophone' || art.catalogId === 'gramophone');
@@ -26,10 +40,135 @@ export const findOtherDiscSlotIndex = (): number => {
   );
 };
 
+export const repairArtifactWithFeedback = (
+  town: TownClient,
+  artifact: SemanticArtifact,
+  itemId: string,
+): boolean => {
+  const before = resolveArtifactPhysics(artifact).durability;
+  const err = town.repairArtifact(artifact.artifactId, itemId);
+  if (err) {
+    showToast(err);
+    return false;
+  }
+  const updated = useTownStore.getState().artifacts.find((a) => a.artifactId === artifact.artifactId);
+  const after = updated ? resolveArtifactPhysics(updated).durability : before;
+  const restored = Math.max(0, Math.round(after - before));
+  playRepairChime();
+  if (artifact.pos) {
+    pushRestoration(`repair:${artifact.artifactId}:${Date.now()}`, artifact.pos.x, artifact.pos.z);
+  }
+  showToast(t('已修复「{0}」(+{1} 耐久)', artifactTitle(artifact), restored));
+  return true;
+};
+
+export const dismantleArtifactWithConfirm = (
+  town: TownClient,
+  artifact: SemanticArtifact,
+): boolean => {
+  const decision = dismantleGuard.check(artifact, town.peerId);
+  if (decision === 'ignore') return false;
+  const title = artifactTitle(artifact);
+  if (decision === 'confirm') {
+    showToast(t('再次按 Delete 确认拆除「{0}」', title));
+    return false;
+  }
+  const err = town.removeArtifact(artifact.artifactId);
+  if (err) {
+    showToast(err);
+    return false;
+  }
+  showToast(t('已拆除「{0}」', title));
+  return true;
+};
+
+const currentTargetArtifact = (town: TownClient): SemanticArtifact | null => {
+  const s = useTownStore.getState();
+  if (!town.self?.pos) return null;
+  return resolveActiveTargetArtifact({
+    cameraMode: s.cameraMode,
+    crosshair: pointer.crosshair,
+    playerPos: town.self.pos,
+    artifacts: s.artifacts,
+    activeHauls: s.activeHauls,
+  });
+};
+
+/** Direct `G` key: drop active haul, assist peer haul, pocket light relic, or start hauling with zero popup. */
+export const executeDirectHaul = (town: TownClient): void => {
+  const s = useTownStore.getState();
+  if (s.vitalState === 'downed') return;
+  const leading = s.activeHauls.find((h) => h.leaderId === town.peerId);
+  const target = leading ? null : currentTargetArtifact(town);
+  const action = decideHaulKeyAction({
+    leadingHaulId: leading?.artifactId ?? null,
+    target,
+    activeHauls: s.activeHauls,
+    peerId: town.peerId,
+  });
+  switch (action.type) {
+    case 'finish_haul': {
+      const err = town.finishHaul(action.artifactId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'assist_haul': {
+      const err = town.assistHaul(action.artifactId);
+      if (err) showToast(err);
+      else if (target) showToast(t('已加入合搬「{0}」', artifactTitle(target)));
+      return;
+    }
+    case 'pickup': {
+      const err = town.pickupArtifact(action.artifactId);
+      if (err) showToast(err);
+      else if (target) showToast(t('已拾取「{0}」', artifactTitle(target)));
+      return;
+    }
+    case 'start_haul': {
+      const err = town.startHaul(action.artifactId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'noop':
+      return;
+  }
+};
+
+/** Direct `Delete`/`Backspace` key: dismantle owned prop immediately (2-press confirm for >=1000kg). */
+export const executeDirectDismantle = (town: TownClient): void => {
+  const s = useTownStore.getState();
+  if (s.vitalState === 'downed') return;
+  if (s.activeHauls.some((h) => h.leaderId === town.peerId)) return;
+  const target = currentTargetArtifact(town);
+  if (!target) return;
+  dismantleArtifactWithConfirm(town, target);
+};
+
+/** Explicit `I` key: unlock pointer if locked and open `ArtifactStage` for the active target. */
+export const executeDirectInspect = (town: TownClient): void => {
+  const s = useTownStore.getState();
+  if (s.vitalState === 'downed') return;
+  const target = currentTargetArtifact(town);
+  if (!target) return;
+  if (typeof document !== 'undefined' && document.pointerLockElement) {
+    try { document.exitPointerLock(); } catch { /* ignore */ }
+  }
+  patchTown({
+    inspectedArtifactId: target.artifactId,
+    mediaStationId: null,
+    stationModalId: null,
+    inspectedId: null,
+    inspectedRelicId: null,
+  });
+};
+
 export const interactWithGramophone = (town: TownClient, art: SemanticArtifact, shiftKey = false): void => {
   const state = useTownStore.getState();
   town.unlockGramophoneAudio();
   if (shiftKey) {
+    if (typeof document !== 'undefined' && document.pointerLockElement) {
+      try { document.exitPointerLock(); } catch { /* ignore */ }
+    }
     patchTown({ inspectedArtifactId: art.artifactId, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });
     return;
   }
@@ -71,8 +210,9 @@ export const interactWithGramophone = (town: TownClient, art: SemanticArtifact, 
 
 /** 使用身边的东西：按 E、点提示按钮或锁定鼠标时按右键 */
 export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): void => {
-  const { nearby, nearbyId } = useTownStore.getState();
-  const leading = useTownStore.getState().activeHauls.find((h) => h.leaderId === town.peerId);
+  const s = useTownStore.getState();
+  const { nearby, nearbyId } = s;
+  const leading = s.activeHauls.find((h) => h.leaderId === town.peerId);
   if (leading) {
     const err = town.finishHaul(leading.artifactId);
     if (err) showToast(err);
@@ -82,8 +222,19 @@ export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): v
     town.body.rise();
     return;
   }
+  if (s.vitalState === 'downed') return;
+
+  // Held-material direct repair on `E` (zero popup across all camera modes)
+  const repairMat = findHeldRepairMaterial(s.inventory);
+  if (repairMat) {
+    const target = currentTargetArtifact(town) ?? (nearby === 'artifact' && nearbyId ? s.artifacts.find((a) => a.artifactId === nearbyId) ?? null : null);
+    if (target && isArtifactDamaged(target)) {
+      repairArtifactWithFeedback(town, target, repairMat);
+      return;
+    }
+  }
+
   if (!nearby) return;
-  if (useTownStore.getState().vitalState === 'downed') return;
   if (nearby === 'revive') {
     const started = Date.now();
     const tick = window.setInterval(() => {
@@ -100,10 +251,13 @@ export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): v
   else if (nearby === 'haul') {
     const err = town.assistOrFinishHaul(nearbyId ?? '');
     if (err) showToast(err);
+    else {
+      const hauled = s.artifacts.find((a) => a.artifactId === nearbyId);
+      if (hauled) showToast(t('已加入合搬「{0}」', artifactTitle(hauled)));
+    }
   }
   else if (nearby === 'artifact') {
-    const state = useTownStore.getState();
-    const art = state.artifacts.find((a) => a.artifactId === nearbyId);
+    const art = s.artifacts.find((a) => a.artifactId === nearbyId);
     if (isGramophoneArtifact(art) && art) {
       interactWithGramophone(town, art, opts.shiftKey);
       return;
@@ -120,7 +274,7 @@ export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): v
       patchTown({ mediaStationId: nearbyId, inspectedArtifactId: null, stationModalId: null, inspectedId: null });
     } else if (station) {
       patchTown({ stationModalId: nearbyId, inspectedArtifactId: null, mediaStationId: null, inspectedId: null });
-    } else {
+    } else if (s.cameraMode === '2.5d') {
       patchTown({ inspectedArtifactId: nearbyId, mediaStationId: null, stationModalId: null, inspectedId: null });
     }
   }
