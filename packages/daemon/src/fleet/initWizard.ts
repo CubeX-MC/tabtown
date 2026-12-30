@@ -1,7 +1,7 @@
 import { writeFile } from 'node:fs/promises';
 import { extname, resolve } from 'node:path';
 import * as p from '@clack/prompts';
-import { DEFAULT_ROOM_ID } from 'tabtown-core';
+import { DEFAULT_ROOM_ID, normalizeRoomId } from 'tabtown-core';
 import { probeLlmModels } from './llmQueue.js';
 import {
   CITIZEN_PRESETS,
@@ -63,7 +63,7 @@ export const runInit = async (opts: InitOptions = {}): Promise<InitResult> => {
   const targetFile = opts.file ?? 'tabtown.yaml';
   const manifestPath = resolve(cwd, targetFile);
   const baseUrl = (opts.llmBaseUrl ?? DEFAULT_OLLAMA_BASE_URL).replace(/\/+$/, '');
-  const room = opts.room ?? DEFAULT_ROOM_ID;
+  const room = normalizeRoomId(opts.room ?? DEFAULT_ROOM_ID);
 
   const probe = await probeLlmModels(baseUrl, { timeoutMs: 2_500 });
   const detectedModel = opts.model ?? probe.models[0] ?? 'qwen3.5:4b';

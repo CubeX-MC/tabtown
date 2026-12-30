@@ -18,8 +18,8 @@ import {
 import { createDaemonCitizen, type DaemonCitizen } from '../daemon.js';
 import { startHttpMcp } from '../mcp/server.js';
 import type { BudgetConfig } from '../sandbox/budgetGate.js';
-import { createAutonomousAgentLoop } from './agentLoop.js';
-import { createConcurrencyQueue, preflightLlm } from './llmQueue.js';
+import { buildAutonomousSnapshot, buildProxyReplyMessages, createAutonomousAgentLoop } from './agentLoop.js';
+import { createConcurrencyQueue, INFERENCE_PRIORITY, preflightLlm } from './llmQueue.js';
 import {
   citizenPaths,
   DEFAULT_STATE_DIR,
@@ -206,7 +206,24 @@ export const startFleet = async (manifest: FleetManifest, opts: StartFleetOption
           : undefined;
 
       const queuedGenerate = baseGenerate
-        ? (msgs: Parameters<typeof baseGenerate>[0], maxTokens: number) => llmQueue.run(() => baseGenerate(msgs, maxTokens))
+        ? (msgs: Parameters<typeof baseGenerate>[0], maxTokens: number, priority: number = INFERENCE_PRIORITY.autonomous) =>
+            llmQueue.run(() => baseGenerate(msgs, maxTokens), { priority })
+        : undefined;
+
+      let citizenRef: DaemonCitizen | undefined;
+      const answerProxyPrompt = baseGenerate
+        ? async (promptText: string, fromName: string, isSwarm: boolean, maxTokens: number, priority: number = INFERENCE_PRIORITY.humanDirect) => {
+            const snap = citizenRef
+              ? buildAutonomousSnapshot(citizenRef)
+              : {
+                  self: { name: cfg.name, chunk: cfg.chunks[0] ?? '0_0', pos: { x: 0, z: 0 }, hp: 100, hunger: 100, vitalState: 'healthy', pose: 'stand', heldItemId: null },
+                  nearbyPeers: [],
+                  recentChat: [],
+                  salientObjects: [],
+                };
+            const messages = buildProxyReplyMessages(cfg.persona, citizenRef?.displayName ?? cfg.name, fromName, promptText, snap, isSwarm);
+            return llmQueue.run(() => baseGenerate(messages, Math.min(maxTokens, 260)), { priority });
+          }
         : undefined;
 
       const citizen = await createDaemonCitizen({
@@ -219,9 +236,23 @@ export const startFleet = async (manifest: FleetManifest, opts: StartFleetOption
         storage,
         transport,
         archiveDir: cfg.archiveDir ? resolve(cwd, cfg.archiveDir) : paths.archiveDir,
+        ...(answerProxyPrompt ? {
+          onProxyPrompt: (promptText, fromPeerId, claim, maxTokens) =>
+            answerProxyPrompt(
+              promptText,
+              fromPeerId.slice(0, 8),
+              false,
+              maxTokens ?? 220,
+              claim ? INFERENCE_PRIORITY.proxyService : INFERENCE_PRIORITY.humanDirect,
+            ),
+          onProxyRequest: (req) =>
+            answerProxyPrompt(req.promptText, req.fromName, req.isSwarm, 220, INFERENCE_PRIORITY.humanDirect),
+        } : {
+          mcpOnlyProxyInbox: Boolean(cfg.mcpPort || opts.enableMcp),
+        }),
         ...(cfg.rental && queuedGenerate && manifest.llm ? {
           modelLabel: manifest.llm.model,
-          generate: queuedGenerate,
+          generate: (msgs, maxTokens) => queuedGenerate(msgs, maxTokens, INFERENCE_PRIORITY.autonomous),
           rental: {
             enabled: true,
             scope: cfg.rental.scope === 'global' ? 'global_market' as const : 'local_chunk' as const,
@@ -230,6 +261,7 @@ export const startFleet = async (manifest: FleetManifest, opts: StartFleetOption
           },
         } : {}),
       });
+      citizenRef = citizen;
 
       await citizen.start();
 
@@ -250,12 +282,19 @@ export const startFleet = async (manifest: FleetManifest, opts: StartFleetOption
           persona: cfg.persona,
           intervalSec: cfg.intervalSec,
           initialDelayMs: 1_200 + i * staggerStep,
+          handlesDirectQuestions: Boolean(answerProxyPrompt),
           llmQueue,
           generate: baseGenerate,
           onLog: (msg) => log(formatPrefixLog(color, i, citizen.displayName, msg)),
         });
+        const offChat = citizen.onChat((evt) => {
+          loop.notifyChat(evt);
+        });
         loop.start();
-        stopLoop = () => loop.stop();
+        stopLoop = () => {
+          offChat();
+          loop.stop();
+        };
       }
 
       entries.push({

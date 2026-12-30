@@ -86,13 +86,19 @@ const holdsValidClaim = (base: SemanticArtifact, record: ArtifactStateRecord): b
     (claim.terms.expiresAt === undefined || record.createdAt < claim.terms.expiresAt) && isCoreClaimAuthentic(claim);
 };
 
-const isAllowed = (base: SemanticArtifact, record: ArtifactStateRecord): boolean => {
+const isAllowed = (
+  base: SemanticArtifact,
+  record: ArtifactStateRecord,
+  trustedBy?: (holder: PeerId) => ReadonlySet<PeerId> | undefined,
+): boolean => {
   const actor = record.actorPeerId;
   if (base.parentKind === 'actor_inventory') return actor === base.parentId;
   const isMoved = record.parentKind !== base.parentKind || record.parentId !== base.parentId;
   if (isMoved && !base.portable) return false;
   if (base.accessRule === 'public' || actor === base.holderPeerId) return true;
-  return base.accessRule === 'claim_gated' && !isMoved && holdsValidClaim(base, record);
+  if (base.accessRule === 'claim_gated') return !isMoved && holdsValidClaim(base, record);
+  if (base.accessRule === 'trust_gated') return !isMoved && !!trustedBy?.(base.holderPeerId)?.has(actor);
+  return false;
 };
 
 const apply = (current: SemanticArtifact, record: ArtifactStateRecord): SemanticArtifact => {
@@ -134,6 +140,7 @@ export const composeArtifacts = (
   originals: readonly ArtifactRecord[],
   states: readonly ArtifactStateRecord[],
   seeds: readonly SemanticArtifact[] = [],
+  trustedBy?: (holder: PeerId) => ReadonlySet<PeerId> | undefined,
 ): SemanticArtifact[] => {
   const byArtifact = new Map<string, ArtifactStateRecord[]>();
   for (const s of [...states].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))) {
@@ -145,6 +152,6 @@ export const composeArtifacts = (
   }));
   const touched = seeds.filter((s) => byArtifact.has(s.artifactId) && !own.some((a) => a.artifactId === s.artifactId));
   const composed = [...own, ...touched].map((base) =>
-    (byArtifact.get(base.artifactId) ?? []).reduce((acc, record) => (isAllowed(acc, record) ? apply(acc, record) : acc), base as SemanticArtifact));
+    (byArtifact.get(base.artifactId) ?? []).reduce((acc, record) => (isAllowed(acc, record, trustedBy) ? apply(acc, record) : acc), base as SemanticArtifact));
   return enforceArtifactCaps(composed);
 };

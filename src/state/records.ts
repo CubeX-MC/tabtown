@@ -75,6 +75,26 @@ export const readRecords = <T extends { id: string; createdAt: number }>(
 };
 
 /**
+ * Reads signed CRDT entries whose mutable updates or witness reports may be signed
+ * by any authenticated peer (e.g. shared containers or incident evidence).
+ */
+export const readSignedRecords = <T extends { id: string }>(
+  entries: Iterable<[string, unknown]>,
+  isShape: (value: unknown) => value is T,
+  timestampOf: (record: T) => number,
+  verifier: RecordVerifier,
+): T[] => {
+  const records: T[] = [];
+  for (const [key, env] of entries) {
+    if (!isEnvelopeShape(env) || !isShape(env.payload)) continue;
+    const { payload } = env;
+    if (payload.id !== key || isFromFuture(timestampOf(payload))) continue;
+    if (verifier.check(env) === true) records.push(payload);
+  }
+  return records;
+};
+
+/**
  * 建造限频是纯函数规则：同一作者任意 60 秒内超过上限、或单区块超过硬上限的摆件会被忽略。
  * 普通访客的 5 个配额取决于各人本地的信誉视图，无法全网一致，因此只由建造者自己的客户端执行。
  * 所有客户端对同一份数据得出相同结论，无需协商。

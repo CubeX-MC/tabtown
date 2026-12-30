@@ -1,6 +1,7 @@
 import { MAX_NOTE_BODY, MAX_NOTE_TITLE } from '../types/world';
 import { DRAFT_TAG } from '../types/tags';
 import { stripThinking } from '../../packages/core/src/thinking';
+import { fenceWorldText } from '../../packages/core/src/protocol/v2_1';
 import type { ChatMessage, Episode, Perception } from './types';
 import { t } from '../i18n';
 
@@ -33,7 +34,7 @@ export const buildMinutesPrompt = (me: Perception, memory: readonly Episode[], s
   },
   {
     role: 'user',
-    content: `「${discussion(memory, since).slice(-MAX_LINES).map((e) => `${e.kind === 'said' ? me.name : e.who}：${e.text}`).join('\n')}」`,
+    content: discussion(memory, since).slice(-MAX_LINES).map((e) => fenceWorldText('chat', `${e.kind === 'said' ? me.name : e.who}：${e.text}`, 200)).join('\n'),
   },
 ];
 

@@ -341,6 +341,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   const social = createSocial(stored.mutes, {
     peerId, transport: () => transport, currentChunk: () => aoi.current(), reputation: () => aid.reputation, opinion: (id) => delegation.opinion(id),
   });
+  let trustedByHolder: ((holder: PeerId) => ReadonlySet<PeerId> | undefined) | undefined;
   const world = createYjsWorld({
     signer,
     links: () => transport.links(),
@@ -350,6 +351,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     onServed: (link) => aid.onSeeded(link.peerId),
     onCold: (payload, link) => backpack.onCold(payload, link),
     roomId: stored.roomId,
+    trustedBy: (holder) => trustedByHolder?.(holder),
   });
   const aid = createMutualAid(stored.reputation, {
     peerId,
@@ -378,6 +380,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     peerId, transport: () => transport, displayName: () => identity.displayName,
     stances: () => ({ trusted: aid.reputation.pinned(), muted: social.mutedList() }),
   });
+  trustedByHolder = (holder) => delegation.trustedBy(holder);
 
   /** 灯塔 = 邻居们的回执达标，且此刻仍愿意托管智能体或保存备份 */
   const isLighthouse = () => {
@@ -389,6 +392,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   // ---------- v3.5/v3.6 Unified Lost Media Archive (strictly cold/hot separated from Yjs) ----------
   let starterRelics: MediaRelicMeta[] = [];
   let starterMediaArtifacts: SemanticArtifact[] = [];
+  const peerRelics = new Map<string, MediaRelicMeta>();
+  const relicTouchOverlay = new Map<string, { lastTouchedAt: number; pointerVerifiedAt?: number }>();
   const spatialGramophone = createSpatialGramophoneController({
     onError: (kind) => {
       if (kind === 'no_seeders') showToast(t('当前无在线做种节点，无法读取唱片音频'));
@@ -493,10 +498,24 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const nextAnimals = aoi.window().flatMap((key) => world.view(key).animals);
     const mergedRelics = new Map<string, MediaRelicMeta>();
     for (const r of starterRelics) mergedRelics.set(r.id, r);
+    for (const r of peerRelics.values()) {
+      if (social.isHidden(r.authorId)) continue;
+      const prev = mergedRelics.get(r.id);
+      if (!prev || r.lastTouchedAt >= prev.lastTouchedAt) mergedRelics.set(r.id, r);
+    }
     for (const r of world.allRelics()) {
       if (social.isHidden(r.authorId)) continue;
       const prev = mergedRelics.get(r.id);
       if (!prev || r.lastTouchedAt >= prev.lastTouchedAt) mergedRelics.set(r.id, r);
+    }
+    for (const [id, touch] of relicTouchOverlay) {
+      const cur = mergedRelics.get(id);
+      if (!cur || touch.lastTouchedAt <= cur.lastTouchedAt) continue;
+      mergedRelics.set(id, {
+        ...cur,
+        lastTouchedAt: touch.lastTouchedAt,
+        ...(touch.pointerVerifiedAt ? { pointerVerifiedAt: Math.max(cur.pointerVerifiedAt ?? 0, touch.pointerVerifiedAt) } : {}),
+      });
     }
     patchTown({
       props: world.allProps().filter((p) => !social.isHidden(p.creatorPeerId) && !destroyedIds.has(`prop_${p.id}`)),
@@ -876,7 +895,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         relic: { ...relic, x: base.x + 0.6, z: base.z + 0.4 },
       };
       world.putArtifact(chunkOfArtifact(artifact), loose);
-      world.putRelic(chunkOfArtifact(artifact), loose.relic!);
+      if (loose.relic!.authorId === peerId) world.putRelic(chunkOfArtifact(artifact), loose.relic!);
+      else peerRelics.set(loose.relic!.id, loose.relic!);
     });
   };
 
@@ -1809,7 +1829,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'self_sync': return devices.receive(payload, link);
       case 'trust_list':
         delegation.onList(env);
-        return refreshTrust();
+        refreshTrust();
+        return syncWorldView();
       case 'melody_play': return void recital.onRemote(payload);
       case 'proxy_decline':
         if (aid.onDecline(senderPeerId, payload.requestId)) showToast(payload.reason === 'failed' ? t('对方的模型没能答出来，换个问法再试') : t('对方现在只替自己信任的人推理'));
@@ -1840,8 +1861,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'media_chunk':
         return void mediaTransfer.handleMessage(senderPeerId, payload as MediaTransferMessage);
       case 'mint_relic':
-        if (isMediaRelicMeta(payload.relic)) {
-          world.putRelic(payload.chunk, payload.relic);
+        if (isMediaRelicMeta(payload.relic) && payload.relic.authorId === senderPeerId) {
+          // Never re-sign a peer's relic into Yjs with our own key; Yjs receives the author-signed entry via crdt_update.
+          const prev = peerRelics.get(payload.relic.id);
+          if (!prev || payload.relic.lastTouchedAt >= prev.lastTouchedAt) peerRelics.set(payload.relic.id, payload.relic);
+          if (payload.relic.cid) {
+            const cid = payload.relic.cid;
+            void defaultMediaBlobStore.get(cid).then((b) => { if (!b) mediaTransfer.probe(cid); });
+          }
           syncWorldView();
         }
         return undefined;
@@ -1849,12 +1876,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         const target = useTownStore.getState().relics.find((r) => r.id === payload.relicId);
         if (target) {
           const now = Date.now();
-          const updated: MediaRelicMeta = {
-            ...target,
-            lastTouchedAt: now,
-            ...(payload.verifyPointer && target.pointerUri ? { pointerVerifiedAt: now } : {}),
-          };
-          world.putRelic(payload.chunk, updated);
+          const prevTouch = relicTouchOverlay.get(target.id);
+          relicTouchOverlay.set(target.id, {
+            lastTouchedAt: Math.max(prevTouch?.lastTouchedAt ?? 0, now),
+            ...(payload.verifyPointer && target.pointerUri ? { pointerVerifiedAt: now } : prevTouch?.pointerVerifiedAt ? { pointerVerifiedAt: prevTouch.pointerVerifiedAt } : {}),
+          });
           patchTown((s) => ({
             relicRestoreFlash: { ...s.relicRestoreFlash, [target.id]: now },
           }));
@@ -1863,8 +1889,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         return undefined;
       }
       case 'copy_relic':
-        if (isMediaRelicMeta(payload.newRelic)) {
-          world.putRelic(payload.chunk, payload.newRelic);
+        if (isMediaRelicMeta(payload.newRelic) && payload.newRelic.authorId === senderPeerId) {
+          const prev = peerRelics.get(payload.newRelic.id);
+          if (!prev || payload.newRelic.lastTouchedAt >= prev.lastTouchedAt) peerRelics.set(payload.newRelic.id, payload.newRelic);
+          if (payload.newRelic.cid) {
+            const cid = payload.newRelic.cid;
+            void defaultMediaBlobStore.get(cid).then((b) => { if (!b) mediaTransfer.probe(cid); });
+          }
           syncWorldView();
         }
         return undefined;
@@ -3855,7 +3886,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         lastTouchedAt: now,
         ...(verifyPointer && target.pointerUri ? { pointerVerifiedAt: now } : {}),
       };
-      world.putRelic(target.chunkKey, updated);
+      if (target.authorId === peerId) {
+        world.putRelic(target.chunkKey, updated);
+      } else {
+        relicTouchOverlay.set(relicId, {
+          lastTouchedAt: now,
+          ...(verifyPointer && target.pointerUri ? { pointerVerifiedAt: now } : {}),
+        });
+      }
       for (const link of transport.links()) {
         transport.send(link, { type: 'restore_relic', relicId, chunk: target.chunkKey, verifyPointer });
       }
@@ -3901,7 +3939,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const now = Date.now();
       const relic: MediaRelicMeta = { ...slot.relic, chunkKey: chunk, x: px, z: pz };
       const art: SemanticArtifact = {
-        artifactId: `media_${relic.id}`,
+        artifactId: `relic_${relic.id}`.slice(0, 64),
         name: relic.title.slice(0, 32),
         catalogId: 'media_relic',
         parentKind: 'chunk_ground',
@@ -3926,7 +3964,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         artifacts: [...s.artifacts.filter((a) => a.artifactId !== art.artifactId), art],
       }));
       world.putArtifact(chunk, art);
-      world.putRelic(chunk, relic);
+      if (relic.authorId === peerId) world.putRelic(chunk, relic);
+      else peerRelics.set(relic.id, relic);
       for (const link of transport.links()) {
         transport.send(link, { type: 'place_relic_artifact', slotIndex, x: px, z: pz, chunk });
       }

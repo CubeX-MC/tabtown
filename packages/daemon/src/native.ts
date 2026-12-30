@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 import {
   createNativeRegistry, createRentalEngine, createSponsorDesk, escapeUntrustedWorldText, issueCoreClaim, issueSponsorClaim,
+  MAX_NATIVE_STATE_B64,
   nativeIdOf, pruneMoved, readNativeDoc, roomyChunk, shiftPos, writeNativeDoc, NATIVE_MAP,
   type ChunkKey, type ComputeRentalConfig, type CoreSignedClaim, type EnvelopeSigner, type NativeClaimRedeemPayload,
   type NativeGenesisPayload, type NativeId, type NativeLeaseBidPayload, type NativeRecord, type NativeSwarmHarness, type NativeTickCommitPayload,
@@ -222,7 +223,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
           return true;
         }
         case 'native_doc_state':
-          if (p.chunk && typeof p.update === 'string' && p.update.length < 1_000_000) applyState(p.chunk, p.update);
+          if (p.chunk && typeof p.update === 'string' && p.update.length <= MAX_NATIVE_STATE_B64) applyState(p.chunk, p.update);
           return true;
         case 'claim_transfer':
           if (p.claim?.terms?.claimId?.startsWith(REWARD_PREFIX) && p.claim.terms.beneficiaryPeerId === signer.peerId) engine.noteRedeemed();

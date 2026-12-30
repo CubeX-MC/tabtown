@@ -9,7 +9,10 @@ import {
   isValidRelayUrl,
   isValidStunUrl,
   isTurnServer,
+  MAX_PER_KIND,
+  MAX_TURN_SERVERS,
   normalizeBinaryPayload,
+  normalizeRoomId,
   sanitizeRelayConfig,
   toTightUint8Array,
   type ChunkKey,
@@ -403,7 +406,7 @@ export const parseIceServers = async (raw?: string): Promise<RTCIceServerConfig[
     if (!urls.every(isValidStunUrl)) {
       throw new Error('Invalid --ice-servers URL list; pass stun:... URLs or JSON array/file for TURN servers with credentials.');
     }
-    return urls.map((u) => ({ urls: u }));
+    return urls.slice(0, MAX_PER_KIND).map((u) => ({ urls: u }));
   }
   const list = Array.isArray(parsed)
     ? parsed
@@ -411,11 +414,26 @@ export const parseIceServers = async (raw?: string): Promise<RTCIceServerConfig[
   if (!Array.isArray(list) || !list.every(isValidIceEntry)) {
     throw new Error('Invalid --ice-servers JSON; expected an array of { urls, username?, credential? } or { iceServers: [...] }.');
   }
-  return list.map((s) => ({
-    urls: Array.isArray(s.urls) ? [...s.urls] : s.urls,
-    ...(s.username ? { username: s.username } : {}),
-    ...(s.credential ? { credential: s.credential } : {}),
-  }));
+  let turnCount = 0;
+  let stunCount = 0;
+  const out: RTCIceServerConfig[] = [];
+  for (const s of list) {
+    const urls = Array.isArray(s.urls) ? [...s.urls] : [s.urls];
+    const isTurn = urls.some((u) => /^turns?:/i.test(u));
+    if (isTurn) {
+      if (turnCount >= MAX_TURN_SERVERS) continue;
+      turnCount += 1;
+    } else {
+      if (stunCount >= MAX_PER_KIND) continue;
+      stunCount += 1;
+    }
+    out.push({
+      urls: Array.isArray(s.urls) ? urls : s.urls,
+      ...(s.username ? { username: s.username } : {}),
+      ...(s.credential ? { credential: s.credential } : {}),
+    });
+  }
+  return out;
 };
 
 export interface RelayOverrideOptions {
@@ -428,11 +446,18 @@ export const buildRelayConfig = (overrides: RelayOverrideOptions = {}): RelayCon
   const hasAnyOverride =
     overrides.nostr !== undefined || overrides.mqtt !== undefined || overrides.torrent !== undefined;
   if (!hasAnyOverride) return { ...DEFAULT_RELAYS };
-  const clean = (list: string[] | undefined) => (list ?? []).filter(isValidRelayUrl);
+  const resolveKind = (override: string[] | undefined, fallback: string[]) => {
+    if (override === undefined) return fallback;
+    const cleaned = override.map((u) => u.trim()).filter(isValidRelayUrl);
+    if (override.length > 0 && cleaned.length === 0) {
+      throw new Error('Relay override flags (--nostr/--mqtt/--torrent) must include at least one valid wss:// (or loopback ws://) URL.');
+    }
+    return cleaned.slice(0, MAX_PER_KIND);
+  };
   const cfg = {
-    nostr: clean(overrides.nostr),
-    mqtt: clean(overrides.mqtt),
-    torrent: clean(overrides.torrent),
+    nostr: resolveKind(overrides.nostr, DEFAULT_RELAYS.nostr),
+    mqtt: resolveKind(overrides.mqtt, DEFAULT_RELAYS.mqtt),
+    torrent: resolveKind(overrides.torrent, DEFAULT_RELAYS.torrent),
     stun: DEFAULT_RELAYS.stun,
     turn: [],
     turnEndpoint: '',
@@ -478,7 +503,7 @@ export interface ExtendedTransportAdapter extends TransportAdapter {
 export const createWebRtcTransportAdapter = (opts: WebRtcDaemonTransportOptions): ExtendedTransportAdapter => {
   const signer = opts.signer ?? createSigner(opts.secretKeyHex);
   const appId = opts.appId ?? DEFAULT_APP_ID;
-  const roomId = opts.roomId ?? DEFAULT_ROOM_ID;
+  const roomId = normalizeRoomId(opts.roomId ?? DEFAULT_ROOM_ID);
   const relays = opts.relays ?? DEFAULT_RELAYS;
   const factory = opts.transportFactory ?? createWebRtcTransport<CoreLinkPayload, CoreTransformPacket>;
 

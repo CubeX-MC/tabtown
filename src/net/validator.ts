@@ -66,10 +66,11 @@ const SCHEDULER_MODES = ['fifo', 'whitelist', 'claim_priority', 'pool_delegate']
 const TRANSPARENCY_MODES = ['fog', 'public_profile', 'open_mind'];
 const EMOTES: readonly unknown[] = [undefined, '？', '！', '♪'];
 const WEATHERS: readonly Weather[] = ['sunny', 'dusk', 'night', 'rain'];
+import { MAX_PROXY_PROMPT_LENGTH, MAX_REQUEST_ID_LENGTH } from '../../packages/core/src/protocol/constants';
 const MAX_INTEREST = 9;
-const MAX_ID_LENGTH = 64;
+const MAX_ID_LENGTH = MAX_REQUEST_ID_LENGTH;
 const SERVICE_KINDS = ['proxy_inference', 'swarm_query', 'chunk_seed'];
-export const MAX_PROMPT = 280;
+export const MAX_PROMPT = MAX_PROXY_PROMPT_LENGTH;
 const MAX_CRDT_B64 = 3_000_000;
 const MAX_RESONATORS = 12;
 

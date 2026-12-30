@@ -136,15 +136,18 @@ describe('TabTown UX Polish Helpers', () => {
     const defCmds = buildDaemonCommands('default', '0_0');
     expect(defCmds.cli).toContain('npx tabtown-daemon');
     expect(defCmds.cli).not.toContain('--room');
+    expect(buildDaemonCommands('town', '0_0').cli).not.toContain('--room');
     const roomCmds = buildDaemonCommands('studio-42', '1_-2');
     expect(roomCmds.cli).toContain('--room studio-42');
     expect(roomCmds.cli).toContain('--chunks 1_-2');
     expect(JSON.parse(roomCmds.mcpConfig).mcpServers.tabtown.args).toContain('studio-42');
-    expect(buildDaemonCommands('bad room!!', 'invalid').room).toBe('default');
+    expect(buildDaemonCommands('bad room!!', 'invalid').room).toBe('town');
 
     expect(roomIdFromSearch('?room=my_town-1')).toBe('my_town-1');
-    expect(roomIdFromSearch('?room=bad%20room')).toBe('default');
-    expect(roomIdFromSearch('')).toBe('default');
+    expect(roomIdFromSearch('?room=default')).toBe('town');
+    expect(roomIdFromSearch('?room=main')).toBe('town');
+    expect(roomIdFromSearch('?room=bad%20room')).toBe('town');
+    expect(roomIdFromSearch('')).toBe('town');
 
     expect(cycleHotbarSlot(0, -1, 8)).toBe(7);
     expect(cycleHotbarSlot(7, 1, 8)).toBe(0);

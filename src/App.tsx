@@ -16,6 +16,7 @@ import { acquireTabLease, isGuestUrlParam, type TabLeaseHandle } from './crypto/
 import { loadRelayConfig } from './net/relays';
 import { loadCustomIceJson, parseCustomIceJson, resolveTurn } from './net/turn';
 import { loadPlayerState } from './state/playerPersistence';
+import { DEFAULT_ROOM_ID, normalizeRoomId } from '../packages/core/src/net/relays';
 import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { AmbientSound } from './ui/AmbientSound';
 import { CradleInviteCard } from './ui/CradleInviteCard';
@@ -85,8 +86,8 @@ export const App = () => {
       } else {
         patchTown({ tabLeaseMode: 'guest' });
       }
-      const rawRoom = new URLSearchParams(window.location.search).get('room')?.trim();
-      const roomId = rawRoom && /^[a-zA-Z0-9_-]{1,64}$/.test(rawRoom) ? rawRoom : undefined;
+      const normRoom = normalizeRoomId(new URLSearchParams(window.location.search).get('room') ?? undefined);
+      const roomId = normRoom === DEFAULT_ROOM_ID ? undefined : normRoom;
       const [relays, mutes, reputation, isSeeding, delegation, devices, materials, claims, sovereign, sovereignKeyPeerId, playerState] = await Promise.all([
         loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(), loadMaterials(), loadExchange(), loadSovereignIdentity(), readStoredSovereignPeerId(), loadPlayerState(roomId, identity.peerId),
       ]);

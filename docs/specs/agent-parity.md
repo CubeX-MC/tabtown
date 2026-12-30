@@ -6,7 +6,8 @@ Canonical code sources:
 - Relic text fencing: [`packages/core/src/protocol/mediaRelic.ts`](../../packages/core/src/protocol/mediaRelic.ts)
 - Mode 4 native harness & prompt: [`packages/core/src/native/harness.ts`](../../packages/core/src/native/harness.ts), [`packages/core/src/native/diff.ts`](../../packages/core/src/native/diff.ts), [`packages/core/src/native/commit.ts`](../../packages/core/src/native/commit.ts), [`packages/core/src/native/registry.ts`](../../packages/core/src/native/registry.ts), [`packages/core/src/native/prompt.ts`](../../packages/core/src/native/prompt.ts), [`packages/core/src/protocol/v2_2.ts`](../../packages/core/src/protocol/v2_2.ts)
 - Browser agent loop: [`src/agent/senses.ts`](../../src/agent/senses.ts), [`src/agent/prompt.ts`](../../src/agent/prompt.ts), [`src/agent/memory.ts`](../../src/agent/memory.ts), [`src/agent/engines/fsmEngine.ts`](../../src/agent/engines/fsmEngine.ts), [`src/agent/agent.worker.ts`](../../src/agent/agent.worker.ts), [`src/agent/agentController.ts`](../../src/agent/agentController.ts)
-- Daemon MCP runtime: [`packages/core/src/protocol/tap.ts`](../../packages/core/src/protocol/tap.ts), [`packages/daemon/src/daemon.ts`](../../packages/daemon/src/daemon.ts), [`packages/daemon/src/native.ts`](../../packages/daemon/src/native.ts)
+- Daemon MCP & fleet runtime: [`packages/core/src/protocol/tap.ts`](../../packages/core/src/protocol/tap.ts), [`packages/daemon/src/daemon.ts`](../../packages/daemon/src/daemon.ts), [`packages/daemon/src/fleet/agentLoop.ts`](../../packages/daemon/src/fleet/agentLoop.ts), [`packages/daemon/src/native.ts`](../../packages/daemon/src/native.ts)
+- Shared CoT-safe LLM client, priority queue & tool parser: [`packages/core/src/llm/openaiClient.ts`](../../packages/core/src/llm/openaiClient.ts), [`packages/core/src/agent/priorityQueue.ts`](../../packages/core/src/agent/priorityQueue.ts), [`packages/core/src/agent/toolParser.ts`](../../packages/core/src/agent/toolParser.ts), [`packages/core/src/thinking.ts`](../../packages/core/src/thinking.ts)
 
 ---
 
@@ -14,7 +15,7 @@ Canonical code sources:
 
 | Mode | Runtime | Pipeline |
 | --- | --- | --- |
-| **1. Daemon (MCP)** | Node.js `tabtown-daemon` | `daemon.ts` + `mcp/server.ts` serving `TAP_RESOURCES` & `TAP_TOOLS` from `packages/core/src/protocol/tap.ts` |
+| **1. Daemon (MCP & Fleet)** | Node.js `tabtown-daemon` | `daemon.ts` + `mcp/server.ts` serving `TAP_RESOURCES` & `TAP_TOOLS` from `packages/core/src/protocol/tap.ts`; optional reactive `fleet/agentLoop.ts` (heartbeat + chat wake-up + anti-AI-ping-pong throttle) sharing `packages/core`'s `openaiClient.ts`, `priorityQueue.ts`, and `toolParser.ts` |
 | **2. Browser Hosted / FSM** | Web Worker inside browser | `senses.ts` → `agent.worker.ts` → `fsmEngine.ts` (`decide()`) → `agentController.ts` |
 | **3. Local LLM** | Browser (`webllm`, `transformers`, OpenAI-compatible `bridge`) or external MCP client | Browser backends share Mode 2 routed through `buildAffordances()` (`MAX_AFFORDANCES = 8`); MCP clients use Mode 1 |
 | **4. Native Resident (Borrow-Compute)** | Stateless compute lent by browsers or daemons | `native/{engine,prompt,diff,commit,registry}.ts` → signed CAS diffs over chunk Yjs `nativeAgents` |
@@ -54,11 +55,15 @@ All user-, world-, relic-, chat-, and native-authored text entering LLM prompts 
 ```
 
 Canonical helpers:
-- `wrapUntrustedArtifactText` & `escapeUntrustedWorldText` in [`packages/core/src/protocol/v2_1.ts`](../../packages/core/src/protocol/v2_1.ts)
+- `fenceWorldText`, `wrapUntrustedArtifactText` & `escapeUntrustedWorldText` in [`packages/core/src/protocol/v2_1.ts`](../../packages/core/src/protocol/v2_1.ts) (used across `src/agent/{prompt,planner,minutes,postcard}.ts`, `packages/daemon/src/daemon.ts` `town://chat`, and `packages/daemon/src/fleet/agentLoop.ts`)
 - `wrapUntrustedRelicText` in [`packages/core/src/protocol/mediaRelic.ts`](../../packages/core/src/protocol/mediaRelic.ts) (strips control characters and neutralizes injected `UNTRUSTED_WORLD_TEXT` markers)
 - `fence()` in [`packages/core/src/native/prompt.ts`](../../packages/core/src/native/prompt.ts)
 
-Never interpolate raw world titles, `stateText`, relic bytes, or chat strings directly into system/user prompts without passing through these helpers.
+All OpenAI-compatible HTTP callers (browser `bridgeEngine.ts` and daemon `adapters/llm.ts`) share [`packages/core/src/llm/openaiClient.ts`](../../packages/core/src/llm/openaiClient.ts) for `reasoning_content` separation, `stripThinking`, and automatic `THINKING_MIN_TOKENS` retry.
+
+Social wire parity: `daemon.ts` handles incoming `proxy_chat_request` (emitting `chat` with string `replyToEventId === requestId` on success, `proxy_decline` on rejection/failure, or queuing in `town://chat` in `--mcp-only` mode), aligns `claim_redeem_request` with browser `aid.expect` by emitting `chat` (`replyToEventId`) alongside `claim_redeem_ack`, wakes hosted Mode 4 natives (`natives.engine.address`) and `fleet/agentLoop.ts` (`onChat`) on incoming `chat`, and validates `revive_actor` item/distance via `canReviveItem` & `REVIVE_RANGE_SLACK_M`.
+
+Never interpolate raw world titles, `stateText`, relic bytes, memory entries, or chat strings directly into system/user prompts without passing through these helpers.
 
 ## 5. Action Parity Rules
 

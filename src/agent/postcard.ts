@@ -1,3 +1,4 @@
+import { fenceWorldText } from '../../packages/core/src/protocol/v2_1';
 import { clampBubble } from '../state/hearing';
 import type { ChunkKey, EpisodicHighlight, EpisodicPostcard, Vec3 } from '../types/protocol';
 import { cleanOutput } from './prompt';
@@ -117,7 +118,11 @@ export const buildPostcardPrompt = (highlights: readonly EpisodicHighlight[], me
   },
   {
     role: 'user',
-    content: JSON.stringify(highlights.map((h) => ({ [t('事件')]: h.kind, [t('地点')]: placeName(h.chunk), [t('同伴')]: h.otherActorName ?? '', [t('细节')]: h.rawSummary, [t('天气')]: me.weather }))),
+    content: fenceWorldText(
+      'highlights',
+      JSON.stringify(highlights.map((h) => ({ [t('事件')]: h.kind, [t('地点')]: placeName(h.chunk), [t('同伴')]: h.otherActorName ?? '', [t('细节')]: h.rawSummary, [t('天气')]: me.weather }))),
+      900,
+    ),
   },
 ];
 

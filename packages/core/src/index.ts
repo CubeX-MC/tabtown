@@ -155,6 +155,8 @@ export const findCoreClaimConflict = (a: CoreSignedClaim, b: CoreSignedClaim): {
 export * from './adapters/index.js';
 export * from './protocol/agentCard.js';
 export * from './protocol/blueprints.js';
+export * from './protocol/constants.js';
+export * from './protocol/pose.js';
 export * from './protocol/tap.js';
 export * from './protocol/v2_1.js';
 export * from './protocol/v2_2.js';
@@ -189,3 +191,5 @@ export * from './protocol/physics.js';
 export * from './protocol/townWorldSeeds.js';
 export * from './protocol/collision.js';
 export * from './protocol/salience.js';
+export * from './llm/openaiClient.js';
+export * from './agent/index.js';

@@ -29,7 +29,6 @@ export const PLAYER_STATE_VERSION = 1;
 export const PLAYER_SAVE_DEBOUNCE_MS = 150;
 const KEY_PREFIX = 'tabtown-player-v1';
 const CHUNK_RE = /^-?\d{1,3}_-?\d{1,3}$/;
-const ROOM_RE = /^[a-zA-Z0-9_-]{1,64}$/;
 const MAX_COORD_ABS = 900;
 const MIN_Y = -20;
 const MAX_Y = 200;
@@ -68,10 +67,8 @@ export interface HydratedPlayerState {
   restoredFromSave: boolean;
 }
 
-export const normalizeRoomKey = (roomId?: string): string => {
-  const trimmed = roomId?.trim() ?? '';
-  return ROOM_RE.test(trimmed) ? trimmed : 'default';
-};
+import { normalizeRoomId } from '../../packages/core/src/net/relays';
+export const normalizeRoomKey = (roomId?: string): string => normalizeRoomId(roomId);
 
 export const playerStateKey = (roomId: string | undefined, stableActorId: string): string =>
   `${KEY_PREFIX}:${normalizeRoomKey(roomId)}:${stableActorId}`;

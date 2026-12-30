@@ -111,7 +111,7 @@ export type TownEventPayloadV2_4 =
   | { type: 'item_give'; targetPeerId: PeerId; slot: ItemSlot }
   | { type: 'sensory_sound'; kind: string; actorPeerId: PeerId; targetId?: string; label?: string; pos: Vec3; radiusM: number; ts: number }
   | { type: 'strike'; actorId: string; targetActorId: string; damage: number; pos: Vec3; chunk: ChunkKey }
-  | { type: 'damage_prop'; targetKind: 'prop' | 'container' | 'voxel'; targetId: string; damage: number; pos: Vec3; chunk: ChunkKey }
+  | { type: 'damage_prop'; targetKind: 'prop' | 'container'; targetId: string; damage: number; pos: Vec3; chunk: ChunkKey }
   | { type: 'pilfer'; targetKind: 'actor' | 'container'; targetId: string; slotIndex: number; pos: Vec3; chunk: ChunkKey }
   | { type: 'incident_evidence'; incident: IncidentEvidence };
 

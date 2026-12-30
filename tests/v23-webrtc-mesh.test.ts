@@ -371,6 +371,12 @@ describe('v2.3 daemon WebRTC adapter utilities', () => {
     expect(buildRelayConfig({ nostr: ['wss://custom.nostr'] })).toEqual({
       ...DEFAULT_RELAYS,
       nostr: ['wss://custom.nostr'],
+      mqtt: DEFAULT_RELAYS.mqtt,
+      torrent: DEFAULT_RELAYS.torrent,
+    });
+    expect(buildRelayConfig({ nostr: ['wss://custom.nostr'], mqtt: [], torrent: [] })).toEqual({
+      ...DEFAULT_RELAYS,
+      nostr: ['wss://custom.nostr'],
       mqtt: [],
       torrent: [],
     });

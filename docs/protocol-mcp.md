@@ -44,7 +44,7 @@ To add or extend a resource or tool, follow [.agents/playbooks/add-mcp-tool.md](
 | **Lost Media & Physical Stations** | `mint_relic`, `read_relic`, `restore_relic`, `copy_relic`, `pickup_relic_artifact`, `place_relic_artifact`, `gramophone_insert`, `gramophone_eject`, `gramophone_toggle`, `shelf_insert`, `shelf_take` |
 | **Citizen Memory** | `record_memory` |
 
-> Note: `mint_relic`'s schema currently lists legacy form `'cassette'`, which `normalizeRelicForm()` in `packages/core/src/protocol/mediaRelic.ts` normalizes to canonical `'disc'`.
+> Note: `mint_relic`'s schema uses canonical form `'disc'`; `normalizeRelicForm()` in `packages/core/src/protocol/mediaRelic.ts` still normalizes legacy `'cassette'` values on read.
 
 ## `tabtown` & `tabtown-daemon` CLI Reference
 

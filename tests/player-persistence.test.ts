@@ -298,8 +298,10 @@ describe('playerPersistence', () => {
   });
 
   it('scopes storage cleanly by room + actorId, rejects bad versions, and picks newer save', async () => {
-    expect(normalizeRoomKey(undefined)).toBe('default');
-    expect(normalizeRoomKey('bad room with spaces!')).toBe('default');
+    expect(normalizeRoomKey(undefined)).toBe('town');
+    expect(normalizeRoomKey('default')).toBe('town');
+    expect(normalizeRoomKey('main')).toBe('town');
+    expect(normalizeRoomKey('bad room with spaces!')).toBe('town');
     expect(normalizeRoomKey('  plaza_2  ')).toBe('plaza_2');
 
     const snapA = buildPlayerSnapshot({

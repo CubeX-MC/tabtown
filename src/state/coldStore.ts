@@ -10,15 +10,15 @@ import { tallyWitnesses } from './overlays';
 
 /** 未在 3×3 窗口内的区块只存在于 IndexedDB；这里按需短暂打开，用完即关。 */
 
+import { DEFAULT_ROOM_ID, normalizeRoomId } from '../../packages/core/src/net/relays';
+
 export const DB_PREFIX = 'town-v1-chunk-';
 export const ROOM_DB_PREFIX = 'town-v1-room-';
 const HISTORY_MAPS = ['props', 'notes', 'knowledge', 'portals'] as const;
 
 export const sanitizeRoomId = (roomId?: string): string | null => {
-  const clean = roomId?.trim() ?? '';
-  if (!clean || clean === 'main' || clean === 'default') return null;
-  const safe = clean.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
-  return safe || null;
+  const norm = normalizeRoomId(roomId);
+  return norm === DEFAULT_ROOM_ID ? null : norm;
 };
 
 /** Default public main room keeps `town-v1-chunk-`; custom `?room=` namespaces to `town-v1-room-<id>-chunk-`. */

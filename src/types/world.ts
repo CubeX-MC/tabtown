@@ -37,14 +37,13 @@ import { CHAT_HEARING_LIMIT_M, CHAT_PROXIMITY_RADIUS_M } from '../../packages/co
 export const PROXIMITY_RADIUS = CHAT_PROXIMITY_RADIUS_M;
 export const HEARING_LIMIT = CHAT_HEARING_LIMIT_M;
 export const MAX_AGENT_BUBBLE = 100;
-export const MAX_CHAT_LENGTH = 280;
+import { MAX_CHAT_LENGTH, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '../../packages/core/src/protocol/constants';
+export { MAX_CHAT_LENGTH, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK };
 export const MAX_NAME_LENGTH = 20;
 export const BUBBLE_MS = 7_000;
 
 // CRDT 软上限
 export const MAX_PROPS_PER_CHUNK = 300;
-export const MAX_NOTES_PER_CHUNK = 100;
-export const MAX_LOG_PER_CHUNK = 120;
 export const MAX_NOTE_TITLE = 60;
 export const MAX_NOTE_BODY = 800;
 export const MAX_PROP_LABEL = 24;

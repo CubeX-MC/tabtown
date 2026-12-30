@@ -7,6 +7,16 @@ import type { TransportPlatformAdapter } from './types.js';
 export const DEFAULT_APP_ID = 'symbiotic-town-v2';
 export const DEFAULT_ROOM_ID = 'town';
 
+const ROOM_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const DEFAULT_ROOM_ALIASES = new Set(['', 'default', 'main', DEFAULT_ROOM_ID]);
+
+/** Canonical room normalizer: blank, default, main, town, and invalid ids all resolve to `DEFAULT_ROOM_ID`. */
+export const normalizeRoomId = (raw?: string): string => {
+  const clean = raw?.trim() ?? '';
+  if (DEFAULT_ROOM_ALIASES.has(clean)) return DEFAULT_ROOM_ID;
+  return ROOM_ID_RE.test(clean) ? clean : DEFAULT_ROOM_ID;
+};
+
 export interface TurnServer {
   urls: string;
   username: string;
@@ -46,9 +56,9 @@ export const DEFAULT_RELAYS: RelayConfig = {
   turnEndpoint: '',
 };
 
-const MAX_PER_KIND = 10;
+export const MAX_PER_KIND = 10;
 const TURN_URL_RE = /^turns?:[\w.-]+(:\d{1,5})?(\?transport=(udp|tcp))?$/;
-const MAX_TURN_SERVERS = 6;
+export const MAX_TURN_SERVERS = 6;
 const MAX_TURN_FIELD = 512;
 
 const isLoopbackWs = (url: URL): boolean =>

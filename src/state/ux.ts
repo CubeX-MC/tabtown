@@ -166,17 +166,18 @@ export const aiStatusSummary = (input: AiStatusInput): AiStatusSummary => {
   return { mode: 'off', activeRoles, tone: 'muted' };
 };
 
+import { DEFAULT_ROOM_ID, normalizeRoomId } from '../../packages/core/src/net/relays';
 /** Build copy-pasteable `npx tabtown-daemon` CLI command and MCP JSON config pre-filled with the active room. */
-export const buildDaemonCommands = (roomId = 'default', chunk = '0_0', mcpPort = 8765) => {
-  const safeRoom = /^[a-zA-Z0-9_-]{1,64}$/.test(roomId) ? roomId : 'default';
+export const buildDaemonCommands = (roomId = DEFAULT_ROOM_ID, chunk = '0_0', mcpPort = 8765) => {
+  const safeRoom = normalizeRoomId(roomId);
   const safeChunk = /^-?\d+_-?\d+$/.test(chunk) ? chunk : '0_0';
-  const roomFlag = safeRoom === 'default' ? '' : ` --room ${safeRoom}`;
+  const roomFlag = safeRoom === DEFAULT_ROOM_ID ? '' : ` --room ${safeRoom}`;
   const cli = `npx tabtown-daemon --identity ./citizen.key.json --chunks ${safeChunk}${roomFlag} --mcp-port ${mcpPort}`;
   const mcpConfig = JSON.stringify({
     mcpServers: {
       tabtown: {
         command: 'npx',
-        args: ['tabtown-daemon', '--identity', './citizen.key.json', '--chunks', safeChunk, ...(safeRoom === 'default' ? [] : ['--room', safeRoom])],
+        args: ['tabtown-daemon', '--identity', './citizen.key.json', '--chunks', safeChunk, ...(safeRoom === DEFAULT_ROOM_ID ? [] : ['--room', safeRoom])],
       },
     },
   }, null, 2);
@@ -186,10 +187,9 @@ export const buildDaemonCommands = (roomId = 'default', chunk = '0_0', mcpPort =
 /** Read active room id from URL search string (`?room=...`). */
 export const roomIdFromSearch = (search = typeof window !== 'undefined' ? window.location.search : ''): string => {
   try {
-    const raw = new URLSearchParams(search).get('room')?.trim();
-    return raw && /^[a-zA-Z0-9_-]{1,64}$/.test(raw) ? raw : 'default';
+    return normalizeRoomId(new URLSearchParams(search).get('room') ?? undefined);
   } catch {
-    return 'default';
+    return DEFAULT_ROOM_ID;
   }
 };
 

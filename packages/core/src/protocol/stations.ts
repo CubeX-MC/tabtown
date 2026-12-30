@@ -169,7 +169,7 @@ export const stationForCatalog = (catalogId: string | undefined, nowMs = 0): Art
   if (catalogId === 'cooking_stove') return { kind: 'smelter', smelter: emptySmelter(nowMs) };
   if (catalogId === 'gramophone') return { kind: 'gramophone', gramophone: emptyGramophone() };
   if (catalogId === 'lectern') return { kind: 'lectern', lectern: emptyLectern() };
-  if (catalogId === 'bookshelf') return { kind: 'bookshelf', bookshelf: emptyBookshelf() };
+  if (catalogId === 'bookshelf' || catalogId === 'library_bookshelf') return { kind: 'bookshelf', bookshelf: emptyBookshelf() };
   if (catalogId === 'archive_desk') return { kind: 'archive_desk' };
   return undefined;
 };

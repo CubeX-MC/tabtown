@@ -32,6 +32,8 @@ export const MAX_POINTER_URI_LEN = 1_024;
 export const MAX_RELIC_META_JSON_BYTES = 450;
 export const MAX_UNPINNED_BLOB_BYTES = 20 * 1024 * 1024; // 20 MB LRU cap
 export const MEDIA_CHUNK_SLICE_BYTES = 16 * 1024; // 16 KB WebRTC slices
+export const MAX_MEDIA_CHUNKS = Math.ceil(MAX_RELIC_BYTES / MEDIA_CHUNK_SLICE_BYTES) * 2; // 8 slices ceiling matching wire validator
+export const MEDIA_TRANSFER_TIMEOUT_MS = 10_000;
 export const MAX_RELICS_PER_CHUNK = 48;
 
 export interface MediaRelicMeta {

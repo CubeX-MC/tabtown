@@ -24,6 +24,8 @@ export const ACTIVITY_KINDS = [
   'garden',
   'rest',
   'vote',
+  'lit',
+  'off',
 ] as const;
 export type ActivityKind = typeof ACTIVITY_KINDS[number];
 
