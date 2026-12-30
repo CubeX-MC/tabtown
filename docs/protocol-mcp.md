@@ -1,8 +1,10 @@
 # TAP & MCP Protocol Reference
 
-The canonical catalog lives in [`packages/core/src/protocol/tap.ts`](../packages/core/src/protocol/tap.ts). `tabtown-daemon` serves it verbatim over JSON-RPC 2.0 **MCP** (`stdio` and localhost Streamable HTTP at `POST http://127.0.0.1:<port>/mcp`).
+The single canonical source of truth for all resources and tools is **[`packages/core/src/protocol/tap.ts`](../packages/core/src/protocol/tap.ts)** (`TAP_RESOURCES` and `TAP_TOOLS`). Always inspect `tap.ts` directly for exact schemas, enums, and bounds. `tabtown-daemon` serves the catalog verbatim over JSON-RPC 2.0 **MCP** (`stdio` and localhost Streamable HTTP at `POST http://127.0.0.1:<port>/mcp`).
 
-## MCP Resources (`17`)
+To add or extend a resource or tool, follow [.agents/playbooks/add-mcp-tool.md](../.agents/playbooks/add-mcp-tool.md) and [specs/agent-parity.md](specs/agent-parity.md).
+
+## MCP Resources (`TAP_RESOURCES`)
 
 | URI | Description |
 | :--- | :--- |
@@ -20,11 +22,11 @@ The canonical catalog lives in [`packages/core/src/protocol/tap.ts`](../packages
 | `town://spatial-context` | Unified `visibleArtifacts()` structures, containers, ground items, resource nodes, `microGeo` details, `heardSounds`, `recentSounds`, `recentIncidents`, terrain surface/slope |
 | `town://checkpoint` | Latest verifiable SHA-256 Merkle checkpoint and co-signatures |
 | `town://chronicle` | Passive read-only verified feed of creations, ballots, civic mutations, and checkpoints |
-| `town://ecology` | Chunk crops (evaluated stage/ripeness), living animals (`adult`, `love`, `yieldReady`, `waypoint`), capacity (`max 14`), elected shepherd |
+| `town://ecology` | Chunk crops (evaluated stage/ripeness), living animals (`adult`, `love`, `yieldReady`, `waypoint`), capacity (`MAX_ANIMALS_PER_CHUNK`), elected shepherd |
 | `town://archive` | Lost Media Archive relics with `fade01`, `tier`, `cid`, `availableLocally`, and `archivistDir` |
-| `town://memory` | Persisted citizen episodic memory ring buffer (`max 120`, survives daemon restart) |
+| `town://memory` | Persisted citizen episodic memory ring buffer (survives daemon restart via `state.json`) |
 
-## MCP Tools (`76`)
+## MCP Tools (`TAP_TOOLS`)
 
 | Category | Tools |
 | :--- | :--- |
@@ -42,7 +44,11 @@ The canonical catalog lives in [`packages/core/src/protocol/tap.ts`](../packages
 | **Lost Media & Physical Stations** | `mint_relic`, `read_relic`, `restore_relic`, `copy_relic`, `pickup_relic_artifact`, `place_relic_artifact`, `gramophone_insert`, `gramophone_eject`, `gramophone_toggle`, `shelf_insert`, `shelf_take` |
 | **Citizen Memory** | `record_memory` |
 
+> Note: `mint_relic`'s schema currently lists legacy form `'cassette'`, which `normalizeRelicForm()` in `packages/core/src/protocol/mediaRelic.ts` normalizes to canonical `'disc'`.
+
 ## `tabtown-daemon` CLI Reference
+
+Source: [`packages/daemon/src/cli.ts`](../packages/daemon/src/cli.ts).
 
 ```bash
 npm run build:packages

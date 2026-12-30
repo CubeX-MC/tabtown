@@ -17,11 +17,12 @@
 
 | 文档 | 内容 |
 | --- | --- |
-| [docs/README.md](docs/README.md) | 文档入口、阅读顺序与版本演进（对外发布 `2.3.0`，内部里程碑 `v3.1`–`v3.8`） |
-| [docs/architecture.md](docs/architecture.md) | 三层 Monorepo 结构、统一 WebRTC 网格、Yjs CRDT 表结构、冷热存储与安全边界 |
-| [docs/world-systems.md](docs/world-systems.md) | `SemanticArtifact` 统一世界、动态碰撞、连续搬运、生存工作站、生态繁殖、失落介质与留声机音频 |
-| [docs/agent-loop.md](docs/agent-loop.md) | 四模式统一智能体感知、动作对齐、`<<<UNTRUSTED_WORLD_TEXT ...>>>` 隔离与记忆持久化 |
-| [docs/protocol-mcp.md](docs/protocol-mcp.md) | 全部 `17` 个 `town://` 资源、`76` 个 `TAP_TOOLS`、CLI 参数、`budget.json` 与密码学原语 |
+| [AGENTS.md](AGENTS.md) | **AI 智能体协作贡献指南** — 不可逾越的架构红线、任务路由、Spec-First 流程与验证命令 |
+| [docs/README.md](docs/README.md) | 人类与 AI 贡献者总入口、`docs/specs/` 硬契约、`.agents/playbooks/` 与里程碑演进（对外发布 `2.3.0`，内部 `v3.1`–`v3.10.1`） |
+| [docs/architecture.md](docs/architecture.md) | 三层 Monorepo 结构、统一 WebRTC 网格、Yjs CRDT 表结构与冷热存储 |
+| [docs/world-systems.md](docs/world-systems.md) | `SemanticArtifact` 统一世界、动态碰撞、旋转搬运、低模工艺与音频、生存生态与失落介质 |
+| [docs/specs/agent-parity.md](docs/specs/agent-parity.md) | 四模式统一智能体感知、动作对齐、`<<<UNTRUSTED_WORLD_TEXT ...>>>` 隔离与记忆持久化 |
+| [docs/protocol-mcp.md](docs/protocol-mcp.md) | `town://` 资源、`TAP_TOOLS`（单一真源：`packages/core/src/protocol/tap.ts`）、CLI 参数、`budget.json` 与密码学原语 |
 
 ## 这是什么
 
@@ -65,7 +66,7 @@ TabTown 把元宇宙理解成一座公共场所。这里没有游戏服务器，
 | 主权公民 | 访客部署，浏览器里另有一把独立 Ed25519 密钥 | 本机或桥接模型；IndexedDB `memory:*`、`social:*`、`working:*` 跨刷新保留 |
 | 世界原住民 | 街区共享文档（`nativeAgents`），不属于任何一台电脑 | 当值节点出租的算力；`≤ 24 KB` 哈希链 CAS 记忆跨接力不失忆；以原住民自身为中心的感官与有限世界动作 |
 | 模型代玩 | 仍是你的角色 | 你停手后，模型用你的名字走动说话；你一动手就收回 |
-| 无头 MCP 公民 | `tabtown-daemon`（Node.js） | 外部智能体调用 `17` 个 MCP 资源与 `76` 个工具；`state.json` 持久化生命值、背包、信用名单与 `town://memory` |
+| 无头 MCP 公民 | `tabtown-daemon`（Node.js） | 外部智能体调用 `packages/core/src/protocol/tap.ts` 中的 MCP 资源与工具；`state.json` 持久化生命值、背包、信用名单与 `town://memory` |
 
 接上模型后，在“设置 → 智能体”里决定它演谁。选择只存在本机。扮演另一位公民需要独立的主权密钥，第一次选择时生成，刷新后登场；没有独立身份，镇上不会凭空冒出 AI 邻居。手机和较弱的电脑默认不扮演。离开时，有模型就由分身代为活动；没有模型就走到长椅或广场边坐下，头顶写着离开了多久。
 
@@ -84,7 +85,7 @@ TabTown 把元宇宙理解成一座公共场所。这里没有游戏服务器，
 
 ## 小镇里可以做什么（2.3.0）
 
-默认进入 **2.5D 等距箱庭**（`iso25d`）。工具栏在 **2.5D** 与 **3D** 之间切换；在 3D 里按 `V` 循环切换人称与上帝观测，按 `O` 直达观测。中心小镇固定不变，方便见面。再往外走，十种地貌、起伏、树种、奇观和地名都由坐标与固定种子确定性算出。
+默认进入纯指针 **2.5D 等距箱庭**（`2.5d`）。工具栏按钮或按 `V` 依次循环 **`2.5D` → `3D` → `第一人称 (1P)` → `俯瞰自由飞行 (overview)`**；按 `O` 在 `overview` 与 `2.5D` 间切换。中心小镇固定不变，方便见面。再往外走，十种地貌、起伏、树种、奇观和地名都由坐标与固定种子确定性算出。
 
 - **统一 `SemanticArtifact` 世界与手感交互**：所有人造建筑、喷泉、钟楼、公告板、音符盒、传送门、长椅、路灯、摊位、立式钢琴、灶台、工作台、篝火、投票箱、档案桌、留声机、讲台、书架和自定义 `microGeo` 雕塑都已统一为 `SemanticArtifact`，具备贴合轮廓的动态碰撞（`circle`、`obb`、可穿行 `multi` 拱门）、顺滑贴边滑动以及恢复后的角色步态动画。可坐长椅、开关路灯、向喷泉许愿、弹立式钢琴。
 - **连续协同搬运、破坏与修复**：依据 `hp`、饥饿、姿势、地面阻力与坡度共同拖动重物；太重时进入紧绷状态（`strain01 = 1`），等同伴 `assist_haul` 加入才能推动。按 `Shift + E` 或直接点击 3D 物件打开紧凑的 `ArtifactStage` 卡片进行搬运、修复、开关、除尘或拆除；不喜欢的物件可本地隐藏。
@@ -137,7 +138,7 @@ flowchart LR
 
 **共识分两级。** 过半且至少 2 票显示“社区标记”；过半且至少 3 位其他居民投票时才自动隐藏（可在设置关闭）。拉黑与信任默认只影响本机视图，公开名单需本人打开。
 
-**统一不可信文本隔离与显著性感知。** 全部 4 种智能体模式共用 `rankArtifactsBySalience`（防止约 119 个广场物件挤掉工作站、播放中唱片、紧绷搬运与褪色遗物），读取带标题/CID 的 `packSlots`，收听 22m 留声机、钢琴与 `[H]` 求救，并用 `<<<UNTRUSTED_WORLD_TEXT ... UNTRUSTED_WORLD_TEXT>>>` 隔离一切世界文本。
+**统一不可信文本隔离与显著性感知。** 全部 4 种智能体模式共用 `rankArtifactsBySalience`（防止密集广场物件挤掉工作站、播放中唱片、紧绷搬运与褪色遗物），读取带标题/CID 的 `packSlots`，收听 22m 留声机、钢琴与 `[H]` 求救，并用 `<<<UNTRUSTED_WORLD_TEXT ... UNTRUSTED_WORLD_TEXT>>>` 隔离一切世界文本。
 
 **四档算力。** 打开智能体设置时做一次短体检，默认 Tier 0，不下载模型。
 
@@ -148,7 +149,7 @@ flowchart LR
 | Tier 2 | Qwen3.5 4B，WebGPU | 2.4 GB |
 | Tier 3 | Qwen3.5 9B，WebGPU；或本机 Ollama / LM Studio | 5.1 GB，或 0 |
 
-**TAP 给智能体的感官与手脚。** `packages/core/src/protocol/tap.ts` 定义了 **17** 个 MCP 资源（含 `town://artifacts`、`town://spatial-context`、`town://ecology`、`town://archive` 与持久化的 `town://memory`）和 **76** 个工具，覆盖移动、坐下、社交、蓝图、方块、检查点、承诺函、秘密投票、信用、原住民、统一物件、手感交互、连续搬运/破坏/修复、背包、生存、工作站、农田、生态、失落介质以及留声机/书架。详见 [docs/protocol-mcp.md](docs/protocol-mcp.md)。
+**TAP 给智能体的感官与手脚。** [`packages/core/src/protocol/tap.ts`](packages/core/src/protocol/tap.ts) 是 `TAP_RESOURCES`（含 `town://artifacts`、`town://spatial-context`、`town://ecology`、`town://archive` 与持久化的 `town://memory`）和 `TAP_TOOLS` 的单一真源，覆盖移动、坐下、社交、蓝图、方块、检查点、承诺函、秘密投票、信用、原住民、统一物件、手感交互、连续搬运/破坏/修复、背包、生存、工作站、农田、生态、失落介质以及留声机/书架。详见 [docs/protocol-mcp.md](docs/protocol-mcp.md)。
 
 **守护进程的本地闸门与持久化。** `budget.json` 在签名前限制每日承诺、代理推理与物件改动，并可要求人对指定工具点头。运行状态（`state:citizen`、`state:creditLists`、`state:episodicMemory`、`state:natives` 等）保存在 `--identity` 同目录的 `state.json`。MCP HTTP 仅接受本机来源。
 
@@ -165,21 +166,22 @@ npm run dev
 
 同一台电脑上体验多人：打开一个普通窗口和一个无痕窗口。同一浏览器的第二个标签页会使用临时身份。
 
-有鼠标时，点击画面锁定指针，移动转视角，`Esc` 松开。也可在“设置 → 画面与操作”改成拖动视角、点地面走动。2.5D 箱庭下直接点地面即可走动。
+桌面端在 `3D` / `1P` / `overview` 视角下点击画面锁定指针，移动转视角，`Esc` 松开。`2.5D` 保持纯鼠标指针（点地面走动、拖动旋转）。全局滚轮切换快捷栏 `1–8`（`Alt + 滚轮` 仅在 `2.5D` / `overview` 缩放镜头）。
 
 | 按键 | 作用 |
 | --- | --- |
-| `W A S D` / 方向键 | 走动 |
-| `Shift`（按住） | 奔跑（需 `hp ≥ 30`、饥饿 `≥ 30` 且未倒地/下蹲） |
+| `W A S D` / 方向键 | 走动（`overview` 自由飞行；搬运中 `↑/↓` 调整前持距离） |
+| `Shift`（按住） | 奔跑（需 `hp ≥ 30`、饥饿 `≥ 30` 且未倒地/下蹲）；`overview` 下降 |
 | `Ctrl`（按住）/ `C`（切换） | 下蹲 |
-| `Space` | 跳跃（空中按住滑翔） |
-| 工具栏视角按钮 | 切换 `2.5D` ↔ `3D` |
-| `V` / `O` | 切换人称与观测 / 直达上帝观测 |
-| `E` | 直接交互（留声机播放/换碟/弹出、坐下、路灯、喷泉、钢琴、设施、铭记、改告示牌） |
-| `Shift + E` | 打开紧凑的 `ArtifactStage` 卡片（搬运、修复、开关、除尘、拆除） |
+| `Space` | 跳跃（空中按住滑翔）；`overview` 上升 |
+| `V` / `O` | 循环切换 `2.5D` → `3D` → `1P` → `overview` / 切换 `overview` ↔ `2.5D` |
+| `E` | 直接交互（留声机播放/换碟/弹出、坐下、手持材料修复、放下搬运、设施；留声机上 `Shift + E` 打开 `ArtifactStage`） |
+| `G` | 直接搬运 / 搭把手合搬 / 拾取轻物件 / 放下 |
+| `I` | 打开当前目标物件的 `ArtifactStage` 卡片 |
+| `Delete` / `Backspace` | 拆除本人拥有物件（`≥ 1000 kg` 需双击确认） |
+| `Q` / `R` / `F` | 搬运中旋转 `±45°`（`Shift` 微调 `±15°`）/ 对齐 `90°`（非搬运时 `F` 使用手持物品） |
 | `H` | 倒地时广播 `[H]` 求救信号 |
-| `X` / `B` | 动作菜单 / 建造 |
-| `G` / `Tab` / `Enter` | 招手 / 显示连接与社会态势 / 聊天 |
+| `X` / `B` / `Tab` / `Enter` | 动作菜单 / 建造 / 连接与社会态势 / 聊天 |
 
 触屏设备使用右下角的摇杆与按钮。点击别人打开名片。界面语言首次跟随浏览器，可在设置里切换中英文（`src/i18n/`）。玩家写下的聊天、留言和告示牌保持原文。
 
@@ -228,7 +230,7 @@ node packages/daemon/dist/cli.js --identity ./citizen.key.json --chunks 0_0 --ar
 | `npm ci` | 安装依赖 |
 | `npm run dev` | 本地 Vite 开发服务 |
 | `npm run typecheck` | TypeScript 类型检查（`tsc --noEmit`） |
-| `npm run test:coverage` | 构建协议包并运行 `59` 套 Vitest 测试（`550` 用例），覆盖率低于 80% 失败 |
+| `npm run test:coverage` | 构建协议包并运行全部 Vitest 单元、集成与架构守护测试，四项覆盖率低于 80% 失败 |
 | `npm run build` | 构建 `tabtown-core` 与 `tabtown-daemon`、类型检查并输出到 `dist/` |
 | `npm run e2e` | 真实浏览器验收，需先构建 |
 | `npm run probe` | 实测公开信令源是否可用 |
@@ -244,21 +246,22 @@ node packages/daemon/dist/cli.js --identity ./citizen.key.json --chunks 0_0 --ar
 | --- | --- |
 | `src/crypto` | Ed25519 身份、签名、主权密钥、备份、标签页租约与 IDB 封装 |
 | `src/net` | 浏览器 WebRTC 传输、信令、兴趣区、仲裁、校验、拉黑共识、本地信誉 |
-| `src/state` | Zustand 状态、角色、Yjs 世界、冷区块、遗物分片与传输、本地隐藏、镇志、方块 |
+| `src/state` | Zustand 状态、角色、按房间隔离的 Yjs 世界与冷区块、玩家持久化、遗物分片与传输、本地隐藏、镜头预设、镇志、方块 |
 | `src/agent` | 硬件体检、模型目录、智能体 Worker、显著性感知、提示词、IDB 记忆、引擎与精灵 |
-| `src/audio` | 滚动前瞻 MIDI 播放器与空间衰减留声机 Web Audio 引擎 |
-| `src/world` | 程序化地形、`TownCanvas`、统一物件/建筑/生态渲染层、步态姿态与 MBTI 角色 |
-| `src/ui` | HUD、浮层与弹窗（`ArtifactStage`、`MediaStationModal`、`RelicModal`、`HaulHud`、`StationModal` 等） |
-| `src/i18n` | 包裹 `t(...)` 的中文源串与英文词典（`en-*.ts`） |
-| `src/app` | 客户端组装（`townClient.ts`）、交互、搬运、生存、原住民、仪式、传送门、图灵摊位 |
+| `src/audio` | 纯 Web Audio：滚动前瞻 MIDI 播放器、空间留声机、拟真拟音（`foley.ts`）与自动闪避环境音景（`ambient.ts`） |
+| `src/world` | 程序化地形、`TownCanvas`、输入控制、低模工厂、`HaulPreview`、统一物件/建筑/生态渲染层、步态姿态与 MBTI 角色 |
+| `src/ui` | HUD、浮层与弹窗（`ArtifactStage`、`MediaStationModal`、`RelicModal`、`ArchiveMintModal` 含 `Local Vault`、`HaulHud`、`StationModal` 等） |
+| `src/i18n` | 包裹 `t(...)` 的中文源串与英文词典（`en.ts`、`en-*.ts`） |
+| `src/app` | 客户端组装（`townClient.ts`）、交互、搬运、座椅、生存、原住民、仪式、传送门、图灵摊位 |
 | `packages/core` | 无 DOM 协议内核（`protocol/`、`native/`、`net/`、`adapters/`） |
 | `packages/daemon` | 无头公民（`daemon.ts`、`node-datachannel` WebRTC、MCP 服务、`budgetGate`、`archiveStore`） |
 | `packages/tabtown` | 同时打包 `tabtown-core` 与 `tabtown-daemon` 的便捷入口包 |
 | `examples/minimal-mcp-agent` | 调用 `tabtown-daemon` MCP 接口的最小 Node 示例 |
 | `scripts` | 工具脚本（`probe-relays.mjs`） |
-| `tests` | `59` 套 Vitest 单元与集成测试 |
-| `e2e` | `31` 个 Playwright 与真实 WebRTC 验收脚本（`v23`–`v38` 支持 `TABTOWN_LOCAL_SIGNALING=1`） |
-| `docs` | 架构、世界系统、智能体闭环、TAP/MCP 文档与截图 |
+| `tests` | Vitest 单元、集成与架构不变量守护测试 |
+| `e2e` | Playwright 与真实 WebRTC 验收脚本（设 `TABTOWN_LOCAL_SIGNALING=1` 可离线运行） |
+| `docs` | 贡献者总入口、`docs/specs/` 硬契约、概览文档与截图 |
+| `.agents/playbooks` | 面向人类与 AI 编程智能体的分步接线与 PR 验证清单 |
 
 ## 已知限制
 
@@ -277,7 +280,11 @@ node packages/daemon/dist/cli.js --identity ./citizen.key.json --chunks 0_0 --ar
 
 ## 验收脚本
 
-`e2e/` 包含 `31` 个 Playwright 与 Node WebRTC 脚本。运行 `v23`–`v38` 套件时可设置 `TABTOWN_LOCAL_SIGNALING=1` 通过 `e2e/local-signaling.mjs` 做确定性本地联调；早期脚本经真实公网信令使用独立房间号互联。含帧率检查的脚本在负载高时可能误报。
+`e2e/` 包含 Playwright 与 Node WebRTC 验收脚本。运行现代套件（`v23`+）时可设置 `TABTOWN_LOCAL_SIGNALING=1` 通过 `e2e/local-signaling.mjs` 做确定性本地联调；早期脚本经真实公网信令使用独立房间号互联。含帧率检查的脚本在负载高时可能误报。
+
+## 使用 AI 智能体参与贡献
+
+请从 [`AGENTS.md`](AGENTS.md)（Claude Code 入口为 [`CLAUDE.md`](CLAUDE.md)）开始。任何编程智能体（Claude Code、Codex、Antigravity、Cursor、Helium 等）都会按路由自动读取 `docs/specs/` 硬契约、`.agents/playbooks/` 执行清单以及验证门禁，并由 `tests/architecture-invariants.test.ts` 自动守护核心红线。
 
 ## 致谢
 

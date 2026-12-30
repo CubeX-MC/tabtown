@@ -227,7 +227,7 @@ export const isArtifactStageInputElement = (target: EventTarget | null): boolean
   return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
 };
 
-export type ArtifactStageKeyAction = 'haul' | 'primary' | 'repair' | 'dismantle' | 'hide' | 'close' | 'noop';
+export type ArtifactStageKeyAction = 'haul' | 'primary' | 'repair' | 'damage' | 'dismantle' | 'hide' | 'close' | 'noop';
 
 export const decideArtifactStageKey = (
   code: string,
@@ -238,6 +238,7 @@ export const decideArtifactStageKey = (
     canRepair: boolean;
     isOwner: boolean;
     canHide: boolean;
+    canDamage?: boolean;
   },
 ): ArtifactStageKeyAction => {
   if (ctx.isTyping) return 'noop';
@@ -245,9 +246,11 @@ export const decideArtifactStageKey = (
     case 'KeyG':
       return ctx.canHaul ? 'haul' : 'noop';
     case 'KeyE':
-      return ctx.canPrimary ? 'primary' : 'noop';
+      return ctx.canPrimary ? 'primary' : 'close';
     case 'KeyR':
       return ctx.canRepair ? 'repair' : 'noop';
+    case 'KeyK':
+      return ctx.canDamage ? 'damage' : 'noop';
     case 'Delete':
     case 'Backspace':
       return ctx.isOwner ? 'dismantle' : 'noop';
@@ -258,4 +261,77 @@ export const decideArtifactStageKey = (
     default:
       return 'noop';
   }
+};
+
+export interface HudPanelOpenState {
+  panel: string;
+  stationModalId: string | null;
+  mediaStationId: string | null;
+  inspectedArtifactId: string | null;
+  inspectedRelicId: string | null;
+  inspectedId: string | null;
+  isArchiveMintOpen: boolean;
+  isChronicleOpen: boolean;
+  isChatSheetOpen: boolean;
+  isPoseMenuOpen: boolean;
+  isCraftOpen: boolean;
+  postcard: unknown;
+}
+
+/** True whenever any modal, station panel, drawer, or overlay sheet is intentionally open. */
+export const isAnyHudPanelOpen = (s: HudPanelOpenState): boolean =>
+  (s.panel !== 'none' && s.panel !== 'debug')
+  || !!s.stationModalId
+  || !!s.mediaStationId
+  || !!s.inspectedArtifactId
+  || !!s.inspectedRelicId
+  || !!s.inspectedId
+  || s.isArchiveMintOpen
+  || s.isChronicleOpen
+  || s.isChatSheetOpen
+  || s.isPoseMenuOpen
+  || s.isCraftOpen
+  || !!s.postcard;
+
+const SMELTER_FUEL_ITEMS = new Set(['timber', 'charcoal', 'stick']);
+const SMELTER_INPUT_ITEMS = new Set(['raw_meat', 'wheat', 'timber', 'iron_ore', 'egg']);
+
+export const classifySmelterInsert = (
+  itemId: string,
+  opts?: { altKey?: boolean },
+): 'input' | 'fuel' | null => {
+  if (SMELTER_FUEL_ITEMS.has(itemId) && !SMELTER_INPUT_ITEMS.has(itemId)) return 'fuel';
+  if (SMELTER_INPUT_ITEMS.has(itemId) && itemId !== 'timber') return 'input';
+  if (itemId === 'timber') return opts?.altKey ? 'input' : 'fuel';
+  return null;
+};
+
+export type StationModalKeyAction =
+  | { type: 'noop' }
+  | { type: 'close' }
+  | { type: 'slot'; slotIndex: number }
+  | { type: 'collect_output' };
+
+export const decideStationModalKey = (
+  code: string,
+  ctx: { isTyping: boolean; slotCount?: number },
+): StationModalKeyAction => {
+  if (ctx.isTyping) return { type: 'noop' };
+  if (code === 'Escape' || code === 'KeyE') return { type: 'close' };
+  if (code === 'Space' || code === 'Enter' || code === 'KeyF') return { type: 'collect_output' };
+  const digit = /^Digit([1-9])$/.exec(code)?.[1];
+  if (digit) {
+    const idx = Number(digit) - 1;
+    const max = ctx.slotCount ?? 8;
+    if (idx >= 0 && idx < max) return { type: 'slot', slotIndex: idx };
+  }
+  return { type: 'noop' };
+};
+
+export const decideMediaStationKey = (
+  code: string,
+  isTyping: boolean,
+): 'close' | 'noop' => {
+  if (isTyping) return 'noop';
+  return code === 'Escape' || code === 'KeyE' ? 'close' : 'noop';
 };

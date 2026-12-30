@@ -114,8 +114,8 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     const isOverview = cameraMode === 'overview' || viewMode === 'observer';
     const activeHaul = activeHauls.find((h) => h.leaderId === actor.ownerPeerId || h.helperIds.includes(actor.ownerPeerId));
     const haulAnim = activeHaul ? { isHauling: true, strain01: activeHaul.strain01 } : undefined;
-    // 俯瞰模式隐藏自身模型进入只读观测态；第一人称也隐藏自身网格避免近裁剪穿模
-    group.visible = !town.isHidden(actor.ownerPeerId) && !(isSelf && isOverview);
+    // 俯瞰与第一人称均隐藏自身整个角色根组（含光环、皇冠、阴影、头饰），避免近裁剪穿模
+    group.visible = !town.isHidden(actor.ownerPeerId) && !(isSelf && (isOverview || isSelfFp));
     if (!group.visible) return;
     // v2.1 代谢视觉反馈：观测模式下微弱公民轻度缩放提示边缘态，共鸣态呈现光环
     const tier = metabolicByPeer[actor.ownerPeerId]?.tier;
@@ -157,7 +157,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     }
     if (selfRing.current) {
       const isResonant = isOverview && tier === 'resonant';
-      selfRing.current.visible = isResonant || (isSelf && !isSelfFp && !isLocked && actor.pose !== 'lie' && actor.pose !== 'belly');
+      selfRing.current.visible = isShown && (isResonant || (isSelf && !isSelfFp && !isLocked && actor.pose !== 'lie' && actor.pose !== 'belly'));
       selfRing.current.scale.setScalar(1 + Math.sin(clock.elapsedTime * 2.8) * 0.045);
       const ringMat = selfRing.current.material as THREE.MeshBasicMaterial;
       ringMat.color.set(isResonant ? '#38d3b5' : '#ffe3a8');
@@ -181,7 +181,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       }
     }
     if (crown.current) {
-      crown.current.visible = isMeshVisible && town.isArbiterActor(actor);
+      crown.current.visible = isShown && isMeshVisible && town.isArbiterActor(actor);
       crown.current.rotation.z = clock.elapsedTime;
     }
     if (handArtifact.current) {
