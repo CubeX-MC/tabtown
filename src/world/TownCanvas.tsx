@@ -14,6 +14,7 @@ import { MeadowDecorLayer } from './MeadowDecorLayer';
 import { setFinish } from './atmosphere';
 import { ActorsLayer } from './ActorMesh';
 import { CreaturesLayer } from './CreaturesLayer';
+import { FirstPersonHand } from './FirstPersonHand';
 import { FootDust } from './FootDust';
 import { GrassLayer } from './GrassLayer';
 import { LampLight } from './LampLight';
@@ -70,6 +71,7 @@ export const TownCanvas = () => {
       <GpuGuard onUnrecoverable={remount} />
       {isInferring ? <FrameGovernor /> : <AdaptiveResolution onSlow={onSlow} />}
       <PlayerController />
+      <FirstPersonHand />
       <SkyAndLight shadow={profile.shadow} />
       <ProceduralTerrain hasLeafCards={profile.hasLeafCards} />
       <MeadowDecorLayer />

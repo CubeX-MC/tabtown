@@ -84,6 +84,7 @@ export const InventoryHotbar = () => {
   const staggeredUntil = useTownStore((s) => s.staggeredUntil);
   const craftOpen = useTownStore((s) => s.isCraftOpen);
   const [pillText, setPillText] = useState('');
+  const [pillSeq, setPillSeq] = useState(0);
   const pillTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const prevSlot = useRef(inv.heldSlot);
   const held = heldItemOf(inv);
@@ -97,14 +98,17 @@ export const InventoryHotbar = () => {
       : '';
     if (!name) return;
     setPillText(name);
+    setPillSeq((n) => n + 1);
     clearTimeout(pillTimer.current);
-    pillTimer.current = setTimeout(() => setPillText(''), 1600);
+    pillTimer.current = setTimeout(() => setPillText(''), 1500);
   };
 
   useEffect(() => {
     if (prevSlot.current !== inv.heldSlot) {
       prevSlot.current = inv.heldSlot;
       flashPill(inv.heldSlot);
+      const slot = inv.slots[inv.heldSlot];
+      if (!slot) setPillText('');
     }
   });
   useEffect(() => () => clearTimeout(pillTimer.current), []);
@@ -132,7 +136,7 @@ export const InventoryHotbar = () => {
 
   return (
     <div className="inventory-dock">
-      {pillText && <div className="item-name-pill" role="status">{pillText}</div>}
+      {pillText && <div key={pillSeq} className="item-name-pill" role="status">{pillText}</div>}
 
       {craftOpen && (
         <div className="card craft-popover" aria-label={t('合成')}>

@@ -1,4 +1,5 @@
 import type { PlotHit } from './plotPick';
+import type { CrosshairTarget } from './crosshairTarget';
 
 /** 鼠标在地面的投影点与指着的方块/可交互目标，供建造预览与准星每帧读取（非响应式） */
 export const pointer: {
@@ -10,6 +11,10 @@ export const pointer: {
   mineProgress: number;
   mineScreenX: number;
   mineScreenY: number;
+  handSwingAt: number;
+  handUseAt: number;
+  crosshair: CrosshairTarget | null;
+  crosshairHint: string;
 } = {
   x: 0,
   z: 0,
@@ -19,4 +24,8 @@ export const pointer: {
   mineProgress: 0,
   mineScreenX: 0,
   mineScreenY: 0,
+  handSwingAt: -10_000,
+  handUseAt: -10_000,
+  crosshair: null,
+  crosshairHint: '',
 };

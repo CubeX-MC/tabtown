@@ -12,23 +12,26 @@ import { ITEM_VISUALS } from '../world/itemCatalog';
 import { CROP_CONFIGS, evaluateCropStage } from '../../packages/core/src/protocol/farming';
 import { ANIMAL_SPECS, isFavoriteFood, yieldReady } from '../../packages/core/src/protocol/ecology';
 import { heldItemIdOf } from '../../packages/core/src/protocol/items';
+import { isMcCameraMode, isTouchDevice } from '../state/cameraMode';
 import { pointer } from '../world/pointer';
 import { VOXEL_PALETTE } from '../world/voxel';
 import { lang, t } from '../i18n';
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 13;
 
-/** Centered First-Person / Pointer-Lock reticle with live target glow and hold-to-mine circular ring. */
+/** Centered Minecraft-style reticle for `3D` and `1P` camera modes with live target hint and lock pill. */
 export const Crosshair = () => {
   const isLocked = useTownStore((s) => s.isLocked);
-  const isFirstPerson = useTownStore((s) => s.isFirstPerson);
+  const cameraMode = useTownStore((s) => s.cameraMode);
   const isMasonry = useTownStore((s) => s.isBuilding && s.buildPrefab === 'voxel' && !s.buildCatalogId && !s.buildMicroSpec);
   const isBuilding = useTownStore((s) => s.isBuilding);
   const ringRef = useRef<SVGCircleElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const [targetHint, setTargetHint] = useState('');
 
   useEffect(() => {
     let raf = 0;
+    let lastHint = '';
     const sync = () => {
       if (wrapRef.current) {
         wrapRef.current.dataset.target = pointer.isInteractable ? '1' : '0';
@@ -37,20 +40,27 @@ export const Crosshair = () => {
       if (ringRef.current) {
         ringRef.current.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - Math.min(1, pointer.mineProgress)));
       }
+      if (pointer.crosshairHint !== lastHint) {
+        lastHint = pointer.crosshairHint;
+        setTargetHint(lastHint);
+      }
       raf = requestAnimationFrame(sync);
     };
     raf = requestAnimationFrame(sync);
     return () => cancelAnimationFrame(raf);
   }, []);
 
-  if (!isLocked && !isFirstPerson) return null;
-  const hint = isMasonry
+  if (!isMcCameraMode(cameraMode)) return null;
+  const touch = isTouchDevice();
+  const statusPill = isMasonry
     ? t('左键拆 · 右键搭 · 中键吸管 · 滚轮换材质')
     : isBuilding
       ? t('右键摆放 · R 旋转')
       : isLocked
-        ? t('左键按住采集 · 右键互动 · 滚轮换格')
-        : t('点击画面锁定视角 · 滚轮换格');
+        ? t('左键 敲击/采集 · 右键 互动/使用 · Esc 松开鼠标')
+        : touch
+          ? t('拖动旋转视角 · 按 V 切换视角')
+          : t('点击画面锁定准星 · 按 V 切换视角');
 
   return (
     <>
@@ -62,9 +72,9 @@ export const Crosshair = () => {
         </svg>
         <i className="reticle-cross" />
       </div>
+      {targetHint && <p className="crosshair-hint" role="status">{targetHint}</p>}
       <p className="lock-hint">
-        {hint && <b>{hint}</b>}
-        <span>{isLocked ? t('Esc 松开鼠标 · V 切换视角') : t('V 切换视角')}</span>
+        <span>{statusPill}</span>
       </p>
     </>
   );
@@ -251,9 +261,19 @@ export const NearbyPrompt = () => {
   const town = useTown();
   const prompt = useNearbyPrompt();
   const nearby = useTownStore((s) => s.nearby);
+  const cameraMode = useTownStore((s) => s.cameraMode);
+  const [hasCrosshairHint, setHasCrosshairHint] = useState(false);
   const [hold, setHold] = useState(0);
   const timer = useRef<number | null>(null);
-  if (!prompt) return null;
+  useEffect(() => {
+    if (!isMcCameraMode(cameraMode)) {
+      setHasCrosshairHint(false);
+      return;
+    }
+    const id = window.setInterval(() => setHasCrosshairHint(!!pointer.crosshairHint), 120);
+    return () => window.clearInterval(id);
+  }, [cameraMode]);
+  if (!prompt || (isMcCameraMode(cameraMode) && hasCrosshairHint)) return null;
   const stop = () => {
     if (timer.current) window.clearInterval(timer.current);
     timer.current = null;

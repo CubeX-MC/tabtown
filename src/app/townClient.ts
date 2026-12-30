@@ -38,6 +38,7 @@ import {
   computeCid,
   inferRelicForm,
   isMediaRelicMeta,
+  normalizeExt,
   STARTER_ARCHIVE_POS,
   STARTER_GUIDE_MD,
   STARTER_GUIDE_TITLE,
@@ -63,8 +64,10 @@ import { createSpatialGramophoneController } from '../audio/gramophoneAudio';
 import { playHarvestPop, playHaulDrop, playHaulRotate, playHaulStrain, playLampClick, playVinylNeedle, playWarmChord, playWaterChime } from '../audio/foley';
 import { defaultMediaBlobStore } from '../state/mediaBlobStore';
 import { createMediaTransfer, type MediaTransferMessage } from '../state/mediaTransfer';
+import { buildPlayerSnapshot, createPlayerPersistence, hydratePlayerState, type PersistedPlayerStateV1 } from '../state/playerPersistence';
 import { buildChronicleEntries } from '../state/chronicle';
 import { kvGet } from '../crypto/idb';
+import { floorAt } from '../world/blockWalls';
 import { mountedMicroGroups } from '../world/microTransforms';
 import { heightAt } from '../world/relief';
 import { generateSeedWorldArtifacts } from '../world/worldSeeds';
@@ -303,6 +306,8 @@ export interface StoredTownState {
   /** 停用后仍留在本机的公民公钥，供设置页删除 */
   sovereignKeyPeerId?: PeerId | null;
   roomId?: string;
+  /** 启动前从 IndexedDB/localStorage 预载的本地玩家个人状态 */
+  playerState?: PersistedPlayerStateV1 | null;
 }
 
 export const createTownClient = (initialIdentity: Identity, relays: RelayConfig, stored: StoredTownState) => {
@@ -342,6 +347,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     onRestored: (restoration) => onRestored(restoration),
     onServed: (link) => aid.onSeeded(link.peerId),
     onCold: (payload, link) => backpack.onCold(payload, link),
+    roomId: stored.roomId,
   });
   const aid = createMutualAid(stored.reputation, {
     peerId,
@@ -889,7 +895,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       ejectRelics(artifact, result.ejected);
       for (const drop of computeSalvageDrops(physics.massKg, physics.hardness)) {
         const added = addSlotToInventory(useTownStore.getState().inventory, { kind: 'item', itemId: drop.itemId, qty: drop.qty });
-        if (added.ok) patchTown({ inventory: added.inventory });
+        if (added.ok) {
+          patchTown({ inventory: added.inventory });
+          syncSelfHeld();
+        }
         else dropToGround({ kind: 'item', itemId: drop.itemId, qty: drop.qty }, artifact.pos);
       }
       const owner = artifact.creatorPeerId === peerId || artifact.holderPeerId === peerId;
@@ -944,13 +953,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   };
 
   // Deterministic starter relics placed beside the Town Archive Desk in 0_0
+  let needsPostSeedAntiTrap = false;
   void (async () => {
     const lullabyBytes = buildStarterLullabyMidi();
     const guideBytes = new TextEncoder().encode(STARTER_GUIDE_MD);
     const [lullabyCid, guideCid] = await Promise.all([computeCid(lullabyBytes), computeCid(guideBytes)]);
     await Promise.all([
-      defaultMediaBlobStore.put(lullabyCid, lullabyBytes, { pinned: true }),
-      defaultMediaBlobStore.put(guideCid, guideBytes, { pinned: true }),
+      defaultMediaBlobStore.put(lullabyCid, lullabyBytes, { pinned: true, title: STARTER_LULLABY_TITLE, ext: '.mid', kind: 'midi' }),
+      defaultMediaBlobStore.put(guideCid, guideBytes, { pinned: true, title: STARTER_GUIDE_TITLE, ext: '.md', kind: 'text' }),
     ]);
     const seededAt = Date.now() - 4 * 3_600_000;
     const lullabyMeta: MediaRelicMeta = {
@@ -1024,12 +1034,20 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       }),
     ];
     syncWorldView();
+    if (needsPostSeedAntiTrap) {
+      needsPostSeedAntiTrap = false;
+      resolveAntiTrapSelf();
+    }
   })();
 
   const syncActorIds = () => patchIfChanged('actorIds', [...actors.keys()]);
 
-  // ---------- 本地角色 ----------
+  // ---------- 本地角色（在任何默认新手包初始化前先恢复持久化状态） ----------
   const jitter = () => (Math.random() - 0.5) * 6;
+  const hydrated = hydratePlayerState(stored.playerState ?? null, Date.now(), {
+    pos: () => ({ x: LANDMARKS.spawn.x + jitter(), y: 0, z: LANDMARKS.spawn.z + jitter() / 3 }),
+  });
+  needsPostSeedAntiTrap = hydrated.restoredFromSave;
   const self = createActor(
     {
       id: actorIdFor(peerId, 'self', device),
@@ -1037,14 +1055,71 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       kind: 'human',
       name: identity.displayName,
       avatarSeed: identity.avatarSeed,
-      pos: { x: LANDMARKS.spawn.x + jitter(), y: 0, z: LANDMARKS.spawn.z + jitter() / 3 },
+      pos: hydrated.pos,
     },
     true,
   );
-  self.hp = 100;
-  self.hunger = 100;
-  self.vitalState = 'healthy';
+  self.hp = hydrated.vitals.hp;
+  self.hunger = hydrated.vitals.hunger;
+  self.vitalState = hydrated.vitals.state;
+  if (hydrated.vitals.state === 'downed') self.pose = 'down';
+  patchTown({
+    inventory: hydrated.inventory,
+    hp: hydrated.vitals.hp,
+    hunger: hydrated.vitals.hunger,
+    vitalState: hydrated.vitals.state,
+    lastVitalSyncAt: hydrated.vitals.lastVitalSyncAt,
+    downedReason: hydrated.vitals.downedReason,
+  });
   actors.set(self.id, self);
+
+  let lastGroundedPos = { x: self.pos.x, y: self.pos.y, z: self.pos.z };
+  let lastSavedPos = { ...lastGroundedPos };
+  const playerPersistence = createPlayerPersistence({ roomId: stored.roomId, actorId: peerId });
+  const capturePlayerSnapshot = () => {
+    const s = useTownStore.getState();
+    return buildPlayerSnapshot({
+      roomId: stored.roomId,
+      actorId: peerId,
+      inventory: s.inventory,
+      selectedSlot: s.inventory.heldSlot,
+      vitals: {
+        hp: s.hp,
+        hunger: s.hunger,
+        state: s.vitalState,
+        lastUpdatedAt: s.lastVitalSyncAt,
+        ...(s.downedReason && { downedReason: s.downedReason }),
+      },
+      pos: lastGroundedPos,
+      chunkKey: chunkAt(lastGroundedPos),
+    });
+  };
+  const unsubPlayerState = useTownStore.subscribe((state, prev) => {
+    if (
+      state.inventory !== prev.inventory ||
+      state.hp !== prev.hp ||
+      state.hunger !== prev.hunger ||
+      state.vitalState !== prev.vitalState ||
+      state.downedReason !== prev.downedReason
+    ) {
+      playerPersistence.schedule(capturePlayerSnapshot());
+    }
+  });
+  let hiddenAt: number | null = null;
+  const onPageHide = () => {
+    void playerPersistence.flushNow(capturePlayerSnapshot());
+  };
+  const onVisibilityChange = () => {
+    if (document.hidden) {
+      hiddenAt = Date.now();
+      void playerPersistence.flushNow(capturePlayerSnapshot());
+    } else if (hiddenAt !== null) {
+      hiddenAt = null;
+      patchTown({ lastVitalSyncAt: Date.now() });
+    }
+  };
+  globalThis.addEventListener?.('pagehide', onPageHide);
+  globalThis.document?.addEventListener?.('visibilitychange', onVisibilityChange);
   const body = createBody(self, Date.now, () => {
     const s = useTownStore.getState();
     return {
@@ -1055,6 +1130,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       ...(s.vitalState === 'downed' && { downedReason: s.downedReason ?? 'hazard', downedAt: s.lastVitalSyncAt }),
     };
   });
+  if (hydrated.restoredFromSave) {
+    resolveAntiTrapSelf();
+    lastGroundedPos = { x: self.pos.x, y: self.pos.y, z: self.pos.z };
+    lastSavedPos = { ...lastGroundedPos };
+  }
   const materials = createMaterials(stored.materials);
   // v2.4: physical vitals, resource cooldowns, and witness poise anti-cheat tracker
   const nodeReadyAt = new Map<string, number>();
@@ -2519,6 +2599,17 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const dt = Math.min(dtRaw, MAX_STEP_S);
     if (Math.hypot(body.input.x, body.input.z) > 0.05) autopilot.touch();
     if (!agents.isAfk()) stepSelf(dt, now);
+    const floor = floorAt(self.pos.x, self.pos.z, self.pos.y);
+    if (Math.abs(self.pos.y - floor) <= 0.15) {
+      lastGroundedPos = { x: self.pos.x, y: floor, z: self.pos.z };
+      if (
+        Math.hypot(lastGroundedPos.x - lastSavedPos.x, lastGroundedPos.z - lastSavedPos.z) > 0.15 ||
+        Math.abs(lastGroundedPos.y - lastSavedPos.y) > 0.1
+      ) {
+        lastSavedPos = { ...lastGroundedPos };
+        playerPersistence.schedule(capturePlayerSnapshot());
+      }
+    }
     agents.step(dt, now);
     interpolateRemotes(now);
     aoi.update(self.pos);
@@ -3333,6 +3424,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       await saveIdentity(identity);
     },
     close: async () => {
+      unsubPlayerState();
+      globalThis.removeEventListener?.('pagehide', onPageHide);
+      globalThis.document?.removeEventListener?.('visibilitychange', onVisibilityChange);
+      await playerPersistence.dispose(capturePlayerSnapshot());
       timers.forEach(clearInterval);
       clearTimeout(settleTimer);
       agents.close();
@@ -3645,7 +3740,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         }
         cid = await computeCid(input.bytes);
         byteLength = input.bytes.byteLength;
-        const storedRes = await defaultMediaBlobStore.put(cid, input.bytes, { pinned: true });
+        const storedRes = await defaultMediaBlobStore.put(cid, input.bytes, {
+          pinned: true,
+          title,
+          ext: normalizeExt(input.ext),
+          kind: input.kind === 'midi' ? 'midi' : 'text',
+        });
         if (!storedRes.ok) return storedRes.error ?? t('Failed to save relic locally');
       } else if (!input.pointerUri) {
         return t('Provide payload bytes or a valid external pointer');
@@ -3682,7 +3782,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           label: relic.title.slice(0, 32),
           relic,
         });
-        if (added.ok) patchTown({ inventory: added.inventory });
+        if (added.ok) {
+          patchTown({ inventory: added.inventory });
+          syncSelfHeld();
+        }
       }
       for (const link of transport.links()) {
         transport.send(link, { type: 'mint_relic', relic, chunk });

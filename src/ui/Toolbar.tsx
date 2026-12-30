@@ -3,8 +3,7 @@ import { useTown } from '../app/context';
 import { isAmbienceOn, isSoundOn, playEffect, setAmbienceOn, setSoundOn } from '../app/sounds';
 import { castsResident, castsSelf } from '../state/cast';
 import { aiStatusSummary } from '../state/ux';
-import { chooseFog, patchTown, useTownStore, type Panel } from '../state/useTownStore';
-import { cycleRenderView, toggleObserver } from '../world/controls/keyboard';
+import { chooseFog, cycleCameraMode, patchTown, useTownStore, type CameraMode, type Panel } from '../state/useTownStore';
 import { Icon, type IconName } from './Icon';
 import { t } from '../i18n';
 
@@ -54,6 +53,21 @@ const Tool = ({ icon, name, hint, hotkey, isOn, isQuiet = false, onUse, children
   </button>
 );
 
+const cameraModeLabel = (mode: CameraMode): string => {
+  switch (mode) {
+    case '2.5d': return '2.5D';
+    case '3d': return '3D';
+    case '1p': return t('第一人称');
+    case 'overview': return t('俯瞰');
+  }
+};
+
+const cameraModeIcon = (mode: CameraMode): IconName => {
+  if (mode === '1p') return 'eye';
+  if (mode === 'overview') return 'mesh';
+  return 'camera';
+};
+
 export const Toolbar = () => {
   const town = useTown();
   const isBuilding = useTownStore((s) => s.isBuilding);
@@ -61,8 +75,7 @@ export const Toolbar = () => {
   const isMeshVisible = useTownStore((s) => s.isMeshVisible);
   const isPosing = useTownStore((s) => s.isPoseMenuOpen);
   const pending = useTownStore((s) => s.exchange.requests.length);
-  const isObserver = useTownStore((s) => s.viewMode === 'observer');
-  const isIso25d = useTownStore((s) => s.viewMode === 'iso25d');
+  const cameraMode = useTownStore((s) => s.cameraMode);
   const isTuring = useTownStore((s) => s.isTuring);
   const directPeers = useTownStore((s) => s.network.directPeers);
   const aliveRelays = useTownStore((s) => s.network.relays.filter((r) => r.alive).length);
@@ -98,14 +111,16 @@ export const Toolbar = () => {
         <i className="divider" />
         <button
           type="button"
-          className="tool pill-toggle"
-          aria-pressed={isIso25d}
-          title={t('切换 2.5D 固定视角与 3D 自由视角')}
-          onClick={cycleRenderView}
+          className="tool pill-toggle camera-mode-pill"
+          data-testid="camera-mode-btn"
+          aria-label={t('按 V 切换视角')}
+          title={t('按 V 切换视角')}
+          onClick={() => { playEffect('tap'); cycleCameraMode(); }}
         >
-          <span>{isIso25d ? '2.5D' : '3D'}</span>
+          <Icon name={cameraModeIcon(cameraMode)} />
+          <span>{cameraModeLabel(cameraMode)}</span>
+          <kbd>V</kbd>
         </button>
-        <Tool icon="mesh" name={isObserver ? t('回到化身') : t('俯瞰')} hint={t('飞起来看整个小镇（V / O）')} isOn={isObserver} onUse={toggleObserver} />
         <button type="button" className="tool pill-toggle" aria-pressed={!isTuring} title={t('显示或隐藏谁是智能体')} onClick={() => chooseFog(!isTuring)}>
           <span>{isTuring ? t('隐藏身份') : t('显示身份')}</span>
         </button>
@@ -157,8 +172,7 @@ export const Toolbar = () => {
           <button type="button" onClick={() => { setMenuOpen(false); toggleBuild(); }}>{t('建造')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); togglePoseMenu(); }}>{t('动作')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); town.setAfk(!isAfk); }}>{isAfk ? t('收回控制') : t('托管给分身')}</button>
-          <button type="button" onClick={() => { setMenuOpen(false); cycleRenderView(); }}>{isIso25d ? '2.5D → 3D' : '3D → 2.5D'}</button>
-          <button type="button" onClick={() => { setMenuOpen(false); toggleObserver(); }}>{isObserver ? t('回到化身') : t('俯瞰')}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); cycleCameraMode(); }}>{t('视角：{0}', cameraModeLabel(cameraMode))}</button>
           <button type="button" onClick={() => { setMenuOpen(false); chooseFog(!isTuring); }}>{isTuring ? t('隐藏身份') : t('显示身份')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); toggleMesh(); }}>{t('连接透视')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); togglePanel('claims'); }}>{t('承诺函')}{pending > 0 ? ` (${pending})` : ''}</button>

@@ -1,6 +1,6 @@
 import type { TownClient } from '../../app/townClient';
 import { isInputFocused } from '../../state/ux';
-import { patchTown, useTownStore } from '../../state/useTownStore';
+import { chooseCameraMode, cycleCameraMode, patchTown, useTownStore } from '../../state/useTownStore';
 
 export const isTypingTarget = (target: EventTarget | null): boolean =>
   isInputFocused(target, target, 'none');
@@ -12,37 +12,27 @@ const MOVES: Record<string, readonly [number, number]> = {
   KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1],
   KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0],
 };
-export const toggleView = (): void =>
-  patchTown((s) => {
-    if (s.viewMode === 'iso25d') return { viewMode: 'visitor', isFirstPerson: false };
-    if (s.viewMode === 'observer') return { viewMode: 'visitor', isFirstPerson: false };
-    if (!s.isFirstPerson) return { isFirstPerson: true };
-    return { viewMode: 'observer', isFirstPerson: false };
-  });
-
-export const toggleIso25d = (): void =>
-  patchTown((s) => ({
-    viewMode: s.viewMode === 'iso25d' ? 'visitor' : 'iso25d',
-    isFirstPerson: false,
-  }));
-
-export const toggleObserver = (): void =>
-  patchTown((s) => ({
-    viewMode: s.viewMode === 'observer' ? 'visitor' : 'observer',
-    isFirstPerson: false,
-  }));
-
-/** 单按钮切换 2.5D 固定视角箱庭与 3D 自由视角 */
-export const cycleRenderView = (): void => {
-  const { viewMode } = useTownStore.getState();
-  patchTown({
-    viewMode: viewMode === 'iso25d' ? 'visitor' : 'iso25d',
-    isFirstPerson: false,
-  });
+export const toggleView = (): void => {
+  cycleCameraMode();
 };
 
-/** 键盘：移动、Shift 冲刺、Ctrl 或 C 蹲、空格跳（空中按住滑翔）、V 换视角（含上帝观测）、O 直达观测、X 动作 */
-export const attachKeyboard = (town: TownClient) => {
+export const toggleIso25d = (): void => {
+  const { cameraMode } = useTownStore.getState();
+  chooseCameraMode(cameraMode === '2.5d' ? '3d' : '2.5d');
+};
+
+export const toggleObserver = (): void => {
+  const { cameraMode } = useTownStore.getState();
+  chooseCameraMode(cameraMode === 'overview' ? '2.5d' : 'overview');
+};
+
+/** 统一四预设循环切换：2.5D → 3D → 第一人称 → 俯瞰 → 2.5D */
+export const cycleRenderView = (): void => {
+  cycleCameraMode();
+};
+
+/** 键盘：移动、Shift 冲刺、Ctrl 或 C 蹲、空格跳（空中按住滑翔）、V 换视角、O 直达俯瞰、+/- 微调缩放（2.5D/俯瞰）、X 动作 */
+export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) => void) => {
   const pressed = new Set<string>();
   let crouchToggle = false;
   let ctrlHeld = false;
@@ -101,12 +91,39 @@ export const attachKeyboard = (town: TownClient) => {
       case 'KeyV': toggleView(); return true;
       case 'KeyO': toggleObserver(); return true;
       case 'KeyX': patchTown((s) => ({ isPoseMenuOpen: !s.isPoseMenuOpen })); return true;
+      case 'Equal':
+      case 'NumpadAdd': {
+        const mode = useTownStore.getState().cameraMode;
+        if (mode === '2.5d' || mode === 'overview') {
+          onZoomStep?.(0.88);
+          return true;
+        }
+        return false;
+      }
+      case 'Minus':
+      case 'NumpadSubtract': {
+        const mode = useTownStore.getState().cameraMode;
+        if (mode === '2.5d' || mode === 'overview') {
+          onZoomStep?.(1.14);
+          return true;
+        }
+        return false;
+      }
       default: return false;
     }
   };
   const onDown = (e: KeyboardEvent) => {
-    const { panel } = useTownStore.getState();
-    if (isInputFocused(e.target, document.activeElement, panel)) return;
+    const st = useTownStore.getState();
+    const { panel } = st;
+    if (
+      st.isArchiveMintOpen
+      || st.isChronicleOpen
+      || !!st.inspectedRelicId
+      || !!st.mediaStationId
+      || !!st.stationModalId
+      || !!st.inspectedArtifactId
+      || isInputFocused(e.target, document.activeElement, panel)
+    ) return;
     if (e.code.startsWith('Shift')) {
       const vitals = useTownStore.getState();
       const canSprint = vitals.hp >= 30 && vitals.hunger >= 30 && vitals.vitalState !== 'downed' && !controls.isCrouching;
