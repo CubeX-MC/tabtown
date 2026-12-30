@@ -39,14 +39,16 @@ const useHotkeys = () => {
   const town = useTown();
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const { panel, nearby, isBuilding, isPoseMenuOpen, isChatSheetOpen, inspectedRelicId, isArchiveMintOpen } = useTownStore.getState();
+      const { panel, nearby, isBuilding, isPoseMenuOpen, isChatSheetOpen, inspectedRelicId, isArchiveMintOpen, activeHauls } = useTownStore.getState();
       if (isInputFocused(e.target, document.activeElement, panel) || inspectedRelicId || isArchiveMintOpen || e.metaKey || e.altKey) return;
+      const isLeadingHaul = activeHauls.some((h) => h.leaderId === town.peerId);
+      const isSeated = town.body.isSeated();
       if (e.code === 'KeyH' && useTownStore.getState().vitalState === 'downed') { const err = town.distressCall(); if (err) showToast(err); }
-      else if (e.code === 'KeyF') { const err = town.consumeHeld(); if (err) showToast(err); }
+      else if (e.code === 'KeyF' && !isLeadingHaul) { const err = town.consumeHeld(); if (err) showToast(err); }
       else if (e.ctrlKey) return;
-      else if (e.code === 'KeyE' && nearby) interact(town, { shiftKey: e.shiftKey });
+      else if (e.code === 'KeyE' && (nearby || isLeadingHaul || isSeated)) interact(town, { shiftKey: e.shiftKey });
       else if (e.code === 'KeyB') toggleBuild();
-      else if (e.code === 'KeyR' && isBuilding) patchTown((s) => ({ buildRotY: stepBuildRotation(s.buildRotY, 45) }));
+      else if (e.code === 'KeyR' && isBuilding && !isLeadingHaul) patchTown((s) => ({ buildRotY: stepBuildRotation(s.buildRotY, 45) }));
       else if (e.code === 'KeyG') town.beckon();
       else if (e.code === 'Tab') toggleMesh();
       else if (e.code === 'Escape' && isChatSheetOpen) patchTown({ isChatSheetOpen: false });

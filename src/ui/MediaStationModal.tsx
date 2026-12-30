@@ -4,8 +4,10 @@
  * Strictly Chinese source keys wrapped in `t(...)` with complete English translations in `en.ts`.
  * Responsive: centered card on desktop, clean bottom sheet on mobile (<= 768px).
  */
+import { useEffect } from 'react';
 import { BOOKSHELF_CAPACITY } from '../../packages/core/src/protocol/stations';
 import { useTown } from '../app/context';
+import { playPaperRustle } from '../audio/foley';
 import { t } from '../i18n';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
@@ -22,6 +24,10 @@ export const MediaStationModal = () => {
     : artifact?.station?.kind === 'bookshelf' || artifact?.catalogId === 'bookshelf'
       ? 'bookshelf'
       : null;
+
+  useEffect(() => {
+    if (artifact && kind) playPaperRustle();
+  }, [artifact?.artifactId, kind]);
 
   if (!artifact || !kind) return null;
   const close = () => patchTown({ mediaStationId: null });

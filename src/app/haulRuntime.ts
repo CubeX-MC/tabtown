@@ -1,4 +1,8 @@
 import {
+  resolveArtifactCollider,
+  resolveCircleVsOBB,
+} from '../../packages/core/src/protocol/collision';
+import {
   terrainSlopeTanAt,
   terrainSurfaceAt,
 } from '../../packages/core/src/protocol/salience';
@@ -10,6 +14,13 @@ import {
 import type { ActorVitals } from '../../packages/core/src/protocol/vitals';
 import type { PeerId, SemanticArtifact } from '../types/protocol';
 import { heightAt } from '../world/relief';
+
+export const HAUL_ROT_STEP_RAD = Math.PI / 4; // 45°
+export const HAUL_ROT_FINE_RAD = Math.PI / 12; // 15°
+export const HAUL_OFFSET_STEP_M = 0.6;
+export const HAUL_OFFSET_MIN_EXTRA_M = 0.55;
+export const HAUL_OFFSET_MAX_EXTRA_M = 1.85;
+export const HAUL_STRAIN_WOBBLE_MS = 380;
 
 export interface HaulSession {
   artifactId: string;
@@ -26,7 +37,176 @@ export interface HaulSession {
   massKg: number;
   hungerDrainPerMin: number;
   engagedHelperIds?: PeerId[];
+  holdOffsetM?: number;
+  strainWobbleUntil?: number;
 }
+
+/** Normalize an angle in radians to (-PI, PI]. */
+export const normalizeAngleRad = (angle: number): number => {
+  if (!Number.isFinite(angle)) return 0;
+  let a = angle % (Math.PI * 2);
+  if (a > Math.PI) a -= Math.PI * 2;
+  if (a <= -Math.PI) a += Math.PI * 2;
+  return Math.abs(a) < 1e-9 ? 0 : a;
+};
+
+/** Shortest-arc yaw interpolation toward target angle. */
+export const lerpAngle = (current: number, target: number, alpha: number): number => {
+  const t = Math.max(0, Math.min(1, alpha));
+  const diff = normalizeAngleRad(target - current);
+  return normalizeAngleRad(current + diff * t);
+};
+
+/** Rounded display angle in [0, 359] degrees. */
+export const angleDegrees = (rot: number): number => {
+  const deg = Math.round(((rot % (Math.PI * 2)) + Math.PI * 2) * (180 / Math.PI)) % 360;
+  return deg === 360 ? 0 : deg;
+};
+
+/** Step haul facing angle by delta radians (positive = CCW around +Y). */
+export const stepHaulRotation = (rot: number, deltaRad: number): number =>
+  normalizeAngleRad(rot + (Number.isFinite(deltaRad) ? deltaRad : 0));
+
+/** Snap facing angle to the nearest 90° cardinal aligned with player facing. */
+export const snapHaulCardinal = (playerRotY: number): number =>
+  normalizeAngleRad(Math.round((Number.isFinite(playerRotY) ? playerRotY : 0) / (Math.PI / 2)) * (Math.PI / 2));
+
+/** Safe hold offset bounds relative to an artifact's footprint radius. */
+export const haulOffsetRange = (footprintRadiusM: number): readonly [number, number] => {
+  const r = Math.max(0.25, Number.isFinite(footprintRadiusM) ? footprintRadiusM : 0.7);
+  return [r + HAUL_OFFSET_MIN_EXTRA_M, r + HAUL_OFFSET_MAX_EXTRA_M] as const;
+};
+
+export const clampHaulOffset = (offsetM: number, footprintRadiusM: number): number => {
+  const [min, max] = haulOffsetRange(footprintRadiusM);
+  const v = Number.isFinite(offsetM) ? offsetM : min;
+  return Math.max(min, Math.min(max, v));
+};
+
+export const nudgeHaulOffset = (offsetM: number, deltaM: number, footprintRadiusM: number): number =>
+  clampHaulOffset(offsetM + (Number.isFinite(deltaM) ? deltaM : 0), footprintRadiusM);
+
+/**
+ * Attempt to rotate a haul session. Strictly blocked when `!session.canMove`
+ * so immovable buildings wobble under strain instead of magically spinning.
+ */
+export const applyHaulRotation = (
+  session: HaulSession,
+  targetRot: number,
+  now = Date.now(),
+): { session: HaulSession; blocked: boolean } => {
+  if (!session.canMove) {
+    return {
+      blocked: true,
+      session: { ...session, strainWobbleUntil: now + HAUL_STRAIN_WOBBLE_MS },
+    };
+  }
+  return {
+    blocked: false,
+    session: { ...session, rot: normalizeAngleRad(targetRot) },
+  };
+};
+
+/** World-space sample points covering an artifact's rotated OBB corners/midpoints or circle perimeter. */
+export const colliderSamplePoints = (
+  artifact: SemanticArtifact,
+  x: number,
+  z: number,
+  rot: number,
+): Array<[number, number, number]> => {
+  const col = resolveArtifactCollider({ ...artifact, pos: { x, y: 0, z }, rot });
+  if (!col.solid) {
+    return [[x, z, Math.max(0.25, resolveArtifactPhysics(artifact).footprintRadiusM * 0.6)]];
+  }
+  if (col.shape === 'circle') {
+    return [[x, z, col.radius]];
+  }
+  const c = Math.cos(rot);
+  const s = Math.sin(rot);
+  const toWorld = (lx: number, lz: number): [number, number] => [x + lx * c + lz * s, z - lx * s + lz * c];
+  if (col.shape === 'obb') {
+    const hw = col.halfW;
+    const hd = col.halfD;
+    const corners: Array<[number, number]> = [
+      [0, 0],
+      [-hw, -hd],
+      [hw, -hd],
+      [hw, hd],
+      [-hw, hd],
+      [0, -hd],
+      [0, hd],
+      [-hw, 0],
+      [hw, 0],
+    ];
+    return corners.map(([lx, lz]) => {
+      const [wx, wz] = toWorld(lx, lz);
+      return [wx, wz, lx === 0 && lz === 0 ? Math.min(hw, hd) : 0.06];
+    });
+  }
+  const pts: Array<[number, number, number]> = [];
+  for (const part of col.parts) {
+    const [wx, wz] = toWorld(part.ox, part.oz);
+    pts.push([wx, wz, part.shape === 'circle' ? part.radius : Math.max(part.halfW, part.halfD)]);
+  }
+  return pts;
+};
+
+/** Check whether a non-building artifact's rotated footprint touches any solid building wall. */
+export const checkHaulPlacementBlocked = (
+  artifact: SemanticArtifact,
+  x: number,
+  z: number,
+  rot: number,
+  allArtifacts: readonly SemanticArtifact[],
+): boolean => {
+  if (artifact.buildingKind) return false;
+  const pts = colliderSamplePoints(artifact, x, z, rot);
+  for (const other of allArtifacts) {
+    if (!other.buildingKind || !other.pos || other.artifactId === artifact.artifactId || other.dismantled) continue;
+    const bCol = resolveArtifactCollider(other);
+    if (!bCol.solid || bCol.shape !== 'obb') continue;
+    for (const [px, pz, pr] of pts) {
+      if (resolveCircleVsOBB(px, pz, pr, other.pos.x, other.pos.z, bCol.halfW, bCol.halfD, bCol.rot).hit) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+/** Push a non-building artifact's rotated OBB corners safely outside all solid building walls. */
+export const resolveRotatedAgainstBuildings = (
+  artifact: SemanticArtifact,
+  x: number,
+  z: number,
+  rot: number,
+  allArtifacts: readonly SemanticArtifact[],
+): { x: number; z: number; hit: boolean } => {
+  if (artifact.buildingKind) return { x, z, hit: false };
+  let nx = x;
+  let nz = z;
+  let anyHit = false;
+  for (let iter = 0; iter < 3; iter += 1) {
+    let moved = false;
+    for (const other of allArtifacts) {
+      if (!other.buildingKind || !other.pos || other.artifactId === artifact.artifactId || other.dismantled) continue;
+      const bCol = resolveArtifactCollider(other);
+      if (!bCol.solid || bCol.shape !== 'obb') continue;
+      const pts = colliderSamplePoints(artifact, nx, nz, rot);
+      for (const [px, pz, pr] of pts) {
+        const res = resolveCircleVsOBB(px, pz, pr, other.pos.x, other.pos.z, bCol.halfW, bCol.halfD, bCol.rot);
+        if (res.hit) {
+          nx += res.x - px;
+          nz += res.z - pz;
+          anyHit = true;
+          moved = true;
+        }
+      }
+    }
+    if (!moved) break;
+  }
+  return { x: nx, z: nz, hit: anyHit };
+};
 
 export const surfaceAt = (x: number, z: number): HaulSurface => terrainSurfaceAt(x, z);
 

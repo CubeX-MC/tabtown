@@ -10,6 +10,7 @@ import { applyFadeTint, computeFadeForProfile, hexToCss } from '../../packages/c
 import { normalizeRelicForm, validatePointerUri, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
 import { parseSafeMarkdown, type InlineNode } from '../../packages/core/src/protocol/safeMarkdown';
 import { useTown } from '../app/context';
+import { playPaperRustle } from '../audio/foley';
 import { t } from '../i18n';
 import { defaultMediaBlobStore } from '../state/mediaBlobStore';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
@@ -94,6 +95,7 @@ export const RelicModal = () => {
 
   useEffect(() => {
     if (!relic) return;
+    playPaperRustle();
     let cancelled = false;
     setBytes(null);
     setConfirmUri(null);

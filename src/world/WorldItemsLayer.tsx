@@ -1,9 +1,10 @@
 import { useFrame } from '@react-three/fiber';
-import { useMemo, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { resourceNodesForChunk } from '../../packages/core/src/protocol/items';
 import { useTownStore } from '../state/useTownStore';
 import type { GroundItemRecord, PhysicalContainer } from '../types/protocol';
+import { buildStorageChestModel } from './artifactModels';
 import { heightAt } from './relief';
 import { ITEM_VISUALS } from './itemCatalog';
 import { COZY_PALETTE } from './palette';
@@ -68,6 +69,9 @@ const GroundDropMesh = ({ item }: { item: GroundItemRecord }) => {
   );
 };
 
+const CHEST_MATTE = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05 });
+const CHEST_BRASS = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.35 });
+
 const ContainerMesh = ({ box }: { box: PhysicalContainer }) => {
   const y0 = heightAt(box.pos.x, box.pos.z);
   const spec = box.kind === 'lockbox' ? ITEM_VISUALS.lockbox : ITEM_VISUALS.crate;
@@ -75,6 +79,8 @@ const ContainerMesh = ({ box }: { box: PhysicalContainer }) => {
   const tint = dmgRatio > 0.6 ? '#6b5b4f' : dmgRatio > 0.25 ? '#9c836c' : spec.primary;
   const isLocked = box.durability > 0 && box.lockKind !== 'unlocked';
   const tex = useMemo(shadowTex, []);
+  const model = useMemo(() => buildStorageChestModel(tint, isLocked), [tint, isLocked]);
+  useEffect(() => () => model.dispose(), [model]);
 
   return (
     <group position={[box.pos.x, y0, box.pos.z]} rotation-y={box.rotY}>
@@ -84,18 +90,8 @@ const ContainerMesh = ({ box }: { box: PhysicalContainer }) => {
           <meshBasicMaterial map={tex} transparent depthWrite={false} />
         </mesh>
       )}
-      <mesh position={[0, 0.36, 0]} castShadow receiveShadow>
-        <boxGeometry args={[0.88, 0.72, 0.78]} />
-        <meshStandardMaterial color={tint} roughness={0.9} metalness={0.05} />
-      </mesh>
-      <mesh position={[0, 0.75, 0]} castShadow receiveShadow>
-        <boxGeometry args={[0.94, 0.14, 0.84]} />
-        <meshStandardMaterial color={dmgRatio > 0.6 ? '#574a40' : spec.secondary} roughness={0.86} metalness={0.04} />
-      </mesh>
-      <mesh position={[0, 0.56, 0.41]}>
-        <boxGeometry args={[0.18, 0.22, 0.08]} />
-        <meshStandardMaterial color={isLocked ? COZY_PALETTE.accent.danger : COZY_PALETTE.accent.ironKey} roughness={0.5} metalness={0.3} />
-      </mesh>
+      <mesh geometry={model.solid} material={CHEST_MATTE} castShadow receiveShadow dispose={null} />
+      {model.brass && <mesh geometry={model.brass} material={CHEST_BRASS} castShadow dispose={null} />}
     </group>
   );
 };
