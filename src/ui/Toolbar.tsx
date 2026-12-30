@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from 'react';
 import { useTown } from '../app/context';
-import { playEffect } from '../app/sounds';
+import { isAmbienceOn, isSoundOn, playEffect, setAmbienceOn, setSoundOn } from '../app/sounds';
 import { castsResident, castsSelf } from '../state/cast';
 import { aiStatusSummary } from '../state/ux';
 import { chooseFog, patchTown, useTownStore, type Panel } from '../state/useTownStore';
@@ -68,6 +68,14 @@ export const Toolbar = () => {
   const aliveRelays = useTownStore((s) => s.network.relays.filter((r) => r.alive).length);
   const ai = useAiSummary();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [audioOn, setAudioOn] = useState(() => isSoundOn() || isAmbienceOn());
+  const toggleAudio = () => {
+    const next = !audioOn;
+    setSoundOn(next);
+    setAmbienceOn(next);
+    setAudioOn(next);
+    if (next) playEffect('tap');
+  };
 
   return (
     <>
@@ -110,6 +118,7 @@ export const Toolbar = () => {
         <button type="button" className="tool pill-toggle" aria-label={t('档案')} title={t('铸造或上传失落媒体')} onClick={() => patchTown({ isArchiveMintOpen: true })}>
           <span>📚 {t('档案')}</span>
         </button>
+        <Tool isQuiet icon={audioOn ? 'soundOn' : 'soundOff'} name={audioOn ? t('静音') : t('开启音效')} hint={t('切换音效与环境音')} isOn={!audioOn} onUse={toggleAudio} />
         <Tool isQuiet icon="settings" name={t('设置')} hint={t('画面、操作、身份、网络')} onUse={() => togglePanel('settings')} />
       </nav>
 
@@ -154,6 +163,7 @@ export const Toolbar = () => {
           <button type="button" onClick={() => { setMenuOpen(false); toggleMesh(); }}>{t('连接透视')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); togglePanel('claims'); }}>{t('承诺函')}{pending > 0 ? ` (${pending})` : ''}</button>
           <button type="button" onClick={() => { setMenuOpen(false); patchTown((s) => ({ isChronicleOpen: !s.isChronicleOpen })); }}>{t('小镇日报')}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); toggleAudio(); }}>{audioOn ? t('音效：开') : t('音效：关')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); togglePanel('settings'); }}>{t('设置')}</button>
         </div>
       )}

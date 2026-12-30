@@ -2,12 +2,15 @@ import { Canvas } from '@react-three/fiber';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { patchTown, useTownStore } from '../state/useTownStore';
+import { AmbientAudioDriver } from './AmbientAudioDriver';
 import { AmbientMotes } from './AmbientMotes';
 import { AnimalsLayer } from './AnimalsLayer';
 import { ArtifactsLayer } from './ArtifactsLayer';
+import { AtmosphereLayer } from './AtmosphereLayer';
 import { BuildingsLayer } from './BuildingsLayer';
 import { UnifiedPropsLayer } from './UnifiedPropsLayer';
 import { FarmingLayer } from './FarmingLayer';
+import { MeadowDecorLayer } from './MeadowDecorLayer';
 import { setFinish } from './atmosphere';
 import { ActorsLayer } from './ActorMesh';
 import { CreaturesLayer } from './CreaturesLayer';
@@ -69,8 +72,11 @@ export const TownCanvas = () => {
       <PlayerController />
       <SkyAndLight shadow={profile.shadow} />
       <ProceduralTerrain hasLeafCards={profile.hasLeafCards} />
+      <MeadowDecorLayer />
       {profile.tufts > 0 && <GrassLayer count={profile.tufts} blades={profile.blades} />}
       {profile.motes > 0 && <AmbientMotes count={profile.motes} />}
+      <AtmosphereLayer />
+      <AmbientAudioDriver />
       {profile.hasPost && <PostPipeline />}
       <LampLight />
       <BuildingsLayer />

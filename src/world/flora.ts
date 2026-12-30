@@ -16,17 +16,31 @@ const limb = (from: readonly [number, number, number], to: readonly [number, num
   return cylinder(r * 0.6, r, way.length(), sides, color, { at: [mid.x, mid.y, mid.z], rot: [turn.x, turn.y, turn.z] });
 };
 
-const oak = ({ size: [s], color }: LayoutItem): Parts => ({
-  solid: [cylinder(0.16 * s, 0.3 * s, 1.7 * s, 6, TRUNK, { at: [0, 0.85 * s, 0] }), limb([0, 1.3 * s, 0], [0.75 * s, 2.6 * s, 0.2 * s], 0.1 * s, TRUNK), limb([0, 1.2 * s, 0], [-0.7 * s, 2.2 * s, -0.35 * s], 0.09 * s, TRUNK)],
-  foliage: [
-    shade(leaf(1.3 * s, color, { at: [0, 2.55 * s, 0], scale: [1, 0.86, 1] }), () => 0.78),
-    leaf(1.04 * s, color, { at: [0.8 * s, 3.12 * s, 0.25 * s], scale: [1, 0.87, 1] }),
-    leaf(0.92 * s, color, { at: [-0.82 * s, 2.74 * s, -0.44 * s] }),
-    blob(0.7 * s, color, { at: [-0.48 * s, 2.72 * s, 0.86 * s], scale: [1.2, 0.86, 1] }),
-    shade(leaf(1.02 * s, color, { at: [-0.1 * s, 3.64 * s, -0.26 * s], scale: [1.15, 0.86, 1] }), () => 1.22),
-  ],
-  glow: [],
-});
+const oak = ({ size: [s], color }: LayoutItem): Parts => {
+  const roots = [0.2, 2.3, 4.4].map((a) =>
+    limb([Math.cos(a) * 0.14 * s, 0.34 * s, Math.sin(a) * 0.14 * s], [Math.cos(a) * 0.42 * s, -0.02 * s, Math.sin(a) * 0.42 * s], 0.11 * s, TRUNK, 5),
+  );
+  return {
+    solid: [
+      cylinder(0.15 * s, 0.32 * s, 1.8 * s, 7, TRUNK, { at: [0, 0.9 * s, 0] }),
+      ...roots,
+      limb([0, 1.3 * s, 0], [0.78 * s, 2.62 * s, 0.22 * s], 0.11 * s, TRUNK),
+      limb([0, 1.2 * s, 0], [-0.72 * s, 2.25 * s, -0.35 * s], 0.095 * s, TRUNK),
+      limb([0, 1.45 * s, 0], [-0.25 * s, 2.85 * s, 0.55 * s], 0.08 * s, TRUNK),
+    ],
+    foliage: [
+      // Multi-cluster sculpted low-poly canopy with warm sunlit top-to-bottom gradient
+      shade(leaf(1.22 * s, color, { at: [0, 2.48 * s, 0], scale: [1.05, 0.82, 1.05] }), () => 0.76),
+      shade(leaf(0.98 * s, color, { at: [0.82 * s, 3.05 * s, 0.28 * s], scale: [1.05, 0.86, 1.0] }), () => 1.02),
+      shade(leaf(0.9 * s, color, { at: [-0.84 * s, 2.72 * s, -0.44 * s], scale: [1.0, 0.88, 1.0] }), () => 0.9),
+      shade(leaf(0.76 * s, color, { at: [-0.46 * s, 2.8 * s, 0.82 * s], scale: [1.15, 0.82, 0.95] }), () => 1.06),
+      shade(leaf(0.74 * s, color, { at: [0.46 * s, 2.72 * s, -0.78 * s], scale: [1.0, 0.84, 1.0] }), () => 0.88),
+      shade(leaf(0.98 * s, color, { at: [-0.08 * s, 3.68 * s, -0.18 * s], scale: [1.18, 0.82, 1.08] }), () => 1.18),
+      shade(leaf(0.62 * s, color, { at: [0.22 * s, 4.18 * s, 0.1 * s], scale: [1.1, 0.78, 1.1] }), () => 1.26),
+    ],
+    glow: [],
+  };
+};
 const birch = ({ size: [s], color }: LayoutItem): Parts => ({
   solid: [
     cylinder(0.09 * s, 0.15 * s, 3 * s, 6, BIRCH, { at: [0, 1.5 * s, 0] }),
@@ -35,13 +49,18 @@ const birch = ({ size: [s], color }: LayoutItem): Parts => ({
   foliage: [[0.7, 2.5, 0.2], [0.85, 3.3, -0.1], [0.55, 4.1, 0.05]].map(([r, y, x]) => leaf(r! * s, color, { at: [x! * s, y! * s, 0], scale: [0.85, 1.1, 0.85] })),
   glow: [],
 });
-/** 每层下暗上亮，树尖最亮 */
+/** 每层下暗上亮，树尖最亮，配根部外扩树干与五层针叶冠 */
 const pine = ({ size: [s], color }: LayoutItem): Parts => ({
-  solid: [cylinder(0.14 * s, 0.24 * s, 1 * s, 6, TRUNK, { at: [0, 0.5 * s, 0] })],
-  foliage: [[1.45, 1.5, 1.45], [1.2, 1.4, 2.25], [0.9, 1.25, 3.05], [0.55, 1.1, 3.8]].map(([r, h, y], i) => {
-    const layer = cone(r! * s, h! * s, 9, color, { at: [0, y! * s, 0], rot: [0, i * 0.7, 0] });
+  solid: [
+    cylinder(0.13 * s, 0.25 * s, 1.15 * s, 7, TRUNK, { at: [0, 0.56 * s, 0] }),
+    ...[0.4, 2.5, 4.6].map((a) =>
+      limb([Math.cos(a) * 0.11 * s, 0.28 * s, Math.sin(a) * 0.11 * s], [Math.cos(a) * 0.34 * s, -0.02 * s, Math.sin(a) * 0.34 * s], 0.09 * s, TRUNK, 4),
+    ),
+  ],
+  foliage: [[1.52, 1.38, 1.32], [1.32, 1.32, 2.02], [1.08, 1.24, 2.72], [0.82, 1.14, 3.38], [0.52, 1.02, 4.02]].map(([r, h, y], i) => {
+    const layer = cone(r! * s, h! * s, 9, color, { at: [0, y! * s, 0], rot: [0, i * 0.68, 0] });
     const at = layer.getAttribute('position');
-    return shade(layer, (k) => 0.66 + i * 0.07 + 0.42 * ((at.getY(k) / s - y! + h! / 2) / h!));
+    return shade(layer, (k) => 0.64 + i * 0.08 + 0.4 * ((at.getY(k) / s - y! + h! / 2) / h!));
   }),
   glow: [],
 });
@@ -148,10 +167,27 @@ const flowers = ({ size: [s], color }: LayoutItem): Parts => ({
 });
 const bush = ({ size: [s], color }: LayoutItem): Parts => ({
   solid: [], glow: [],
-  foliage: [leaf(0.7 * s, color, { at: [0, 0.4 * s, 0], scale: [1.2, 0.85, 1] }), leaf(0.45 * s, color, { at: [0.6 * s, 0.28 * s, 0.2 * s] })],
+  foliage: [
+    shade(leaf(0.68 * s, color, { at: [0, 0.36 * s, 0], scale: [1.22, 0.8, 1.05] }), () => 0.86),
+    leaf(0.46 * s, color, { at: [0.56 * s, 0.28 * s, 0.18 * s], scale: [1.05, 0.82, 0.96] }),
+    leaf(0.4 * s, color, { at: [-0.48 * s, 0.3 * s, -0.22 * s], scale: [1.0, 0.8, 1.0] }),
+    shade(leaf(0.42 * s, color, { at: [0.06 * s, 0.56 * s, -0.05 * s], scale: [1.1, 0.72, 1.05] }), () => 1.16),
+    // Tiny sunlit blossom specks tucked on shrub top
+    speck(0.055 * s, '#fff5d8', { at: [0.22 * s, 0.62 * s, 0.24 * s] }),
+    speck(0.048 * s, '#ffd1dc', { at: [-0.26 * s, 0.56 * s, 0.18 * s] }),
+  ],
 });
+/** Layered mossy river boulder with flat slate base, companion pebble, and lush moss cap. */
 const rock = ({ size: [s], color }: LayoutItem): Parts => ({
-  solid: [leaf(0.8 * s, color, { at: [0, 0.28 * s, 0], scale: [1.15, 0.75, 0.95] }), leaf(0.34 * s, color, { at: [0.75 * s, 0.1 * s, 0.35 * s], scale: [1.1, 0.7, 1] })], glow: [],
+  solid: [
+    shade(leaf(0.82 * s, color, { at: [0, 0.2, 0], scale: [1.22, 0.45, 1.05] }), () => 0.82),
+    leaf(0.58 * s, color, { at: [-0.1 * s, 0.42 * s, -0.04 * s], scale: [1.05, 0.74, 0.92], rot: [0.08, 0.4, 0.06] }),
+    leaf(0.32 * s, color, { at: [0.68 * s, 0.14 * s, 0.32 * s], scale: [1.15, 0.62, 0.95] }),
+    // Soft mossy cushion cap resting gently on top face
+    shade(leaf(0.46 * s, '#779d58', { at: [-0.12 * s, 0.66 * s, -0.06 * s], scale: [1.08, 0.34, 0.9] }), () => 1.06),
+    speck(0.14 * s, '#89b065', { at: [0.56 * s, 0.28 * s, 0.3 * s], scale: [1.2, 0.42, 1.0] }),
+  ],
+  glow: [],
 });
 
 export const FLORA: Partial<Record<LayoutItem['kind'], (item: LayoutItem) => Parts>> = {

@@ -60,6 +60,7 @@ import {
 } from '../../packages/core/src/protocol/stations';
 import { buildStarterLullabyMidi, parseSmfMidi, parseSmfMidiSafe } from '../../packages/core/src/protocol/midiParser';
 import { createSpatialGramophoneController } from '../audio/gramophoneAudio';
+import { playHarvestPop, playHaulDrop, playHaulRotate, playHaulStrain, playLampClick, playVinylNeedle, playWarmChord, playWaterChime } from '../audio/foley';
 import { defaultMediaBlobStore } from '../state/mediaBlobStore';
 import { createMediaTransfer, type MediaTransferMessage } from '../state/mediaTransfer';
 import { buildChronicleEntries } from '../state/chronicle';
@@ -68,7 +69,17 @@ import { mountedMicroGroups } from '../world/microTransforms';
 import { heightAt } from '../world/relief';
 import { generateSeedWorldArtifacts } from '../world/worldSeeds';
 import { filterHiddenArtifacts, hiddenArtifactIds, hideArtifactLocally } from '../state/hiddenArtifacts';
-import { evaluateSession, type HaulSession } from './haulRuntime';
+import {
+  applyHaulRotation,
+  checkHaulPlacementBlocked,
+  clampHaulOffset,
+  evaluateSession,
+  nudgeHaulOffset,
+  resolveRotatedAgainstBuildings,
+  snapHaulCardinal,
+  stepHaulRotation,
+  type HaulSession,
+} from './haulRuntime';
 import {
   applyArtifactDamage,
   applyArtifactRepair,
@@ -84,7 +95,6 @@ import {
 } from '../../packages/core/src/protocol/physics';
 import {
   resolveArtifactCollider,
-  resolveCircleVsOBB,
   type PlacedCollider,
 } from '../../packages/core/src/protocol/collision';
 import { layoutOf, resolveCollisions, setLiveColliderProvider, type Collider } from '../world/layout';
@@ -534,14 +544,91 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (Math.hypot(self.pos.x - artifact.pos.x, self.pos.z - artifact.pos.z) > physics.footprintRadiusM + 2.4) return t('再走近一点');
     if ([...hauls.values()].some((h) => h.leaderId === peerId)) return t('你已经在搬运了');
     if (canPocketArtifact(artifact)) return pickupArtifactSafe(artifactId);
+    const initOffset = clampHaulOffset(
+      Math.hypot(self.pos.x - artifact.pos.x, self.pos.z - artifact.pos.z),
+      physics.footprintRadiusM,
+    );
     const session: HaulSession = {
       artifactId, leaderId: peerId, helperIds: [], x: artifact.pos.x, z: artifact.pos.z, rot: artifact.rot ?? 0,
       strain01: 0, speedMultiplier: 1, canMove: true, totalForce: 0, loadRatio: 0, massKg: physics.massKg, hungerDrainPerMin: 0,
+      holdOffsetM: initOffset,
     };
     haulFollow = { x: self.pos.x, z: self.pos.z };
     hauls.set(artifactId, evaluateSession(artifact, session, crewOf(), session.x, session.z));
     publishHauls();
     broadcast({ type: 'start_haul', artifactId, chunk: chunkOfArtifact(artifact) });
+    return null;
+  };
+
+  const sendHaulPoseNow = (session: HaulSession) => {
+    lastHaulPoseAt = Date.now();
+    for (const link of transport.links()) {
+      transport.send(link, {
+        type: 'haul_pose', artifactId: session.artifactId, leaderId: peerId, helperIds: session.helperIds,
+        x: session.x, z: session.z, rot: session.rot, strain01: session.strain01,
+      });
+    }
+  };
+
+  const rotateHaul = (deltaRad: number, isSnap = false): string | null => {
+    const session = [...hauls.values()].find((h) => h.leaderId === peerId);
+    if (!session) return null;
+    const artifact = artifactOf(session.artifactId);
+    if (!artifact) return null;
+    const probed = evaluateSession(artifact, session, crewOf(), session.x, session.z);
+    const next = applyHaulRotation(probed, stepHaulRotation(probed.rot, deltaRad), Date.now());
+    hauls.set(session.artifactId, next.session);
+    publishHauls();
+    syncWorldView();
+    if (next.blocked) {
+      playHaulStrain();
+      showToast(t('太重了，转不动，喊人来搭把手'));
+      return 'cannot_move';
+    }
+    playHaulRotate(isSnap);
+    sendHaulPoseNow(next.session);
+    return null;
+  };
+
+  const snapHaulFacing = (): string | null => {
+    const session = [...hauls.values()].find((h) => h.leaderId === peerId);
+    if (!session) return null;
+    const targetRot = snapHaulCardinal(self.rotY);
+    return rotateHaul(targetRot - session.rot, true);
+  };
+
+  const nudgeHaul = (deltaM: number): string | null => {
+    const session = [...hauls.values()].find((h) => h.leaderId === peerId);
+    if (!session) return null;
+    const artifact = artifactOf(session.artifactId);
+    if (!artifact) return null;
+    const physics = resolveArtifactPhysics(artifact);
+    const probed = evaluateSession(artifact, session, crewOf(), session.x, session.z);
+    if (!probed.canMove) {
+      hauls.set(session.artifactId, { ...probed, strainWobbleUntil: Date.now() + 380 });
+      publishHauls();
+      playHaulStrain();
+      showToast(t('太重了，移不动，喊人来搭把手'));
+      return 'cannot_move';
+    }
+    const prevOffset = probed.holdOffsetM ?? clampHaulOffset(
+      Math.hypot(probed.x - self.pos.x, probed.z - self.pos.z),
+      physics.footprintRadiusM,
+    );
+    const nextOffset = nudgeHaulOffset(prevOffset, deltaM, physics.footprintRadiusM);
+    const dx = probed.x - self.pos.x;
+    const dz = probed.z - self.pos.z;
+    const dist = Math.hypot(dx, dz);
+    const dirX = dist > 0.05 ? dx / dist : Math.sin(self.rotY);
+    const dirZ = dist > 0.05 ? dz / dist : Math.cos(self.rotY);
+    const targetX = self.pos.x + dirX * nextOffset;
+    const targetZ = self.pos.z + dirZ * nextOffset;
+    const safe = resolveRotatedAgainstBuildings(artifact, targetX, targetZ, probed.rot, useTownStore.getState().artifacts);
+    const updated: HaulSession = { ...probed, x: safe.x, z: safe.z, holdOffsetM: nextOffset };
+    hauls.set(session.artifactId, updated);
+    publishHauls();
+    syncWorldView();
+    sendHaulPoseNow(updated);
     return null;
   };
 
@@ -578,10 +665,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     hauls.delete(artifactId);
     publishHauls();
     if (artifact) {
-      const next = { ...artifact, pos: { x: session.x, y: 0, z: session.z }, rot: session.rot, lastMutatedAt: Date.now() };
+      const safe = resolveRotatedAgainstBuildings(artifact, session.x, session.z, session.rot, useTownStore.getState().artifacts);
+      const next = { ...artifact, pos: { x: safe.x, y: 0, z: safe.z }, rot: session.rot, lastMutatedAt: Date.now() };
       world.putArtifact(chunkOfArtifact(artifact), next);
       haulYjsWrites += 1;
-      broadcast({ type: 'finish_haul', artifactId, x: session.x, z: session.z, rot: session.rot, chunk: chunkOfArtifact(artifact) });
+      broadcast({ type: 'finish_haul', artifactId, x: safe.x, z: safe.z, rot: session.rot, chunk: chunkOfArtifact(artifact) });
+      playHaulDrop();
       syncWorldView();
       resolveAntiTrapSelf();
     }
@@ -613,21 +702,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         const step = probe.speedMultiplier;
         let nextX = session.x + dx * step;
         let nextZ = session.z + dz * step;
-        // Prevent dragging a non-building artifact inside a solid building wall
+        // Prevent dragging a non-building artifact's rotated OBB corners inside a solid building wall
         if (!artifact.buildingKind) {
-          const propCol = resolveArtifactCollider(artifact);
-          const propR = propCol.solid && propCol.shape === 'circle' ? propCol.radius : Math.min(1.4, resolveArtifactPhysics(artifact).footprintRadiusM * 0.7);
-          for (const other of useTownStore.getState().artifacts) {
-            if (!other.buildingKind || !other.pos || other.artifactId === id || other.dismantled) continue;
-            const bCol = resolveArtifactCollider(other);
-            if (bCol.solid && bCol.shape === 'obb') {
-              const hit = resolveCircleVsOBB(nextX, nextZ, propR, other.pos.x, other.pos.z, bCol.halfW, bCol.halfD, bCol.rot);
-              if (hit.hit) {
-                nextX = hit.x;
-                nextZ = hit.z;
-              }
-            }
-          }
+          const safe = resolveRotatedAgainstBuildings(artifact, nextX, nextZ, session.rot, useTownStore.getState().artifacts);
+          nextX = safe.x;
+          nextZ = safe.z;
         }
         evaluated = evaluateSession(artifact, session, crewOf(), nextX, nextZ);
         if (Math.hypot(dx, dz) > 0) {
@@ -2628,6 +2707,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     world.putCrop(plot.chunkKey, next);
     patchTown((st) => ({ crops: st.crops.map((c) => (c.id === plotId ? next : c)) }));
     broadcast({ type: 'water_crop', actorId: self.id, plotId, chunk: plot.chunkKey });
+    playWaterChime();
     showToast(t('浇了水'));
     return null;
   };
@@ -2651,6 +2731,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     patchTown((st) => ({ inventory: inv, crops: next.cleared ? st.crops.filter((c) => c.id !== plotId) : st.crops.map((c) => (c.id === plotId ? next : c)) }));
     syncSelfHeld();
     broadcast({ type: 'harvest_crop', actorId: self.id, plotId, chunk: plot.chunkKey });
+    playHarvestPop();
     const label = harvestYieldsOf(plot).map((y) => `+${y.qty} ${y.itemId}`).join(', ');
     showToast(label);
     noteEcology(t('Bountiful wheat harvest'));
@@ -2671,6 +2752,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     patchTown((st) => ({ inventory: nextInv, animals: st.animals.map((a) => (a.id === animalId ? fed.animal : a)) }));
     syncSelfHeld();
     broadcast({ type: 'feed_animal', actorId: self.id, animalId, itemId: itemId as never, chunk: durable.chunkKey });
+    playWarmChord();
     showToast(t('喂过了'));
     return null;
   };
@@ -3425,6 +3507,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (target.pose === 'down') target.pose = 'none';
       syncSelfHeld();
       broadcast({ type: 'revive_actor', actorId: self.id, targetActorId: target.id, itemId, pos: { ...self.pos }, chunk: aoi.current() });
+      playWarmChord();
       showToast(t('救起了 {0}', target.name));
       return null;
     },
@@ -3755,6 +3838,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       for (const link of transport.links()) {
         transport.send(link, { type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc, durationSec, chunk });
       }
+      playVinylNeedle();
       syncSpatialGramophones();
       return null;
     },
@@ -3847,6 +3931,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         transport.send(link, { type: 'gramophone_eject', artifactId, chunk });
         transport.send(link, { type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc: newDisc, durationSec, chunk });
       }
+      playVinylNeedle();
       syncSpatialGramophones();
       return null;
     },
@@ -3943,6 +4028,15 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     startHaul,
     assistHaul,
     finishHaul,
+    rotateHaul,
+    snapHaulFacing,
+    nudgeHaulOffset: nudgeHaul,
+    isHaulBlocked: (artifactId: string) => {
+      const session = hauls.get(artifactId);
+      const artifact = artifactOf(artifactId);
+      if (!session || !artifact) return false;
+      return checkHaulPlacementBlocked(artifact, session.x, session.z, session.rot, useTownStore.getState().artifacts);
+    },
     assistOrFinishHaul: (artifactId: string) => {
       const leading = [...hauls.values()].find((h) => h.leaderId === peerId);
       if (leading) return finishHaul(leading.artifactId);
@@ -3975,6 +4069,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       world.putArtifact(chunkOfArtifact(art), updated);
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
       broadcast({ type: 'artifact_mutate', artifactId, actionVerb: updated.lastActionVerb!, newStateText: updated.stateText, activityKind: updated.activityKind, lastActorName: self.name, chunk: chunkOfArtifact(art) });
+      playLampClick(nextLit);
       showToast(nextLit ? t('已点亮路灯') : t('已熄灭路灯'));
       return null;
     },
@@ -3992,7 +4087,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       world.putArtifact(chunkOfArtifact(art), updated);
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
       broadcast({ type: 'artifact_mutate', artifactId, actionVerb: 'wish', newStateText: updated.stateText, lastActorName: self.name, chunk: chunkOfArtifact(art) });
-      playEffect('tap');
+      playWaterChime();
       showToast(t('水波荡开，许愿已传出'));
       return null;
     },

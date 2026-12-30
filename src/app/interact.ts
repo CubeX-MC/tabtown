@@ -35,6 +35,10 @@ export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): v
     if (err) showToast(err);
     return;
   }
+  if (town.body?.isSeated?.()) {
+    town.body.rise();
+    return;
+  }
   if (!nearby) return;
   if (useTownStore.getState().vitalState === 'downed') return;
   if (nearby === 'revive') {

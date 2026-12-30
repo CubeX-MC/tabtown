@@ -65,9 +65,32 @@ export const attachKeyboard = (town: TownClient) => {
     e.preventDefault();
     e.returnValue = '';
   };
+  const isLeadingHaul = () =>
+    useTownStore.getState().activeHauls.some((h) => h.leaderId === town.peerId);
   const act = (e: KeyboardEvent): boolean => {
     const { panel } = useTownStore.getState();
     if (e.repeat || (panel !== 'none' && panel !== 'debug')) return e.code === 'Space';
+    if (isLeadingHaul()) {
+      switch (e.code) {
+        case 'KeyQ':
+          town.rotateHaul(e.shiftKey ? Math.PI / 12 : Math.PI / 4);
+          return true;
+        case 'KeyR':
+          town.rotateHaul(e.shiftKey ? -Math.PI / 12 : -Math.PI / 4);
+          return true;
+        case 'KeyF':
+          town.snapHaulFacing();
+          return true;
+        case 'ArrowUp':
+          town.nudgeHaulOffset(0.6);
+          return true;
+        case 'ArrowDown':
+          town.nudgeHaulOffset(-0.6);
+          return true;
+        default:
+          break;
+      }
+    }
     switch (e.code) {
       case 'Space':
         if (useTownStore.getState().viewMode === 'observer') return true;
@@ -104,6 +127,10 @@ export const attachKeyboard = (town: TownClient) => {
       return;
     }
     if (e.metaKey || e.altKey || (e.code === 'Space' && isKeyboardOnButton(e.target))) return;
+    if (isLeadingHaul() && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) {
+      if (act(e)) e.preventDefault();
+      return;
+    }
     if (!(e.code in MOVES)) {
       if (act(e)) e.preventDefault();
       return;

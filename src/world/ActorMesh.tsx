@@ -77,6 +77,8 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   const [mbtiRig, setMbtiRig] = useState<MbtiRig | null>(null);
   const labels = useMemo(() => ({ name: createTextSprite(NAME_STYLE), bubble: createTextSprite(BUBBLE_STYLE) }), []);
   const phase = (seed % 100) / 10;
+  const shadowRef = useRef<THREE.Mesh>(null);
+  const blinkRef = useRef<THREE.Group>(null);
   const shadowTex = useMemo(contactShadowTexture, []);
 
   useEffect(() => {
@@ -159,6 +161,23 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       ringMat.color.set(isResonant ? '#38d3b5' : '#ffe3a8');
       ringMat.opacity = isResonant ? 0.85 : 0.72;
     }
+    if (shadowRef.current) {
+      const lift = Math.max(0, actor.pos.y);
+      const s = Math.max(0.45, 1.0 - lift * 0.22);
+      shadowRef.current.scale.setScalar(s);
+      shadowRef.current.position.y = 0.03 - lift;
+      (shadowRef.current.material as THREE.MeshBasicMaterial).opacity = Math.max(0.18, 0.92 - lift * 0.28);
+    }
+    if (blinkRef.current) {
+      // Subtle natural eye blink ~every 4.2s on procedural avatar face
+      const cycle = (clock.elapsedTime + phase * 1.7) % 4.2;
+      const isBlinking = !mbtiRig && cycle < 0.14;
+      blinkRef.current.visible = isBlinking;
+      if (isBlinking) {
+        const lid = Math.sin((cycle / 0.14) * Math.PI);
+        blinkRef.current.scale.set(1, Math.max(0.1, lid), 1);
+      }
+    }
     if (crown.current) {
       crown.current.visible = isMeshVisible && town.isArbiterActor(actor);
       crown.current.rotation.z = clock.elapsedTime;
@@ -176,6 +195,16 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       {mbtiRig && <primitive object={mbtiRig.root} />}
       <group ref={torso} scale={FRAME_SCALE}>
         <mesh geometry={avatar.body} material={actorMaterial} castShadow />
+        <group ref={blinkRef} position={[0, 1.688, 0.193]} visible={false}>
+          <mesh position={[-0.072, 0, 0]}>
+            <boxGeometry args={[0.042, 0.038, 0.008]} />
+            <meshBasicMaterial color="#e8b893" />
+          </mesh>
+          <mesh position={[0.072, 0, 0]}>
+            <boxGeometry args={[0.042, 0.038, 0.008]} />
+            <meshBasicMaterial color="#e8b893" />
+          </mesh>
+        </group>
         <mesh ref={(m) => void (limbs.current.cape = m)} geometry={avatar.cape} material={clothMaterial} position={[...CAPE_AT]} castShadow />
         {([['armL', 'foreL', -SHOULDER_X], ['armR', 'foreR', SHOULDER_X]] as const).map(([arm, fore, x]) => (
           <mesh key={arm} ref={(m) => void (limbs.current[arm] = m)} geometry={avatar.arm} material={actorMaterial} position={[x, SHOULDER_Y, 0]} castShadow>
@@ -206,7 +235,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
         <meshBasicMaterial color="#ffcf4a" toneMapped={false} />
       </mesh>
       {shadowTex && (
-        <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2} renderOrder={0}>
+        <mesh ref={shadowRef} position={[0, 0.03, 0]} rotation-x={-Math.PI / 2} renderOrder={0}>
           <planeGeometry args={[1.18, 1.18]} />
           <meshBasicMaterial map={shadowTex} transparent depthWrite={false} />
         </mesh>

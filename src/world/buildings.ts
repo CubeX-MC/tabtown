@@ -89,8 +89,15 @@ const windowsAt = (spots: readonly { x: number; y: number; z: number; side?: boo
     const along = (len: number, high: number, deep: number, dy: number, da = 0) => (side
       ? box(deep, high, len, TIMBER, { at: [x + out * 0.05, y + dy, z + da] })
       : box(len, high, deep, TIMBER, { at: [x + da, y + dy, z + 0.05] }));
-    return [along(w + 0.24, 0.12, 0.26, -h / 2 - 0.05), along(w + 0.24, 0.1, 0.16, h / 2 + 0.05),
-      ...[-1, 0, 1].map((s) => along(0.09, h, 0.12, 0, (s * w) / 2))];
+    return [
+      along(w + 0.24, 0.12, 0.26, -h / 2 - 0.05),
+      along(w + 0.24, 0.1, 0.16, h / 2 + 0.05),
+      ...[-1, 0, 1].map((s) => along(0.09, h, 0.12, 0, (s * w) / 2)),
+      // Subtle painted wooden shutters flanking each window
+      ...[-1, 1].map((s) => (side
+        ? box(0.07, h + 0.02, 0.19, '#5e7e72', { at: [x + out * 0.09, y, z + s * (w / 2 + 0.12)] })
+        : box(0.19, h + 0.02, 0.07, '#5e7e72', { at: [x + s * (w / 2 + 0.12), y, z + 0.09] }))),
+    ];
   }),
   glow: spots.flatMap(({ x, y, z, side }) => {
     const inward = side ? -Math.sign(x) * (WALL_M + 0.04) : -(WALL_M + 0.04);

@@ -2011,6 +2011,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             parentKind: a.parentKind,
             parentId: a.parentId,
             pos: a.pos,
+            rot: a.rot ?? 0,
             creatorPeerId: a.creatorPeerId,
             holderPeerId: a.holderPeerId,
             accessRule: a.accessRule,
@@ -3468,7 +3469,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (name === 'finish_haul' && haul.leaderId !== peerId) return { ok: false, error: 'not_leader' };
           const x = typeof args.x === 'number' ? args.x : haul.x;
           const z = typeof args.z === 'number' ? args.z : haul.z;
-          const rot = typeof args.rot === 'number' ? args.rot : haul.rot;
+          const rot = typeof args.rot === 'number' && Number.isFinite(args.rot) ? args.rot : haul.rot;
           daemonHauls.delete(artifactId);
           if (art && (name === 'finish_haul' || haul.leaderId === peerId)) {
             const next = { ...art, pos: { x, y: 0, z }, rot, lastMutatedAt: now() };

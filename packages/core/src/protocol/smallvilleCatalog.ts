@@ -563,7 +563,7 @@ export const SMALLVILLE_0_0_SPOTS: readonly SmallvillePlacement[] = [
   // Library & Studio Lawn (NW quadrant near Library entrance)
   { catalogId: 'painting_easel', x: -10.8, z: -14.2 },
   { catalogId: 'upright_piano', x: -6.8, z: -11.0 },
-  { catalogId: 'library_bookshelf', x: -11.2, z: -10.6 },
+  { catalogId: 'library_bookshelf', x: -14.6, z: -11.8 },
   { catalogId: 'journal_desk', x: -10.2, z: -17.2 },
   // Market & Labor (near Stall & Workshop)
   { catalogId: 'market_display', x: -5.6, z: -8.6 },
