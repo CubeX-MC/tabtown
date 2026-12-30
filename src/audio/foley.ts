@@ -189,3 +189,12 @@ export const playVinylNeedle = (): void => {
   playNoise(ctx, { filter: 'highpass', from: 2600, to: 1800, dur: 0.05, gain: 0.18, delay: 0.02 });
   playNoise(ctx, { filter: 'highpass', from: 3200, to: 2100, dur: 0.028, gain: 0.1, delay: 0.11 });
 };
+
+/** Crisp wooden tap + bright golden shimmer on held-material artifact repair. */
+export const playRepairChime = (): void => {
+  const ctx = safeContext();
+  if (!ctx) return;
+  playTone(ctx, { type: 'triangle', from: 290, to: 165, dur: 0.06, gain: 0.22 });
+  playTone(ctx, { type: 'sine', from: 587.33, to: 587.33, dur: 0.28, gain: 0.16, delay: 0.04 });
+  playTone(ctx, { type: 'sine', from: 880, to: 880, dur: 0.34, gain: 0.14, delay: 0.1 });
+};

@@ -14,6 +14,10 @@ export const isCameraMode = (v: unknown): v is CameraMode =>
 export const isMcCameraMode = (mode: CameraMode): boolean =>
   mode === '3d' || mode === '1p';
 
+/** True for cursor-free Pointer Lock camera modes (`3d`, `1p`, and spectator `overview`). */
+export const usesPointerLock = (mode: CameraMode): boolean =>
+  mode === '3d' || mode === '1p' || mode === 'overview';
+
 export const nextCameraMode = (current: CameraMode): CameraMode => {
   const idx = CAMERA_MODE_ORDER.indexOf(current);
   return CAMERA_MODE_ORDER[(idx + 1 + CAMERA_MODE_ORDER.length) % CAMERA_MODE_ORDER.length]!;
@@ -70,12 +74,12 @@ export interface PointerLockGuardState {
   postcard: unknown;
 }
 
-/** True when any UI overlay, drawer, modal, build bar, or non-MC camera mode requires releasing pointer lock. */
+/** True when any UI overlay, drawer, modal, build bar, or `2.5d` cursor mode requires releasing pointer lock. */
 export const shouldReleasePointerLock = (
   s: PointerLockGuardState,
   before: PointerLockGuardState,
 ): boolean => {
-  if (!isMcCameraMode(s.cameraMode)) return true;
+  if (!usesPointerLock(s.cameraMode)) return true;
   if (s.panel !== 'none' && s.panel !== 'debug') return true;
   if (s.isPoseMenuOpen && !before.isPoseMenuOpen) return true;
   if (s.isChatSheetOpen && !before.isChatSheetOpen) return true;

@@ -103,11 +103,11 @@ describe('v3.10 unified 4-preset camera mode & pointer-lock safety', () => {
     expect(loadCameraMode()).toBe('1p');
   });
 
-  it('releases pointer lock whenever switching to 2.5d/overview or opening any modal/drawer/chat/build bar', () => {
+  it('releases pointer lock whenever switching to 2.5d or opening any modal/drawer/chat/build bar', () => {
     const prev = baseLockState({ cameraMode: '3d' });
     expect(shouldReleasePointerLock(prev, prev)).toBe(false);
     expect(shouldReleasePointerLock(baseLockState({ cameraMode: '2.5d' }), prev)).toBe(true);
-    expect(shouldReleasePointerLock(baseLockState({ cameraMode: 'overview' }), prev)).toBe(true);
+    expect(shouldReleasePointerLock(baseLockState({ cameraMode: 'overview' }), prev)).toBe(false);
     expect(shouldReleasePointerLock(baseLockState({ panel: 'settings' }), prev)).toBe(true);
     expect(shouldReleasePointerLock(baseLockState({ isPoseMenuOpen: true }), prev)).toBe(true);
     expect(shouldReleasePointerLock(baseLockState({ isChatSheetOpen: true }), prev)).toBe(true);

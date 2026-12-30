@@ -250,7 +250,101 @@ try {
   report.check('mobile 390x844 has zero horizontal overflow', !mobileOverflow, `overflow=${mobileOverflow}`);
   await wm.ctx.close();
 
-  // 8. Check zero protocol, console, WebGL, or pointer-lock unhandled rejections
+  // 8. v3.10.1 Zero-Popup Direct Actions: LMB never opens ArtifactStage in 3d/1p/overview, G starts/drops haul, timber + RMB/E repairs, 2.5d ArtifactStage keyboard nav + screenshots
+  // Switch back to 2.5d -> 3d -> 1p
+  await w.page.keyboard.press('KeyV'); // overview -> 2.5d
+  await sleep(220);
+  await w.page.keyboard.press('KeyV'); // 2.5d -> 3d
+  await sleep(220);
+  await w.page.keyboard.press('KeyV'); // 3d -> 1p
+  await sleep(320);
+
+  // Position player looking directly at bench_1 in 1P mode (yaw PI/4 looks toward -X, -Z)
+  await w.page.evaluate(() => {
+    const bench = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'world_0_0_bench_1');
+    if (bench?.pos) {
+      window.__town.self.pos.x = bench.pos.x + 1.25;
+      window.__town.self.pos.z = bench.pos.z + 1.25;
+      // Clear any open card
+      window.__town.debugClose?.();
+    }
+  });
+  await sleep(350);
+
+  // LMB click in 1P must NEVER open ArtifactStage!
+  await w.page.mouse.click(640, 360);
+  await sleep(160);
+  const popupIn1p = await w.page.evaluate(() => !!window.__town.debug().state.inspectedArtifactId);
+  const hint1pText = await w.page.locator('.crosshair-hint').textContent().catch(() => '');
+  await w.page.screenshot({ path: join(OUTPUT, 'v3101-1p-hint.png') });
+  report.check('1P mode LMB never opens ArtifactStage and displays clean direct hint', !popupIn1p && /\[G\] 搬运|\[G\] Haul/.test(hint1pText ?? ''), JSON.stringify({ popupIn1p, hint1pText }));
+
+  // G key starts haul directly with zero popup, second G drops haul!
+  await w.page.keyboard.press('KeyG');
+  await sleep(180);
+  const haulStarted = await w.page.evaluate(() => window.__town.debug().activeHauls.some((h) => h.artifactId === 'world_0_0_bench_1'));
+  const popupAfterG = await w.page.evaluate(() => !!window.__town.debug().state.inspectedArtifactId);
+  await w.page.keyboard.press('KeyG');
+  await sleep(180);
+  const haulDropped = await w.page.evaluate(() => !window.__town.debug().activeHauls.some((h) => h.artifactId === 'world_0_0_bench_1'));
+  report.check('G key directly starts and drops haul without opening ArtifactStage', haulStarted && !popupAfterG && haulDropped, JSON.stringify({ haulStarted, popupAfterG, haulDropped }));
+
+  // Damage bench_1, equip timber, and press E (and verify RMB decision) -> repairs directly with ZERO popup!
+  const beforeDmg = await w.page.evaluate(() => {
+    window.__town.damageArtifact('world_0_0_bench_1');
+    const bench = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'world_0_0_bench_1');
+    const inv = window.__town.debug().state.inventory.slots;
+    const timberIdx = inv.findIndex((s) => s?.kind === 'item' && s.itemId === 'timber');
+    if (timberIdx >= 0) window.__town.equipSlot(timberIdx);
+    return bench?.physics?.durability ?? 100;
+  });
+  await sleep(180);
+  await w.page.keyboard.press('KeyE');
+  await sleep(220);
+  const afterRepair = await w.page.evaluate(() => {
+    const bench = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'world_0_0_bench_1');
+    return {
+      dur: bench?.physics?.durability ?? 0,
+      popup: !!window.__town.debug().state.inspectedArtifactId,
+    };
+  });
+  report.check('holding timber + E repairs damaged bench directly with zero popup', afterRepair.dur > beforeDmg && !afterRepair.popup, JSON.stringify({ beforeDmg, afterRepair }));
+
+  // Check overview LMB also never opens ArtifactStage
+  await w.page.keyboard.press('KeyV'); // 1p -> overview
+  await sleep(240);
+  await w.page.mouse.click(640, 360);
+  await sleep(140);
+  const popupInOv = await w.page.evaluate(() => !!window.__town.debug().state.inspectedArtifactId);
+  report.check('overview mode LMB never opens ArtifactStage', !popupInOv, `popupInOv=${popupInOv}`);
+
+  // Switch to 2.5D, press I to open ArtifactStage, capture screenshot with keyboard badges, verify Escape closes and G starts haul
+  await w.page.keyboard.press('KeyV'); // overview -> 2.5d
+  await sleep(300);
+  await w.page.keyboard.press('KeyI');
+  await sleep(260);
+  const stageOpen = await w.page.locator('.artifact-stage').isVisible();
+  const stageBadges = await w.page.evaluate(() => [...document.querySelectorAll('.artifact-stage kbd')].map((k) => k.textContent?.trim()));
+  await w.page.screenshot({ path: join(OUTPUT, 'v3101-25d-stage.png') });
+  await w.page.keyboard.press('Escape');
+  await sleep(160);
+  const stageClosedEsc = await w.page.evaluate(() => !window.__town.debug().state.inspectedArtifactId);
+  await w.page.keyboard.press('KeyI');
+  await sleep(200);
+  await w.page.keyboard.press('KeyG');
+  await sleep(220);
+  const stageHaulG = await w.page.evaluate(() => ({
+    cardClosed: !window.__town.debug().state.inspectedArtifactId,
+    hauling: window.__town.debug().activeHauls.length > 0,
+  }));
+  if (stageHaulG.hauling) await w.page.keyboard.press('KeyG');
+  report.check(
+    '2.5D ArtifactStage renders keycap badges and responds to Escape and G',
+    stageOpen && stageBadges.includes('Esc') && stageBadges.includes('G') && stageClosedEsc && stageHaulG.cardClosed && stageHaulG.hauling,
+    JSON.stringify({ stageOpen, stageBadges, stageClosedEsc, stageHaulG }),
+  );
+
+  // 9. Check zero protocol, console, WebGL, or pointer-lock unhandled rejections
   const rej = await w.page.evaluate(() => window.__town.debug().state.network?.rejected ?? {});
   const totalRej = Object.values(rej).reduce((a, b) => a + Number(b), 0);
   report.check('zero protocol violations', totalRej === 0, JSON.stringify(rej));

@@ -4,7 +4,6 @@ import * as THREE from 'three';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { lerpAngle } from '../app/haulRuntime';
 import { computeDropSquash, enqueueDropDust } from './dropJuice';
-import { isMcCameraMode } from '../state/cameraMode';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import type { PrefabId, SemanticArtifact } from '../types/protocol';
 import { PREFABS, RITUAL_PREFABS } from '../types/world';
@@ -165,7 +164,7 @@ const PropMesh = ({ artifact }: { artifact: SemanticArtifact }) => {
       position={[x, y, z]}
       rotation={[0, rot, 0]}
       onClick={(e) => {
-        if (isMcCameraMode(useTownStore.getState().cameraMode)) return;
+        if (useTownStore.getState().cameraMode !== '2.5d') return;
         e.stopPropagation();
         patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null, mediaStationId: null });
       }}

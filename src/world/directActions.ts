@@ -1,0 +1,261 @@
+/**
+ * Pure zero-popup direct world-action helpers for TabTown v3.10.1.
+ * Shared across MC crosshair controls (`3d`/`1p`), keyboard direct actions (`G`/`E`/`Del`/`I`),
+ * spectator `overview` free-fly bounds, and keyboard-driven `ArtifactStage`.
+ */
+import type { ActorInventory } from '../../packages/core/src/protocol/items';
+import { canPocketArtifact, resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import type { HaulSession } from '../app/haulRuntime';
+import { t } from '../i18n';
+import type { CameraMode } from '../state/cameraMode';
+import type { SemanticArtifact } from '../types/protocol';
+import type { CrosshairTarget } from './crosshairTarget';
+
+export const REPAIR_MATERIALS = ['timber', 'stone', 'iron_ingot'] as const;
+export type RepairMaterialId = (typeof REPAIR_MATERIALS)[number];
+
+export const HEAVY_DISMANTLE_KG = 1000;
+export const DISMANTLE_CONFIRM_MS = 2500;
+export const OVERVIEW_Y_MIN = 10;
+export const OVERVIEW_Y_MAX = 48;
+export const OVERVIEW_PITCH_MIN = -0.25;
+export const OVERVIEW_PITCH_MAX = 1.35;
+
+export const isRepairMaterial = (itemId: string | null | undefined): itemId is RepairMaterialId =>
+  itemId === 'timber' || itemId === 'stone' || itemId === 'iron_ingot';
+
+export const findHeldRepairMaterial = (inv: ActorInventory): RepairMaterialId | null => {
+  const held = inv.slots[inv.heldSlot];
+  if (held?.kind === 'item' && isRepairMaterial(held.itemId) && held.qty > 0) return held.itemId;
+  return null;
+};
+
+export const findAnyRepairMaterial = (inv: ActorInventory): RepairMaterialId | null => {
+  const held = findHeldRepairMaterial(inv);
+  if (held) return held;
+  for (const id of REPAIR_MATERIALS) {
+    if (inv.slots.some((slot) => slot?.kind === 'item' && slot.itemId === id && slot.qty > 0)) return id;
+  }
+  return null;
+};
+
+export const isArtifactDamaged = (art: SemanticArtifact): boolean => {
+  if (art.dismantled) return false;
+  const physics = resolveArtifactPhysics(art);
+  return physics.durability > 0 && physics.durability < physics.maxDurability;
+};
+
+export const isArtifactOwner = (art: SemanticArtifact, peerId: string): boolean =>
+  art.creatorPeerId === peerId || art.holderPeerId === peerId;
+
+export const findPeerHaul = (
+  activeHauls: readonly HaulSession[],
+  artifactId: string,
+  peerId: string,
+): HaulSession | null =>
+  activeHauls.find((h) => h.artifactId === artifactId && h.leaderId !== peerId) ?? null;
+
+export const clampOverviewAltitude = (y: number, terrainY: number): number =>
+  Math.min(OVERVIEW_Y_MAX, Math.max(Math.max(terrainY + 2, OVERVIEW_Y_MIN), y));
+
+export const clampOverviewPitch = (pitch: number): number =>
+  Math.min(OVERVIEW_PITCH_MAX, Math.max(OVERVIEW_PITCH_MIN, pitch));
+
+/** Short localized verb for direct RMB interaction, or `null` for plain decorative/building artifacts. */
+export const getPrimaryActionLabel = (art: SemanticArtifact, inv: ActorInventory): string | null => {
+  if (art.station?.kind === 'gramophone' || art.catalogId === 'gramophone') {
+    const loaded = art.station?.kind === 'gramophone' ? art.station.gramophone.disc : null;
+    const held = inv.slots[inv.heldSlot];
+    const heldDisc = held?.kind === 'item' && held.itemId === 'disc_relic' && held.relic?.kind === 'midi' ? held.relic : null;
+    if (!loaded && heldDisc) return t('放唱片');
+    if (loaded && heldDisc && heldDisc.id !== loaded.id) return t('换唱片');
+    if (loaded) return t('弹唱片');
+    return null;
+  }
+  if (art.station?.kind === 'archive_desk' || art.catalogId === 'archive_desk') return t('打开档案桌');
+  if (art.station?.kind === 'lectern' || art.catalogId === 'lectern') return t('打开讲台');
+  if (art.station?.kind === 'bookshelf' || art.catalogId === 'bookshelf') return t('打开书架');
+  if (art.station?.kind === 'smelter' || art.catalogId === 'cooking_stove') return t('打开炉灶');
+  if (art.station?.kind === 'workbench' || art.catalogId === 'craft_workbench') return t('打开工作台');
+  if (art.relic) return t('拾取');
+  if (art.propKind === 'lamp' || art.catalogId === 'street_lamp') return t('开关路灯');
+  if (art.propKind === 'fountain' || art.catalogId === 'fountain') return t('许愿');
+  if (art.catalogId === 'upright_piano' || art.catalogId === 'piano') return t('弹奏');
+  if (
+    art.propKind === 'bench'
+    || art.propKind === 'chair'
+    || art.catalogId === 'bench'
+    || art.catalogId === 'chair'
+    || art.catalogId === 'stool'
+  ) {
+    return t('坐下');
+  }
+  return null;
+};
+
+/** Nearest grounded artifact within reach (`footprintRadiusM + 2.4m`) for `2.5d` direct key actions. */
+export const resolveNearestArtifactTarget = (input: {
+  playerPos: { x: number; z: number };
+  artifacts: readonly SemanticArtifact[];
+  activeHauls: readonly HaulSession[];
+  maxReachExtra?: number;
+}): SemanticArtifact | null => {
+  const extra = input.maxReachExtra ?? 2.4;
+  let best: { artifact: SemanticArtifact; score: number } | null = null;
+  for (const artifact of input.artifacts) {
+    if (artifact.dismantled || artifact.parentKind !== 'chunk_ground' || !artifact.pos) continue;
+    const haul = input.activeHauls.find((h) => h.artifactId === artifact.artifactId);
+    const x = haul?.x ?? artifact.pos.x;
+    const z = haul?.z ?? artifact.pos.z;
+    const physics = resolveArtifactPhysics(artifact);
+    if (physics.durability <= 0) continue;
+    const dist = Math.hypot(x - input.playerPos.x, z - input.playerPos.z);
+    if (dist > physics.footprintRadiusM + extra) continue;
+    const score = dist - physics.footprintRadiusM * 0.25;
+    if (!best || score < best.score) best = { artifact, score };
+  }
+  return best?.artifact ?? null;
+};
+
+/** Active target artifact: strict crosshair hit in `3d`/`1p`, nearest in `2.5d`, none in `overview`. */
+export const resolveActiveTargetArtifact = (input: {
+  cameraMode: CameraMode;
+  crosshair: CrosshairTarget | null;
+  playerPos: { x: number; z: number };
+  artifacts: readonly SemanticArtifact[];
+  activeHauls: readonly HaulSession[];
+}): SemanticArtifact | null => {
+  if (input.cameraMode === 'overview') return null;
+  if (input.cameraMode === '3d' || input.cameraMode === '1p') {
+    return input.crosshair?.kind === 'artifact' ? input.crosshair.artifact : null;
+  }
+  return resolveNearestArtifactTarget({
+    playerPos: input.playerPos,
+    artifacts: input.artifacts,
+    activeHauls: input.activeHauls,
+  });
+};
+
+export type HaulKeyDecision =
+  | { type: 'finish_haul'; artifactId: string }
+  | { type: 'assist_haul'; artifactId: string }
+  | { type: 'pickup'; artifactId: string }
+  | { type: 'start_haul'; artifactId: string }
+  | { type: 'noop' };
+
+export const decideHaulKeyAction = (input: {
+  leadingHaulId: string | null;
+  target: SemanticArtifact | null;
+  activeHauls: readonly HaulSession[];
+  peerId: string;
+}): HaulKeyDecision => {
+  if (input.leadingHaulId) return { type: 'finish_haul', artifactId: input.leadingHaulId };
+  const target = input.target;
+  if (!target || target.dismantled) return { type: 'noop' };
+  const peerHaul = findPeerHaul(input.activeHauls, target.artifactId, input.peerId);
+  if (peerHaul) return { type: 'assist_haul', artifactId: target.artifactId };
+  if (canPocketArtifact(target)) return { type: 'pickup', artifactId: target.artifactId };
+  return { type: 'start_haul', artifactId: target.artifactId };
+};
+
+export type DismantleDecision = 'ignore' | 'confirm' | 'dismantle';
+
+export const createDismantleConfirmGuard = (windowMs = DISMANTLE_CONFIRM_MS) => {
+  let pendingId: string | null = null;
+  let pendingAt = 0;
+  return {
+    check: (artifact: SemanticArtifact, peerId: string, now = Date.now()): DismantleDecision => {
+      if (!isArtifactOwner(artifact, peerId)) return 'ignore';
+      const physics = resolveArtifactPhysics(artifact);
+      if (physics.massKg < HEAVY_DISMANTLE_KG) {
+        pendingId = null;
+        return 'dismantle';
+      }
+      if (pendingId === artifact.artifactId && now - pendingAt <= windowMs) {
+        pendingId = null;
+        pendingAt = 0;
+        return 'dismantle';
+      }
+      pendingId = artifact.artifactId;
+      pendingAt = now;
+      return 'confirm';
+    },
+    reset: () => {
+      pendingId = null;
+      pendingAt = 0;
+    },
+  };
+};
+
+/** Context-aware single-line crosshair prompt for `3d` & `1p` (zero floating button card!). */
+export const formatDirectArtifactHint = (input: {
+  artifact: SemanticArtifact;
+  title: string;
+  inventory: ActorInventory;
+  activeHauls: readonly HaulSession[];
+  peerId: string;
+}): string => {
+  const { artifact, title, inventory, activeHauls, peerId } = input;
+  const physics = resolveArtifactPhysics(artifact);
+  const peerHaul = findPeerHaul(activeHauls, artifact.artifactId, peerId);
+  if (peerHaul) {
+    return t('{0} 搬运中 · [G / 右键] 搭把手合搬', title);
+  }
+  const heldRepair = findHeldRepairMaterial(inventory);
+  if (isArtifactDamaged(artifact) && heldRepair) {
+    return t(
+      '{0} ({1}/{2}) · [右键] 修复 · [G] 搬运',
+      title,
+      Math.round(physics.durability),
+      Math.round(physics.maxDurability),
+    );
+  }
+  const isOwner = isArtifactOwner(artifact, peerId);
+  const ownerSuffix = isOwner ? t(' · [Del] 拆除') : '';
+  const actionLabel = getPrimaryActionLabel(artifact, inventory);
+  const massKg = Math.round(physics.massKg);
+  if (actionLabel) {
+    return `${t('{0} ({1}kg) · [右键] {2} · [G] 搬运 · [左键] 敲击', title, massKg, actionLabel)}${ownerSuffix}`;
+  }
+  return `${t('{0} ({1}kg) · [G] 搬运 · [左键] 敲击', title, massKg)}${ownerSuffix}`;
+};
+
+export const isArtifactStageInputElement = (target: EventTarget | null): boolean => {
+  if (!target || typeof target !== 'object') return false;
+  const el = target as { tagName?: string; isContentEditable?: boolean };
+  const tag = (el.tagName ?? '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(el.isContentEditable);
+};
+
+export type ArtifactStageKeyAction = 'haul' | 'primary' | 'repair' | 'dismantle' | 'hide' | 'close' | 'noop';
+
+export const decideArtifactStageKey = (
+  code: string,
+  ctx: {
+    isTyping: boolean;
+    canHaul: boolean;
+    canPrimary: boolean;
+    canRepair: boolean;
+    isOwner: boolean;
+    canHide: boolean;
+  },
+): ArtifactStageKeyAction => {
+  if (ctx.isTyping) return 'noop';
+  switch (code) {
+    case 'KeyG':
+      return ctx.canHaul ? 'haul' : 'noop';
+    case 'KeyE':
+      return ctx.canPrimary ? 'primary' : 'noop';
+    case 'KeyR':
+      return ctx.canRepair ? 'repair' : 'noop';
+    case 'Delete':
+    case 'Backspace':
+      return ctx.isOwner ? 'dismantle' : 'noop';
+    case 'KeyH':
+      return ctx.canHide ? 'hide' : 'noop';
+    case 'Escape':
+      return 'close';
+    default:
+      return 'noop';
+  }
+};
