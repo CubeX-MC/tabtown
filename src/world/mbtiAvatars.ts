@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js';
+import { updateGaitMotion, type Gait, type HaulAnimState } from './actorPose';
 import type { ActorRuntime } from '../state/actors';
 import { lookOf, MBTI, type Mbti } from '../state/looks';
 
@@ -153,40 +154,103 @@ const rot = (rig: MbtiRig, key: keyof MbtiRig['bones'], dx: number, dy = 0, dz =
   b.rotation.set(r.x + dx, r.y + dy, r.z + dz);
 };
 
-/** 按角色动作状态驱动轻快柔和的骨骼动画 */
-export const animateMbtiRig = (rig: MbtiRig, actor: ActorRuntime, t: number) => {
-  const isWalking = actor.anim === 'walk';
-  const isRunning = actor.pose === 'run';
+/** 基于真实帧间位移速度与持久化步态相位驱动 MBTI 骨骼动作（走/跑/蹲走/虚弱/合搬/坐姿/倒地） */
+export const animateMbtiRig = (
+  rig: MbtiRig,
+  actor: ActorRuntime,
+  t: number,
+  dt = 0.016,
+  gait?: Gait,
+  haul?: HaulAnimState,
+) => {
   const isSitting = actor.anim === 'sit' || actor.pose === 'sit' || actor.pose === 'lounge';
+  const isDown = actor.pose === 'down' || actor.vitalState === 'downed' || actor.hp === 0;
+  const isCrouch = actor.pose === 'crouch';
+  const isWeak = actor.pose === 'weakened' || actor.vitalState === 'weakened';
   const isWaving = actor.anim === 'wave' || actor.anim === 'beckon';
   const isClapping = actor.anim === 'clap';
   const isTalking = actor.anim === 'talk';
   const isThinking = actor.anim === 'think' || actor.anim === 'inspect';
 
-  const freq = isRunning ? 12 : 8;
-  const swing = isWalking ? Math.sin(t * freq) * (isRunning ? 0.65 : 0.45) : 0;
-  const breathe = Math.sin(t * 2.1) * 0.03;
+  const motion = gait
+    ? updateGaitMotion(gait, actor, dt, haul)
+    : {
+        speed: actor.anim === 'walk' ? 3.5 : 0,
+        isMoving: actor.anim === 'walk',
+        isSprinting: actor.pose === 'run',
+        walkPhase: t * (actor.pose === 'run' ? 12 : 8.5),
+      };
+  const isHauling = !!haul?.isHauling;
+  const straining = isHauling && (haul?.strain01 ?? 0) >= 0.85;
+  const s = Math.sin(motion.walkPhase);
+  const breathe = Math.sin(t * 2.1) * 0.02;
 
-  rot(rig, 'body', isSitting ? -0.1 : isThinking ? 0.12 : breathe * 0.6, 0, isWalking ? Math.sin(t * freq) * 0.04 : 0);
-  rot(rig, 'head', isTalking ? Math.sin(t * 7) * 0.08 : isThinking ? 0.15 : breathe, isTalking ? Math.sin(t * 3.1) * 0.08 : 0, 0);
+  const legSwing = isSitting || isDown
+    ? 0
+    : motion.isMoving
+      ? s * (isCrouch ? 0.32 : isWeak ? 0.35 : isHauling ? 0.42 : motion.isSprinting ? 0.85 : 0.55)
+      : 0;
+  const armSwing = motion.isMoving
+    ? s * (isCrouch ? 0.24 : isWeak ? 0.2 : motion.isSprinting ? 0.72 : 0.42)
+    : 0;
 
-  if (isWaving) {
+  rig.root.scale.y = isCrouch ? 0.78 : rig.root.scale.x || 1;
+  rig.root.rotation.x = isDown ? -Math.PI / 2 : 0;
+
+  const bodyLean = isSitting
+    ? -0.1
+    : isHauling
+      ? (straining ? 0.32 : 0.2)
+      : isCrouch
+        ? 0.28
+        : isWeak
+          ? 0.24
+          : motion.isSprinting
+            ? 0.16
+            : isThinking
+              ? 0.12
+              : breathe * 0.6;
+  const bodyTwist = motion.isMoving && !isHauling ? -s * (motion.isSprinting ? 0.09 : 0.06) : 0;
+  const wobble = straining ? Math.sin(t * 16) * 0.045 : motion.isMoving ? s * 0.04 : 0;
+  rot(rig, 'body', bodyLean, bodyTwist, wobble);
+  rot(
+    rig,
+    'head',
+    isTalking ? Math.sin(t * 7) * 0.08 : isThinking ? 0.15 : breathe,
+    isTalking ? Math.sin(t * 3.1) * 0.08 : 0,
+    0,
+  );
+
+  if (isHauling) {
+    rot(rig, 'armL', -1.25 + wobble, 0.15, 0.12);
+    rot(rig, 'armR', -1.25 - wobble, -0.15, -0.12);
+  } else if (isWaving) {
     rot(rig, 'armR', -1.8, 0, -0.5 + Math.sin(t * 10) * 0.35);
     rot(rig, 'armL', breathe, 0, 0.08);
   } else if (isClapping) {
     rot(rig, 'armR', -1.1, 0, -0.25 + Math.sin(t * 12) * 0.18);
     rot(rig, 'armL', -1.1, 0, 0.25 - Math.sin(t * 12) * 0.18);
   } else {
-    rot(rig, 'armL', -swing * 0.8 + breathe, 0, 0.05);
-    rot(rig, 'armR', swing * 0.8 - breathe, 0, -0.05);
+    rot(rig, 'armL', -armSwing + breathe, 0, 0.06);
+    rot(rig, 'armR', armSwing - breathe, 0, -0.06);
   }
 
   if (isSitting) {
-    rot(rig, 'legL', -1.35);
-    rot(rig, 'legR', -1.35);
+    rot(rig, 'legL', -1.45);
+    rot(rig, 'legR', -1.45);
+  } else if (isHauling && !motion.isMoving) {
+    rot(rig, 'legL', -0.35);
+    rot(rig, 'legR', 0.35);
   } else {
-    rot(rig, 'legL', swing);
-    rot(rig, 'legR', -swing);
+    rot(rig, 'legL', legSwing);
+    rot(rig, 'legR', -legSwing);
   }
-  rig.root.position.y = isSitting ? -0.32 : isWalking ? Math.abs(Math.sin(t * freq)) * 0.05 : Math.sin(t * 2.1) * 0.015;
+
+  rig.root.position.y = isDown
+    ? 0.22
+    : isSitting
+      ? -0.32
+      : motion.isMoving
+        ? Math.abs(s) * (isCrouch ? 0.025 : motion.isSprinting ? 0.075 : 0.05)
+        : Math.sin(t * 2.1) * 0.015;
 };

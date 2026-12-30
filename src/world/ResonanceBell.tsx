@@ -10,7 +10,7 @@ const WAVES = 3;
 const WAVE_REACH = 46;
 
 /** 钟体随敲击摆动，并荡出覆盖整个广场的金色声波 */
-export const ResonanceBell = () => {
+export const ResonanceBell = ({ x = LANDMARKS.bell.x, z = LANDMARKS.bell.z }: { x?: number; z?: number } = {}) => {
   const body = useRef<THREE.Mesh>(null);
   const waves = useRef<THREE.Group>(null);
   const parts = useMemo(() => ({
@@ -43,7 +43,6 @@ export const ResonanceBell = () => {
       parts.materials[i]!.opacity = 0.7 * (1 - phase);
     });
   });
-  const { x, z } = LANDMARKS.bell;
   return (
     <group position={[x, 0, z]}>
       <mesh ref={body} geometry={parts.bell} material={flatMaterial} position={[0, 3.42, 0]} castShadow />

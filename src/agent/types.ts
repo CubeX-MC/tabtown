@@ -1,4 +1,7 @@
 import type { ActorAnim, ActorKind, ChunkKey, CitizenKind, Emote, EpisodicHighlight, EpisodicPostcard, PrefabId, Vec3 } from '../types/protocol';
+import type { HaulSurface } from '../../packages/core/src/protocol/physics';
+import type { HeardSoundBrief, PackSlotBrief } from '../../packages/core/src/protocol/salience';
+import type { RelicForm, RelicKind } from '../../packages/core/src/protocol/mediaRelic';
 
 /** 主线程每秒送给 Worker 的感知快照（纯数据，可结构化克隆） */
 export interface NearbyActor {
@@ -70,6 +73,8 @@ export interface ArtifactBrief {
   artifactId: string;
   name: string;
   catalogId?: string;
+  propKind?: string;
+  buildingKind?: string;
   arena?: string;
   activityKind?: string;
   lastActorName?: string;
@@ -81,8 +86,39 @@ export interface ArtifactBrief {
   x: number;
   z: number;
   dist: number;
+  massKg?: number;
+  hardness?: number;
+  lit?: boolean;
+  isPlaying?: boolean;
+  isBurning?: boolean;
   stationSummary?: string;
   durabilityRatio?: number;
+  relic?: {
+    id: string;
+    title: string;
+    cid?: string;
+    kind: RelicKind;
+    form: RelicForm;
+    fade01: number;
+    availableLocally?: boolean;
+  };
+}
+
+export interface ActiveHaulBrief {
+  artifactId: string;
+  leaderId: string;
+  helperCount: number;
+  x: number;
+  z: number;
+  rot: number;
+  massKg: number;
+  totalForce: number;
+  loadRatio: number;
+  strain01: number;
+  canMove: boolean;
+  speedMultiplier: number;
+  hungerDrainPerMin: number;
+  dist: number;
 }
 
 export interface Perception {
@@ -98,6 +134,7 @@ export interface Perception {
   isTownSquare: boolean;
   nearby: NearbyActor[];
   heard: HeardLine[];
+  heardSounds?: HeardSoundBrief[];
   notes: NoteBrief[];
   /** 尚无人/智能体回答的问题 */
   questions: NoteBrief[];
@@ -118,12 +155,20 @@ export interface Perception {
   hp?: number;
   hunger?: number;
   vitalState?: 'healthy' | 'weakened' | 'downed';
+  pose?: string;
+  canSprint?: boolean;
+  weakened?: boolean;
+  haulHungerDrainPerMin?: number;
+  terrainSurface?: HaulSurface;
+  terrainSlopeTan?: number;
+  collisionBlocked?: boolean;
   vitalsLine?: string;
   pack?: string[];
+  packSlots?: PackSlotBrief[];
   crops?: Array<{ id: string; cropType: string; x: number; z: number; dist: number; ripe: boolean; dry: boolean; progress01: number }>;
   fauna?: Array<{ id: string; species: string; x: number; z: number; dist: number; adult: boolean; love: boolean; yieldReady: boolean }>;
-  fadedRelics?: Array<{ id: string; title: string; x: number; z: number; dist: number; tier: 'faded' | 'forgotten' }>;
-  activeHauls?: Array<{ artifactId: string; leaderId: string; x: number; z: number; strain01: number; canMove: boolean; dist: number }>;
+  fadedRelics?: Array<{ id: string; title: string; x: number; z: number; dist: number; fade01?: number; availableLocally?: boolean; tier: 'faded' | 'forgotten' }>;
+  activeHauls?: ActiveHaulBrief[];
 }
 
 export type AgentAction =
@@ -161,8 +206,22 @@ export type AgentAction =
   | { type: 'collect_animal'; animalId: string }
   | { type: 'hunt_animal'; animalId: string }
   | { type: 'restore_relic'; relicId: string; x: number; z: number }
+  | { type: 'gramophone_insert'; artifactId: string; slotIndex: number; x?: number; z?: number }
+  | { type: 'gramophone_eject'; artifactId: string; x?: number; z?: number }
+  | { type: 'gramophone_toggle'; artifactId: string; x?: number; z?: number }
+  | { type: 'shelf_insert'; artifactId: string; backpackSlotIndex: number; targetSlotIndex?: number; x?: number; z?: number }
+  | { type: 'shelf_take'; artifactId: string; sourceSlotIndex: number; x?: number; z?: number }
+  | { type: 'start_haul'; artifactId: string; x: number; z: number }
   | { type: 'assist_haul'; artifactId: string; x: number; z: number }
-  | { type: 'repair_artifact'; artifactId: string; itemId: string; x: number; z: number };
+  | { type: 'leave_haul'; artifactId: string }
+  | { type: 'finish_haul'; artifactId: string; x: number; z: number; rot?: number }
+  | { type: 'damage_artifact'; artifactId: string; x?: number; z?: number }
+  | { type: 'repair_artifact'; artifactId: string; itemId: string; x: number; z: number }
+  | { type: 'remove_artifact'; artifactId: string }
+  | { type: 'sit_artifact'; artifactId: string; x: number; z: number }
+  | { type: 'toggle_lamp'; artifactId: string; x?: number; z?: number }
+  | { type: 'wish_fountain'; artifactId: string; x?: number; z?: number }
+  | { type: 'play_piano'; artifactId: string; x?: number; z?: number; phrase?: string };
 
 export type Gesture = Extract<ActorAnim, 'beckon' | 'clap' | 'sit' | 'inspect'>;
 

@@ -1,8 +1,33 @@
+import { t } from '../i18n';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
+import type { SemanticArtifact } from '../types/protocol';
 import type { TownClient } from './townClient';
 
+export const isGramophoneArtifact = (art: SemanticArtifact | undefined): boolean =>
+  !!art && (art.station?.kind === 'gramophone' || art.catalogId === 'gramophone');
+
+const findHeldDiscSlot = () => {
+  const { inventory } = useTownStore.getState();
+  const slot = inventory.slots[inventory.heldSlot];
+  if (slot?.kind === 'item' && slot.itemId === 'disc_relic' && slot.relic?.kind === 'midi') {
+    return { index: inventory.heldSlot, relic: slot.relic };
+  }
+  return null;
+};
+
+export const findOtherDiscSlotIndex = (): number => {
+  const { inventory } = useTownStore.getState();
+  return inventory.slots.findIndex(
+    (slot, idx) =>
+      idx !== inventory.heldSlot &&
+      slot?.kind === 'item' &&
+      slot.itemId === 'disc_relic' &&
+      slot.relic?.kind === 'midi',
+  );
+};
+
 /** 使用身边的东西：按 E、点提示按钮或锁定鼠标时按右键 */
-export const interact = (town: TownClient): void => {
+export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): void => {
   const { nearby, nearbyId } = useTownStore.getState();
   const leading = useTownStore.getState().activeHauls.find((h) => h.leaderId === town.peerId);
   if (leading) {
@@ -30,9 +55,52 @@ export const interact = (town: TownClient): void => {
     if (err) showToast(err);
   }
   else if (nearby === 'artifact') {
-    const art = useTownStore.getState().artifacts.find((a) => a.artifactId === nearbyId);
-    const media = art?.station?.kind === 'gramophone' || art?.station?.kind === 'lectern' || art?.station?.kind === 'bookshelf'
-      || art?.catalogId === 'gramophone' || art?.catalogId === 'lectern' || art?.catalogId === 'bookshelf';
+    const state = useTownStore.getState();
+    const art = state.artifacts.find((a) => a.artifactId === nearbyId);
+    if (isGramophoneArtifact(art) && art) {
+      town.unlockGramophoneAudio();
+      if (opts.shiftKey) {
+        patchTown({ inspectedArtifactId: art.artifactId, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });
+        return;
+      }
+      const g = art.station?.kind === 'gramophone' ? art.station.gramophone : null;
+      const loaded = g?.disc ?? null;
+      const heldDisc = findHeldDiscSlot();
+      // Case A: Empty gramophone + holding disc_relic -> insert & play immediately
+      if (!loaded && heldDisc) {
+        void town.gramophoneInsert(art.artifactId, heldDisc.index).then((err) => {
+          if (err) showToast(err);
+          else showToast(t('♪ 正在播放：《{0}》', heldDisc.relic.title));
+        });
+        return;
+      }
+      // Case B: Loaded gramophone + holding a different disc_relic -> 1-step swap
+      if (loaded && heldDisc && heldDisc.relic.id !== loaded.id) {
+        void town.gramophoneSwap(art.artifactId, heldDisc.index).then((err) => {
+          if (err) showToast(err);
+          else showToast(t('♪ 正在播放：《{0}》', heldDisc.relic.title));
+        });
+        return;
+      }
+      // Case C: Loaded gramophone + not holding a (different) disc -> eject immediately
+      if (loaded) {
+        const hasSpace = state.inventory.slots.some((s) => s === null);
+        const err = town.gramophoneEject(art.artifactId);
+        if (err) showToast(err);
+        else if (hasSpace) showToast(t('⏏ 已弹出唱片：《{0}》', loaded.title));
+        return;
+      }
+      // Case D: Empty gramophone + not holding a disc -> subtle hint toast (zero modal!)
+      const otherSlot = findOtherDiscSlotIndex();
+      if (otherSlot >= 0) {
+        showToast(t('快捷栏第 {0} 格有黑胶唱片，切过去按 E 即可播放', otherSlot + 1));
+      } else {
+        showToast(t('请先在快捷栏选中一张 .mid 黑胶唱片，再按 E 放入播放'));
+      }
+      return;
+    }
+    const media = art?.station?.kind === 'lectern' || art?.station?.kind === 'bookshelf'
+      || art?.catalogId === 'lectern' || art?.catalogId === 'bookshelf';
     const station = art?.station?.kind === 'smelter' || art?.station?.kind === 'workbench'
       || art?.catalogId === 'cooking_stove' || art?.catalogId === 'craft_workbench';
     if (art?.station?.kind === 'archive_desk' || art?.catalogId === 'archive_desk') {

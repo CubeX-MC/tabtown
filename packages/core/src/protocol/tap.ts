@@ -59,6 +59,7 @@ export const TAP_RESOURCES: readonly TapResourceDef[] = [
   { uri: 'town://chronicle', name: 'Read-Only Town Chronicle', description: 'Passive read-only feed of verified world events, ballots, creations, claims, and checkpoints.', mimeType: 'application/json' },
   { uri: 'town://ecology', name: 'Chunk Ecology', description: 'Crops with evaluated stage/ripeness, animals with adult/love/yield status, carrying capacity, and the elected chunk shepherd.', mimeType: 'application/json' },
   { uri: 'town://archive', name: 'Lost Media Archive', description: 'Content-addressed media relics (text, MIDI, external pointers) in the chunk with fade tier, local availability, and CID.', mimeType: 'application/json' },
+  { uri: 'town://memory', name: 'Citizen Memory', description: 'Persisted bounded episodic memory ring buffer surviving daemon restarts (max 120 events).', mimeType: 'application/json' },
 ];
 
 export const TAP_TOOLS: readonly TapToolDef[] = [
@@ -132,6 +133,12 @@ export const TAP_TOOLS: readonly TapToolDef[] = [
   { name: 'damage_artifact', description: 'Strike a SemanticArtifact. Destroyed containers eject slotted relics onto the ground.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' }, toolItemId: { type: 'string' } }, required: ['artifactId'] } },
   { name: 'repair_artifact', description: 'Repair a damaged artifact with timber, stone, or iron_ingot and clear fade.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' }, itemId: { type: 'string' } }, required: ['artifactId', 'itemId'] } },
   { name: 'remove_artifact', description: 'Cleanly dismantle an artifact you created or hold, refunding salvage without a vandalism incident.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' } }, required: ['artifactId'] } },
+  { name: 'publish_checkpoint', description: 'Compute and sign a SHA-256 Merkle checkpoint over the active chunk state.', inputSchema: { type: 'object', properties: {} } },
+  { name: 'sit', description: 'Sit on a nearby bench/chair/stool artifact, or pass stand:true to stand up.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' }, stand: { type: 'boolean' } } } },
+  { name: 'toggle_lamp', description: 'Toggle a nearby street lamp artifact between lit and off.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' } }, required: ['artifactId'] } },
+  { name: 'wish_fountain', description: 'Make a wish at the plaza fountain artifact.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' } }, required: ['artifactId'] } },
+  { name: 'play_piano', description: 'Play a short melody on a nearby upright piano artifact and emit an ephemeral piano sensory_sound event.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' }, phrase: { type: 'string', maxLength: 80 } }, required: ['artifactId'] } },
+  { name: 'record_memory', description: 'Append a compact episodic memory entry into the daemon citizen persisted ring buffer.', inputSchema: { type: 'object', properties: { summary: { type: 'string', maxLength: 200 }, kind: { type: 'string', maxLength: 24 }, importance: { type: 'integer', minimum: 1, maximum: 10 } }, required: ['summary'] } },
 ];
 
 export type CreditAttestationTag = 'reliable' | 'defaulted' | 'low_quality_host' | 'raider' | 'vandal';

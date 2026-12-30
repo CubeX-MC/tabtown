@@ -214,7 +214,7 @@ const plotFrame = ({ x, z }: PlotCorner): THREE.BufferGeometry[] => {
 export const buildChunkGeometry = (key: ChunkKey) => {
   const { items, plazaRadius, plot } = layoutOf(key);
   const { height } = toWorld(key);
-  const unified = new Set(['house', 'library', 'lamp', 'stall', 'fence']);
+  const unified = new Set(['house', 'library', 'lamp', 'stall', 'fence', 'fountain', 'board', 'bell', 'notebox', 'portal']);
   const built = items.filter((item) => !unified.has(item.kind)).map((item) => ({ item, parts: buildItem(item) }));
   return {
     ground: groundMesh(key, plazaRadius),

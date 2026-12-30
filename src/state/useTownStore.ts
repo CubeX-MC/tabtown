@@ -279,7 +279,9 @@ export interface TownState {
   vitalState: 'healthy' | 'weakened' | 'downed';
   lastVitalSyncAt: number;
   downedReason?: 'starvation' | 'combat' | 'hazard';
-  soundEvents: { kind: string; actorPeerId: PeerId; pos: Vec3; radiusM: number; ts: number }[];
+  soundEvents: { kind: string; actorPeerId: PeerId; actorName?: string; targetId?: string; label?: string; pos: Vec3; radiusM: number; ts: number }[];
+  collisionBlockedAt: number;
+  lastBlockedBy: string | null;
   witnessLinks: { witnessPeerId: string; targetPeerId: string; targetPos?: Vec3; ts: number }[];
   metabolicByPeer: Record<string, MetabolicSnapshot>;
   isPoseMenuOpen: boolean;
@@ -418,6 +420,8 @@ export const useTownStore = create<TownState>(() => ({
   vitalState: 'healthy',
   lastVitalSyncAt: Date.now(),
   soundEvents: [],
+  collisionBlockedAt: 0,
+  lastBlockedBy: null,
   witnessLinks: [],
   metabolicByPeer: {},
   isPoseMenuOpen: false,

@@ -45,13 +45,11 @@ export const ActorCard = () => {
   const selectedArtifact = inspectedArtifactId ? artifacts.find((a) => a.artifactId === inspectedArtifactId) : undefined;
   const dedicated = selectedArtifact && (
     selectedArtifact.relic
-    || selectedArtifact.station?.kind === 'gramophone'
     || selectedArtifact.station?.kind === 'lectern'
     || selectedArtifact.station?.kind === 'bookshelf'
     || selectedArtifact.station?.kind === 'archive_desk'
     || selectedArtifact.station?.kind === 'smelter'
     || selectedArtifact.station?.kind === 'workbench'
-    || selectedArtifact.catalogId === 'gramophone'
     || selectedArtifact.catalogId === 'lectern'
     || selectedArtifact.catalogId === 'bookshelf'
     || selectedArtifact.catalogId === 'archive_desk'

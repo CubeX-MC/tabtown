@@ -9,6 +9,7 @@ import { BallotBoxSection } from './BallotBoxSection';
 import { PianoKeys } from './PianoKeys';
 import { StationModal } from './StationModal';
 import { lang, t } from '../i18n';
+import { evaluateGramophoneState } from '../../packages/core/src/protocol/stations';
 import { canPocketArtifact, resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { useTownStore } from '../state/useTownStore';
 
@@ -42,6 +43,9 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
   const inv = useTownStore.getState().inventory;
   const repairItem = ['timber', 'stone', 'iron_ingot'].find((id) => inv.slots.some((slot) => slot?.kind === 'item' && slot.itemId === id));
   const mine = artifact.creatorPeerId === town.peerId || artifact.holderPeerId === town.peerId;
+  const gramophone = artifact.station?.kind === 'gramophone' ? artifact.station.gramophone : null;
+  const gramDisc = gramophone?.disc ?? null;
+  const gramPlaying = gramophone ? evaluateGramophoneState(gramophone, Date.now()).isPlaying : false;
 
   const act = (action: string, state: string) => {
     const err = town.mutateArtifact(artifact.artifactId, action, state);
@@ -64,6 +68,37 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
       {artifact.lastActorName && <p className="hint">{t('最近使用：{0}', artifact.lastActorName)}</p>}
       {!canEdit && <p className="hint">{t('这件东西现在不让你动')}</p>}
       <p className="hint">{t('质量 {0} kg', Math.round(physics.massKg))} · {t('耐久 {0} / {1}', Math.round(physics.durability), Math.round(physics.maxDurability))}</p>
+      {artifact.propKind === 'lamp' && (
+        <div className="artifact-actions">
+          <button type="button" onClick={() => { const err = town.toggleLamp(artifact.artifactId); if (err) showToast(err); }}>
+            {artifact.activityKind === 'off' || artifact.stateText === 'off' ? t('点亮路灯') : t('熄灭路灯')}
+          </button>
+        </div>
+      )}
+      {artifact.propKind === 'fountain' && (
+        <div className="artifact-actions">
+          <button type="button" onClick={() => { const err = town.wishAtFountain(artifact.artifactId); if (err) showToast(err); }}>
+            {t('向喷泉许愿')}
+          </button>
+        </div>
+      )}
+      {artifact.propKind === 'bench' && (
+        <div className="artifact-actions">
+          <button type="button" onClick={() => town.sit()}>{t('坐下')}</button>
+        </div>
+      )}
+      {gramophone && (
+        <div className="artifact-actions">
+          <p className="hint">{gramDisc ? t('当前唱片：{0}', gramDisc.title) : t('空置 · 手持黑胶唱片按 E 播放')}</p>
+          {gramDisc && (
+            <>
+              <button type="button" onClick={() => { const err = town.gramophoneToggle(artifact.artifactId); if (err) showToast(err); }}>{gramPlaying ? t('暂停') : t('播放')}</button>
+              <button type="button" onClick={() => { const hasSpace = useTownStore.getState().inventory.slots.some((s) => s === null); const err = town.gramophoneEject(artifact.artifactId); if (err) showToast(err); else if (hasSpace) showToast(t('⏏ 已弹出唱片：《{0}》', gramDisc.title)); }}>{t('取出唱片')}</button>
+              <button type="button" onClick={() => { const err = town.restoreRelic(gramDisc.id, false); if (err) showToast(err); else showToast(t('已拂去灰尘，状态恢复全新')); }}>{t('擦拭除尘')}</button>
+            </>
+          )}
+        </div>
+      )}
       <div className="artifact-actions">
         <button type="button" onClick={() => { const err = canPocketArtifact(artifact) ? town.pickupArtifact(artifact.artifactId) : town.startHaul(artifact.artifactId); if (err) showToast(err); }}>{canPocketArtifact(artifact) ? t('拾取') : t('搬运 / 推动')}</button>
         {physics.durability < physics.maxDurability && repairItem && (

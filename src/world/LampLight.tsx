@@ -49,7 +49,7 @@ export const LampLight = () => {
   const artifacts = useTownStore((s) => s.artifacts);
   const lamps = useMemo(() => {
     const live = artifacts.flatMap((artifact): Lamp[] => {
-      if (artifact.propKind !== 'lamp' || !artifact.pos || artifact.dismantled) return [];
+      if (artifact.propKind !== 'lamp' || !artifact.pos || artifact.dismantled || artifact.activityKind === 'off' || artifact.stateText === 'off') return [];
       return [{ x: artifact.pos.x, y: (BULBS.lamp?.y ?? 3) + heightAt(artifact.pos.x, artifact.pos.z), z: artifact.pos.z, radius: STREET_RADIUS, isIndoor: false }];
     });
     const indoor = chunks.flatMap(lampsIn).filter((lamp) => lamp.isIndoor);

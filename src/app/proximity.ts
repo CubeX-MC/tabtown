@@ -40,20 +40,22 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
     .sort((a, b) => a.d - b.d)[0]?.a;
   const ruin = keeper.decayingNear(self.pos);
   if (ruin) return { nearby: 'ruin', nearbyId: ruin.id };
-  if (near(portalPosition(chunk))) return { nearby: 'portal', nearbyId: null };
+  const livePos = (kind: string, fallback: { x: number; z: number }) =>
+    artifacts.find((a) => a.propKind === kind && a.parentKind === 'chunk_ground' && !a.dismantled && a.pos)?.pos ?? fallback;
+  if (near(livePos('portal_arch', portalPosition(chunk)))) return { nearby: 'portal', nearbyId: null };
   const gate = gateNear(portals, self.pos);
   if (gate) return { nearby: 'gate', nearbyId: gate.anchor.id };
-  if (near(LANDMARKS.board)) return { nearby: 'bulletin', nearbyId: null };
+  if (near(livePos('board', LANDMARKS.board))) return { nearby: 'bulletin', nearbyId: null };
   if (near(LANDMARKS.libraryDoor)) return { nearby: 'library', nearbyId: null };
-  if (near(LANDMARKS.bell, BELL_REACH_M)) return { nearby: 'bell', nearbyId: null };
+  if (near(livePos('bell', LANDMARKS.bell), BELL_REACH_M)) return { nearby: 'bell', nearbyId: null };
   // Unified v3.6 media stations (Gramophone, Lectern, Bookshelf, Archive Desk) & loose relics take priority over broad 4m landmarks
   const mediaArt = artifacts
     .filter((a) => (a.station?.kind === 'gramophone' || a.station?.kind === 'lectern' || a.station?.kind === 'bookshelf' || a.station?.kind === 'archive_desk' || a.relic) && a.pos && near(a.pos, ARTIFACT_RADIUS))
     .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) }))
     .sort((x, y) => x.d - y.d)[0]?.a;
   if (mediaArt) return { nearby: 'artifact', nearbyId: mediaArt.artifactId };
-  if (near(LANDMARKS.stall)) return { nearby: 'turing', nearbyId: null };
-  if (near(LANDMARKS.noteBox)) return { nearby: 'notebox', nearbyId: null };
+  if (near(livePos('stall', LANDMARKS.stall))) return { nearby: 'turing', nearbyId: null };
+  if (near(livePos('notebox', LANDMARKS.noteBox))) return { nearby: 'notebox', nearbyId: null };
   const nearestArt = artifacts
     .filter((a) => a.parentKind === 'chunk_ground' && a.pos && near(a.pos, ARTIFACT_RADIUS))
     .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) }))
@@ -80,6 +82,7 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
   if (box) return { nearby: 'container', nearbyId: box.id };
   const haul = useTownStore.getState().activeHauls.find((h) => h.leaderId !== self.ownerPeerId && Math.hypot(self.pos.x - h.x, self.pos.z - h.z) < 4.2);
   if (haul) return { nearby: 'haul', nearbyId: haul.artifactId };
+  if (self.pose !== 'sit' && seatNear(self)) return { nearby: 'seat', nearbyId: null };
   if (nearestArt) return { nearby: 'artifact', nearbyId: nearestArt.artifactId };
   const node = resourceNodesForChunk(chunk)
     .filter((n) => near(n.pos, GATHER_RADIUS))

@@ -193,6 +193,21 @@ import {
   MEDIA_CHUNK_SLICE_BYTES,
   normalizeExt,
   parseSmfMidi,
+  parseSmfMidiSafe,
+  buildStarterLullabyMidi,
+  collectHeardSounds,
+  CROUCH_STEALTH_RANGE_M,
+  DISTRESS_HEAR_RANGE_M,
+  PIANO_HEAR_RANGE_M,
+  rankArtifactsBySalience,
+  STARTER_ARCHIVE_POS,
+  STARTER_GUIDE_MD,
+  STARTER_GUIDE_TITLE,
+  STARTER_LULLABY_TITLE,
+  STARTER_MEDIA_IDS,
+  STARTER_RELIC_IDS,
+  terrainSlopeTanAt,
+  terrainSurfaceAt,
   validatePointerUri,
   validateRelicPayload,
   wrapUntrustedRelicText,
@@ -340,6 +355,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   let visualPos: Vec3 = { ...pos };
   let rotY = 0;
   let anim = 'idle';
+  let pose: 'stand' | 'crouch' | 'sit' | 'down' = 'stand';
   let lastTransformStepAt = now() - TRANSFORM_INTERVAL_MS;
   let materials = (await opts.storage.get<number>('state:materials')) ?? 256;
   let schedulerMode: SchedulerMode = 'claim_priority';
@@ -347,21 +363,54 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   let delegatedPolicyPeers: Array<{ peerId: PeerId; weight: number }> = [];
   let lastBellAt = 0;
 
+  interface DaemonMemoryEntry {
+    id: string;
+    ts: number;
+    kind: string;
+    summary: string;
+    importance: number;
+    chunk?: ChunkKey;
+  }
+  const MAX_DAEMON_MEMORY = 120;
+  const savedCitizen = await opts.storage.get<{
+    pos?: Vec3;
+    chunkKey?: ChunkKey;
+    pose?: 'stand' | 'crouch' | 'sit' | 'down';
+    vitals?: ReturnType<typeof defaultVitals>;
+    inventory?: ActorInventory;
+    lastSavedAt?: number;
+  }>('state:citizen');
+  if (savedCitizen?.pos && isFiniteCoord(savedCitizen.pos.x) && isFiniteCoord(savedCitizen.pos.z)) {
+    pos = { x: savedCitizen.pos.x, y: Number(savedCitizen.pos.y) || 0, z: savedCitizen.pos.z };
+    visualPos = { ...pos };
+  }
+  if (savedCitizen?.chunkKey && /^-?\d+_-?\d+$/.test(savedCitizen.chunkKey)) {
+    currentChunk = savedCitizen.chunkKey;
+  }
+  if (savedCitizen?.pose === 'stand' || savedCitizen?.pose === 'crouch' || savedCitizen?.pose === 'sit' || savedCitizen?.pose === 'down') {
+    pose = savedCitizen.pose;
+  }
+  const savedCreditLists = await opts.storage.get<[PeerId, CreditAttestationEntry[]][]>('state:creditLists');
+  const savedMemory = await opts.storage.get<DaemonMemoryEntry[]>('state:episodicMemory');
+  const episodicMemory: DaemonMemoryEntry[] = Array.isArray(savedMemory) ? savedMemory.slice(-MAX_DAEMON_MEMORY) : [];
+  let saveCitizenTimer: ReturnType<typeof setTimeout> | undefined;
+
   const cards = new Map<PeerId, AgentCard>();
   const actorPos = new Map<PeerId, Vec3>();
-  const remoteActors = new Map<PeerId, { actorId: string; displayName: string; kind: string; pos: Vec3; anim: string; lastSeen: number; hp?: number; hunger?: number; vitalState?: 'healthy' | 'weakened' | 'downed' }>();
+  const remoteActors = new Map<PeerId, { actorId: string; displayName: string; kind: string; pos: Vec3; anim: string; pose: string; lastSeen: number; hp?: number; hunger?: number; vitalState?: 'healthy' | 'weakened' | 'downed' }>();
   const chunkDocs = new Map<ChunkKey, Y.Doc>();
   const chat: ChatRecord[] = [];
   const board: NoteRecord[] = [];
   const props = new Map<string, PropRecord>();
-  const creditLists = new Map<PeerId, CreditAttestationEntry[]>();
+  const creditLists = new Map<PeerId, CreditAttestationEntry[]>(Array.isArray(savedCreditLists) ? savedCreditLists : []);
   const disputes: Array<Record<string, unknown>> = [];
   const thoughts: ThoughtTracePayload[] = [];
   const heldClaims = new Map<string, CoreSignedClaim>();
   const issuedClaims = new Map<string, { claim: CoreSignedClaim; burned?: CoreSignedClaim }>();
   const pendingRedeems = new Map<string, { resolve: (r: TapToolResult) => void; timer: ReturnType<typeof setTimeout> }>();
-  const seenSeq = new Map<PeerId, Set<number>>();
   const artifacts = new Map<string, SemanticArtifact>();
+  const starterMediaArtifacts: SemanticArtifact[] = [];
+  const seenSeq = new Map<PeerId, Set<number>>();
   const daemonHauls = new Map<string, { artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; canMove: boolean; speedMultiplier: number; totalForce: number; loadRatio: number }>();
   let lastArtifactDamageAt = 0;
   const voxels = new Map<string, { material: number; ownerPeerId: PeerId }>();
@@ -457,17 +506,72 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const propDurability = new Map<string, number>();
   const nodeReadyAt = new Map<string, number>();
   const presenceScores = new Map<PeerId, number>();
-  const recentSounds: Array<{ kind: string; actorPeerId: PeerId; targetId?: string; pos: Vec3; radiusM: number; ts: number }> = [];
+  const recentSounds: Array<{ kind: string; actorPeerId: PeerId; actorName?: string; targetId?: string; label?: string; pos: Vec3; radiusM: number; ts: number }> = [];
   const poiseTracker = createPoiseTracker();
-  let inventory: ActorInventory = addSlotToInventory(emptyInventory(BACKPACK_SLOTS), { kind: 'item', itemId: 'timber', qty: 4 }).inventory;
+  let inventory: ActorInventory = savedCitizen?.inventory && Array.isArray(savedCitizen.inventory.slots)
+    ? savedCitizen.inventory
+    : addSlotToInventory(emptyInventory(BACKPACK_SLOTS), { kind: 'item', itemId: 'timber', qty: 4 }).inventory;
   let stamina = MAX_STAMINA;
   let poise = MAX_POISE;
   let lastStaminaAt = now();
   let lastHitAt = 0;
   let lastStrikeAt = 0;
   let staggeredUntil = 0;
-  let vitals = defaultVitals(now());
+  // Freeze offline decay across daemon restarts by refreshing lastVitalSyncAt on load
+  let vitals: ReturnType<typeof defaultVitals> = savedCitizen?.vitals
+    ? { ...savedCitizen.vitals, lastVitalSyncAt: now() }
+    : defaultVitals(now());
   let lastDistressAt = 0;
+
+  const flushCitizenState = async () => {
+    if (saveCitizenTimer) {
+      clearTimeout(saveCitizenTimer);
+      saveCitizenTimer = undefined;
+    }
+    await opts.storage.set('state:citizen', {
+      pos,
+      chunkKey: currentChunk,
+      pose,
+      vitals,
+      inventory,
+      lastSavedAt: now(),
+    });
+    await opts.storage.set('state:creditLists', [...creditLists.entries()]);
+    await opts.storage.set('state:episodicMemory', episodicMemory.slice(-MAX_DAEMON_MEMORY));
+  };
+  const scheduleCitizenSave = () => {
+    if (saveCitizenTimer) clearTimeout(saveCitizenTimer);
+    saveCitizenTimer = setTimeout(() => { void flushCitizenState().catch(() => {}); }, 250);
+  };
+  const rememberEvent = (kind: string, summary: string, importance = 4) => {
+    episodicMemory.push({
+      id: `mem_${now().toString(36)}_${randomUUID().slice(0, 6)}`,
+      ts: now(),
+      kind: kind.slice(0, 24),
+      summary: summary.slice(0, 200),
+      importance: Math.max(1, Math.min(10, Math.round(importance))),
+      chunk: currentChunk,
+    });
+    if (episodicMemory.length > MAX_DAEMON_MEMORY) episodicMemory.splice(0, episodicMemory.length - MAX_DAEMON_MEMORY);
+    scheduleCitizenSave();
+  };
+  const poseNameFromPacket = (code?: number): string => {
+    switch (code) {
+      case 1: return 'run';
+      case 2: return 'crouch';
+      case 4: return 'sit';
+      case 5: return 'stagger';
+      case 11: return 'down';
+      default: return 'stand';
+    }
+  };
+  const packetPoseCode = (): number | undefined => {
+    if (vitals.state === 'downed') return 11;
+    if (isStaggered()) return 5;
+    if (pose === 'crouch') return 2;
+    if (pose === 'sit') return 4;
+    return undefined;
+  };
   const settleVitals = (motion?: { isMoving?: boolean; isSprinting?: boolean; isCrouching?: boolean }) => {
     vitals = computeDecayedVitals(vitals, now(), {
       isMoving: !!motion?.isMoving,
@@ -531,11 +635,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     if (incidents.length > 80) incidents.shift();
     if (isWebRtc) writeChunkRecord(inc.chunk, 'incidents', inc);
   };
-  const emitSound = (kind: string, targetId: string | undefined, atPos: Vec3, radiusM: number) => {
-    const evt = { kind, actorPeerId: peerId, ...(targetId && { targetId }), pos: { ...atPos }, radiusM, ts: now() };
+  const emitSound = (kind: string, targetId: string | undefined, atPos: Vec3, radiusM: number, label?: string) => {
+    const evt = { kind, actorPeerId: peerId, actorName: displayName, ...(targetId && { targetId }), ...(label && { label }), pos: { ...atPos }, radiusM, ts: now() };
     recentSounds.push(evt);
     if (recentSounds.length > 60) recentSounds.shift();
-    emit({ type: 'sensory_sound', ...evt });
+    emit({ type: 'sensory_sound', kind, actorPeerId: peerId, ...(targetId && { targetId }), ...(label && { label }), pos: evt.pos, radiusM, ts: evt.ts });
   };
   const avatarSeed = Number.parseInt(peerId.slice(0, 8), 16) || 1;
   const shortDisplayName = (opts.displayName ?? `Citizen-${peerId.slice(0, 6)}`).slice(0, MAX_NAME_LEN);
@@ -608,10 +712,20 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const microDetails = (a: SemanticArtifact) => a.microGeo ? {
     microSummary: summarizeMicroGeometry(a.microGeo), microBounds: computeMicroBounds(a.microGeo), partCount: a.microGeo.parts.length,
   } : {};
-  const seedArtifacts = (chunk: ChunkKey, ids: ReadonlySet<string> = new Set()) => [
-    ...generateSeedSmallvilleArtifacts(chunk, ids),
-    ...generateSeedTownArtifacts(chunk, ids),
-  ];
+  const seedArtifacts = (chunk: ChunkKey, ids: ReadonlySet<string> = new Set()) => {
+    const base = [
+      ...generateSeedSmallvilleArtifacts(chunk, ids),
+      ...generateSeedTownArtifacts(chunk, ids),
+    ];
+    if (chunk !== '0_0' || !starterMediaArtifacts.length) return base;
+    const starterById = new Map(starterMediaArtifacts.map((s) => [s.artifactId, s]));
+    const replaced = base.map((a) => (!ids.has(a.artifactId) && starterById.has(a.artifactId) ? starterById.get(a.artifactId)! : a));
+    const seen = new Set(replaced.map((a) => a.artifactId));
+    for (const sm of starterMediaArtifacts) {
+      if (!ids.has(sm.artifactId) && !seen.has(sm.artifactId)) replaced.push(sm);
+    }
+    return replaced;
+  };
   const findArtifact = (id: string): SemanticArtifact | undefined =>
     artifacts.get(id) ?? seedArtifacts(currentChunk).find((s) => s.artifactId === id);
   const visibleArtifacts = () => {
@@ -659,11 +773,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       ...(heldItemId && { heldItemId }),
       ...(held?.kind === 'artifact' && { heldArtifactId: held.artifactId }),
       poise: Math.round(poise),
-      ...(isStaggered(at) && { isStaggered: true, pose: 5 }),
+      ...(isStaggered(at) && { isStaggered: true }),
       hp: Math.round(vitals.hp),
       hunger: Math.round(vitals.hunger),
       vitalState: vitals.state,
-      ...(vitals.state === 'downed' && { pose: 11 }),
+      ...(packetPoseCode() !== undefined && { pose: packetPoseCode() }),
     };
   };
 
@@ -749,7 +863,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const env = raw as SignedEnvelope<{
         id?: string; prefabId?: string; pos?: Vec3; rotY?: number; colorHex?: string;
         label?: string; text?: string; creatorPeerId?: PeerId; createdAt?: number;
-        activationState?: 'active' | 'blueprint';
+        activationState?: 'active' | 'blueprint'; isLocked?: boolean;
       }>;
       const p = env?.payload;
       if (!p || p.id !== key || p.creatorPeerId !== env.senderPeerId || !p.pos || !verifyEnvelope(env)) continue;
@@ -837,10 +951,35 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (!existing || orig.lastMutatedAt >= existing.lastMutatedAt) artifacts.set(id, orig);
     }
     const seedSv = [...generateSeedSmallvilleArtifacts(chunk), ...generateSeedTownArtifacts(chunk)];
+    const legacySeeds: SemanticArtifact[] = [];
+    for (const p of props.values()) {
+      if (p.chunk !== chunk) continue;
+      const propEnv = doc.getMap<unknown>('props').get(p.id) as SignedEnvelope<{ rotY?: number; isLocked?: boolean }> | undefined;
+      legacySeeds.push(withResolvedPhysics({
+        artifactId: `prop_${p.id}`.slice(0, 64),
+        name: (p.label || p.kind).slice(0, 32),
+        parentKind: 'chunk_ground',
+        parentId: chunk,
+        pos: { ...p.pos },
+        creatorPeerId: p.creatorPeerId,
+        holderPeerId: p.creatorPeerId,
+        stateText: (p.label || p.kind).slice(0, 120),
+        accessRule: propEnv?.payload?.isLocked ? 'holder_only' : 'public',
+        portable: false,
+        createdAt: p.createdAt,
+        lastMutatedAt: p.createdAt,
+        lastWitnessedAt: p.lastWitnessedAt,
+        recentWitnesses: [],
+        historyTail: [],
+        propKind: p.kind,
+        rot: propEnv?.payload?.rotY ?? 0,
+      }));
+    }
     for (const r of stateRecords) {
       let cur = artifacts.get(r.artifactId);
       if (!cur) {
-        const seeded = seedSv.find((s) => s.artifactId === r.artifactId);
+        const seeded = seedSv.find((s) => s.artifactId === r.artifactId)
+          ?? legacySeeds.find((s) => s.artifactId === r.artifactId);
         if (seeded) cur = seeded;
       }
       if (!cur || r.createdAt < cur.lastMutatedAt) continue;
@@ -947,6 +1086,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
     }
     // v2.2: sync World-Native agents & sponsor claims from shared Y.Doc
+    syncRelicsFromDoc(doc);
     if (nativeHostRef && !syncingNativesChunks.has(chunk)) {
       syncingNativesChunks.add(chunk);
       try {
@@ -1390,15 +1530,34 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const sPos = payload.pos as Vec3 | undefined;
         const radiusM = Number(payload.radiusM) || 16;
         if (!sPos || Math.hypot(sPos.x - pos.x, sPos.z - pos.z) > radiusM) return;
+        const actorName = cards.get(fromPeerId)?.displayName ?? remoteActors.get(fromPeerId)?.displayName ?? fromPeerId.slice(0, 8);
         recentSounds.push({
           kind: String(payload.kind ?? 'noise'),
           actorPeerId: fromPeerId,
+          actorName,
           ...(typeof payload.targetId === 'string' && { targetId: payload.targetId }),
+          ...(typeof payload.label === 'string' && { label: payload.label }),
           pos: sPos,
           radiusM,
           ts: env.timestamp,
         });
         if (recentSounds.length > 60) recentSounds.shift();
+        return;
+      }
+      case 'distress_call': {
+        const sPos = (payload.pos as Vec3 | undefined) ?? actorPos.get(fromPeerId) ?? pos;
+        const actorName = cards.get(fromPeerId)?.displayName ?? remoteActors.get(fromPeerId)?.displayName ?? fromPeerId.slice(0, 8);
+        recentSounds.push({
+          kind: 'distress',
+          actorPeerId: fromPeerId,
+          actorName,
+          ...(typeof payload.actorId === 'string' && { targetId: payload.actorId }),
+          pos: sPos,
+          radiusM: DISTRESS_HEAR_RANGE_M,
+          ts: env.timestamp || now(),
+        });
+        if (recentSounds.length > 60) recentSounds.shift();
+        rememberEvent('distress', `SOS distress call from ${actorName}`, 8);
         return;
       }
       case 'strike': {
@@ -1610,6 +1769,42 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     modelLabel: opts.modelLabel,
     modelTier: opts.modelTier,
     trustOf: trustWeightOf,
+    sense: (native) => {
+      // Strictly centered on native.pos: never leaks daemon citizen pos/vitals/inventory.
+      const tnow = now();
+      const vis = visibleArtifacts();
+      const hauls = [...daemonHauls.values()];
+      const ranked = rankArtifactsBySalience(vis, native.pos, hauls, tnow, { maxDist: 22 }).slice(0, 6);
+      const nearbyArtifacts = ranked.map((r) => ({
+        artifactId: r.artifact.artifactId,
+        name: r.artifact.name,
+        kind: r.artifact.catalogId ?? r.artifact.propKind ?? r.artifact.buildingKind ?? 'artifact',
+        stateText: r.artifact.stateText,
+        durabilityRatio: r.durabilityRatio,
+        ...(summarizeStationForAgents(r.artifact, tnow) ? { stationSummary: summarizeStationForAgents(r.artifact, tnow) } : {}),
+        dist: r.dist,
+        x: r.x,
+        z: r.z,
+      }));
+      const nearbyActors = [...remoteActors.values()]
+        .map((a) => ({
+          name: a.displayName,
+          pose: a.pose || 'stand',
+          vitalState: a.vitalState ?? 'healthy',
+          dist: Math.hypot(a.pos.x - native.pos.x, a.pos.z - native.pos.z),
+        }))
+        .filter((a) => a.dist <= (a.pose === 'crouch' ? CROUCH_STEALTH_RANGE_M : 12))
+        .sort((a, b) => a.dist - b.dist)
+        .slice(0, 6);
+      const heardSounds = collectHeardSounds({
+        observerPos: native.pos,
+        artifacts: vis,
+        soundEvents: recentSounds,
+        nowMs: tnow,
+        limit: 4,
+      }).map((s) => s.text);
+      return { nearbyArtifacts, nearbyActors, heardSounds };
+    },
     cradleAt: (propId) => {
       const prop = props.get(propId);
       return prop?.kind === 'native_cradle' && prop.activationState === 'active' ? prop.pos : null;
@@ -1644,6 +1839,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       kind: packet.kind,
       pos: { ...keptPos },
       anim: packet.anim,
+      pose: poseNameFromPacket(packet.pose),
       lastSeen: now(),
       hp: packet.hp,
       hunger: packet.hunger,
@@ -1672,14 +1868,32 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const readResource = (uri: string): unknown => {
     const clean = uri.split('?')[0];
     switch (clean) {
-      case 'town://self':
+      case 'town://self': {
         regenVitals();
+        const myHaul = [...daemonHauls.values()].find((h) => h.leaderId === peerId || h.helperIds.includes(peerId));
+        const weakened = vitals.state === 'weakened' || vitals.hp < 20 || vitals.hunger <= 0;
+        const canSprint = vitals.state !== 'downed' && vitals.hp >= 30 && vitals.hunger >= 30;
+        const haulEval = myHaul && findArtifact(myHaul.artifactId)
+          ? evaluateHaulPhysics({
+            massKg: resolveArtifactPhysics(findArtifact(myHaul.artifactId)!).massKg,
+            participants: Array.from({ length: myHaul.helperIds.length + 1 }, () => ({ vitals })),
+            surface: terrainSurfaceAt(myHaul.x, myHaul.z),
+            slopeTan: terrainSlopeTanAt(pos.x, pos.z, myHaul.x, myHaul.z),
+          })
+          : null;
         return {
           peerId, actorId, displayName, chunk: currentChunk, pos, materials, schedulerMode, isLighthouse: !!opts.lighthouse,
           budget: budget.remaining(), metabolism: metabolismOf(peerId),
           inventory, heldItemId: heldItemIdOf(inventory) ?? null, poise: Math.round(poise), stamina: Math.round(stamina), isStaggered: isStaggered(),
           vitals,
+          pose: vitals.state === 'downed' ? 'down' : pose,
+          canSprint,
+          weakened,
+          haulHungerDrainPerMin: haulEval?.hungerDrainPerMin ?? 0,
+          terrainSurface: terrainSurfaceAt(pos.x, pos.z),
+          terrainSlopeTan: 0,
         };
+      }
       case 'town://inventory':
         regenVitals();
         return {
@@ -1691,20 +1905,21 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           staggeredUntil,
         };
       case 'town://spatial-context': {
-        const structures = [...props.values()].filter((p) => p.chunk === currentChunk).map((p) => {
-          const baseDur = CONTAINER_BASE_DURABILITY;
-          const maxDur = effectiveDurability(baseDur, metabolismOf(p.creatorPeerId).tier);
-          const curDur = propDurability.get(p.id) ?? maxDur;
-          return {
-            id: p.id,
-            prefabId: p.kind,
-            pos: p.pos,
-            creatorPeerId: p.creatorPeerId,
-            coBuilders: [...p.resonators],
-            label: p.label,
-            structuralIntegrity: Math.round((curDur / maxDur) * 100),
-          };
-        });
+        const vis = visibleArtifacts();
+        const structures = vis
+          .filter((a) => !!a.pos && (a.buildingKind || a.propKind || a.station || a.catalogId))
+          .map((a) => {
+            const ph = resolveArtifactPhysics(a);
+            return {
+              id: a.artifactId,
+              prefabId: a.buildingKind ?? a.propKind ?? a.catalogId ?? 'artifact',
+              pos: a.pos!,
+              creatorPeerId: a.creatorPeerId,
+              coBuilders: [a.creatorPeerId],
+              label: a.name,
+              structuralIntegrity: Math.round((ph.durability / Math.max(1, ph.maxDurability)) * 100),
+            };
+          });
         const ctx = computeSpatialContext({
           chunk: currentChunk,
           pos,
@@ -1716,9 +1931,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           presenceScores,
           now: now(),
         });
+        const heardSounds = collectHeardSounds({
+          observerPos: pos,
+          artifacts: vis,
+          soundEvents: recentSounds,
+          nowMs: now(),
+          selfPeerId: peerId,
+          limit: 12,
+        });
         return {
           ...ctx,
-          artifacts: visibleArtifacts().filter((a) => a.microGeo).map((a) => ({
+          terrainSurface: terrainSurfaceAt(pos.x, pos.z),
+          terrainSlopeTan: 0,
+          artifacts: vis.filter((a) => a.microGeo).map((a) => ({
             artifactId: a.artifactId,
             ...(a.catalogId && { catalogId: a.catalogId }),
             ...(a.arena && { arena: a.arena }),
@@ -1726,29 +1951,57 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             ...wrapUntrustedArtifactText(a),
             ...microDetails(a),
           })),
+          heardSounds,
           recentSounds: recentSounds.slice(-20),
           recentIncidents: incidents.slice(-20),
         };
       }
-      case 'town://nearby':
-        return opts.transport.peers().map((id) => ({
-          peerId: id,
-          actorId: remoteActors.get(id)?.actorId ?? cards.get(id)?.actorId ?? null,
-          displayName: cards.get(id)?.displayName ?? remoteActors.get(id)?.displayName ?? null,
-          kind: remoteActors.get(id)?.kind ?? null,
-          card: cards.get(id) ?? null,
-          pos: actorPos.get(id) ?? null,
-          metabolism: metabolismOf(id),
-          hp: remoteActors.get(id)?.hp ?? null,
-          hunger: remoteActors.get(id)?.hunger ?? null,
-          vitalState: remoteActors.get(id)?.vitalState ?? null,
-        }));
+      case 'town://nearby': {
+        const vis = visibleArtifacts();
+        const heardSounds = collectHeardSounds({
+          observerPos: pos,
+          artifacts: vis,
+          soundEvents: recentSounds,
+          nowMs: now(),
+          selfPeerId: peerId,
+          limit: 8,
+        });
+        return opts.transport.peers()
+          .map((id) => {
+            const ra = remoteActors.get(id);
+            const dist = ra?.pos ? Math.hypot(ra.pos.x - pos.x, ra.pos.z - pos.z) : null;
+            return {
+              peerId: id,
+              actorId: ra?.actorId ?? cards.get(id)?.actorId ?? null,
+              displayName: cards.get(id)?.displayName ?? ra?.displayName ?? null,
+              kind: ra?.kind ?? null,
+              card: cards.get(id) ?? null,
+              pos: actorPos.get(id) ?? null,
+              anim: ra?.anim ?? null,
+              pose: ra?.pose ?? 'stand',
+              dist,
+              metabolism: metabolismOf(id),
+              hp: ra?.hp ?? null,
+              hunger: ra?.hunger ?? null,
+              vitalState: ra?.vitalState ?? null,
+              heardSounds,
+            };
+          })
+          .filter((n) => n.pose !== 'crouch' || n.dist === null || n.dist <= CROUCH_STEALTH_RANGE_M);
+      }
       case 'town://natives':
         return natives.view();
-      case 'town://artifacts':
-        return visibleArtifacts().map((a) => {
-          const liveText = a.catalogId === 'garden_bed' ? gardenStateAt(a.stateText, a.lastMutatedAt, now()) : a.stateText;
+      case 'town://artifacts': {
+        const tnow = now();
+        const vis = visibleArtifacts();
+        const ranked = rankArtifactsBySalience(vis, pos, [...daemonHauls.values()], tnow, {
+          isBlobAvailable: (cid) => archiveStore.has(cid),
+        });
+        return ranked.map((r) => {
+          const a = r.artifact;
+          const liveText = a.catalogId === 'garden_bed' ? gardenStateAt(a.stateText, a.lastMutatedAt, tnow) : a.stateText;
           const fenced = wrapUntrustedArtifactText({ ...a, stateText: liveText });
+          const h = daemonHauls.get(a.artifactId);
           return {
             artifactId: a.artifactId,
             ...(a.catalogId && { catalogId: a.catalogId }),
@@ -1767,24 +2020,37 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             effectiveDecayStage: decayStageOf(a.lastWitnessedAt, a.creatorPeerId),
             recentWitnesses: a.recentWitnesses,
             historyTail: a.historyTail,
-            smallvilleSummary: formatSmallvilleObjectLine(a, now()),
-            stationSummary: summarizeStationForAgents(a.station ? a : { ...a, ...(stationForCatalog(a.catalogId, now()) ? { station: stationForCatalog(a.catalogId, now()) } : {}) }, now()),
+            smallvilleSummary: formatSmallvilleObjectLine(a, tnow),
+            stationSummary: summarizeStationForAgents(a.station ? a : { ...a, ...(stationForCatalog(a.catalogId, tnow) ? { station: stationForCatalog(a.catalogId, tnow) } : {}) }, tnow),
             ...(a.station && { station: a.station }),
             physics: resolveArtifactPhysics(a),
+            salienceTier: r.tier,
+            salienceScore: r.score,
+            ...(r.lit !== undefined && { lit: r.lit }),
+            ...(r.fade01 !== undefined && { fade01: r.fade01 }),
+            ...(r.availableLocally !== undefined && { availableLocally: r.availableLocally }),
             ...(a.propKind && { propKind: a.propKind }),
             ...(a.buildingKind && { buildingKind: a.buildingKind }),
-            activeHaul: daemonHauls.get(a.artifactId) ? {
-              leaderId: daemonHauls.get(a.artifactId)!.leaderId,
-              helperCount: daemonHauls.get(a.artifactId)!.helperIds.length,
-              totalForce: daemonHauls.get(a.artifactId)!.totalForce,
-              loadRatio: daemonHauls.get(a.artifactId)!.loadRatio,
-              canMove: daemonHauls.get(a.artifactId)!.canMove,
-              speedMultiplier: daemonHauls.get(a.artifactId)!.speedMultiplier,
+            activeHaul: h ? {
+              leaderId: h.leaderId,
+              helperCount: h.helperIds.length,
+              x: h.x,
+              z: h.z,
+              rot: h.rot,
+              massKg: resolveArtifactPhysics(a).massKg,
+              totalForce: h.totalForce,
+              loadRatio: h.loadRatio,
+              strain01: h.strain01,
+              canMove: h.canMove,
+              speedMultiplier: h.speedMultiplier,
+              surface: terrainSurfaceAt(h.x, h.z),
+              slopeTan: terrainSlopeTanAt(pos.x, pos.z, h.x, h.z),
             } : null,
             ...microDetails(a),
             ...fenced,
           };
         });
+      }
       case 'town://chat': {
         const limitMatch = /limit=(\d+)/.exec(uri);
         const limit = Math.min(100, Math.max(1, Number(limitMatch?.[1] ?? 30)));
@@ -1874,6 +2140,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           }),
         };
       }
+      case 'town://memory':
+        return {
+          count: episodicMemory.length,
+          entries: episodicMemory.slice(-MAX_DAEMON_MEMORY),
+        };
       default:
         return null;
     }
@@ -1893,6 +2164,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const dz = args.z - pos.z;
         if (Math.hypot(dx, dz) > 0.01) rotY = Math.atan2(dx, dz);
         pos = { x: args.x, y: 0, z: args.z };
+        if (pose === 'sit') pose = 'stand';
+        scheduleCitizenSave();
         if (isWebRtc) {
           // Send immediately on unreliable fast channel; transform loop finishes walking if > step cap
           sendTransformNow();
@@ -2226,6 +2499,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           !!e && isPeerId(e.target) && e.target !== peerId && (e.stance === 1 || e.stance === -1) &&
           (e.tag === undefined || (e.stance === 1 ? e.tag === 'reliable' : e.tag === 'defaulted' || e.tag === 'low_quality_host')));
         creditLists.set(peerId, entries);
+        scheduleCitizenSave();
         const env = emit({ type: 'trust_list', name: displayName, entries });
         return { ok: true, eventSeq: env.seq };
       }
@@ -2260,10 +2534,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       case 'create_native': {
         const res = natives.create(args);
+        if (res.ok) await flushCitizenState().catch(() => {});
         return res.ok ? { ok: true, eventSeq: res.eventSeq, data: { nativeId: res.nativeId } } : { ok: false, error: res.error };
       }
       case 'sponsor_native': {
         const res = natives.sponsor(args);
+        if (res.ok) await flushCitizenState().catch(() => {});
         return res.ok ? { ok: true, eventSeq: res.eventSeq, data: { claimId: res.claimId } } : { ok: false, error: res.error };
       }
       case 'create_artifact': {
@@ -2820,6 +3096,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (now() - lastDistressAt < 6_000) return { ok: false, error: 'distress_cooldown' };
         lastDistressAt = now();
         const env = emit({ type: 'distress_call', actorId, pos: { ...pos }, chunk: currentChunk });
+        emitSound('distress', actorId, pos, DISTRESS_HEAR_RANGE_M);
+        rememberEvent('distress', 'Sent SOS distress call', 8);
         return { ok: true, eventSeq: env.seq };
       }
       case 'station_insert': {
@@ -3145,18 +3423,22 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (name === 'start_haul') {
           if (!art || !physics || !canMoveArtifact(art, peerId)) return { ok: false, error: 'forbidden' };
           if (dist > physics.footprintRadiusM + 2.4) return { ok: false, error: 'too_far' };
+          const ax = art.pos?.x ?? pos.x;
+          const az = art.pos?.z ?? pos.z;
+          const surface = terrainSurfaceAt(ax, az);
+          const slopeTan = terrainSlopeTanAt(pos.x, pos.z, ax, az);
           const haul = evaluateHaulPhysics({
             massKg: physics.massKg,
             participants: [{ vitals }],
-            surface: 'plaza',
-            slopeTan: 0,
+            surface,
+            slopeTan,
           });
           daemonHauls.set(art.artifactId, {
-            artifactId: art.artifactId, leaderId: peerId, helperIds: [], x: art.pos?.x ?? pos.x, z: art.pos?.z ?? pos.z, rot: art.rot ?? 0,
+            artifactId: art.artifactId, leaderId: peerId, helperIds: [], x: ax, z: az, rot: art.rot ?? 0,
             strain01: haul.strain01, canMove: haul.canMove, speedMultiplier: haul.speedMultiplier, totalForce: haul.totalForce, loadRatio: haul.loadRatio,
           });
           const env = emit({ type: 'start_haul', artifactId: art.artifactId, chunk: currentChunk });
-          return { ok: true, eventSeq: env.seq, data: { haul: daemonHauls.get(art.artifactId) } };
+          return { ok: true, eventSeq: env.seq, data: { haul: { ...daemonHauls.get(art.artifactId)!, surface, slopeTan, hungerDrainPerMin: haul.hungerDrainPerMin } } };
         }
         if (name === 'assist_haul') {
           const haul = daemonHauls.get(artifactId);
@@ -3164,11 +3446,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!physics || dist > physics.footprintRadiusM + 3) return { ok: false, error: 'too_far' };
           if (haul.leaderId !== peerId && !haul.helperIds.includes(peerId)) haul.helperIds.push(peerId);
           const helpers = haul.helperIds.length;
+          const surface = terrainSurfaceAt(haul.x, haul.z);
+          const slopeTan = terrainSlopeTanAt(pos.x, pos.z, haul.x, haul.z);
           const evaled = evaluateHaulPhysics({
             massKg: physics?.massKg ?? 1,
             participants: Array.from({ length: helpers + 1 }, () => ({ vitals })),
-            surface: 'plaza',
-            slopeTan: 0,
+            surface,
+            slopeTan,
           });
           haul.totalForce = evaled.totalForce;
           haul.loadRatio = evaled.loadRatio;
@@ -3176,7 +3460,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           haul.speedMultiplier = evaled.speedMultiplier;
           haul.strain01 = evaled.strain01;
           const env = emit({ type: 'assist_haul', artifactId, chunk: currentChunk });
-          return { ok: true, eventSeq: env.seq, data: { haul } };
+          return { ok: true, eventSeq: env.seq, data: { haul: { ...haul, surface, slopeTan, hungerDrainPerMin: evaled.hungerDrainPerMin } } };
         }
         if (name === 'leave_haul' || name === 'finish_haul') {
           const haul = daemonHauls.get(artifactId);
@@ -3265,16 +3549,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const removed = removeSlotFromInventory(inventory, slotIndex, 1);
           if (!removed.ok) return { ok: false, error: 'missing_item' };
           inventory = removed.inventory;
-          const durationSec = Number(args.durationSec ?? 8.4);
+          const relicBytes = slot.relic.cid ? archiveStore.get(slot.relic.cid) : null;
+          const parsedDuration = relicBytes ? parseSmfMidiSafe(relicBytes).totalDurationSec : 0;
+          const rawDuration = parsedDuration > 0 ? parsedDuration : Number(args.durationSec ?? 0);
+          const durationSec = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.max(1, Math.min(600, rawDuration)) : 1;
           const updated = withResolvedPhysics({
             ...art,
             lastMutatedAt: now(),
             lastActorName: displayName.slice(0, 24),
-            station: { kind: 'gramophone', gramophone: { disc: slot.relic, playing: true, startedAt: now(), durationSec: Number.isFinite(durationSec) ? Math.max(0, Math.min(600, durationSec)) : 8.4, loop: true } },
+            station: { kind: 'gramophone', gramophone: { disc: slot.relic, playing: true, startedAt: now(), durationSec, loop: true } },
           });
           artifacts.set(updated.artifactId, updated);
           if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
-          const env = emit({ type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc: slot.relic, durationSec: updated.station?.kind === 'gramophone' ? updated.station.gramophone.durationSec : 8.4, chunk: currentChunk });
+          const env = emit({ type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc: slot.relic, durationSec, chunk: currentChunk });
           return { ok: true, eventSeq: env.seq, data: { artifactId, station: updated.station } };
         }
         if (name === 'gramophone_eject') {
@@ -3401,9 +3688,104 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           artifacts.set(placed.artifactId, placed);
           if (isWebRtc) writeChunkRecord(currentChunk, 'artifacts', { ...placed, id: placed.artifactId });
           const env = emit({ type: 'place_relic_artifact', slotIndex, x, z, chunk: currentChunk });
+          scheduleCitizenSave();
           return { ok: true, eventSeq: env.seq, data: { artifactId: placed.artifactId } };
         }
         return { ok: false, error: `unknown_tool:${name}` };
+      }
+      case 'sit': {
+        settleVitals();
+        if (vitals.state === 'downed') return { ok: false, error: 'downed' };
+        if (args.stand === true) {
+          pose = 'stand';
+          anim = 'idle';
+          scheduleCitizenSave();
+          sendTransformNow();
+          return { ok: true, data: { pose } };
+        }
+        const artifactId = typeof args.artifactId === 'string' ? args.artifactId : '';
+        const target = artifactId
+          ? findArtifact(artifactId)
+          : visibleArtifacts().find((a) => (a.propKind === 'bench' || a.propKind === 'chair' || a.propKind === 'stool') && a.pos && Math.hypot(a.pos.x - pos.x, a.pos.z - pos.z) <= 4);
+        if (!target?.pos) return { ok: false, error: 'seat_not_found' };
+        if (artifactDistance(target, peerId) > 4) return { ok: false, error: 'too_far' };
+        pos = { x: target.pos.x, y: 0, z: target.pos.z };
+        visualPos = { ...pos };
+        pose = 'sit';
+        anim = 'sit';
+        scheduleCitizenSave();
+        sendTransformNow();
+        rememberEvent('sit', `Sat on ${target.name}`, 3);
+        return { ok: true, data: { pose, artifactId: target.artifactId } };
+      }
+      case 'toggle_lamp': {
+        const artifactId = String(args.artifactId ?? '');
+        const art = findArtifact(artifactId);
+        if (!art || art.propKind !== 'lamp') return { ok: false, error: 'lamp_not_found' };
+        if (artifactDistance(art, peerId) > 6) return { ok: false, error: 'too_far' };
+        const nextLit = art.activityKind === 'off' || art.stateText === 'off';
+        const updated = withResolvedPhysics({
+          ...art,
+          activityKind: nextLit ? 'lit' : 'off',
+          stateText: nextLit ? 'lit' : 'off',
+          lastActionVerb: nextLit ? 'light' : 'dim',
+          lastMutatedAt: now(),
+          lastActorName: displayName.slice(0, 24),
+        });
+        artifacts.set(updated.artifactId, updated);
+        if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
+        const env = emit({ type: 'artifact_mutate', artifactId: updated.artifactId, actionVerb: updated.lastActionVerb!, newStateText: updated.stateText, activityKind: updated.activityKind, lastActorName: displayName, chunk: currentChunk });
+        rememberEvent('toggle_lamp', `${nextLit ? 'Lit' : 'Dimmed'} lamp ${updated.artifactId}`, 3);
+        return { ok: true, eventSeq: env.seq, data: { artifactId: updated.artifactId, lit: nextLit } };
+      }
+      case 'wish_fountain': {
+        const artifactId = String(args.artifactId ?? '');
+        const art = findArtifact(artifactId);
+        if (!art || art.propKind !== 'fountain') return { ok: false, error: 'fountain_not_found' };
+        if (artifactDistance(art, peerId) > 6) return { ok: false, error: 'too_far' };
+        const updated = withResolvedPhysics({
+          ...art,
+          lastActionVerb: 'wish',
+          stateText: 'Made a wish at the plaza fountain',
+          lastMutatedAt: now(),
+          lastActorName: displayName.slice(0, 24),
+        });
+        artifacts.set(updated.artifactId, updated);
+        if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
+        const env = emit({ type: 'artifact_mutate', artifactId: updated.artifactId, actionVerb: 'wish', newStateText: updated.stateText, lastActorName: displayName, chunk: currentChunk });
+        rememberEvent('wish_fountain', 'Made a wish at the fountain', 4);
+        return { ok: true, eventSeq: env.seq, data: { artifactId: updated.artifactId } };
+      }
+      case 'play_piano': {
+        const artifactId = String(args.artifactId ?? '');
+        const art = findArtifact(artifactId);
+        if (!art || (art.catalogId !== 'upright_piano' && art.propKind !== 'piano')) return { ok: false, error: 'piano_not_found' };
+        if (artifactDistance(art, peerId) > 4.5) return { ok: false, error: 'too_far' };
+        const phrase = String(args.phrase ?? 'C4 E4 G4 C5').trim().slice(0, 80) || 'C4 E4 G4 C5';
+        const spot = art.pos ?? pos;
+        const updated = withResolvedPhysics({
+          ...art,
+          activityKind: 'music',
+          lastActionVerb: 'play',
+          stateText: `Played on the street piano: ${phrase}`.slice(0, 120),
+          lastMutatedAt: now(),
+          lastActorName: displayName.slice(0, 24),
+        });
+        artifacts.set(updated.artifactId, updated);
+        if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
+        const env = emit({ type: 'artifact_mutate', artifactId: updated.artifactId, actionVerb: 'play', newStateText: updated.stateText, activityKind: 'music', lastActorName: displayName, chunk: currentChunk });
+        emitSound('piano', updated.artifactId, spot, PIANO_HEAR_RANGE_M, phrase.slice(0, 48));
+        rememberEvent('play_piano', `Played piano: ${phrase}`, 4);
+        return { ok: true, eventSeq: env.seq, data: { artifactId: updated.artifactId, phrase } };
+      }
+      case 'record_memory': {
+        const summary = stripThinking(String(args.summary ?? '')).trim().slice(0, 200);
+        if (!summary) return { ok: false, error: 'empty_summary' };
+        const kind = String(args.kind ?? 'note').slice(0, 24);
+        const importance = Math.max(1, Math.min(10, Math.round(Number(args.importance) || 5)));
+        rememberEvent(kind, summary, importance);
+        await flushCitizenState();
+        return { ok: true, data: { count: episodicMemory.length } };
       }
       default:
         return { ok: false, error: `unknown_tool:${name}` };
@@ -3417,6 +3799,55 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     card: myCard,
     budget,
     start: async () => {
+      // Seed deterministic Archive Corner relics & starter station states matching browser client
+      if (!starterMediaArtifacts.length) {
+        const lullabyBytes = buildStarterLullabyMidi();
+        const guideBytes = new TextEncoder().encode(STARTER_GUIDE_MD);
+        const [lullabyCid, guideCid] = await Promise.all([computeCid(lullabyBytes), computeCid(guideBytes)]);
+        if (!archiveStore.has(lullabyCid)) await archiveStore.put(lullabyCid, lullabyBytes, { ext: '.mid', title: STARTER_LULLABY_TITLE });
+        if (!archiveStore.has(guideCid)) await archiveStore.put(guideCid, guideBytes, { ext: '.md', title: STARTER_GUIDE_TITLE });
+        const seededAt = now() - 4 * 3_600_000;
+        const lullabyMeta: MediaRelicMeta = {
+          id: STARTER_RELIC_IDS.lullaby, chunkKey: '0_0',
+          x: STARTER_ARCHIVE_POS.gramophone.x, z: STARTER_ARCHIVE_POS.gramophone.z,
+          title: STARTER_LULLABY_TITLE, kind: 'midi', form: 'disc', ext: '.mid',
+          cid: lullabyCid, byteLength: lullabyBytes.byteLength,
+          authorId: '0'.repeat(64), authorName: 'Town Archive', createdAt: seededAt, lastTouchedAt: seededAt,
+        };
+        const guideMeta: MediaRelicMeta = {
+          id: STARTER_RELIC_IDS.guide, chunkKey: '0_0',
+          x: STARTER_ARCHIVE_POS.lectern.x, z: STARTER_ARCHIVE_POS.lectern.z,
+          title: STARTER_GUIDE_TITLE, kind: 'text', form: 'book', ext: '.md',
+          cid: guideCid, byteLength: guideBytes.byteLength,
+          authorId: '0'.repeat(64), authorName: 'Town Archive', createdAt: seededAt, lastTouchedAt: seededAt,
+        };
+        if (!relics.has(lullabyMeta.id)) relics.set(lullabyMeta.id, lullabyMeta);
+        if (!relics.has(guideMeta.id)) relics.set(guideMeta.id, guideMeta);
+        const parsedLullaby = parseSmfMidiSafe(lullabyBytes);
+        const baseArt = (id: string, name: string, catalogId: string, at: { x: number; z: number }, station: SemanticArtifact['station']): SemanticArtifact =>
+          withResolvedPhysics({
+            artifactId: id, name, catalogId, arena: 'plaza', activityKind: catalogId === 'gramophone' ? 'music' : 'read',
+            parentKind: 'chunk_ground', parentId: '0_0', pos: { x: at.x, y: 0, z: at.z },
+            creatorPeerId: '0'.repeat(64), holderPeerId: '0'.repeat(64), stateText: name,
+            accessRule: 'public', portable: false, createdAt: 0, lastMutatedAt: 0, lastWitnessedAt: 0,
+            recentWitnesses: [], historyTail: [], station,
+          });
+        starterMediaArtifacts.push(
+          baseArt(STARTER_MEDIA_IDS.archive_desk, 'Archive Desk', 'archive_desk', STARTER_ARCHIVE_POS.archive_desk, { kind: 'archive_desk' }),
+          baseArt(STARTER_MEDIA_IDS.gramophone, 'Gramophone', 'gramophone', STARTER_ARCHIVE_POS.gramophone, {
+            kind: 'gramophone',
+            gramophone: { ...emptyGramophone(), disc: lullabyMeta, durationSec: Math.max(1, parsedLullaby.totalDurationSec), playing: false, startedAt: null, loop: true },
+          }),
+          baseArt(STARTER_MEDIA_IDS.lectern, 'Lectern', 'lectern', STARTER_ARCHIVE_POS.lectern, {
+            kind: 'lectern',
+            lectern: { ...emptyLectern(), relic: guideMeta },
+          }),
+          baseArt(STARTER_MEDIA_IDS.bookshelf, 'Bookshelf', 'bookshelf', STARTER_ARCHIVE_POS.bookshelf, {
+            kind: 'bookshelf',
+            bookshelf: emptyBookshelf(),
+          }),
+        );
+      }
       for (const c of chunks) ensureChunkDoc(c);
       await opts.transport.start();
       opts.transport.setChunks(currentChunk, chunks);
@@ -3466,6 +3897,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (transformTimer) clearInterval(transformTimer);
       if (stepTimer) clearInterval(stepTimer);
       if (shepherdTimer) clearInterval(shepherdTimer);
+      await flushCitizenState().catch(() => {});
       for (const w of pendingRedeems.values()) clearTimeout(w.timer);
       pendingRedeems.clear();
       unsubscribe();

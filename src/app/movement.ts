@@ -14,10 +14,19 @@ const ARRIVE_DISTANCE = 0.35;
 const TURN_RATE = 12;
 const STUCK_RATIO = 0.15;
 
-const step = (actor: Mover, dx: number, dz: number, speed: number, dt: number): number => {
+let collisionBlockObserver: ((actor: Mover, blockerId: string | null) => void) | null = null;
+export const setCollisionBlockObserver = (fn: ((actor: Mover, blockerId: string | null) => void) | null): void => {
+  collisionBlockObserver = fn;
+};
+
+const step = (actor: Mover, dx: number, dz: number, speed: number, dt: number, ignoreIds?: ReadonlySet<string>): number => {
   const from = actor.pos;
-  const next = resolveCollisions(from.x + dx * speed * dt, from.z + dz * speed * dt, undefined, from.y);
+  const intended = speed * dt;
+  const next = resolveCollisions(from.x + dx * intended, from.z + dz * intended, undefined, from.y, ignoreIds ? { ignoreIds } : undefined);
   const moved = Math.hypot(next.x - from.x, next.z - from.z);
+  if (collisionBlockObserver && intended > 0.01 && moved < intended * 0.2) {
+    collisionBlockObserver(actor, 'solid_obstacle');
+  }
   actor.pos.x = next.x;
   actor.pos.z = next.z;
   actor.rotY = lerpAngle(actor.rotY, Math.atan2(dx, dz), Math.min(1, TURN_RATE * dt));
@@ -25,11 +34,11 @@ const step = (actor: Mover, dx: number, dz: number, speed: number, dt: number): 
 };
 
 /** 方向输入移动；长度超过 1 的向量会被归一化，斜向不会更快 */
-export const moveByDirection = (actor: Mover, dx: number, dz: number, speed: number, dt: number): void => {
+export const moveByDirection = (actor: Mover, dx: number, dz: number, speed: number, dt: number, ignoreIds?: ReadonlySet<string>): void => {
   const length = Math.hypot(dx, dz);
   if (length < 0.05) return;
   const scale = Math.min(1, length);
-  step(actor, dx / length, dz / length, speed * scale, dt);
+  step(actor, dx / length, dz / length, speed * scale, dt, ignoreIds);
 };
 
 export type MoveResult = 'moving' | 'arrived' | 'stuck';

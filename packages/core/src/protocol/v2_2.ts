@@ -104,7 +104,9 @@ export interface NativeTickReceipt {
 export type NativeWorldAction =
   | { type: 'say'; text: string }
   | { type: 'artifact_mutate'; artifactId: string; actionVerb: string; newStateText: string }
-  | { type: 'restore_memory'; targetKind: 'prop' | 'note'; targetId: string };
+  | { type: 'restore_memory'; targetKind: 'prop' | 'note' | 'relic' | 'artifact'; targetId: string }
+  | { type: 'move_toward'; x: number; z: number }
+  | { type: 'sit'; artifactId?: string };
 
 export interface ComputeRentalConfig {
   enabled: boolean;

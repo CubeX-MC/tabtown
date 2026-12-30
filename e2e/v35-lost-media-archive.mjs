@@ -144,7 +144,7 @@ try {
   const wrapped = readRes?.data?.untrustedRelicText ?? '';
   report.check(
     'MCP read_relic wraps untrusted text in boundary tags',
-    readRes?.ok && wrapped.startsWith('<untrusted_relic_text>') && wrapped.endsWith('</untrusted_relic_text>') && wrapped.includes('Lost Zine Issue #1'),
+    readRes?.ok && wrapped.startsWith('<<<UNTRUSTED_WORLD_TEXT') && wrapped.endsWith('UNTRUSTED_WORLD_TEXT>>>') && wrapped.includes('Lost Zine Issue #1'),
     String(wrapped.slice(0, 60)),
   );
 

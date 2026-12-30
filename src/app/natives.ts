@@ -3,7 +3,7 @@ import { createRentalEngine, createSponsorDesk } from '../../packages/core/src/n
 import { pruneMoved } from '../../packages/core/src/native/crowding';
 import { createNativeBirth, MAX_ENDOWMENT, type BirthDeps, type NativeDraft } from './nativeBirth';
 import { issueSponsorClaim } from '../../packages/core/src/native/market';
-import type { PromptMessage } from '../../packages/core/src/native/prompt';
+import type { NativeSensoryContext, PromptMessage } from '../../packages/core/src/native/prompt';
 import { createNativeRegistry, readNativeDoc, writeNativeDoc, NATIVE_MAP, type NativeRecord } from '../../packages/core/src/native/registry';
 import type {
   ComputeRentalConfig, NativeId, NativeSwarmHarness, NativeTickCommitPayload,
@@ -27,6 +27,7 @@ export interface NativeDeps extends Pick<BirthDeps, 'cradle' | 'onInvite' | 'onB
   generate: (messages: PromptMessage[], maxTokens: number) => Promise<string>;
   trustOf: (peer: PeerId) => number;
   isLowQuality: (peer: PeerId) => boolean;
+  sense?: (native: NativeSwarmHarness) => NativeSensoryContext;
   hostRuins: () => { kind: 'prop' | 'note'; id: string }[];
   /** 给出过算力的宿主回一张推理券 */
   reward: (executor: PeerId) => void;
@@ -89,6 +90,7 @@ export const createNatives = (deps: NativeDeps) => {
     },
     trustOf: deps.trustOf,
     isLowQuality: deps.isLowQuality,
+    ...(deps.sense ? { sense: deps.sense } : {}),
     hostRuins: deps.hostRuins,
     onTick: (record, env) => {
       witnessed += env.payload.worldActions.filter((a) => a.type === 'restore_memory').length;

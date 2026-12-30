@@ -118,8 +118,9 @@ export const useNearbyPrompt = () => {
   const artifact = useTownStore((s) => (s.nearby === 'artifact' ? s.artifacts.find((a) => a.artifactId === s.nearbyId) : undefined));
   const groundItem = useTownStore((s) => (s.nearby === 'pickup' ? s.groundItems.find((g) => g.id === s.nearbyId) : undefined));
   const container = useTownStore((s) => (s.nearby === 'container' ? s.containers.find((c) => c.id === s.nearbyId) : undefined));
-  const relic = useTownStore((s) => (s.nearby === 'relic' ? s.relics.find((r) => r.id === s.nearbyId) : undefined));
+  const inv = useTownStore((s) => s.inventory);
 
+  const relic = useTownStore((s) => (s.nearby === 'relic' ? s.relics.find((r) => r.id === s.nearbyId) : undefined));
   if (!nearby) return null;
   if (nearby === 'ruin') {
     if (!ruin) return null;
@@ -141,7 +142,19 @@ export const useNearbyPrompt = () => {
   if (nearby === 'artifact') {
     if (!artifact) return null;
     if (artifact.station?.kind === 'gramophone' || artifact.catalogId === 'gramophone') {
-      return { icon: '📻', shortLabel: t('留声机'), text: t('打开留声机') };
+      const loaded = artifact.station?.kind === 'gramophone' ? artifact.station.gramophone.disc : null;
+      const held = inv.slots[inv.heldSlot];
+      const heldDisc = held?.kind === 'item' && held.itemId === 'disc_relic' && held.relic?.kind === 'midi' ? held.relic : null;
+      if (!loaded && heldDisc) {
+        return { icon: '💿', shortLabel: t('放唱片'), text: t('放上唱片「{0}」', heldDisc.title) };
+      }
+      if (loaded && heldDisc && heldDisc.id !== loaded.id) {
+        return { icon: '🔄', shortLabel: t('换唱片'), text: t('换上唱片「{0}」', heldDisc.title) };
+      }
+      if (loaded) {
+        return { icon: '⏏', shortLabel: t('弹唱片'), text: t('弹出唱片「{0}」', loaded.title) };
+      }
+      return { icon: '📻', shortLabel: t('留声机'), text: t('留声机（手持黑胶唱片按 E 播放）') };
     }
     if (artifact.station?.kind === 'lectern' || artifact.catalogId === 'lectern') {
       return { icon: '📖', shortLabel: t('讲台'), text: t('打开讲台') };

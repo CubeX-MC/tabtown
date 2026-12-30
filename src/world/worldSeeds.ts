@@ -63,12 +63,24 @@ export const generateSeedWorldArtifacts = (
 
   const layout = layoutOf(chunk);
   layout.items.forEach((item, index) => {
-    if (item.kind !== 'lamp' && item.kind !== 'stall' && item.kind !== 'fence') return;
-    const kind = item.kind;
-    push(base(`world_${chunk}_${kind}_${index}`, kind === 'lamp' ? 'Lamp' : kind === 'stall' ? 'Stall' : 'Fence', chunk, center.x + item.x, center.z + item.z, {
-      propKind: kind,
-      rot: item.rotY,
-    }));
+    if (item.kind === 'lamp' || item.kind === 'stall' || item.kind === 'fence') {
+      const kind = item.kind;
+      push(base(`world_${chunk}_${kind}_${index}`, kind === 'lamp' ? 'Lamp' : kind === 'stall' ? 'Stall' : 'Fence', chunk, center.x + item.x, center.z + item.z, {
+        propKind: kind,
+        rot: item.rotY,
+        ...(kind === 'lamp' ? { activityKind: 'lit' } : {}),
+      }));
+    } else if (item.kind === 'fountain') {
+      push(base(`world_${chunk}_fountain`, 'Fountain', chunk, center.x + item.x, center.z + item.z, { propKind: 'fountain', rot: item.rotY }));
+    } else if (item.kind === 'board') {
+      push(base(`world_${chunk}_board`, 'Notice Board', chunk, center.x + item.x, center.z + item.z, { propKind: 'board', rot: item.rotY }));
+    } else if (item.kind === 'bell') {
+      push(base(`world_${chunk}_bell`, 'Resonance Bell', chunk, center.x + item.x, center.z + item.z, { propKind: 'bell', rot: item.rotY }));
+    } else if (item.kind === 'notebox') {
+      push(base(`world_${chunk}_notebox`, 'Note Box', chunk, center.x + item.x, center.z + item.z, { propKind: 'notebox', rot: item.rotY }));
+    } else if (item.kind === 'portal') {
+      push(base(`world_${chunk}_portal`, 'Portal Arch', chunk, center.x + item.x, center.z + item.z, { propKind: 'portal_arch', rot: item.rotY }));
+    }
   });
 
   if (chunk === '0_0') {
