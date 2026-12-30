@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { interact } from '../../app/interact';
 import { playEffect } from '../../app/sounds';
 import type { TownClient } from '../../app/townClient';
-import { isMcCameraMode, isTouchDevice } from '../../state/cameraMode';
+import { isMcCameraMode, isTouchDevice, usesPointerLock } from '../../state/cameraMode';
 import { checkCatalogPlacement, cycleHotbarSlot, rotateMicroSpecY, sampleVoxelMaterial } from '../../state/ux';
 import { patchTown, showToast, useTownStore } from '../../state/useTownStore';
 import type { ChunkKey } from '../../types/protocol';
@@ -99,7 +99,7 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     const { cameraMode, isBuilding } = useTownStore.getState();
     return e.pointerType === 'mouse'
       && !isTouchDevice()
-      && isMcCameraMode(cameraMode)
+      && usesPointerLock(cameraMode)
       && !isBuilding
       && !isAnyModalOpen();
   };
@@ -176,16 +176,9 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
       return;
     }
     const { cameraMode } = useTownStore.getState();
-    // Overview mode tracks right-drag for smooth horizontal panning
-    if (e.button === 2 && cameraMode === 'overview') {
-      e.preventDefault();
-      canvas.setPointerCapture(e.pointerId);
-      active.set(e.pointerId, { x: e.clientX, y: e.clientY, button: 2 });
-      dragged = 0;
-      return;
-    }
     if (e.button === 2) {
       e.preventDefault();
+      if (cameraMode === 'overview') return;
       const ground = picker.aimAt(e);
       const { isBuilding } = useTownStore.getState();
       if (isMasonry() && pointer.plot) return void town.mason.begin(pointer.plot.chunk, pointer.plot.hit);
@@ -195,10 +188,12 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
         executeMcRmb(town, mouse.release, ground);
         return;
       }
-      const hitObj = picker.interactable();
-      if (hitObj?.kind === 'artifact') return patchTown({ inspectedArtifactId: hitObj.id, inspectedId: null });
-      const picked = picker.actor();
-      if (picked) return patchTown({ inspectedId: picked, inspectedArtifactId: null });
+      if (cameraMode === '2.5d') {
+        const hitObj = picker.interactable();
+        if (hitObj?.kind === 'artifact') return patchTown({ inspectedArtifactId: hitObj.id, inspectedId: null });
+        const picked = picker.actor();
+        if (picked) return patchTown({ inspectedId: picked, inspectedArtifactId: null });
+      }
       return interact(town);
     }
     canvas.setPointerCapture(e.pointerId);
@@ -238,7 +233,7 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     const ground = picker.aimAt(e);
     const { isBuilding, buildRotY, cameraMode } = useTownStore.getState();
     if (isCatalogPlacing() && ground) return void placeCatalogAt(town, ground.x, ground.z);
-    if (cameraMode === 'overview') return;
+    if (cameraMode !== '2.5d') return;
     const speaking = isBuilding ? null : picker.bubble();
     if (speaking) return beginReply(speaking);
     const picked = isBuilding ? null : picker.actor();

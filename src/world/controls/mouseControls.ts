@@ -1,7 +1,9 @@
 import { ITEM_SPECS, type ActorInventory } from '../../../packages/core/src/protocol/items';
 import { isFavoriteFood, yieldReady } from '../../../packages/core/src/protocol/ecology';
 import { evaluateCropStage } from '../../../packages/core/src/protocol/farming';
+import type { HaulSession } from '../../app/haulRuntime';
 import type { CrosshairTarget } from '../crosshairTarget';
+import { findHeldRepairMaterial, findPeerHaul, isArtifactDamaged, type RepairMaterialId } from '../directActions';
 
 export type McLmbAction =
   | { type: 'noop_hauling' }
@@ -15,6 +17,8 @@ export type McLmbAction =
 export type McRmbAction =
   | { type: 'finish_haul'; artifactId: string }
   | { type: 'rise_seat' }
+  | { type: 'assist_haul'; artifactId: string }
+  | { type: 'repair_artifact'; artifactId: string; itemId: RepairMaterialId }
   | { type: 'gramophone'; artifactId: string }
   | { type: 'sit' }
   | { type: 'toggle_lamp'; artifactId: string }
@@ -24,7 +28,6 @@ export type McRmbAction =
   | { type: 'open_media_station'; artifactId: string }
   | { type: 'open_station'; artifactId: string }
   | { type: 'pickup_relic'; artifactId: string }
-  | { type: 'open_artifact'; artifactId: string }
   | { type: 'harvest_crop'; plotId: string }
   | { type: 'water_crop'; plotId: string }
   | { type: 'feed_animal'; animalId: string; itemId: string }
@@ -67,7 +70,8 @@ export const decideMcLmbAction = (input: {
 };
 
 /**
- * Pure decision function for MC Right-Click (Interact / Use / Eat / Drop Haul).
+ * Pure decision function for MC Right-Click (Interact / Use / Repair / Assist Haul / Eat / Drop Haul).
+ * Never opens `ArtifactStage` outside `2.5d` mode.
  */
 export const decideMcRmbAction = (input: {
   leadingHaulId: string | null;
@@ -79,6 +83,8 @@ export const decideMcRmbAction = (input: {
   hasNearby: boolean;
   groundHit?: { x: number; z: number } | null;
   playerPos: { x: number; z: number };
+  activeHauls?: readonly HaulSession[];
+  peerId?: string;
   now?: number;
 }): McRmbAction => {
   if (input.leadingHaulId) return { type: 'finish_haul', artifactId: input.leadingHaulId };
@@ -93,6 +99,13 @@ export const decideMcRmbAction = (input: {
     switch (target.kind) {
       case 'artifact': {
         const a = target.artifact;
+        if (input.activeHauls && input.peerId && findPeerHaul(input.activeHauls, a.artifactId, input.peerId)) {
+          return { type: 'assist_haul', artifactId: a.artifactId };
+        }
+        const repairMat = findHeldRepairMaterial(input.inventory);
+        if (isArtifactDamaged(a) && repairMat) {
+          return { type: 'repair_artifact', artifactId: a.artifactId, itemId: repairMat };
+        }
         if (a.station?.kind === 'gramophone' || a.catalogId === 'gramophone') {
           return { type: 'gramophone', artifactId: a.artifactId };
         }
@@ -112,7 +125,7 @@ export const decideMcRmbAction = (input: {
         if (a.propKind === 'bench' || a.propKind === 'chair' || a.catalogId === 'bench' || a.catalogId === 'chair' || a.catalogId === 'stool') {
           return { type: 'sit' };
         }
-        return { type: 'open_artifact', artifactId: a.artifactId };
+        return { type: 'noop' };
       }
       case 'crop':
         return evaluateCropStage(target.crop, now).isRipe

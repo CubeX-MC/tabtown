@@ -50,6 +50,19 @@ export const Crosshair = () => {
     return () => cancelAnimationFrame(raf);
   }, []);
 
+  if (cameraMode === 'overview') {
+    const touch = isTouchDevice();
+    const overviewPill = isLocked
+      ? t('鼠标转动视角 · WASD 飞行 · Space 上升 · Shift 下降 · V 返回 2.5D')
+      : touch
+        ? t('拖动旋转视角 · 按 V 切换视角')
+        : t('点击画面锁定飞行视角 · V 返回 2.5D');
+    return (
+      <p className="lock-hint">
+        <span>{overviewPill}</span>
+      </p>
+    );
+  }
   if (!isMcCameraMode(cameraMode)) return null;
   const touch = isTouchDevice();
   const statusPill = isMasonry
@@ -273,7 +286,7 @@ export const NearbyPrompt = () => {
     const id = window.setInterval(() => setHasCrosshairHint(!!pointer.crosshairHint), 120);
     return () => window.clearInterval(id);
   }, [cameraMode]);
-  if (!prompt || (isMcCameraMode(cameraMode) && hasCrosshairHint)) return null;
+  if (!prompt || cameraMode === 'overview' || (isMcCameraMode(cameraMode) && hasCrosshairHint)) return null;
   const stop = () => {
     if (timer.current) window.clearInterval(timer.current);
     timer.current = null;

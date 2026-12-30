@@ -19,14 +19,13 @@ import { attachKeyboard } from './controls/keyboard';
 import { attachLockedMouse } from './controls/lockedMouse';
 import { createPicker, type Picker } from './controls/picker';
 import { resolveCrosshairTarget, type CrosshairTarget } from './crosshairTarget';
+import { clampOverviewAltitude, clampOverviewPitch, formatDirectArtifactHint, OVERVIEW_Y_MAX, OVERVIEW_Y_MIN } from './directActions';
 import { pointer } from './pointer';
 import { heightAt } from './relief';
 
 const MARKER_MS = 500;
 const ISO_DIST_MIN = 18;
 const ISO_DIST_MAX = 48;
-const OVERVIEW_Y_MIN = 12;
-const OVERVIEW_Y_MAX = 82;
 
 /** 重建画布（换画质）时保留视角 */
 const rig: Rig = { yaw: Math.PI / 4, pitch: 0.6, dist: 31 };
@@ -42,37 +41,20 @@ const zoom = (factor: number) => {
   }
 };
 
-const formatCrosshairHint = (target: CrosshairTarget | null): string => {
+const formatCrosshairHint = (target: CrosshairTarget | null, peerId: string): string => {
   if (!target) return '';
   const st = useTownStore.getState();
   const inv = st.inventory;
-  const held = inv.slots[inv.heldSlot];
   const heldId = heldItemIdOf(inv);
   switch (target.kind) {
-    case 'artifact': {
-      const a = target.artifact;
-      if (a.station?.kind === 'gramophone' || a.catalogId === 'gramophone') {
-        const loaded = a.station?.kind === 'gramophone' ? a.station.gramophone.disc : null;
-        const heldDisc = held?.kind === 'item' && held.itemId === 'disc_relic' && held.relic?.kind === 'midi' ? held.relic : null;
-        if (!loaded && heldDisc) return t('右键 放上唱片「{0}」 · 左键 敲击', heldDisc.title);
-        if (loaded && heldDisc && heldDisc.id !== loaded.id) return t('右键 换上唱片「{0}」 · 左键 敲击', heldDisc.title);
-        if (loaded) return t('右键 弹出唱片「{0}」 · 左键 敲击', loaded.title);
-        return t('留声机 · 左键 敲击');
-      }
-      if (a.station?.kind === 'archive_desk' || a.catalogId === 'archive_desk') return t('右键 打开档案桌');
-      if (a.station?.kind === 'lectern' || a.catalogId === 'lectern') return t('右键 打开讲台 · 左键 敲击');
-      if (a.station?.kind === 'bookshelf' || a.catalogId === 'bookshelf') return t('右键 打开书架 · 左键 敲击');
-      if (a.station?.kind === 'smelter' || a.catalogId === 'cooking_stove') return t('右键 打开炉灶 · 左键 敲击');
-      if (a.station?.kind === 'workbench' || a.catalogId === 'craft_workbench') return t('右键 打开工作台 · 左键 敲击');
-      if (a.relic) return t('右键 拾取「{0}」', a.relic.title);
-      if (a.propKind === 'lamp' || a.catalogId === 'street_lamp') return t('右键 开关路灯 · 左键 敲击');
-      if (a.propKind === 'fountain' || a.catalogId === 'fountain') return t('右键 向喷泉许愿');
-      if (a.catalogId === 'upright_piano' || a.catalogId === 'piano') return t('右键 弹奏钢琴 · 左键 敲击');
-      if (a.propKind === 'bench' || a.propKind === 'chair' || a.catalogId === 'bench' || a.catalogId === 'chair' || a.catalogId === 'stool') {
-        return t('右键 坐下 · 左键 敲击');
-      }
-      return t('右键 查看「{0}」 · 左键 敲击', artifactTitle(a));
-    }
+    case 'artifact':
+      return formatDirectArtifactHint({
+        artifact: target.artifact,
+        title: artifactTitle(target.artifact),
+        inventory: inv,
+        activeHauls: st.activeHauls,
+        peerId,
+      });
     case 'crop': {
       const name = lang === 'en' ? CROP_CONFIGS[target.crop.cropType].labelEn : CROP_CONFIGS[target.crop.cropType].labelZh;
       return evaluateCropStage(target.crop, Date.now()).isRipe ? t('右键 收获{0}', name) : t('右键 浇水{0}', name);
@@ -147,7 +129,7 @@ export const PlayerController = () => {
           rig.pitch = 0.6;
         } else if (s.cameraMode === 'overview') {
           rig.dist = 32;
-          rig.pitch = 0.72;
+          rig.pitch = clampOverviewPitch(0.68);
         }
       }
     });
@@ -164,39 +146,45 @@ export const PlayerController = () => {
     const isMc = isMcCameraMode(cameraMode);
     const { body, self } = town;
     const { yaw } = rig;
-    const { right = 0, forward = 0, isRunning = false } = keyboard.current?.read() ?? {};
+    const { right = 0, forward = 0, isRunning = false, isSpaceHeld = false, isShiftHeld = false } = keyboard.current?.read() ?? {};
 
     if (cameraMode === 'overview') {
       if (!wasOverview.current) {
         wasOverview.current = true;
         observerPos.current.set(
           self.pos.x + Math.sin(yaw) * 28,
-          Math.max(24, rig.dist * 0.85),
+          clampOverviewAltitude(Math.max(24, rig.dist * 0.85), heightAt(self.pos.x, self.pos.z)),
           self.pos.z + Math.cos(yaw) * 28,
         );
       }
-      const speed = (isRunning ? 36 : 18) * Math.min(dt, 0.1);
+      const stepDt = Math.min(dt, 0.1);
+      const speed = 20 * stepDt;
       const fwdX = -Math.sin(yaw);
       const fwdZ = -Math.cos(yaw);
       const rightX = Math.cos(yaw);
       const rightZ = -Math.sin(yaw);
       observerPos.current.x += (fwdX * forward + rightX * right) * speed;
       observerPos.current.z += (fwdZ * forward + rightZ * right) * speed;
-      const targetY = THREE.MathUtils.clamp(rig.dist * 0.85, OVERVIEW_Y_MIN, OVERVIEW_Y_MAX);
-      observerPos.current.y += (targetY + (body.controls.isGliding ? 1 : body.controls.isCrouching ? -1 : 0) * speed - observerPos.current.y) * Math.min(1, dt * 8);
+      const vertical = (isSpaceHeld ? 1 : 0) - (isShiftHeld ? 1 : 0);
+      observerPos.current.y = clampOverviewAltitude(
+        observerPos.current.y + vertical * 18 * stepDt,
+        heightAt(observerPos.current.x, observerPos.current.z),
+      );
+      rig.dist = observerPos.current.y / 0.85;
       town.input.x = 0;
       town.input.z = 0;
       town.tick(dt);
+      rig.pitch = clampOverviewPitch(rig.pitch);
       const flat = Math.cos(rig.pitch);
       const rise = Math.sin(rig.pitch);
       camera.position.copy(observerPos.current);
       if (Math.abs(camera.fov - 50) > 0.05) {
-        camera.fov += (50 - camera.fov) * (1 - Math.exp(-Math.min(dt, 0.1) * 8));
+        camera.fov += (50 - camera.fov) * (1 - Math.exp(-stepDt * 8));
         camera.updateProjectionMatrix();
       }
       camera.lookAt(
         observerPos.current.x + fwdX * flat * 22,
-        observerPos.current.y - Math.max(0.32, Math.abs(rise)) * 22,
+        observerPos.current.y - rise * 22,
         observerPos.current.z + fwdZ * flat * 22,
       );
       pointer.crosshair = null;
@@ -306,7 +294,7 @@ export const PlayerController = () => {
         selfActorId: self.id,
       });
       pointer.crosshair = target;
-      pointer.crosshairHint = formatCrosshairHint(target);
+      pointer.crosshairHint = formatCrosshairHint(target, town.peerId);
       pointer.isInteractable = !!target || !!pointer.plot?.hit.solid;
     }
     if (marker.current) marker.current.visible = false;

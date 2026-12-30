@@ -1,11 +1,13 @@
-import { interact, interactWithGramophone } from '../../app/interact';
+import { interact, interactWithGramophone, repairArtifactWithFeedback } from '../../app/interact';
+import { artifactTitle } from '../../app/artifactCopy';
 import { playEffect, } from '../../app/sounds';
 import { playWarmChord } from '../../audio/foley';
 import type { TownClient } from '../../app/townClient';
 import { t } from '../../i18n';
-import { isMcCameraMode, isTouchDevice, shouldReleasePointerLock } from '../../state/cameraMode';
+import { isMcCameraMode, isTouchDevice, shouldReleasePointerLock, usesPointerLock } from '../../state/cameraMode';
 import { cycleHotbarSlot, sampleVoxelMaterial } from '../../state/ux';
 import { patchTown, showToast, useTownStore } from '../../state/useTownStore';
+import { clampOverviewPitch } from '../directActions';
 import { pointer } from '../pointer';
 import { VOXEL_PALETTE } from '../voxel';
 import { clampPitch, type Rig } from './cameraRig';
@@ -85,6 +87,8 @@ export const executeMcRmb = (
     hasNearby: !!s.nearby,
     groundHit,
     playerPos: town.self.pos,
+    activeHauls: s.activeHauls,
+    peerId: town.peerId,
   });
   switch (action.type) {
     case 'finish_haul': {
@@ -95,6 +99,20 @@ export const executeMcRmb = (
     case 'rise_seat':
       town.body.rise();
       return;
+    case 'assist_haul': {
+      const err = town.assistHaul(action.artifactId);
+      if (err) showToast(err);
+      else {
+        const art = s.artifacts.find((a) => a.artifactId === action.artifactId);
+        if (art) showToast(t('已加入合搬「{0}」', artifactTitle(art)));
+      }
+      return;
+    }
+    case 'repair_artifact': {
+      const art = s.artifacts.find((a) => a.artifactId === action.artifactId);
+      if (art) repairArtifactWithFeedback(town, art, action.itemId);
+      return;
+    }
     case 'gramophone': {
       const art = s.artifacts.find((a) => a.artifactId === action.artifactId);
       if (art) interactWithGramophone(town, art, false);
@@ -138,10 +156,6 @@ export const executeMcRmb = (
       else showToast(t('已拾取到背包'));
       return;
     }
-    case 'open_artifact':
-      release();
-      patchTown({ inspectedArtifactId: action.artifactId, mediaStationId: null, stationModalId: null, inspectedId: null });
-      return;
     case 'harvest_crop': {
       const err = town.harvestCrop(action.plotId);
       if (err) showToast(err);
@@ -220,7 +234,7 @@ export const attachLockedMouse = ({ canvas, town, rig, picker }: LockedMouseDeps
 
   const lock = () => {
     if (isTouchDevice()) return;
-    if (!isMcCameraMode(useTownStore.getState().cameraMode)) return;
+    if (!usesPointerLock(useTownStore.getState().cameraMode)) return;
     try {
       const asked: Promise<void> | void = canvas.requestPointerLock?.();
       asked?.catch(() => { /* Esc cooldown or browser security rejection — stay quiet */ });
@@ -295,6 +309,8 @@ export const attachLockedMouse = ({ canvas, town, rig, picker }: LockedMouseDeps
 
   const use = (button: number, altKey = false) => {
     const { isBuilding, buildRotY, cameraMode } = useTownStore.getState();
+    // Spectator overview is pure cursor-free flight: never click, attack, or open objects
+    if (cameraMode === 'overview') return;
     if (isMasonry() && (button === 1 || (button === 0 && altKey))) return eyedrop();
     if (isMasonry()) return startMasonry(button);
     const ground = picker.aimCenter();
@@ -329,7 +345,10 @@ export const attachLockedMouse = ({ canvas, town, rig, picker }: LockedMouseDeps
   const onMove = (e: MouseEvent) => {
     if (!isLocked() || Math.abs(e.movementX) + Math.abs(e.movementY) > MAX_JERK_PX) return;
     rig.yaw -= e.movementX * TURN;
-    rig.pitch = clampPitch(rig.pitch + e.movementY * TILT, useTownStore.getState());
+    const st = useTownStore.getState();
+    rig.pitch = st.cameraMode === 'overview'
+      ? clampOverviewPitch(rig.pitch + e.movementY * TILT)
+      : clampPitch(rig.pitch + e.movementY * TILT, st);
   };
   const wheelCtrl = createWheelHotbarController({
     onStep: (step) => {
@@ -352,7 +371,10 @@ export const attachLockedMouse = ({ canvas, town, rig, picker }: LockedMouseDeps
   };
   const onChange = () => {
     if (!isLocked()) stopRepeat();
-    rig.pitch = clampPitch(rig.pitch, { ...useTownStore.getState(), isLocked: isLocked() });
+    const st = useTownStore.getState();
+    rig.pitch = st.cameraMode === 'overview'
+      ? clampOverviewPitch(rig.pitch)
+      : clampPitch(rig.pitch, { ...st, isLocked: isLocked() });
     patchTown({ isLocked: isLocked() });
   };
   // 打开任何面板、抽屉、弹窗、建造栏、聊天或切回 2.5D/俯瞰时立即释放鼠标
