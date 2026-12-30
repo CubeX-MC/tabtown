@@ -3922,3 +3922,58 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
 };
 
 export type DaemonCitizen = Awaited<ReturnType<typeof createDaemonCitizen>>;
+export { resolveNodeWebSocket, type ResolvedWebSocket } from './adapters/wsFallback.js';
+export {
+  CITIZEN_PRESETS,
+  DEFAULT_OLLAMA_BASE_URL,
+  DEFAULT_STATE_DIR,
+  citizenPaths,
+  ensureGitignore,
+  findManifestPath,
+  loadManifest,
+  renderManifestJson,
+  renderManifestYaml,
+  slugifyCitizenId,
+  validateManifest,
+  type CitizenManifest,
+  type FleetLlmConfig,
+  type FleetManifest,
+} from './fleet/manifest.js';
+export {
+  createConcurrencyQueue,
+  preflightLlm,
+  probeLlmModels,
+  type ConcurrencyQueue,
+  type LlmPreflightVerdict,
+  type LlmProbeResult,
+} from './fleet/llmQueue.js';
+export {
+  buildAgentMessages,
+  buildAutonomousSnapshot,
+  createAutonomousAgentLoop,
+  parseAgentDecision,
+  wrapUntrustedWorldData,
+  type AgentLoopOptions,
+  type AutonomousSnapshot,
+} from './fleet/agentLoop.js';
+export {
+  getFleetStatus,
+  preflightFleet,
+  readFleetLogs,
+  startDetachedFleet,
+  startFleet,
+  stopDetachedFleet,
+  type FleetCitizenEntry,
+  type FleetPidRecord,
+  type FleetStatusInfo,
+  type RunningFleet,
+  type StartFleetOptions,
+} from './fleet/runner.js';
+export {
+  formatDoctorReport,
+  runDoctor,
+  type DoctorCheck,
+  type DoctorOptions,
+  type DoctorReport,
+} from './fleet/doctor.js';
+export { runInit, type InitOptions, type InitResult } from './fleet/initWizard.js';

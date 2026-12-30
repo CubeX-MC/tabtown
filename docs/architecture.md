@@ -85,9 +85,10 @@ symbiotic-town/
 │   │       │                    # identityCert, commitReveal, pow, checkpoint, chronicle, safeMarkdown, blueprints, agentCard)
 │   │       ├── index.ts         # Canonical package exports
 │   │       └── thinking.ts      # <think> / reasoning extraction
-│   ├── daemon/                  # tabtown-daemon (headless citizen + MCP server)
+│   ├── daemon/                  # tabtown-daemon (headless citizen, MCP server & Compose-style fleet runner)
 │   │   └── src/
-│   │       ├── adapters/        # webrtc.ts (node-datachannel), nostrRelay.ts, transport.ts, fileStorage.ts, llm.ts
+│   │       ├── adapters/        # webrtc.ts (node-datachannel), wsFallback.ts, nostrRelay.ts, transport.ts, fileStorage.ts, llm.ts
+│   │       ├── fleet/           # manifest.ts, initWizard.ts, llmQueue.ts, agentLoop.ts, runner.ts, doctor.ts, ui.ts
 │   │       ├── mcp/server.ts    # Zero-dependency JSON-RPC 2.0 MCP (stdio + localhost Streamable HTTP)
 │   │       ├── sandbox/budgetGate.ts
 │   │       ├── archiveStore.ts  # Optional filesystem CID blob store (--archive-dir)

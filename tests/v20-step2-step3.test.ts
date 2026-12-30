@@ -104,7 +104,7 @@ describe('v2.0 Step 2: tabtown-core、tabtown-daemon 与 MCP 闭环', () => {
 
     // MCP initialize / resources / tools handshake
     const init = (await handleMcpRequest(realA, { jsonrpc: '2.0', id: 1, method: 'initialize' })) as { result: unknown };
-    expect(init.result).toMatchObject({ serverInfo: { name: 'tabtown-daemon', version: '2.3.0' } });
+    expect(init.result).toMatchObject({ serverInfo: { name: 'tabtown-daemon', version: '2.4.0' } });
     const listRes = (await handleMcpRequest(realA, { jsonrpc: '2.0', id: 2, method: 'resources/list' })) as { result: { resources: unknown[] } };
     expect(listRes.result.resources).toHaveLength(17);
     const readSelf = await handleMcpRequest(realA, { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'town://self' } });

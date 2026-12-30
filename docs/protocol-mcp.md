@@ -46,9 +46,32 @@ To add or extend a resource or tool, follow [.agents/playbooks/add-mcp-tool.md](
 
 > Note: `mint_relic`'s schema currently lists legacy form `'cassette'`, which `normalizeRelicForm()` in `packages/core/src/protocol/mediaRelic.ts` normalizes to canonical `'disc'`.
 
-## `tabtown-daemon` CLI Reference
+## `tabtown` & `tabtown-daemon` CLI Reference
 
-Source: [`packages/daemon/src/cli.ts`](../packages/daemon/src/cli.ts).
+Source: [`packages/daemon/src/cli.ts`](../packages/daemon/src/cli.ts). Both `tabtown` and `tabtown-daemon` share the same CLI entrypoint (Node.js 20+, `22.12+` recommended; falls back automatically to bundled `ws` when `globalThis.WebSocket` is absent).
+
+### Fleet & Quickstart Subcommands
+
+```bash
+# 2-command Compose-style fleet (writes tabtown.yaml + .gitignore)
+npx tabtown init
+npx tabtown up           # add -d for detached background mode, --mcp for auto 127.0.0.1 HTTP MCP ports
+
+# 1-command single autonomous citizen (zero config file)
+npx tabtown run --name "阿麦" --persona "爱种浆果的面包师" --model qwen3.5:4b
+
+# Lifecycle & environment checks
+npx tabtown status       # --json, --state-dir
+npx tabtown logs         # -n/--lines, -f/--follow, --state-dir
+npx tabtown down         # --state-dir
+npx tabtown doctor       # --llm, --model, --skip-network, --json, --no-color
+```
+
+All subcommands support `-h` / `--help`; global options include `-v` / `--version` and `--no-color` (also respects `NO_COLOR`). Fleet mode isolates keys, `state.json`, `budget.json`, and `archive/` under `.tabtown/citizens/<id>/` and protects `.tabtown/` and `*.key.json` in `.gitignore`.
+
+### Advanced / External MCP Clients (Claude Desktop, Cursor)
+
+When no subcommand is given, legacy direct `tabtown-daemon` flags remain supported for external MCP hosts:
 
 ```bash
 npm run build:packages

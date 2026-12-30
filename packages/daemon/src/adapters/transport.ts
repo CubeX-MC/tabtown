@@ -1,4 +1,5 @@
-import type { ChunkKey, PeerId, SignedEnvelope, TransportAdapter } from 'tabtown-core';
+import type { ChunkKey, PeerId, SignedEnvelope, TransportAdapter, WebSocketConstructor, WebSocketLike } from 'tabtown-core';
+import { resolveNodeWebSocket } from './wsFallback.js';
 
 type MsgHandler = (envelope: SignedEnvelope<unknown>, fromPeerId: PeerId) => void;
 
@@ -65,25 +66,32 @@ export const tryLoadNodeWebRtc = async (): Promise<{ available: boolean; reason?
  * Publishes signed envelopes wrapped in NIP-01/TabTown JSON frames so headless daemons
  * can interoperate with public or self-hosted relays without native C++ addons.
  */
-export const createWsRelayAdapter = (peerId: PeerId, relayUrls: readonly string[]): TransportAdapter => {
+export const createWsRelayAdapter = (
+  peerId: PeerId,
+  relayUrls: readonly string[],
+  options: { WebSocket?: WebSocketConstructor } = {},
+): TransportAdapter => {
   const handlers = new Set<MsgHandler>();
-  const sockets: WebSocket[] = [];
+  const sockets: WebSocketLike[] = [];
   const seenPeers = new Set<PeerId>();
   let topic = 'town-v2-0_0';
+  let openState = 1;
 
   const emitRaw = (msg: string) => {
     for (const ws of sockets) {
-      if (ws.readyState === WebSocket.OPEN) ws.send(msg);
+      if (ws.readyState === openState) ws.send(msg);
     }
   };
 
   return {
     kind: 'ws-relay',
     start: async () => {
+      const { ctor: WsCtor } = await resolveNodeWebSocket(options.WebSocket);
+      openState = WsCtor.OPEN ?? 1;
       for (const url of relayUrls) {
         try {
-          const ws = new WebSocket(url);
-          ws.addEventListener('message', (ev) => {
+          const ws = new WsCtor(url);
+          ws.onmessage = (ev) => {
             try {
               const parsed = JSON.parse(String(ev.data)) as { channel?: string; envelope?: SignedEnvelope<unknown> };
               if (!parsed.envelope || typeof parsed.envelope.senderPeerId !== 'string') return;
@@ -91,7 +99,8 @@ export const createWsRelayAdapter = (peerId: PeerId, relayUrls: readonly string[
               seenPeers.add(parsed.envelope.senderPeerId);
               for (const h of handlers) h(parsed.envelope, parsed.envelope.senderPeerId);
             } catch { /* ignore non-TAP frames */ }
-          });
+          };
+          ws.onerror = () => { /* suppress unhandled relay errors */ };
           sockets.push(ws);
         } catch { /* ignore unreachable relay */ }
       }
