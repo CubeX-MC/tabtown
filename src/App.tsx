@@ -15,6 +15,7 @@ import { loadSovereignIdentity, readStoredSovereignPeerId } from './crypto/sover
 import { acquireTabLease, isGuestUrlParam, type TabLeaseHandle } from './crypto/tabLease';
 import { loadRelayConfig } from './net/relays';
 import { resolveTurn } from './net/turn';
+import { loadPlayerState } from './state/playerPersistence';
 import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { AmbientSound } from './ui/AmbientSound';
 import { CradleInviteCard } from './ui/CradleInviteCard';
@@ -75,7 +76,7 @@ export const App = () => {
         const lease = await acquireTabLease({
           masterId: identity.peerId,
           onTakenOver: () => {
-            patchTown({ tabLeaseMode: 'observer', viewMode: 'observer', isFirstPerson: false });
+            patchTown({ tabLeaseMode: 'observer', cameraMode: 'overview', viewMode: 'observer', isFirstPerson: false });
             showToast(t('另一个标签页已接管角色，当前窗口已切为观察者'));
           },
         });
@@ -84,14 +85,14 @@ export const App = () => {
       } else {
         patchTown({ tabLeaseMode: 'guest' });
       }
-      const [relays, mutes, reputation, isSeeding, delegation, devices, materials, claims, sovereign, sovereignKeyPeerId] = await Promise.all([
-        loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(), loadMaterials(), loadExchange(), loadSovereignIdentity(), readStoredSovereignPeerId(),
+      const rawRoom = new URLSearchParams(window.location.search).get('room')?.trim();
+      const roomId = rawRoom && /^[a-zA-Z0-9_-]{1,64}$/.test(rawRoom) ? rawRoom : undefined;
+      const [relays, mutes, reputation, isSeeding, delegation, devices, materials, claims, sovereign, sovereignKeyPeerId, playerState] = await Promise.all([
+        loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(), loadMaterials(), loadExchange(), loadSovereignIdentity(), readStoredSovereignPeerId(), loadPlayerState(roomId, identity.peerId),
       ]);
       const turn = await resolveTurn(relays);
       if (isDisposed) return;
-      const rawRoom = new URLSearchParams(window.location.search).get('room')?.trim();
-      const roomId = rawRoom && /^[a-zA-Z0-9_-]{1,64}$/.test(rawRoom) ? rawRoom : undefined;
-      client = createTownClient(identity, relays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn, materials, claims, sovereign, sovereignKeyPeerId, ...(roomId && { roomId }) });
+      client = createTownClient(identity, relays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn, materials, claims, sovereign, sovereignKeyPeerId, playerState, ...(roomId && { roomId }) });
       window.__town = client;
       setTown(client);
     };

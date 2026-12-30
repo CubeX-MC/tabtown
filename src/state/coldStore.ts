@@ -11,11 +11,28 @@ import { tallyWitnesses } from './overlays';
 /** 未在 3×3 窗口内的区块只存在于 IndexedDB；这里按需短暂打开，用完即关。 */
 
 export const DB_PREFIX = 'town-v1-chunk-';
+export const ROOM_DB_PREFIX = 'town-v1-room-';
 const HISTORY_MAPS = ['props', 'notes', 'knowledge', 'portals'] as const;
 
-const withDoc = async <T>(chunk: ChunkKey, use: (doc: Y.Doc) => T): Promise<T> => {
+export const sanitizeRoomId = (roomId?: string): string | null => {
+  const clean = roomId?.trim() ?? '';
+  if (!clean || clean === 'main' || clean === 'default') return null;
+  const safe = clean.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48);
+  return safe || null;
+};
+
+/** Default public main room keeps `town-v1-chunk-`; custom `?room=` namespaces to `town-v1-room-<id>-chunk-`. */
+export const chunkDbPrefix = (roomId?: string): string => {
+  const safe = sanitizeRoomId(roomId);
+  return safe ? `${ROOM_DB_PREFIX}${safe}-chunk-` : DB_PREFIX;
+};
+
+export const chunkDbName = (chunk: ChunkKey, roomId?: string): string =>
+  `${chunkDbPrefix(roomId)}${chunk}`;
+
+const withDoc = async <T>(chunk: ChunkKey, use: (doc: Y.Doc) => T, roomId?: string): Promise<T> => {
   const doc = new Y.Doc();
-  const persistence = new IndexeddbPersistence(`${DB_PREFIX}${chunk}`, doc);
+  const persistence = new IndexeddbPersistence(chunkDbName(chunk, roomId), doc);
   try {
     await persistence.whenSynced;
     return use(doc);
@@ -25,16 +42,18 @@ const withDoc = async <T>(chunk: ChunkKey, use: (doc: Y.Doc) => T): Promise<T> =
   }
 };
 export const readCold = withDoc;
-export const writeCold = async (chunk: ChunkKey, change: (doc: Y.Doc) => void): Promise<void> => {
-  await withDoc(chunk, change);
+export const writeCold = async (chunk: ChunkKey, change: (doc: Y.Doc) => void, roomId?: string): Promise<void> => {
+  await withDoc(chunk, change, roomId);
 };
 
-export const listStoredChunks = async (): Promise<ChunkKey[]> =>
-  (await indexedDB.databases())
+export const listStoredChunks = async (roomId?: string): Promise<ChunkKey[]> => {
+  const prefix = chunkDbPrefix(roomId);
+  return (await indexedDB.databases())
     .map((d) => d.name ?? '')
-    .filter((n) => n.startsWith(DB_PREFIX))
-    .map((n) => n.slice(DB_PREFIX.length))
+    .filter((n) => n.startsWith(prefix))
+    .map((n) => n.slice(prefix.length))
     .filter(isChunkKey);
+};
 
 /** 状态向量哈希：与客户端插入顺序无关，两份副本一致则哈希一致 */
 export const stateHashOf = (doc: Y.Doc): string => {

@@ -21,6 +21,7 @@ import {
 import { evaluateGramophoneState, evaluateSmelterState, stationForCatalog } from '../../packages/core/src/protocol/stations';
 import { artifactTitle, humanArtifactState } from '../app/artifactCopy';
 import { lerpAngle } from '../app/haulRuntime';
+import { isMcCameraMode } from '../state/cameraMode';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import type { ArtifactAccessRule, SemanticArtifact } from '../types/protocol';
 import {
@@ -151,6 +152,7 @@ const GramophoneNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: num
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
+        if (isMcCameraMode(useTownStore.getState().cameraMode)) return;
         e.stopPropagation();
         patchTown({ inspectedArtifactId: artifact.artifactId, mediaStationId: null, inspectedRelicId: null, inspectedId: null });
       }}
@@ -199,6 +201,7 @@ const LecternNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: number
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
+        if (isMcCameraMode(useTownStore.getState().cameraMode)) return;
         e.stopPropagation();
         patchTown({ mediaStationId: artifact.artifactId, inspectedArtifactId: null, inspectedRelicId: null, inspectedId: null });
       }}
@@ -234,6 +237,7 @@ const BookshelfNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: numb
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
+        if (isMcCameraMode(useTownStore.getState().cameraMode)) return;
         e.stopPropagation();
         patchTown({ mediaStationId: artifact.artifactId, inspectedArtifactId: null, inspectedRelicId: null, inspectedId: null });
       }}
@@ -266,6 +270,7 @@ const ArchiveDeskNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: nu
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
+        if (isMcCameraMode(useTownStore.getState().cameraMode)) return;
         e.stopPropagation();
         patchTown({ isArchiveMintOpen: true });
       }}
@@ -311,6 +316,7 @@ const LooseRelicNode = ({ artifact, relic, x, z }: { artifact: SemanticArtifact;
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
+        if (isMcCameraMode(useTownStore.getState().cameraMode)) return;
         e.stopPropagation();
         patchTown({ inspectedRelicId: relic.id, inspectedArtifactId: null, inspectedId: null });
       }}
@@ -481,6 +487,7 @@ const MicroArtifactNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: 
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
+        if (isMcCameraMode(useTownStore.getState().cameraMode)) return;
         e.stopPropagation();
         patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
       }}
@@ -537,6 +544,7 @@ const ArtifactTotem = ({ artifact, x, z }: { artifact: SemanticArtifact; x: numb
     }
   });
   const select = (e: { stopPropagation: () => void }) => {
+    if (isMcCameraMode(useTownStore.getState().cameraMode)) return;
     e.stopPropagation();
     patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
   };
