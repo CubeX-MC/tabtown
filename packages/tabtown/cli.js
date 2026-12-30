@@ -1,2 +1,2 @@
 #!/usr/bin/env node
-import 'tabtown-daemon/dist/cli.js';
+import 'tabtown-daemon/cli';

@@ -1,6 +1,6 @@
 {
   "name": "tabtown-core",
-  "version": "2.3.0",
+  "version": "2.4.0",
   "type": "module",
   "description": "Pure TypeScript decentralized protocol kernel for TabTown (TAP, AgentCard, Blueprints, world-native agents, adapters, zero DOM/Three.js dependencies).",
   "main": "./dist/index.js",
@@ -8,6 +8,9 @@
   "files": [
     "dist"
   ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "license": "MIT",
   "repository": {
     "type": "git",
