@@ -8,7 +8,7 @@ import { clarityAt, clarityStep, garble } from '../state/hearing';
 import { useTownStore } from '../state/useTownStore';
 import type { ActorKind } from '../types/protocol';
 import { animateActor, createGait, spinOf, type Limbs } from './actorPose';
-import { buildAvatar, CAPE_AT, ELBOW_DROP, FRAME_SCALE, HIP_Y, KNEE_DROP, SHOULDER_X, SHOULDER_Y } from './avatar';
+import { acquireAvatar, CAPE_AT, ELBOW_DROP, FRAME_SCALE, HIP_Y, KNEE_DROP, releaseAvatar, SHOULDER_X, SHOULDER_Y } from './avatar';
 import { floorAt } from './blockWalls';
 import { actorMaterial, clothMaterial } from './geometry';
 import { animateMbtiRig, buildMbtiRig, loadMbtiTemplates, mbtiForSeed, type MbtiRig } from './mbtiAvatars';
@@ -24,6 +24,31 @@ export const KIND_LABEL: Record<ActorKind, string> = { human: t('真人'), agent
 
 const LEG_X = 0.088;
 const NAME_Y = 2.08;
+const LABEL_CULL_DIST_M = 24;
+const DETAIL_CULL_DIST_M = 45;
+
+// Module-level shared geometries & materials reused across ALL actors (zero join-time GPU buffer churn!)
+const SHARED_SHADOW_GEO = new THREE.PlaneGeometry(1.18, 1.18);
+const SHARED_SHADOW_MAT = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false, opacity: 0.88 });
+const SHARED_VEIL_GEO = new THREE.SphereGeometry(0.85, 16, 12);
+const SHARED_VEIL_MAT = new THREE.MeshBasicMaterial({ color: '#aeb4c6', transparent: true, opacity: 0.34, depthWrite: false, toneMapped: false });
+const SHARED_CROWN_GEO = new THREE.TorusGeometry(0.42, 0.045, 6, 24);
+const SHARED_CROWN_MAT = new THREE.MeshBasicMaterial({ color: '#ffcf4a', toneMapped: false });
+const SHARED_SOS_GEO = new THREE.RingGeometry(0.28, 0.4, 24);
+const SHARED_SOS_MAT = new THREE.MeshBasicMaterial({ color: '#ff6a4a', transparent: true, opacity: 0.85, depthWrite: false, toneMapped: false });
+const SHARED_SELF_RING_GEO = new THREE.RingGeometry(0.56, 0.625, 48);
+const SHARED_BLINK_GEO = new THREE.BoxGeometry(0.042, 0.038, 0.008);
+const SHARED_BLINK_MAT = new THREE.MeshBasicMaterial({ color: '#e8b893' });
+let shadowMatTexSet = false;
+const ensureShadowTex = (): THREE.CanvasTexture | null => {
+  const tex = contactShadowTexture();
+  if (tex && !shadowMatTexSet) {
+    SHARED_SHADOW_MAT.map = tex;
+    SHARED_SHADOW_MAT.needsUpdate = true;
+    shadowMatTexSet = true;
+  }
+  return tex;
+};
 
 let cachedContactTex: THREE.CanvasTexture | null = null;
 const contactShadowTexture = (): THREE.CanvasTexture | null => {
@@ -66,20 +91,26 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   const crown = useRef<THREE.Mesh>(null);
   const selfRing = useRef<THREE.Mesh>(null);
   const handArtifact = useRef<THREE.Group>(null);
-  const artifacts = useTownStore((s) => s.artifacts);
+  const [heldArtifactId, setHeldArtifactId] = useState<string | undefined>(() => actors.get(id)?.heldArtifactId);
+  const heldMicroSpec = useTownStore((s) => {
+    if (!heldArtifactId) return null;
+    const hit = s.artifacts.find((a) => a.artifactId === heldArtifactId);
+    return hit?.microGeo && hit.portable && hit.parentKind === 'actor_inventory' ? hit.microGeo : null;
+  });
   const limbs = useRef<Limbs>({ armL: null, armR: null, legL: null, legR: null, shinL: null, shinR: null, foreL: null, foreR: null, cape: null });
   const gait = useRef(createGait());
   const veil = useRef<THREE.Mesh>(null);
   const sos = useRef<THREE.Mesh>(null);
   const seed = useTownStore((s) => s.avatarSeeds[id]) ?? actors.get(id)?.avatarSeed ?? 0;
   const mbtiType = mbtiForSeed(seed);
-  const avatar = useMemo(() => buildAvatar(seed), [seed]);
+  const avatar = useMemo(() => acquireAvatar(seed), [seed]);
   const [mbtiRig, setMbtiRig] = useState<MbtiRig | null>(null);
   const labels = useMemo(() => ({ name: createTextSprite(NAME_STYLE), bubble: createTextSprite(BUBBLE_STYLE) }), []);
+  const selfRingMat = useMemo(() => new THREE.MeshBasicMaterial({ color: '#ffe3a8', transparent: true, opacity: 0.72, depthWrite: false, toneMapped: false }), []);
   const phase = (seed % 100) / 10;
   const shadowRef = useRef<THREE.Mesh>(null);
   const blinkRef = useRef<THREE.Group>(null);
-  const shadowTex = useMemo(contactShadowTexture, []);
+  const shadowTex = useMemo(ensureShadowTex, []);
 
   useEffect(() => {
     let active = true;
@@ -98,16 +129,18 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     };
   }, [mbtiType]);
 
-  useEffect(() => () => Object.values(avatar).forEach((g) => g.dispose()), [avatar]);
+  useEffect(() => () => releaseAvatar(seed), [seed]);
   useEffect(() => () => {
     labels.name.dispose();
     labels.bubble.dispose();
-  }, [labels]);
+    selfRingMat.dispose();
+  }, [labels, selfRingMat]);
 
   useFrame(({ clock }, dt) => {
     const actor = actors.get(id);
     const group = root.current;
     if (!actor || !group || !torso.current) return;
+    if (actor.heldArtifactId !== heldArtifactId) setHeldArtifactId(actor.heldArtifactId);
     const { isTuring, isMeshVisible, isFirstPerson, isLocked, viewMode, cameraMode, metabolicByPeer, activeHauls } = useTownStore.getState();
     const isSelf = actor.id === town.self.id;
     const isSelfFp = cameraMode === '1p' || isFirstPerson;
@@ -133,47 +166,53 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     } else {
       animateActor(actor, torso.current, limbs.current, gait.current, { t, dt, support: actor.pos.y > 0 ? floorAt(actor.pos.x, actor.pos.z, actor.pos.y) : 0, haul: haulAnim });
     }
-    // 渐隐连续变化，残缺分档变化：贴图只在跨档时重绘
-    const clarity = clarityAt(Math.hypot(actor.pos.x - town.self.pos.x, actor.pos.z - town.self.pos.z));
-    // 第一人称看不见自己
+    // Distance culling: skip text sprite updates beyond 24m and subtle micro-animations beyond 45m
+    const dist = Math.hypot(actor.pos.x - town.self.pos.x, actor.pos.z - town.self.pos.z);
     const isShown = !isSelf || !isSelfFp;
     torso.current.visible = isShown && !mbtiRig;
     if (mbtiRig) mbtiRig.root.visible = isShown;
-    const [name, overhead] = [nameOf(actor, isSelf, isTuring), overheadOf(actor, clarityStep(clarity), Date.now())];
-    const spriteScale = viewMode === 'iso25d' ? 0.56 : 0.76;
-    labels.name.setScale(spriteScale);
-    labels.bubble.setScale(spriteScale);
-    labels.name.set(name, isTuring ? undefined : KIND_BADGE[actor.kind]);
-    labels.bubble.set(overhead);
-    labels.bubble.setOpacity(clarity);
-    labels.name.sprite.visible = isShown && name !== '';
-    labels.bubble.sprite.visible = isShown && overhead !== '';
-    labels.bubble.sprite.position.y = BUBBLE_Y + bubbleLift(actor, Date.now());
+    if (isShown && dist <= LABEL_CULL_DIST_M) {
+      const clarity = clarityAt(dist);
+      const nowMs = Date.now();
+      const [name, overhead] = [nameOf(actor, isSelf, isTuring), overheadOf(actor, clarityStep(clarity), nowMs)];
+      const spriteScale = viewMode === 'iso25d' ? 0.56 : 0.76;
+      labels.name.setScale(spriteScale);
+      labels.bubble.setScale(spriteScale);
+      labels.name.set(name, isTuring ? undefined : KIND_BADGE[actor.kind]);
+      labels.bubble.set(overhead);
+      labels.bubble.setOpacity(clarity);
+      labels.name.sprite.visible = name !== '';
+      labels.bubble.sprite.visible = overhead !== '';
+      labels.bubble.sprite.position.y = BUBBLE_Y + bubbleLift(actor, nowMs);
+    } else {
+      labels.name.sprite.visible = false;
+      labels.bubble.sprite.visible = false;
+    }
     if (sos.current) {
       const down = actor.vitalState === 'downed' || actor.hp === 0 || actor.pose === 'down';
       sos.current.visible = down;
-      const pulse = 1 + Math.sin(clock.elapsedTime * 4) * 0.12;
-      sos.current.scale.setScalar(pulse);
+      if (down && dist <= DETAIL_CULL_DIST_M) {
+        sos.current.scale.setScalar(1 + Math.sin(clock.elapsedTime * 4) * 0.12);
+      }
     }
     if (selfRing.current) {
       const isResonant = isOverview && tier === 'resonant';
       selfRing.current.visible = isShown && (isResonant || (isSelf && !isSelfFp && !isLocked && actor.pose !== 'lie' && actor.pose !== 'belly'));
-      selfRing.current.scale.setScalar(1 + Math.sin(clock.elapsedTime * 2.8) * 0.045);
-      const ringMat = selfRing.current.material as THREE.MeshBasicMaterial;
-      ringMat.color.set(isResonant ? '#38d3b5' : '#ffe3a8');
-      ringMat.opacity = isResonant ? 0.85 : 0.72;
+      if (selfRing.current.visible) {
+        selfRing.current.scale.setScalar(1 + Math.sin(clock.elapsedTime * 2.8) * 0.045);
+        selfRingMat.color.set(isResonant ? '#38d3b5' : '#ffe3a8');
+        selfRingMat.opacity = isResonant ? 0.85 : 0.72;
+      }
     }
     if (shadowRef.current) {
       const lift = Math.max(0, actor.pos.y);
       const s = Math.max(0.45, 1.0 - lift * 0.22);
       shadowRef.current.scale.setScalar(s);
       shadowRef.current.position.y = 0.03 - lift;
-      (shadowRef.current.material as THREE.MeshBasicMaterial).opacity = Math.max(0.18, 0.92 - lift * 0.28);
     }
     if (blinkRef.current) {
-      // Subtle natural eye blink ~every 4.2s on procedural avatar face
       const cycle = (clock.elapsedTime + phase * 1.7) % 4.2;
-      const isBlinking = !mbtiRig && cycle < 0.14;
+      const isBlinking = !mbtiRig && dist <= DETAIL_CULL_DIST_M && cycle < 0.14;
       blinkRef.current.visible = isBlinking;
       if (isBlinking) {
         const lid = Math.sin((cycle / 0.14) * Math.PI);
@@ -182,13 +221,12 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     }
     if (crown.current) {
       crown.current.visible = isShown && isMeshVisible && town.isArbiterActor(actor);
-      crown.current.rotation.z = clock.elapsedTime;
+      if (crown.current.visible && dist <= DETAIL_CULL_DIST_M) {
+        crown.current.rotation.z = clock.elapsedTime;
+      }
     }
     if (handArtifact.current) {
-      handArtifact.current.visible = isShown && !!actor.heldArtifactId && !actor.isStaggered;
-      for (const child of handArtifact.current.children) {
-        child.visible = child.name === actor.heldArtifactId;
-      }
+      handArtifact.current.visible = isShown && !!heldMicroSpec && !actor.isStaggered;
     }
   });
 
@@ -196,60 +234,33 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     <group ref={root}>
       {mbtiRig && <primitive object={mbtiRig.root} />}
       <group ref={torso} scale={FRAME_SCALE}>
-        <mesh geometry={avatar.body} material={actorMaterial} castShadow />
+        <mesh geometry={avatar.body} material={actorMaterial} castShadow dispose={null} />
         <group ref={blinkRef} position={[0, 1.688, 0.193]} visible={false}>
-          <mesh position={[-0.072, 0, 0]}>
-            <boxGeometry args={[0.042, 0.038, 0.008]} />
-            <meshBasicMaterial color="#e8b893" />
-          </mesh>
-          <mesh position={[0.072, 0, 0]}>
-            <boxGeometry args={[0.042, 0.038, 0.008]} />
-            <meshBasicMaterial color="#e8b893" />
-          </mesh>
+          <mesh position={[-0.072, 0, 0]} geometry={SHARED_BLINK_GEO} material={SHARED_BLINK_MAT} dispose={null} />
+          <mesh position={[0.072, 0, 0]} geometry={SHARED_BLINK_GEO} material={SHARED_BLINK_MAT} dispose={null} />
         </group>
-        <mesh ref={(m) => void (limbs.current.cape = m)} geometry={avatar.cape} material={clothMaterial} position={[...CAPE_AT]} castShadow />
+        <mesh ref={(m) => void (limbs.current.cape = m)} geometry={avatar.cape} material={clothMaterial} position={[...CAPE_AT]} castShadow dispose={null} />
         {([['armL', 'foreL', -SHOULDER_X], ['armR', 'foreR', SHOULDER_X]] as const).map(([arm, fore, x]) => (
-          <mesh key={arm} ref={(m) => void (limbs.current[arm] = m)} geometry={avatar.arm} material={actorMaterial} position={[x, SHOULDER_Y, 0]} castShadow>
-            <mesh ref={(m) => void (limbs.current[fore] = m)} geometry={avatar[fore]} material={actorMaterial} position={[0, -ELBOW_DROP, 0]} castShadow />
+          <mesh key={arm} ref={(m) => void (limbs.current[arm] = m)} geometry={avatar.arm} material={actorMaterial} position={[x, SHOULDER_Y, 0]} castShadow dispose={null}>
+            <mesh ref={(m) => void (limbs.current[fore] = m)} geometry={avatar[fore]} material={actorMaterial} position={[0, -ELBOW_DROP, 0]} dispose={null} />
           </mesh>
         ))}
         {([['legL', 'shinL', -LEG_X], ['legR', 'shinR', LEG_X]] as const).map(([leg, shin, x]) => (
-          <mesh key={leg} ref={(m) => void (limbs.current[leg] = m)} geometry={avatar.thigh} material={actorMaterial} position={[x, HIP_Y, 0]} castShadow>
-            <mesh ref={(m) => void (limbs.current[shin] = m)} geometry={avatar.shin} material={actorMaterial} position={[0, -KNEE_DROP, 0]} castShadow />
+          <mesh key={leg} ref={(m) => void (limbs.current[leg] = m)} geometry={avatar.thigh} material={actorMaterial} position={[x, HIP_Y, 0]} castShadow dispose={null}>
+            <mesh ref={(m) => void (limbs.current[shin] = m)} geometry={avatar.shin} material={actorMaterial} position={[0, -KNEE_DROP, 0]} dispose={null} />
           </mesh>
         ))}
       </group>
       <group ref={handArtifact} position={[0.34, 0.84, 0.24]} visible={false}>
-        {artifacts
-          .filter((a) => a.microGeo && a.portable && a.parentKind === 'actor_inventory')
-          .map((a) => (
-            <group key={a.artifactId} name={a.artifactId} visible={false}>
-              <MicroGeometryMesh spec={a.microGeo!} held />
-            </group>
-          ))}
+        {heldMicroSpec && <MicroGeometryMesh spec={heldMicroSpec} held />}
       </group>
-      <mesh ref={veil} position={[0, 0.7, 0]} visible={false} renderOrder={3}>
-        <sphereGeometry args={[0.85, 16, 12]} />
-        <meshBasicMaterial color="#aeb4c6" transparent opacity={0.34} depthWrite={false} toneMapped={false} />
-      </mesh>
-      <mesh ref={crown} position={[0, 2.02, 0]} rotation-x={Math.PI / 2} visible={false}>
-        <torusGeometry args={[0.42, 0.045, 6, 24]} />
-        <meshBasicMaterial color="#ffcf4a" toneMapped={false} />
-      </mesh>
+      <mesh ref={veil} geometry={SHARED_VEIL_GEO} material={SHARED_VEIL_MAT} position={[0, 0.7, 0]} visible={false} renderOrder={3} dispose={null} />
+      <mesh ref={crown} geometry={SHARED_CROWN_GEO} material={SHARED_CROWN_MAT} position={[0, 2.02, 0]} rotation-x={Math.PI / 2} visible={false} dispose={null} />
       {shadowTex && (
-        <mesh ref={shadowRef} position={[0, 0.03, 0]} rotation-x={-Math.PI / 2} renderOrder={0}>
-          <planeGeometry args={[1.18, 1.18]} />
-          <meshBasicMaterial map={shadowTex} transparent depthWrite={false} />
-        </mesh>
+        <mesh ref={shadowRef} geometry={SHARED_SHADOW_GEO} material={SHARED_SHADOW_MAT} position={[0, 0.03, 0]} rotation-x={-Math.PI / 2} renderOrder={0} dispose={null} />
       )}
-      <mesh ref={sos} position={[0, 1.15, 0]} rotation-x={-Math.PI / 2} visible={false}>
-        <ringGeometry args={[0.28, 0.4, 24]} />
-        <meshBasicMaterial color="#ff6a4a" transparent opacity={0.85} depthWrite={false} toneMapped={false} />
-      </mesh>
-      <mesh ref={selfRing} position={[0, 0.05, 0]} rotation-x={-Math.PI / 2} visible={false}>
-        <ringGeometry args={[0.56, 0.625, 48]} />
-        <meshBasicMaterial color="#ffe3a8" transparent opacity={0.72} depthWrite={false} toneMapped={false} />
-      </mesh>
+      <mesh ref={sos} geometry={SHARED_SOS_GEO} material={SHARED_SOS_MAT} position={[0, 1.15, 0]} rotation-x={-Math.PI / 2} visible={false} dispose={null} />
+      <mesh ref={selfRing} geometry={SHARED_SELF_RING_GEO} material={selfRingMat} position={[0, 0.05, 0]} rotation-x={-Math.PI / 2} visible={false} dispose={null} />
       <primitive object={labels.name.sprite} position={[0, NAME_Y, 0]} />
       <primitive object={labels.bubble.sprite} position={[0, BUBBLE_Y, 0]} renderOrder={2} />
     </group>

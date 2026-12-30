@@ -3,7 +3,7 @@ import { useTown } from '../app/context';
 import { isAmbienceOn, isSoundOn, playEffect, setAmbienceOn, setSoundOn } from '../app/sounds';
 import { castsResident, castsSelf } from '../state/cast';
 import { aiStatusSummary } from '../state/ux';
-import { chooseFog, cycleCameraMode, patchTown, useTownStore, type CameraMode, type Panel } from '../state/useTownStore';
+import { cycleCameraMode, patchTown, useTownStore, type CameraMode, type Panel } from '../state/useTownStore';
 import { Icon, type IconName } from './Icon';
 import { t } from '../i18n';
 
@@ -77,7 +77,6 @@ export const Toolbar = () => {
   const pending = useTownStore((s) => s.exchange.requests.length);
   const cameraMode = useTownStore((s) => s.cameraMode);
   const isLocked = useTownStore((s) => s.isLocked);
-  const isTuring = useTownStore((s) => s.isTuring);
   const directPeers = useTownStore((s) => s.network.directPeers);
   const aliveRelays = useTownStore((s) => s.network.relays.filter((r) => r.alive).length);
   const ai = useAiSummary();
@@ -121,9 +120,6 @@ export const Toolbar = () => {
           <Icon name={cameraModeIcon(cameraMode)} />
           <span>{cameraModeLabel(cameraMode)}</span>
           <kbd>V</kbd>
-        </button>
-        <button type="button" className="tool pill-toggle" aria-pressed={!isTuring} title={t('显示或隐藏谁是智能体')} onClick={() => chooseFog(!isTuring)}>
-          <span>{isTuring ? t('隐藏身份') : t('显示身份')}</span>
         </button>
         <Tool isQuiet icon="beckon" name={t('招手')} hint={t('招呼附近的人过来（G）')} onUse={town.beckon} />
         <Tool isQuiet icon="mesh" name={t('连接透视')} hint={t('显示四层宏观社会态势图（Tab）')} isOn={isMeshVisible} onUse={toggleMesh} />
@@ -174,7 +170,6 @@ export const Toolbar = () => {
           <button type="button" onClick={() => { setMenuOpen(false); togglePoseMenu(); }}>{t('动作')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); town.setAfk(!isAfk); }}>{isAfk ? t('收回控制') : t('托管给分身')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); cycleCameraMode(); }}>{t('视角：{0}', cameraModeLabel(cameraMode))}</button>
-          <button type="button" onClick={() => { setMenuOpen(false); chooseFog(!isTuring); }}>{isTuring ? t('隐藏身份') : t('显示身份')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); toggleMesh(); }}>{t('连接透视')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); togglePanel('claims'); }}>{t('承诺函')}{pending > 0 ? ` (${pending})` : ''}</button>
           <button type="button" onClick={() => { setMenuOpen(false); patchTown((s) => ({ isChronicleOpen: !s.isChronicleOpen })); }}>{t('小镇日报')}</button>

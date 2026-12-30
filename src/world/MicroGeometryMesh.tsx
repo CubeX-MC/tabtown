@@ -107,7 +107,7 @@ export function MicroGeometryMesh({
         <mesh
           key={i}
           dispose={null}
-          castShadow={!ghost}
+          castShadow={!ghost && !held}
           receiveShadow={!ghost}
           geometry={geometries[p.kind]}
           material={ghost ? ghostMaterials[ghost] : material(p.color, p.finish)}

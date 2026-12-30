@@ -17,8 +17,8 @@ export interface QualityProfile {
 }
 export const PROFILES: Record<QualityLevel, QualityProfile> = {
   low: { maxDpr: 1, shadow: 0, tufts: 0, blades: 0, motes: 0, hasLeafCards: false, hasPost: false },
-  normal: { maxDpr: 1.5, shadow: 2048, tufts: 11_000, blades: 5, motes: 220, hasLeafCards: false, hasPost: false },
-  ultra: { maxDpr: 2, shadow: 4096, tufts: 30_000, blades: 12, motes: 420, hasLeafCards: true, hasPost: true },
+  normal: { maxDpr: 1.5, shadow: 1024, tufts: 6_000, blades: 4, motes: 120, hasLeafCards: false, hasPost: false },
+  ultra: { maxDpr: 2, shadow: 2048, tufts: 20_000, blades: 8, motes: 320, hasLeafCards: true, hasPost: true },
 };
 
 const KEY = 'tabtown-quality';

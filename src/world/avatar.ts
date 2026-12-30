@@ -137,3 +137,66 @@ export const buildAvatar = (seed: number) => {
   };
 };
 export type Avatar = ReturnType<typeof buildAvatar>;
+
+export const MAX_AVATAR_CACHE = 32;
+interface CachedAvatarEntry {
+  avatar: Avatar;
+  refs: number;
+  lastUsed: number;
+}
+const avatarCache = new Map<number, CachedAvatarEntry>();
+let avatarClock = 0;
+
+const disposeAvatar = (avatar: Avatar) => {
+  Object.values(avatar).forEach((g) => g.dispose());
+};
+
+const evictAvatarOverflow = () => {
+  while (avatarCache.size > MAX_AVATAR_CACHE) {
+    let victimKey: number | null = null;
+    let oldest = Infinity;
+    for (const [k, entry] of avatarCache) {
+      if (entry.refs <= 0 && entry.lastUsed < oldest) {
+        oldest = entry.lastUsed;
+        victimKey = k;
+      }
+    }
+    if (victimKey === null) break;
+    const victim = avatarCache.get(victimKey);
+    avatarCache.delete(victimKey);
+    if (victim) disposeAvatar(victim.avatar);
+  }
+};
+
+/** Bounded ref-counted LRU cache for procedural avatar BufferGeometries (prevents join/leave GPU churn). */
+export const acquireAvatar = (seed: number): Avatar => {
+  const existing = avatarCache.get(seed);
+  if (existing) {
+    existing.refs += 1;
+    existing.lastUsed = ++avatarClock;
+    return existing.avatar;
+  }
+  const avatar = buildAvatar(seed);
+  avatarCache.set(seed, { avatar, refs: 1, lastUsed: ++avatarClock });
+  evictAvatarOverflow();
+  return avatar;
+};
+
+export const releaseAvatar = (seed: number): void => {
+  const entry = avatarCache.get(seed);
+  if (!entry) return;
+  entry.refs = Math.max(0, entry.refs - 1);
+  entry.lastUsed = ++avatarClock;
+  evictAvatarOverflow();
+};
+
+export const getAvatarCacheStats = () => {
+  let activeRefs = 0;
+  for (const entry of avatarCache.values()) activeRefs += entry.refs;
+  return { size: avatarCache.size, activeRefs, maxSize: MAX_AVATAR_CACHE };
+};
+
+export const clearAvatarCache = (): void => {
+  for (const entry of avatarCache.values()) disposeAvatar(entry.avatar);
+  avatarCache.clear();
+};

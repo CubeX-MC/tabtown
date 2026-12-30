@@ -62,8 +62,8 @@ try {
 
   await b.page.getByRole('button', { name: '设置', exact: true }).click();
   await b.page.locator('.tabs').getByRole('button', { name: '画面与操作' }).click();
-  // 默认就标着：关掉再打开，才会记下一个选择
-  await b.page.getByLabel(/在名字后标明/).uncheck(); await b.page.getByLabel(/在名字后标明/).check();
+  // 默认不隐藏身份：先开启图灵迷雾再关掉，才会记下 'off' 选择
+  await b.page.getByLabel(/图灵迷雾/).check(); await b.page.getByLabel(/图灵迷雾/).uncheck();
   await b.page.keyboard.press('Escape');
   await b.page.evaluate(() => { const t = window.__town; const n = t.debug().actors.find((x) => x.name === '甲'); t.body.reset(); Object.assign(t.self.pos, { x: n.pos.x + 1.6, z: n.pos.z + 3.4 }); });
   await sleep(900);

@@ -110,7 +110,7 @@ describe('协议与合并', () => {
 
 describe('声音', () => {
   test('十五米内清晰，二十五米外听不见，中间渐弱且稳定残缺', () => {
-    expect([0, 15, 20, 25, 40].map(clarityAt)).toEqual([1, 1, 0.5, 0, 0]); expect(clarityStep(0.5)).toBeCloseTo(2 / 3); expect(clarityStep(0)).toBe(0); const text = '今天的喷泉特别好看，要不要一起过去坐一会儿呢'; expect(garble(text, 1)).toBe(text);
+    expect([0, 28, 32, 35, 38, 40].map(clarityAt)).toEqual([1, 1, 1, 0.5, 0, 0]); expect(clarityStep(0.5)).toBeCloseTo(2 / 3); expect(clarityStep(0)).toBe(0); const text = '今天的喷泉特别好看，要不要一起过去坐一会儿呢'; expect(garble(text, 1)).toBe(text);
     const far = garble(text, 1 / 3); expect(far).toBe(garble(text, 1 / 3)); expect(far).toContain('·'); expect(lengthOf(far)).toBe(lengthOf(text)); const lost = (s: string) => [...s].filter((c) => c === '·').length; expect(lost(far)).toBeGreaterThan(lost(garble(text, 2 / 3)));
   });
   test('气泡上限 100 汉字或 140 英文字符', () => { expect(lengthOf(clampBubble('字'.repeat(200)))).toBeLessThanOrEqual(100); expect(clampBubble('字'.repeat(100))).toHaveLength(100); expect(clampBubble('a'.repeat(140))).toHaveLength(140); expect(clampBubble('a'.repeat(300)).length).toBeLessThanOrEqual(140); expect(clampBubble(`${'好'.repeat(60)}。${'坏'.repeat(60)}`)).toBe(`${'好'.repeat(60)}。`); });

@@ -31,7 +31,8 @@ Canonical code sources:
 - **Global wheel hotbar (`wheelHotbar.ts`)**: Scrolling switches hotbar slots `1–8` across modes (with trackpad accumulation threshold `45`, cooldown `60 ms`, and strict scroll isolation inside modals/drawers/chat/inputs). When pointer-locked in voxel masonry mode, wheel cycles block materials instead.
 - **`Alt + Wheel`**: Zooms camera distance in `'2.5d'` or `'overview'`.
 - **MC-mode LMB (`decideMcLmbAction` in `mouseControls.ts`)**: Attack/strike/damage/gather/hunt the crosshair target. **Haul safety**: when leading a haul, LMB is a strict no-op (`noop_hauling`).
-- **MC-mode RMB (`decideMcRmbAction` in `mouseControls.ts`)**: Priority order — drop active haul → rise from seat → assist peer haul → repair damaged artifact (if holding `timber`/`stone`/`iron_ingot`) → Gramophone play/swap/eject → open station/archive desk/media station → pickup loose relic → toggle lamp / wish fountain / play piano / sit → harvest/water crop → feed/collect animal → revive/inspect actor → open container / pickup ground item → consume held food/bandage / read held book or floppy / place held relic on clear ground (`<= 4m`). Never opens `ArtifactStage` outside `'2.5d'`.
+- **MC-mode RMB (`decideMcRmbAction` in `mouseControls.ts`)**: Priority order — drop active haul → rise from seat → assist peer haul → repair damaged artifact (if holding `timber`/`stone`/`iron_ingot`) → Gramophone play/swap/eject → open station/archive desk/media station → pickup loose relic → toggle lamp / wish fountain / play piano / sit → **inspect custom / agent-placed `SemanticArtifact` (`ArtifactStage`)** → harvest/water crop → feed/collect animal → revive/inspect actor → open container / pickup ground item → place held carried `3D` artifact on clear ground (`<= 4m`) → consume held food/bandage / read held book or floppy / place held relic on clear ground (`<= 4m`). Structural buildings and plain fences/planters stay RMB-silent unless damaged and holding a repair material.
+- **`2.5d` RMB**: Right-clicking a specialized station/tactile prop triggers its direct interact action; right-clicking a custom artifact opens `ArtifactStage`.
 
 ### Keyboard (`keyboard.ts`, `HudOverlay.tsx`, `ArtifactStage.tsx`)
 | Key | Action |
@@ -41,13 +42,13 @@ Canonical code sources:
 | `Ctrl` (hold) / `C` (toggle) | Crouch (`3.5m` stealth range). |
 | `Space` | Jump (hold airborne to glide). In `overview`, ascends. |
 | `V` / `O` | Cycle 4 camera presets / toggle `overview` ↔ `2.5d`. |
-| `E` | Direct interact: drop haul, rise from seat, repair damaged target if holding repair material, Gramophone insert/swap/eject, or nearby action. `Shift + E` on a Gramophone opens `ArtifactStage`. |
+| `E` | MC-aligned Inventory / Craft (`背包 / 合成`) toggle across all camera modes (unlocks Pointer Lock when opening). Closes open `Craft/Inventory`, `StationModal`, `MediaStationModal`, and `ArtifactStage` panels cleanly (when no text input is focused). While **leading a haul**, drops/finishes the haul. |
+| `F` | **While leading a haul**: snap facing to nearest `90°` cardinal. **Otherwise**: direct interact with nearby/targeted object, station, relic, crop, animal, seat, or damaged target with held repair material (`2.5d` primary interact + `3d`/`1p` keyboard alias); if nothing is targeted, consumes held item (`consumeHeld()`). |
+| `Q` / `R` | **While leading a haul**: `Q`/`R` rotate `±45°` (`Shift + Q/R` fine `±15°`). **When NOT hauling**: `Q` drops `1` stackable item (`Shift + Q` drops full stack), places a held relic onto the ground, or places/rescues a held carried `3D` artifact (`placeCarriedArtifact`, clearing orphaned zombie slots cleanly). **While building** (not hauling): `R` rotates placement `45°`. |
 | `G` | Direct haul key (`executeDirectHaul`): drop active haul, assist peer haul, pocket light relic (`<= 5 kg`), or start hauling targeted artifact. *(Note: `RitualHud.tsx` / `Toolbar.tsx` still show legacy `G` hints for ritual `beckon`.)* |
 | `I` | Explicit inspect (`executeDirectInspect`): releases Pointer Lock and opens `ArtifactStage` for the active target. |
 | `Delete` / `Backspace` | Direct dismantle owned artifact (`2`-press confirmation within `2500 ms` for `massKg >= 1000`). Ignored while leading a haul. |
-| `F` | **While leading a haul**: snap facing to nearest `90°` cardinal. **Otherwise**: consume held item (`consumeHeld()`). |
-| `Q` / `R` | **While leading a haul**: rotate `±45°` (`Shift + Q/R` fine `±15°`). **While building** (not hauling): `R` rotates placement `45°`. |
-| `H` | Broadcast `24m` SOS `distress_call` when `downed`. |
+| `H` | Broadcast `45m` SOS `distress_call` when `downed`. |
 | `B` / `X` / `Tab` / `=` `-` | Toggle build mode / pose menu / mesh overlay / zoom step (`2.5d` & `overview`). |
 | Inside `ArtifactStage` | `G` haul/assist/pickup · `E` primary action (or close when none) · `R` repair · `K` strike/damage · `Delete`/`Backspace` dismantle (if owner) · `H` hide locally · `Esc` close (ignored while typing in inputs). |
 | Inside `StationModal` (`cooking_stove` / `craft_workbench`) | `1–8` quick-insert hotbar slot (4×2 pack grid, no horizontal scroll) · `Space`/`Enter`/`F` collect output or craft · `E`/`Esc` close (ignored while typing). Dedicated station panels omit redundant haul/strike/repair buttons. |

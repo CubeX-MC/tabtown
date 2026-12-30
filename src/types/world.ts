@@ -32,9 +32,10 @@ export const NAT_TIMEOUT_MS = 10_000;
 export const DAY_LENGTH_S = 600;
 
 // 社交
+import { CHAT_HEARING_LIMIT_M, CHAT_PROXIMITY_RADIUS_M } from '../../packages/core/src/protocol/salience';
 /** 近场发言在此距离内清晰可闻，之后逐渐残缺，超过 HEARING_LIMIT 完全听不见 */
-export const PROXIMITY_RADIUS = 15;
-export const HEARING_LIMIT = 25;
+export const PROXIMITY_RADIUS = CHAT_PROXIMITY_RADIUS_M;
+export const HEARING_LIMIT = CHAT_HEARING_LIMIT_M;
 export const MAX_AGENT_BUBBLE = 100;
 export const MAX_CHAT_LENGTH = 280;
 export const MAX_NAME_LENGTH = 20;

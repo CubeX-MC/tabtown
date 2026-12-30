@@ -289,7 +289,7 @@ try {
   const haulDropped = await w.page.evaluate(() => !window.__town.debug().activeHauls.some((h) => h.artifactId === 'world_0_0_bench_1'));
   report.check('G key directly starts and drops haul without opening ArtifactStage', haulStarted && !popupAfterG && haulDropped, JSON.stringify({ haulStarted, popupAfterG, haulDropped }));
 
-  // Damage bench_1, equip timber, and press E (and verify RMB decision) -> repairs directly with ZERO popup!
+  // Damage bench_1, equip timber, and press F (MC keyboard interact alias) -> repairs directly with ZERO popup!
   const beforeDmg = await w.page.evaluate(() => {
     window.__town.damageArtifact('world_0_0_bench_1');
     const bench = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'world_0_0_bench_1');
@@ -299,7 +299,7 @@ try {
     return bench?.physics?.durability ?? 100;
   });
   await sleep(180);
-  await w.page.keyboard.press('KeyE');
+  await w.page.keyboard.press('KeyF');
   await sleep(220);
   const afterRepair = await w.page.evaluate(() => {
     const bench = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'world_0_0_bench_1');
@@ -308,7 +308,7 @@ try {
       popup: !!window.__town.debug().state.inspectedArtifactId,
     };
   });
-  report.check('holding timber + E repairs damaged bench directly with zero popup', afterRepair.dur > beforeDmg && !afterRepair.popup, JSON.stringify({ beforeDmg, afterRepair }));
+  report.check('holding timber + F repairs damaged bench directly with zero popup', afterRepair.dur > beforeDmg && !afterRepair.popup, JSON.stringify({ beforeDmg, afterRepair }));
 
   // Check overview LMB also never opens ArtifactStage
   await w.page.keyboard.press('KeyV'); // 1p -> overview
