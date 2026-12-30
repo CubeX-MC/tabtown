@@ -112,6 +112,15 @@ const NEARBY_LABEL = {
 } as const;
 
 export const useNearbyPrompt = () => {
+  const town = useTown();
+  const [isSeated, setIsSeated] = useState(() => town.body.isSeated());
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      const next = town.body.isSeated();
+      setIsSeated((prev) => (prev === next ? prev : next));
+    }, 120);
+    return () => window.clearInterval(id);
+  }, [town]);
   const nearby = useTownStore((s) => s.nearby);
   const nearbyId = useTownStore((s) => s.nearbyId);
   const ruin = useTownStore((s) => (s.nearby === 'ruin' ? s.props.find((p) => p.id === s.nearbyId) : undefined));
@@ -121,6 +130,9 @@ export const useNearbyPrompt = () => {
   const inv = useTownStore((s) => s.inventory);
 
   const relic = useTownStore((s) => (s.nearby === 'relic' ? s.relics.find((r) => r.id === s.nearbyId) : undefined));
+  if (isSeated) {
+    return { icon: '🧍', shortLabel: t('起身'), text: t('起身') };
+  }
   if (!nearby) return null;
   if (nearby === 'ruin') {
     if (!ruin) return null;

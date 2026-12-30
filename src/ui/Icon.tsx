@@ -9,6 +9,8 @@ const PATHS = {
   settings: 'M4 7h9m4 0h3M4 17h3m4 0h9M15 9.500a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5Zm-6 10a2.500 2.500 0 1 0 0-5 2.500 2.500 0 0 0 0 5Z',
   debug: 'M8 9h8v6a4 4 0 0 1-8 0V9Zm1.500 0a2.500 2.500 0 0 1 5 0M4 8l4 2m12-2-4 2M3.500 14H8m12.500 0H16M5 20l3-3m11 3-3-3',
   chevron: 'M6 9l6 6 6-6',
+  soundOn: 'M11 5L6 9H3v6h3l5 4V5Zm4.5 3.5a5 5 0 0 1 0 7m2.8-9.8a9 9 0 0 1 0 12.6',
+  soundOff: 'M11 5L6 9H3v6h3l5 4V5Zm5.5 4.5l5 5m0-5l-5 5',
 } as const;
 export type IconName = keyof typeof PATHS;
 
