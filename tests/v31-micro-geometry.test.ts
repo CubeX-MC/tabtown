@@ -109,7 +109,7 @@ describe('v3.1 bounded primitive unions (cozy diorama)', () => {
       const record = toStateRecord(updated, bot.peerId);
       expect(composeArtifacts([{ ...a, id: a.artifactId }], [record])[0]?.microGeo).toEqual(MICRO_PRESETS.guild_banner);
       const list = bot.readResource('town://artifacts') as Record<string, unknown>[];
-      expect(list[0]).toMatchObject({ partCount: 3, microSummary: expect.stringContaining('cylinder'), microBounds: expect.any(Object) });
+      expect(list.find((x) => x.artifactId === a.artifactId)).toMatchObject({ partCount: 3, microSummary: expect.stringContaining('cylinder'), microBounds: expect.any(Object) });
       expect(bot.readResource('town://spatial-context')).toMatchObject({ artifacts: expect.arrayContaining([expect.objectContaining({ partCount: 3 })]) });
     } finally { await bot.stop(); }
   });

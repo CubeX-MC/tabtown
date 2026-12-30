@@ -39,6 +39,23 @@ export const createNativeStage = (hostActorOf: (executor: PeerId) => string | nu
     const executor = env.payload.receipt.executorPeerId;
     pushArc(hostActorOf(executor) ?? skyAnchor(native.nativeId), native.nativeId, NATIVE_TOPIC);
     for (const action of env.payload.worldActions) {
+      if (action.type === 'move_toward') {
+        const dx = action.x - actor.pos.x;
+        const dz = action.z - actor.pos.z;
+        const dist = Math.hypot(dx, dz);
+        const step = Math.min(dist, 6);
+        if (dist > 0.05) {
+          actor.pos.x += (dx / dist) * step;
+          actor.pos.z += (dz / dist) * step;
+          actor.rotY = Math.atan2(dx, dz);
+          actor.anim = 'walk';
+        }
+        continue;
+      }
+      if (action.type === 'sit') {
+        actor.anim = 'sit';
+        continue;
+      }
       if (action.type !== 'say') continue;
       Object.assign(actor, { bubble: action.text, bubbleUntil: Date.now() + BUBBLE_MS });
       const pos: Vec3 = { ...actor.pos };

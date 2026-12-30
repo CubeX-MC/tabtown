@@ -3,8 +3,8 @@ import {
   createNativeRegistry, createRentalEngine, createSponsorDesk, escapeUntrustedWorldText, issueCoreClaim, issueSponsorClaim,
   nativeIdOf, pruneMoved, readNativeDoc, roomyChunk, shiftPos, writeNativeDoc, NATIVE_MAP,
   type ChunkKey, type ComputeRentalConfig, type CoreSignedClaim, type EnvelopeSigner, type NativeClaimRedeemPayload,
-  type NativeGenesisPayload, type NativeId, type NativeLeaseBidPayload, type NativeRecord, type NativeTickCommitPayload,
-  type PeerId, type PromptMessage, type SignedEnvelope, type StorageAdapter, type TransportAdapter, type Vec3,
+  type NativeGenesisPayload, type NativeId, type NativeLeaseBidPayload, type NativeRecord, type NativeSwarmHarness, type NativeTickCommitPayload,
+  type PeerId, type NativeSensoryContext, type PromptMessage, type SignedEnvelope, type StorageAdapter, type TransportAdapter, type Vec3,
 } from 'tabtown-core';
 import { createNativeCradle } from './nativeCradle.js';
 import type { BudgetGate } from './sandbox/budgetGate.js';
@@ -29,6 +29,7 @@ export interface NativeHostOptions {
   generate?: (messages: PromptMessage[], maxTokens: number) => Promise<string>;
   modelLabel?: string;
   modelTier?: number;
+  sense?: (native: NativeSwarmHarness) => NativeSensoryContext;
   trustOf: (peer: PeerId) => number;
   onSay?: (nativeId: NativeId, name: string, text: string, seq: number, ts: number) => void;
   cradleAt: (propId: string) => Vec3 | null;
@@ -108,6 +109,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
     persist,
     sendRedeem: (issuer, payload) => void send(payload, issuer),
     trustOf: opts.trustOf,
+    ...(opts.sense ? { sense: opts.sense } : {}),
     onTick: (_record, env) => sayFrom(env),
   });
 

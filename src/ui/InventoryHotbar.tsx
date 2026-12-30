@@ -93,7 +93,7 @@ export const InventoryHotbar = () => {
   const flashPill = (slotIdx: number) => {
     const slot = inv.slots[slotIdx];
     const name = slot
-      ? (slot.kind === 'item' ? ITEM_VISUALS[slot.itemId]?.label ?? slot.itemId : slot.name)
+      ? (slot.kind === 'item' ? (slot.relic?.title ?? slot.label ?? ITEM_VISUALS[slot.itemId]?.label ?? slot.itemId) : slot.name)
       : '';
     if (!name) return;
     setPillText(name);
@@ -181,7 +181,7 @@ export const InventoryHotbar = () => {
                 type="button"
                 className={`hotbar-slot ${active ? 'active' : ''}`}
                 aria-pressed={active}
-                title={slot ? (slot.kind === 'item' ? `${vis?.label ?? slot.itemId} ×${slot.qty}` : slot.name) : `${idx + 1}`}
+                title={slot ? (slot.kind === 'item' ? `${slot.relic?.title ?? slot.label ?? vis?.label ?? slot.itemId} ×${slot.qty}` : slot.name) : `${idx + 1}`}
                 onClick={() => { town.equipSlot(idx); flashPill(idx); }}
                 onContextMenu={(e) => {
                   e.preventDefault();

@@ -140,12 +140,12 @@ describe('unified world coverage', () => {
   test('friendly agents assist a straining haul and sometimes repair civic damage', () => {
     const far = decide(perception({
       ownerPeerId: A,
-      activeHauls: [{ artifactId: 'piano', leaderId: 'b'.repeat(64), x: 4, z: 4, strain01: 1, canMove: false, dist: 6 }],
+      activeHauls: [{ artifactId: 'piano', leaderId: 'b'.repeat(64), helperCount: 0, x: 4, z: 4, rot: 0, massKg: 260, totalForce: 120, loadRatio: 2.2, strain01: 1, canMove: false, speedMultiplier: 0, hungerDrainPerMin: 9, dist: 6 }],
     }), createMind(0), 20_000, () => 0);
     expect(far.actions.map((a) => a.type)).toEqual(['goto', 'assist_haul']);
     const near = decide(perception({
       ownerPeerId: A,
-      activeHauls: [{ artifactId: 'piano', leaderId: 'b'.repeat(64), x: 1, z: 1, strain01: 0.8, canMove: true, dist: 1 }],
+      activeHauls: [{ artifactId: 'piano', leaderId: 'b'.repeat(64), helperCount: 0, x: 1, z: 1, rot: 0, massKg: 260, totalForce: 120, loadRatio: 1.8, strain01: 0.8, canMove: true, speedMultiplier: 0.3, hungerDrainPerMin: 6, dist: 1 }],
     }), createMind(0), 20_000, () => 0);
     expect(near.actions[0]).toMatchObject({ type: 'assist_haul', artifactId: 'piano' });
     const repairFar = decide(perception({

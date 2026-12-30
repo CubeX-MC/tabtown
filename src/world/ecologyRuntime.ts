@@ -1,4 +1,5 @@
 import type { AnimalRecord } from '../../packages/core/src/protocol/ecology';
+import { resolveCollisions } from './layout';
 
 export interface LivePose {
   x: number;
@@ -37,8 +38,23 @@ export const stepPose = (id: string, dt: number, speed = 1.35): LivePose | undef
     return cur;
   }
   const step = Math.min(dist, speed * Math.max(0, dt));
-  cur.x += (dx / dist) * step;
-  cur.z += (dz / dist) * step;
+  const rawX = cur.x + (dx / dist) * step;
+  const rawZ = cur.z + (dz / dist) * step;
+  const resolved = resolveCollisions(rawX, rawZ, 0.35, 0);
+  const blocked = Math.hypot(resolved.x - rawX, resolved.z - rawZ) > 0.02;
+  if (blocked && Math.hypot(resolved.x - cur.x, resolved.z - cur.z) < step * 0.25) {
+    // Tangent slide steer around obstacle instead of clipping or freezing
+    const tx = -dz / dist;
+    const tz = dx / dist;
+    const left = resolveCollisions(cur.x + tx * step, cur.z + tz * step, 0.35, 0);
+    const right = resolveCollisions(cur.x - tx * step, cur.z - tz * step, 0.35, 0);
+    const pick = Math.hypot(left.x - cur.tx, left.z - cur.tz) <= Math.hypot(right.x - cur.tx, right.z - cur.tz) ? left : right;
+    cur.x = pick.x;
+    cur.z = pick.z;
+  } else {
+    cur.x = resolved.x;
+    cur.z = resolved.z;
+  }
   return cur;
 };
 

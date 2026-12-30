@@ -87,7 +87,23 @@ export interface AgentDeps {
   namePlaceAs?: (actor: ActorRuntime, clusterId: string, label: string) => void;
   onThoughtTrace?: (actor: ActorRuntime, trace: Extract<AgentAction, { type: 'thought_trace' }>) => void;
   survivalAs?: (actor: ActorRuntime, action: AgentAction) => void;
-  physicsAs?: (actor: ActorRuntime, action: Extract<AgentAction, { type: 'assist_haul' | 'repair_artifact' }>) => void;
+  physicsAs?: (actor: ActorRuntime, action: Extract<AgentAction, { type: 'assist_haul' | 'repair_artifact' | 'start_haul' | 'leave_haul' | 'finish_haul' | 'damage_artifact' | 'remove_artifact' }>) => void;
+  artifactActionAs?: (
+    actor: ActorRuntime,
+    action: Extract<AgentAction, {
+      type:
+        | 'sit_artifact'
+        | 'toggle_lamp'
+        | 'wish_fountain'
+        | 'play_piano'
+        | 'gramophone_insert'
+        | 'gramophone_eject'
+        | 'gramophone_toggle'
+        | 'shelf_insert'
+        | 'shelf_take';
+    }>,
+  ) => void;
+  inventoryOf?: (actor: ActorRuntime) => import('../../packages/core/src/protocol/items').ActorInventory;
   /** 一次代理推理完成 */
   onProxyReply: (request: ProxyRequest) => void;
   onProxyFailed: (request: ProxyRequest) => void;
@@ -112,7 +128,14 @@ export const createAgentController = (deps: AgentDeps) => {
   const puppets = new Map<string, Puppet>();
   const budget = createNoiseBudget();
   const send = (message: ToWorker) => worker.postMessage(message);
-  const senses = createSenses({ peerId, zone, chunk: deps.chunk, isHidden: deps.isHidden, isHushed: () => budget.isSpent(Date.now()) });
+  const senses = createSenses({
+    peerId,
+    zone,
+    chunk: deps.chunk,
+    isHidden: deps.isHidden,
+    isHushed: () => budget.isSpent(Date.now()),
+    ...(deps.inventoryOf ? { inventoryOf: deps.inventoryOf } : {}),
+  });
   const sprites = createSprites({
     peerId, device: deps.device, zone, builder, keeper: deps.keeper, senses, chunk: deps.chunk, broadcast: deps.broadcast, syncActorIds: deps.syncActorIds,
   });
@@ -336,11 +359,30 @@ export const createAgentController = (deps: AgentDeps) => {
       case 'feed_animal':
       case 'collect_animal':
       case 'hunt_animal':
+      case 'restore_relic':
         return void deps.survivalAs?.(actor, action);
       case 'assist_haul':
       case 'repair_artifact':
-        busyWith(puppet, action.type === 'assist_haul' ? t('搭把手') : t('修复'));
+      case 'start_haul':
+      case 'leave_haul':
+      case 'finish_haul':
+      case 'damage_artifact':
+      case 'remove_artifact':
+        busyWith(puppet, action.type === 'assist_haul' || action.type === 'start_haul' ? t('搭把手') : t('修复'));
         return void deps.physicsAs?.(actor, action);
+      case 'sit_artifact':
+        gesture(puppet, 'sit', 8_000);
+        return void deps.artifactActionAs?.(actor, action);
+      case 'toggle_lamp':
+      case 'wish_fountain':
+      case 'play_piano':
+      case 'gramophone_insert':
+      case 'gramophone_eject':
+      case 'gramophone_toggle':
+      case 'shelf_insert':
+      case 'shelf_take':
+        busyWith(puppet, t('操作语义物件'));
+        return void deps.artifactActionAs?.(actor, action);
     }
   };
 

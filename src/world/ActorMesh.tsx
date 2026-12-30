@@ -106,8 +106,10 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     const actor = actors.get(id);
     const group = root.current;
     if (!actor || !group || !torso.current) return;
-    const { isTuring, isMeshVisible, isFirstPerson, isLocked, viewMode, metabolicByPeer } = useTownStore.getState();
+    const { isTuring, isMeshVisible, isFirstPerson, isLocked, viewMode, metabolicByPeer, activeHauls } = useTownStore.getState();
     const isSelf = actor.id === town.self.id;
+    const activeHaul = activeHauls.find((h) => h.leaderId === actor.ownerPeerId || h.helperIds.includes(actor.ownerPeerId));
+    const haulAnim = activeHaul ? { isHauling: true, strain01: activeHaul.strain01 } : undefined;
     // 上帝观测视角隐藏自身物理模型，进入只读观测态
     group.visible = !town.isHidden(actor.ownerPeerId) && !(isSelf && viewMode === 'observer');
     if (!group.visible) return;
@@ -122,9 +124,10 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     group.rotation.y = actor.rotY + spinOf(actor, t);
     if (mbtiRig) {
       mbtiRig.root.scale.setScalar(obsScale);
-      animateMbtiRig(mbtiRig, actor, t);
+      animateMbtiRig(mbtiRig, actor, t, dt, gait.current, haulAnim);
+      if (actor.pose === 'crouch') mbtiRig.root.scale.y = obsScale * 0.78;
     } else {
-      animateActor(actor, torso.current, limbs.current, gait.current, { t, dt, support: actor.pos.y > 0 ? floorAt(actor.pos.x, actor.pos.z, actor.pos.y) : 0 });
+      animateActor(actor, torso.current, limbs.current, gait.current, { t, dt, support: actor.pos.y > 0 ? floorAt(actor.pos.x, actor.pos.z, actor.pos.y) : 0, haul: haulAnim });
     }
     // 渐隐连续变化，残缺分档变化：贴图只在跨档时重绘
     const clarity = clarityAt(Math.hypot(actor.pos.x - town.self.pos.x, actor.pos.z - town.self.pos.z));

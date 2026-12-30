@@ -15,14 +15,19 @@ export interface ParsedMidi {
   format: number;
   ticksPerQuarter: number;
   trackCount: number;
+  noteCount: number;
   notes: MidiNoteEvent[];
   totalDurationSec: number;
+  error?: string;
 }
 
-const MAX_EVENTS_PER_TRACK = 8_192;
-const MAX_TOTAL_NOTES = 4_096;
+export const MAX_EVENTS_PER_TRACK = 65_536;
+export const MAX_TOTAL_NOTES = 12_000;
 const MAX_DURATION_SEC = 600; // 10 min safety cap against malformed MIDI bombs
+const MAX_CLOSED_NOTE_SEC = 8;
+const MAX_UNCLOSED_NOTE_SEC = 2.5;
 const DEFAULT_TEMPO_US_PER_QN = 500_000; // 120 BPM
+const VALID_SMPTE_FPS = new Set([24, 25, 29, 30]);
 
 const readU16BE = (b: Uint8Array, off: number): number =>
   ((b[off]! << 8) | b[off + 1]!) >>> 0;
@@ -60,6 +65,7 @@ interface RawNote {
   note: number;
   velocity: number;
   channel: number;
+  unclosed: boolean;
 }
 
 const ticksToSeconds = (tick: number, tpq: number, tempos: readonly TempoPoint[]): number => {
@@ -90,10 +96,25 @@ export const parseSmfMidi = (bytes: Uint8Array): ParsedMidi => {
   if (format !== 0 && format !== 1 && format !== 2) {
     throw new Error(`Unsupported MIDI format: ${format}`);
   }
-  if (division === 0 || (division & 0x8000) !== 0) {
-    throw new Error('Unsupported MIDI time division (SMPTE not supported)');
+  if (division === 0) {
+    throw new Error('Invalid MIDI time division (0)');
   }
-  const ticksPerQuarter = division;
+  let ticksPerQuarter = division;
+  let isSmpte = false;
+  let smpteTicksPerSec = 0;
+  if ((division & 0x8000) !== 0) {
+    const fpsByte = (division >> 8) & 0xff;
+    const fpsSigned = fpsByte >= 128 ? fpsByte - 256 : fpsByte;
+    const fpsAbs = -fpsSigned;
+    const ticksPerFrame = division & 0xff;
+    if (!VALID_SMPTE_FPS.has(fpsAbs) || ticksPerFrame === 0) {
+      throw new Error('Unsupported MIDI time division (SMPTE)');
+    }
+    isSmpte = true;
+    smpteTicksPerSec = (fpsAbs === 29 ? 29.97 : fpsAbs) * ticksPerFrame;
+    // Equivalent ticks-per-quarter at default 120 BPM (2 quarter-notes/sec)
+    ticksPerQuarter = Math.max(1, Math.round(smpteTicksPerSec / 2));
+  }
 
   const tempos: TempoPoint[] = [{ tick: 0, usPerQn: DEFAULT_TEMPO_US_PER_QN }];
   const rawNotes: RawNote[] = [];
@@ -138,6 +159,8 @@ export const parseSmfMidi = (bytes: Uint8Array): ParsedMidi => {
       }
 
       if (status === 0xff) {
+        // Meta events cancel running status per SMF specification.
+        runningStatus = 0;
         if (pos >= trkEnd) break;
         const metaType = bytes[pos++]!;
         const lenRes = readVlq(bytes, pos, trkEnd);
@@ -153,9 +176,16 @@ export const parseSmfMidi = (bytes: Uint8Array): ParsedMidi => {
         }
         pos = metaEnd;
       } else if (status === 0xf0 || status === 0xf7) {
+        // SysEx events cancel running status per SMF specification.
+        runningStatus = 0;
         const lenRes = readVlq(bytes, pos, trkEnd);
         if (!lenRes) break;
         pos = Math.min(trkEnd, lenRes.next + lenRes.value);
+      } else if (status >= 0xf1) {
+        // Other system common/realtime messages cancel running status (skip safely).
+        if (status < 0xf8) runningStatus = 0;
+        if (status === 0xf1 || status === 0xf3) pos = Math.min(trkEnd, pos + 1);
+        else if (status === 0xf2) pos = Math.min(trkEnd, pos + 2);
       } else {
         const type = status & 0xf0;
         const channel = status & 0x0f;
@@ -180,13 +210,14 @@ export const parseSmfMidi = (bytes: Uint8Array): ParsedMidi => {
               note: d1,
               velocity: started.velocity,
               channel,
+              unclosed: false,
             });
           }
         }
       }
     }
 
-    // Close any hanging notes gracefully at end of track
+    // Close any hanging notes gracefully at end of track (clamped to MAX_UNCLOSED_NOTE_SEC).
     for (const [key, stack] of active.entries()) {
       const channel = (key >> 8) & 0x0f;
       const note = key & 0xff;
@@ -198,6 +229,7 @@ export const parseSmfMidi = (bytes: Uint8Array): ParsedMidi => {
             note,
             velocity: started.velocity,
             channel,
+            unclosed: true,
           });
         }
       }
@@ -211,13 +243,18 @@ export const parseSmfMidi = (bytes: Uint8Array): ParsedMidi => {
   }
 
   tempos.sort((a, b) => a.tick - b.tick);
+  const toSec = (t: number): number =>
+    isSmpte
+      ? Math.min(MAX_DURATION_SEC, Math.max(0, t / smpteTicksPerSec))
+      : ticksToSeconds(t, ticksPerQuarter, tempos);
   const notes: MidiNoteEvent[] = rawNotes
     .map((n) => {
-      const startSec = ticksToSeconds(n.startTick, ticksPerQuarter, tempos);
-      const endSec = ticksToSeconds(n.endTick, ticksPerQuarter, tempos);
+      const startSec = toSec(n.startTick);
+      const endSec = toSec(n.endTick);
+      const maxDur = n.unclosed ? MAX_UNCLOSED_NOTE_SEC : MAX_CLOSED_NOTE_SEC;
       return {
         startSec,
-        durationSec: Math.max(0.05, Math.min(8, endSec - startSec)),
+        durationSec: Math.max(0.05, Math.min(maxDur, endSec - startSec)),
         note: n.note,
         velocity: n.velocity,
         channel: n.channel,
@@ -231,7 +268,31 @@ export const parseSmfMidi = (bytes: Uint8Array): ParsedMidi => {
     0,
   );
 
-  return { format, ticksPerQuarter, trackCount: parsedTracks, notes, totalDurationSec };
+  return {
+    format,
+    ticksPerQuarter,
+    trackCount: parsedTracks,
+    noteCount: notes.length,
+    notes,
+    totalDurationSec,
+    ...(notes.length === 0 ? { error: 'No playable notes found in MIDI file' } : {}),
+  };
+};
+
+export const parseSmfMidiSafe = (bytes: Uint8Array): ParsedMidi => {
+  try {
+    return parseSmfMidi(bytes);
+  } catch (err) {
+    return {
+      format: -1,
+      ticksPerQuarter: 480,
+      trackCount: 0,
+      noteCount: 0,
+      notes: [],
+      totalDurationSec: 0,
+      error: err instanceof Error ? err.message : 'Invalid MIDI file',
+    };
+  }
 };
 
 const writeVlq = (out: number[], value: number): void => {

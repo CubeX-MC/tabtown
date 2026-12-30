@@ -1,4 +1,8 @@
 import {
+  terrainSlopeTanAt,
+  terrainSurfaceAt,
+} from '../../packages/core/src/protocol/salience';
+import {
   evaluateHaulPhysics,
   resolveArtifactPhysics,
   type HaulSurface,
@@ -6,8 +10,6 @@ import {
 import type { ActorVitals } from '../../packages/core/src/protocol/vitals';
 import type { PeerId, SemanticArtifact } from '../types/protocol';
 import { heightAt } from '../world/relief';
-import { layoutOf } from '../world/layout';
-import { chunkAt, chunkCenter } from '../types/world';
 
 export interface HaulSession {
   artifactId: string;
@@ -26,22 +28,10 @@ export interface HaulSession {
   engagedHelperIds?: PeerId[];
 }
 
-export const surfaceAt = (x: number, z: number): HaulSurface => {
-  const chunk = chunkAt({ x, z });
-  const center = chunkCenter(chunk);
-  const layout = layoutOf(chunk);
-  const lx = x - center.x;
-  const lz = z - center.z;
-  if (Math.hypot(lx, lz) <= layout.plazaRadius) return 'plaza';
-  if (Math.abs(lx) < 2.2 || Math.abs(lz) < 2.2) return 'road';
-  return 'grass';
-};
+export const surfaceAt = (x: number, z: number): HaulSurface => terrainSurfaceAt(x, z);
 
-export const slopeTanAt = (x: number, z: number, nx: number, nz: number): number => {
-  const dist = Math.hypot(nx - x, nz - z);
-  if (dist < 1e-4) return 0;
-  return (heightAt(nx, nz) - heightAt(x, z)) / dist;
-};
+export const slopeTanAt = (x: number, z: number, nx: number, nz: number): number =>
+  terrainSlopeTanAt(x, z, nx, nz, heightAt);
 
 export const evaluateSession = (
   artifact: SemanticArtifact,
