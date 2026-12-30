@@ -115,8 +115,19 @@ export const InventoryHotbar = () => {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const { panel } = useTownStore.getState();
-      if (isInputFocused(e.target, document.activeElement, panel) || e.ctrlKey || e.metaKey || e.altKey) return;
+      const st = useTownStore.getState();
+      if (
+        isInputFocused(e.target, document.activeElement, st.panel)
+        || st.stationModalId
+        || st.mediaStationId
+        || st.inspectedArtifactId
+        || st.inspectedRelicId
+        || st.isArchiveMintOpen
+        || st.isChronicleOpen
+        || e.ctrlKey
+        || e.metaKey
+        || e.altKey
+      ) return;
       if (e.code.startsWith('Digit')) {
         const idx = Number(e.code.slice(5)) - 1;
         if (idx >= 0 && idx < inv.capacity) {

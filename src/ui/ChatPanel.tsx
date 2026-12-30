@@ -105,9 +105,17 @@ export const ChatPanel = () => {
   // Enter or / anywhere (when not inside input/modal) focuses Quick Chat instantly.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const { panel } = useTownStore.getState();
+      const st = useTownStore.getState();
       if (e.isComposing || e.ctrlKey || e.metaKey || e.altKey) return;
-      if (isInputFocused(e.target, document.activeElement, panel)) return;
+      if (
+        isInputFocused(e.target, document.activeElement, st.panel)
+        || st.stationModalId
+        || st.mediaStationId
+        || st.inspectedArtifactId
+        || st.inspectedRelicId
+        || st.isArchiveMintOpen
+        || st.isChronicleOpen
+      ) return;
       if (e.key === 'Enter' || e.key === '/') {
         e.preventDefault();
         input.current?.focus();

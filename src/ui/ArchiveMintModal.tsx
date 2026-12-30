@@ -21,6 +21,7 @@ import { useTown } from '../app/context';
 import { t } from '../i18n';
 import { defaultMediaBlobStore, type StoredMediaBlob } from '../state/mediaBlobStore';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
+import { isArtifactStageInputElement } from '../world/directActions';
 
 type VaultEntryMeta = Omit<StoredMediaBlob, 'bytes'>;
 
@@ -71,6 +72,19 @@ export const ArchiveMintModal = () => {
     if (!isOpen || tab !== 'vault') return;
     void refreshVault();
   }, [isOpen, tab, refreshVault]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isArtifactStageInputElement(e.target) || isArtifactStageInputElement(document.activeElement)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      patchTown({ isArchiveMintOpen: false });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen]);
 
   if (!isOpen) return null;
 
@@ -209,7 +223,10 @@ export const ArchiveMintModal = () => {
       <div className="relic-modal archive-mint">
         <div className="relic-header">
           <h2>📚 {t('铸造失落媒体')}</h2>
-          <button type="button" className="relic-close" onClick={close} aria-label={t('关闭')}>×</button>
+          <button type="button" className="panel-close-btn relic-close" onClick={close} aria-label={t('关闭')}>
+            <span className="close-x" aria-hidden="true">×</span>
+            <kbd>Esc</kbd>
+          </button>
         </div>
 
         <div className="mint-tabs" role="tablist" aria-label={t('档案')}>
