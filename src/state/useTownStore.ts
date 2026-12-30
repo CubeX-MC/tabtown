@@ -7,6 +7,7 @@ import { loadCasting, type Casting } from './cast';
 import type { BallotCommit, BallotPoll, BallotReveal } from '../../packages/core/src/protocol/commitReveal';
 import type { ChunkCheckpoint } from '../../packages/core/src/protocol/checkpoint';
 import { loadTouchPref, type TouchControlsPref } from './ux';
+import { loadCameraMode, nextCameraMode, saveCameraMode, viewPatchForCameraMode, type CameraMode, type LegacyViewMode } from './cameraMode';
 import { create } from 'zustand';
 import type { PlotView } from './voxelSync';
 import type { Identity } from '../crypto/identity';
@@ -26,7 +27,8 @@ import { loadControls, saveControls, type ControlScheme } from './controls';
 import { BUILD_QUOTA } from '../types/world';
 
 export type AgentTier = 0 | 1 | 2 | 3;
-export type ViewMode = 'visitor' | 'iso25d' | 'observer';
+export type ViewMode = LegacyViewMode;
+export type { CameraMode };
 
 const PLANNER_KEY = 'tabtown-planner';
 const loadPlannerEnabled = (): boolean => {
@@ -235,6 +237,7 @@ export interface TownState {
   isLocked: boolean;
   isFirstPerson: boolean;
   viewMode: ViewMode;
+  cameraMode: CameraMode;
   touchPref: TouchControlsPref;
   isChatSheetOpen: boolean;
   isCraftOpen: boolean;
@@ -293,6 +296,7 @@ const initialQuality = () => {
   const choice = loadQuality();
   return { choice, level: levelFor(choice, isCoarse()) };
 };
+const initialCameraView = () => viewPatchForCameraMode(loadCameraMode());
 const CHAT_HISTORY = 80;
 const TOAST_MS = 3_200;
 
@@ -374,8 +378,7 @@ export const useTownStore = create<TownState>(() => ({
   turnServers: 0,
   controls: loadControls(),
   isLocked: false,
-  isFirstPerson: false,
-  viewMode: 'iso25d',
+  ...initialCameraView(),
   touchPref: loadTouchPref(),
   isChatSheetOpen: false,
   isCraftOpen: false,
@@ -477,4 +480,15 @@ export const chooseThoughtsPerMinute = (value: number): void => {
 export const choosePlannerEnabled = (enabled: boolean): void => {
   try { localStorage.setItem(PLANNER_KEY, enabled ? '1' : '0'); } catch { /* 隐私模式下只在本次有效 */ }
   patchTown({ plannerEnabled: enabled });
+};
+
+export const chooseCameraMode = (mode: CameraMode): void => {
+  saveCameraMode(mode);
+  patchTown(viewPatchForCameraMode(mode));
+};
+
+export const cycleCameraMode = (): CameraMode => {
+  const next = nextCameraMode(useTownStore.getState().cameraMode);
+  chooseCameraMode(next);
+  return next;
 };

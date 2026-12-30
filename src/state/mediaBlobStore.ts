@@ -22,12 +22,19 @@ export interface StoredMediaBlob {
   byteLength: number;
   lastAccessedAt: number;
   pinned: boolean;
+  title?: string;
+  ext?: string;
+  kind?: 'text' | 'midi';
 }
 
 export interface MediaBlobStore {
   get: (cid: string) => Promise<Uint8Array | null>;
   has: (cid: string) => Promise<boolean>;
-  put: (cid: string, bytes: Uint8Array, opts?: { pinned?: boolean }) => Promise<{ ok: boolean; error?: string }>;
+  put: (
+    cid: string,
+    bytes: Uint8Array,
+    opts?: { pinned?: boolean; title?: string; ext?: string; kind?: 'text' | 'midi' },
+  ) => Promise<{ ok: boolean; error?: string }>;
   setPinned: (cid: string, pinned: boolean) => Promise<boolean>;
   isPinned: (cid: string) => Promise<boolean>;
   delete: (cid: string) => Promise<void>;
@@ -136,7 +143,7 @@ export const createMediaBlobStore = (opts: CreateMediaBlobStoreOptions = {}): Me
   const put = async (
     cid: string,
     bytes: Uint8Array,
-    putOpts: { pinned?: boolean } = {},
+    putOpts: { pinned?: boolean; title?: string; ext?: string; kind?: 'text' | 'midi' } = {},
   ): Promise<{ ok: boolean; error?: string }> => {
     if (!isCidHex(cid)) return { ok: false, error: 'Invalid CID format' };
     if (bytes.byteLength <= 0 || bytes.byteLength > MAX_RELIC_BYTES) {
@@ -166,12 +173,18 @@ export const createMediaBlobStore = (opts: CreateMediaBlobStoreOptions = {}): Me
 
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
+    const title = putOpts.title?.trim().slice(0, 80) || existing?.title;
+    const ext = putOpts.ext?.trim().toLowerCase().slice(0, 16) || existing?.ext;
+    const kind = putOpts.kind ?? existing?.kind;
     const entry: StoredMediaBlob = {
       cid,
       bytes: copy,
       byteLength: copy.byteLength,
       lastAccessedAt: now(),
       pinned,
+      ...(title ? { title } : {}),
+      ...(ext ? { ext } : {}),
+      ...(kind ? { kind } : {}),
     };
     const writeTx = conn.transaction(STORE_BLOBS, 'readwrite');
     await txPromise(writeTx.objectStore(STORE_BLOBS).put(entry));
@@ -216,11 +229,14 @@ export const createMediaBlobStore = (opts: CreateMediaBlobStoreOptions = {}): Me
     const conn = await db();
     const tx = conn.transaction(STORE_BLOBS, 'readonly');
     const all = await txPromise<StoredMediaBlob[]>(tx.objectStore(STORE_BLOBS).getAll());
-    return all.map(({ cid, byteLength, lastAccessedAt, pinned }) => ({
+    return all.map(({ cid, byteLength, lastAccessedAt, pinned, title, ext, kind }) => ({
       cid,
       byteLength,
       lastAccessedAt,
       pinned,
+      ...(title ? { title } : {}),
+      ...(ext ? { ext } : {}),
+      ...(kind ? { kind } : {}),
     }));
   };
 

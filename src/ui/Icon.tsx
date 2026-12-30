@@ -11,6 +11,8 @@ const PATHS = {
   chevron: 'M6 9l6 6 6-6',
   soundOn: 'M11 5L6 9H3v6h3l5 4V5Zm4.5 3.5a5 5 0 0 1 0 7m2.8-9.8a9 9 0 0 1 0 12.6',
   soundOff: 'M11 5L6 9H3v6h3l5 4V5Zm5.5 4.5l5 5m0-5l-5 5',
+  camera: 'M4 8h3l2-2h6l2 2h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1Zm8 9a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7Z',
+  eye: 'M2.5 12S6 6 12 6s9.5 6 9.5 6-3.5 6-9.5 6-9.5-6-9.5-6Zm9.5 2.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6Z',
 } as const;
 export type IconName = keyof typeof PATHS;
 

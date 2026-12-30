@@ -193,17 +193,19 @@ describe('v2.0 Step 2: tabtown-core、tabtown-daemon 与 MCP 闭环', () => {
 
 describe('v2.0 Step 3 与分支覆盖补强', () => {
   test('视角切换保留第一人称并支持 V 循环进入上帝观测模式', () => {
-    useTownStore.setState({ viewMode: 'visitor', isFirstPerson: false });
+    useTownStore.setState({ cameraMode: '3d', viewMode: 'visitor', isFirstPerson: false });
     toggleView();
-    expect(useTownStore.getState()).toMatchObject({ viewMode: 'visitor', isFirstPerson: true });
+    expect(useTownStore.getState()).toMatchObject({ cameraMode: '1p', viewMode: 'visitor', isFirstPerson: true });
     toggleView();
-    expect(useTownStore.getState()).toMatchObject({ viewMode: 'observer', isFirstPerson: false });
+    expect(useTownStore.getState()).toMatchObject({ cameraMode: 'overview', viewMode: 'observer', isFirstPerson: false });
     toggleView();
-    expect(useTownStore.getState()).toMatchObject({ viewMode: 'visitor', isFirstPerson: false });
+    expect(useTownStore.getState()).toMatchObject({ cameraMode: '2.5d', viewMode: 'iso25d', isFirstPerson: false });
+    toggleView();
+    expect(useTownStore.getState()).toMatchObject({ cameraMode: '3d', viewMode: 'visitor', isFirstPerson: false });
     toggleObserver();
-    expect(useTownStore.getState().viewMode).toBe('observer');
+    expect(useTownStore.getState()).toMatchObject({ cameraMode: 'overview', viewMode: 'observer' });
     toggleObserver();
-    expect(useTownStore.getState().viewMode).toBe('visitor');
+    expect(useTownStore.getState()).toMatchObject({ cameraMode: '2.5d', viewMode: 'iso25d' });
   });
 
   test('Affordance 全分支与 decideRuin + prompt 统一上下文装配', () => {

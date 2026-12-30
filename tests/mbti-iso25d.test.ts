@@ -68,21 +68,25 @@ describe('MBTI GLB 角色模型与 2.5D 模式', () => {
   });
 
   test('2.5D 等距箱庭模式切换与 V 循环兼容', () => {
-    useTownStore.setState({ viewMode: 'iso25d', isFirstPerson: false });
+    useTownStore.setState({ cameraMode: '2.5d', viewMode: 'iso25d', isFirstPerson: false });
     toggleView();
-    expect(useTownStore.getState()).toMatchObject({ viewMode: 'visitor', isFirstPerson: false });
+    expect(useTownStore.getState()).toMatchObject({ cameraMode: '3d', viewMode: 'visitor', isFirstPerson: false });
     toggleIso25d();
     expect(useTownStore.getState().viewMode).toBe('iso25d');
     toggleIso25d();
     expect(useTownStore.getState().viewMode).toBe('visitor');
   });
 
-  test('cycleRenderView 单按钮切换 2.5D ↔ 3D', () => {
-    useTownStore.setState({ viewMode: 'iso25d', isFirstPerson: false });
+  test('cycleRenderView 单按钮循环切换 2.5D → 3D → 1P → 俯瞰 → 2.5D', () => {
+    useTownStore.setState({ cameraMode: '2.5d', viewMode: 'iso25d', isFirstPerson: false });
     cycleRenderView();
-    expect(useTownStore.getState()).toMatchObject({ viewMode: 'visitor', isFirstPerson: false });
+    expect(useTownStore.getState()).toMatchObject({ cameraMode: '3d', viewMode: 'visitor', isFirstPerson: false });
     cycleRenderView();
-    expect(useTownStore.getState()).toMatchObject({ viewMode: 'iso25d', isFirstPerson: false });
+    expect(useTownStore.getState()).toMatchObject({ cameraMode: '1p', viewMode: 'visitor', isFirstPerson: true });
+    cycleRenderView();
+    expect(useTownStore.getState()).toMatchObject({ cameraMode: 'overview', viewMode: 'observer', isFirstPerson: false });
+    cycleRenderView();
+    expect(useTownStore.getState()).toMatchObject({ cameraMode: '2.5d', viewMode: 'iso25d', isFirstPerson: false });
   });
 
   test('textSprite 支持窄 FOV 缩放、描边气泡与换行裁剪', () => {

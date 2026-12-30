@@ -16,22 +16,95 @@ export interface ViewMode {
 }
 export const DIST_MIN = 3;
 export const DIST_MAX = 52;
-const EYE_Y = 1.58;
-const CROUCH_DROP = 0.32;
-const LOW_POSE_EYE: Partial<Record<ActorRuntime['pose'], number>> = { sit: 1.52, lounge: 1.15, lie: 0.5, belly: 0.55, down: 0.4, weakened: 1.42 };
-const FOCUS_Y = 1.4;
-const SHOULDER_M = 0.75;
+export const THIRD_PERSON_DIST = 4.2;
+const EYE_Y = 1.52;
+const CROUCH_DROP = 0.34;
+const LOW_POSE_EYE: Partial<Record<ActorRuntime['pose'], number>> = { sit: 1.46, lounge: 1.15, lie: 0.5, belly: 0.55, down: 0.4, weakened: 1.4 };
+const FOCUS_Y = 1.55;
+const SHOULDER_M = 0.55;
 const SNAP_M = 20;
-const FOV_THIRD = 50;
+const FOV_THIRD = 58;
 const FOV_FIRST = 72;
 const FOV_RUN = 4;
 const GROUND_CLEARANCE = 0.35;
 const LOOK_AHEAD = 10;
 const SWAY_M = 0.16;
 
-export const FP_PITCH_LIMIT = (82 * Math.PI) / 180;
+export const FP_PITCH_LIMIT = (80 * Math.PI) / 180;
+export const TP_PITCH_MIN = (-25 * Math.PI) / 180;
+export const TP_PITCH_MAX = (68 * Math.PI) / 180;
 export const clampPitch = (pitch: number, { isFirstPerson, isLocked }: ViewMode): number =>
-  THREE.MathUtils.clamp(pitch, isFirstPerson ? -FP_PITCH_LIMIT : isLocked ? -0.35 : 0.12, isFirstPerson ? FP_PITCH_LIMIT : 1.35);
+  THREE.MathUtils.clamp(
+    pitch,
+    isFirstPerson ? -FP_PITCH_LIMIT : isLocked ? TP_PITCH_MIN : TP_PITCH_MIN,
+    isFirstPerson ? FP_PITCH_LIMIT : TP_PITCH_MAX,
+  );
+
+export interface SolidBox2D {
+  x: number;
+  z: number;
+  hx: number;
+  hz: number;
+  rot: number;
+  height: number;
+}
+
+/**
+ * Pure 2D OBB slab ray-cast pulling the 3D over-shoulder camera inward
+ * whenever a solid building wall blocks the player-to-camera line.
+ */
+export const computeThirdPersonCameraDist = (
+  origin: { x: number; y: number; z: number },
+  dir: { x: number; y: number; z: number },
+  desiredDist: number,
+  obstacles: readonly SolidBox2D[],
+  minDist = 0.75,
+  padding = 0.32,
+): number => {
+  let best = Math.max(minDist, desiredDist);
+  const lowY = Math.min(origin.y, origin.y + dir.y * desiredDist);
+  for (const box of obstacles) {
+    if (box.height + 0.25 < lowY) continue;
+    const cos = Math.cos(-box.rot);
+    const sin = Math.sin(-box.rot);
+    const relX = origin.x - box.x;
+    const relZ = origin.z - box.z;
+    // Transform origin & direction into OBB local frame
+    const ox = relX * cos + relZ * sin;
+    const oz = -relX * sin + relZ * cos;
+    const dx = dir.x * cos + dir.z * sin;
+    const dz = -dir.x * sin + dir.z * cos;
+    const hx = box.hx + padding;
+    const hz = box.hz + padding;
+
+    let tMin = -Infinity;
+    let tMax = Infinity;
+    if (Math.abs(dx) < 1e-6) {
+      if (ox < -hx || ox > hx) continue;
+    } else {
+      const tx1 = (-hx - ox) / dx;
+      const tx2 = (hx - ox) / dx;
+      tMin = Math.max(tMin, Math.min(tx1, tx2));
+      tMax = Math.min(tMax, Math.max(tx1, tx2));
+    }
+    if (Math.abs(dz) < 1e-6) {
+      if (oz < -hz || oz > hz) continue;
+    } else {
+      const tz1 = (-hz - oz) / dz;
+      const tz2 = (hz - oz) / dz;
+      tMin = Math.max(tMin, Math.min(tz1, tz2));
+      tMax = Math.min(tMax, Math.max(tz1, tz2));
+    }
+    if (tMax < tMin || tMax <= 0) continue;
+    const tHit = tMin > 0 ? tMin : 0;
+    if (tHit >= best) continue;
+    const hitY = origin.y + dir.y * tHit;
+    if (hitY <= box.height + 0.25) {
+      best = Math.max(minDist, tHit - 0.08);
+    }
+  }
+  return best;
+};
 
 /** 角色背对镜头时的朝向 */
 export const facingOf = (yaw: number): number => yaw + Math.PI;
@@ -59,19 +132,26 @@ export const createCameraRig = (self: ActorRuntime) => {
     return Math.sin(stride) * 0.028;
   };
 
-  const update = (camera: THREE.PerspectiveCamera, { yaw, pitch, dist }: Rig, { isFirstPerson, isLocked }: ViewMode, dt: number, isGrounded: boolean) => {
+  const update = (
+    camera: THREE.PerspectiveCamera,
+    { yaw, pitch, dist }: Rig,
+    { isFirstPerson, isLocked }: ViewMode,
+    dt: number,
+    isGrounded: boolean,
+    obstacles: readonly SolidBox2D[] = [],
+  ) => {
     const { pos } = self;
     const ease = (rate: number) => 1 - Math.exp(-dt * rate);
     const isFar = Math.hypot(pos.x - focus.x, pos.z - focus.z) > SNAP_M; // 传送后镜头直接跟上
-    const follow = isFar || isFirstPerson ? 1 : ease(isLocked ? 16 : 9);
-    eye += ((isFirstPerson ? eyeHeight(self) : FOCUS_Y) - eye) * ease(12);
+    const follow = isFar || isFirstPerson ? 1 : ease(isLocked ? 16 : 10);
+    eye += ((isFirstPerson ? eyeHeight(self) : FOCUS_Y) - eye) * ease(14);
     focus.x += (pos.x - focus.x) * follow;
     focus.z += (pos.z - focus.z) * follow;
     focus.y += (eye + pos.y + heightAt(pos.x, pos.z) - focus.y) * (isFar ? 1 : ease(isFirstPerson ? 30 : 12));
     const [sin, cos] = [Math.sin(yaw), Math.cos(yaw)];
     const [flat, rise] = [Math.cos(pitch), Math.sin(pitch)];
     const bob = isFirstPerson ? bobOf(dt, isGrounded) : 0;
-    shoulder += ((isLocked && !isFirstPerson ? SHOULDER_M : 0) - shoulder) * ease(10);
+    shoulder += ((!isFirstPerson ? SHOULDER_M : 0) - shoulder) * ease(10);
     const { dip, sway } = jolt.step(dt);
     const side = shoulder + sway * SWAY_M;
     look.set(focus.x + cos * side, focus.y + bob + dip + sway * SWAY_M * 0.5, focus.z - sin * side);
@@ -79,7 +159,13 @@ export const createCameraRig = (self: ActorRuntime) => {
       camera.position.copy(look);
       look.set(look.x - sin * flat * LOOK_AHEAD, look.y - rise * LOOK_AHEAD, look.z - cos * flat * LOOK_AHEAD);
     } else {
-      camera.position.set(look.x + sin * flat * dist, look.y + rise * dist, look.z + cos * flat * dist);
+      const dirX = sin * flat;
+      const dirY = rise;
+      const dirZ = cos * flat;
+      const safeDist = obstacles.length > 0
+        ? computeThirdPersonCameraDist({ x: look.x, y: look.y, z: look.z }, { x: dirX, y: dirY, z: dirZ }, dist, obstacles)
+        : dist;
+      camera.position.set(look.x + dirX * safeDist, look.y + dirY * safeDist, look.z + dirZ * safeDist);
       camera.position.y = Math.max(camera.position.y, heightAt(camera.position.x, camera.position.z) + GROUND_CLEARANCE);
     }
     camera.lookAt(look);

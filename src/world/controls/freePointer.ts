@@ -1,7 +1,9 @@
 import { getSmallvilleTemplate } from '../../../packages/core/src/protocol/smallvilleCatalog';
 import * as THREE from 'three';
 import { interact } from '../../app/interact';
+import { playEffect } from '../../app/sounds';
 import type { TownClient } from '../../app/townClient';
+import { isMcCameraMode, isTouchDevice } from '../../state/cameraMode';
 import { checkCatalogPlacement, cycleHotbarSlot, rotateMicroSpecY, sampleVoxelMaterial } from '../../state/ux';
 import { patchTown, showToast, useTownStore } from '../../state/useTownStore';
 import type { ChunkKey } from '../../types/protocol';
@@ -12,13 +14,13 @@ import { pointer } from '../pointer';
 import { heightAt } from '../relief';
 import { VOXEL_PALETTE } from '../voxel';
 import { clampPitch, type Rig } from './cameraRig';
-import type { LockedMouse } from './lockedMouse';
+import { executeMcRmb, type LockedMouse } from './lockedMouse';
 import { beginReply } from '../../app/reply';
 import { isCatalogPlacing, isMasonry, type Picker } from './picker';
+import { createWheelHotbarController, isScrollableOrModalTarget } from './wheelHotbar';
 import { t } from '../../i18n';
 
 const DRAG_THRESHOLD_PX = 6;
-/** 按住方块不动多久后开始连续搭建，以及之后的间隔 */
 const HOLD_DELAY_MS = 420;
 const HOLD_REPEAT_MS = 160;
 const MINE_HOLD_MS = 300;
@@ -31,7 +33,23 @@ interface FreePointerDeps {
   mouse: LockedMouse;
   zoom: (factor: number) => void;
   onWalk: (ground: THREE.Vector3) => void;
+  onOverviewPan?: (dx: number, dz: number) => void;
 }
+
+const isAnyModalOpen = (): boolean => {
+  const s = useTownStore.getState();
+  return (s.panel !== 'none' && s.panel !== 'debug')
+    || s.isArchiveMintOpen
+    || s.isChronicleOpen
+    || !!s.inspectedRelicId
+    || !!s.mediaStationId
+    || !!s.stationModalId
+    || !!s.inspectedArtifactId
+    || s.isChatSheetOpen
+    || s.isPoseMenuOpen
+    || s.isCraftOpen
+    || !!s.postcard;
+};
 
 /** Place the currently armed Smallville catalog item or custom MicroSculpt ghost at (x, z). */
 export const placeCatalogAt = (town: TownClient, x: number, z: number): boolean => {
@@ -60,12 +78,17 @@ export const placeCatalogAt = (town: TownClient, x: number, z: number): boolean 
   return true;
 };
 
-/** 触屏与“拖动视角”模式：拖动转视角、双指缩放、点地面走过去、按在地块上搭方块，支持吸管与长按采集 */
-export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWalk }: FreePointerDeps) => {
-  const active = new Map<number, { x: number; y: number }>();
+/**
+ * 触屏、2.5D、俯瞰及未锁定状态下的指针交互：
+ * - 3D/1P 桌面端单击画布锁定准星（绝不在触屏上调用 requestPointerLock）
+ * - 滚轮在全部视角专用于切换快捷栏 1-8（含防抖与弹窗滚动隔离）
+ * - Alt+滚轮仅在 2.5D / 俯瞰微调镜头距离
+ * - 俯瞰模式下右键拖动平移镜头
+ */
+export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWalk, onOverviewPan }: FreePointerDeps) => {
+  const active = new Map<number, { x: number; y: number; button: number }>();
   let dragged = 0;
   let pinch = 0;
-  /** 正在搭方块的那根手指；此时拖动不转视角 */
   let mason: number | null = null;
   let masonChunk: ChunkKey | null = null;
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
@@ -73,8 +96,12 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
   let mineStart = 0;
 
   const wantsLock = (e: PointerEvent) => {
-    const { controls, viewMode, isFirstPerson } = useTownStore.getState();
-    return e.pointerType === 'mouse' && viewMode === 'visitor' && (isFirstPerson || controls === 'mc');
+    const { cameraMode, isBuilding } = useTownStore.getState();
+    return e.pointerType === 'mouse'
+      && !isTouchDevice()
+      && isMcCameraMode(cameraMode)
+      && !isBuilding
+      && !isAnyModalOpen();
   };
   const stopMine = () => {
     cancelAnimationFrame(mineRaf);
@@ -101,7 +128,6 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     showToast(t('已吸取材质：{0}', VOXEL_PALETTE[mat]?.name ?? `#${mat}`));
     return true;
   };
-  /** 按在地块上就开始搭；按在别处仍是转视角 */
   const startMasonry = (e: PointerEvent) => {
     picker.aimAt(e);
     if (!pointer.plot) return;
@@ -133,16 +159,31 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
   };
 
+  const wheelCtrl = createWheelHotbarController({
+    onStep: (step) => {
+      const { inventory } = useTownStore.getState();
+      town.equipSlot(cycleHotbarSlot(inventory.heldSlot, step, inventory.capacity));
+      playEffect('tap');
+    },
+  });
+
   const onDown = (e: PointerEvent) => {
     if (mouse.isLocked()) return;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
-    // Middle-click or Alt+Click eyedropper in plot-build mode
     if (isMasonry() && (e.button === 1 || (e.button === 0 && e.altKey))) {
       e.preventDefault();
       pickEyedropper(e);
       return;
     }
-    // Right-click in unlocked mode: place block/object in build mode or interact with target
+    const { cameraMode } = useTownStore.getState();
+    // Overview mode tracks right-drag for smooth horizontal panning
+    if (e.button === 2 && cameraMode === 'overview') {
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      active.set(e.pointerId, { x: e.clientX, y: e.clientY, button: 2 });
+      dragged = 0;
+      return;
+    }
     if (e.button === 2) {
       e.preventDefault();
       const ground = picker.aimAt(e);
@@ -150,6 +191,10 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
       if (isMasonry() && pointer.plot) return void town.mason.begin(pointer.plot.chunk, pointer.plot.hit);
       if (isCatalogPlacing() && ground) return void placeCatalogAt(town, ground.x, ground.z);
       if (isBuilding && ground) return void town.buildAt(ground.x, ground.z, useTownStore.getState().buildRotY);
+      if (isMcCameraMode(cameraMode) && !isAnyModalOpen()) {
+        executeMcRmb(town, mouse.release, ground);
+        return;
+      }
       const hitObj = picker.interactable();
       if (hitObj?.kind === 'artifact') return patchTown({ inspectedArtifactId: hitObj.id, inspectedId: null });
       const picked = picker.actor();
@@ -157,7 +202,7 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
       return interact(town);
     }
     canvas.setPointerCapture(e.pointerId);
-    active.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    active.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button });
     if (active.size === 1) dragged = 0;
     pinch = pinchDistance();
     if (active.size > 1) stopMasonry();
@@ -169,17 +214,21 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     const prev = active.get(e.pointerId);
     if (!prev) return;
     const [dx, dy] = [e.clientX - prev.x, e.clientY - prev.y];
-    active.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    active.set(e.pointerId, { x: e.clientX, y: e.clientY, button: prev.button });
     dragged += Math.hypot(dx, dy);
+    const { cameraMode } = useTownStore.getState();
     if (active.size > 1) {
       const next = pinchDistance();
-      if (pinch && next) zoom(pinch / next);
+      if (pinch && next && (cameraMode === '2.5d' || cameraMode === 'overview')) zoom(pinch / next);
       pinch = next;
     } else if (mason === e.pointerId) {
       if (dragged <= DRAG_THRESHOLD_PX || !masonChunk) return;
       clearTimeout(holdTimer);
       stopMine();
       town.mason.drag(...rayInPlot(masonChunk, picker.ray));
+    } else if (prev.button === 2 && cameraMode === 'overview' && onOverviewPan) {
+      const panScale = 0.045;
+      onOverviewPan(dx * panScale, dy * panScale);
     } else if (dragged > DRAG_THRESHOLD_PX) {
       rig.yaw -= dx * 0.006;
       rig.pitch = clampPitch(rig.pitch + dy * 0.004, useTownStore.getState());
@@ -187,8 +236,9 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
   };
   const tap = (e: PointerEvent) => {
     const ground = picker.aimAt(e);
-    const { isBuilding, buildRotY } = useTownStore.getState();
+    const { isBuilding, buildRotY, cameraMode } = useTownStore.getState();
     if (isCatalogPlacing() && ground) return void placeCatalogAt(town, ground.x, ground.z);
+    if (cameraMode === 'overview') return;
     const speaking = isBuilding ? null : picker.bubble();
     if (speaking) return beginReply(speaking);
     const picked = isBuilding ? null : picker.actor();
@@ -211,16 +261,18 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     mouse.lock();
   };
   const onWheel = (e: WheelEvent) => {
-    e.preventDefault();
     if (mouse.isLocked()) return;
-    const { isFirstPerson, inventory } = useTownStore.getState();
-    // In First-Person, wheel switches hotbar slots 1–8; keep scroll for zoom in 2.5D/3rd-person.
-    if (isFirstPerson && !isMasonry()) {
-      const next = cycleHotbarSlot(inventory.heldSlot, e.deltaY, inventory.capacity);
-      town.equipSlot(next);
+    if (isScrollableOrModalTarget(e.target)) return;
+    const result = wheelCtrl.handle(e);
+    if (result === 'alt_zoom') {
+      const { cameraMode } = useTownStore.getState();
+      if (cameraMode === '2.5d' || cameraMode === 'overview') {
+        e.preventDefault();
+        zoom(Math.exp(e.deltaY * 0.001));
+      }
       return;
     }
-    zoom(Math.exp(e.deltaY * 0.001));
+    if (result === 'hotbar') e.preventDefault();
   };
   const onContext = (e: Event) => e.preventDefault();
   const onAux = (e: MouseEvent) => {
@@ -231,7 +283,7 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
   canvas.addEventListener('pointermove', onMove);
   canvas.addEventListener('pointerup', onUp);
   canvas.addEventListener('pointercancel', onUp);
-  canvas.addEventListener('wheel', onWheel, { passive: false });
+  window.addEventListener('wheel', onWheel, { passive: false });
   canvas.addEventListener('contextmenu', onContext);
   canvas.addEventListener('auxclick', onAux);
   return () => {
@@ -240,7 +292,7 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     canvas.removeEventListener('pointermove', onMove);
     canvas.removeEventListener('pointerup', onUp);
     canvas.removeEventListener('pointercancel', onUp);
-    canvas.removeEventListener('wheel', onWheel);
+    window.removeEventListener('wheel', onWheel);
     canvas.removeEventListener('contextmenu', onContext);
     canvas.removeEventListener('auxclick', onAux);
   };
