@@ -86,6 +86,18 @@ export const isCustomInspectableArtifact = (art: SemanticArtifact): boolean => {
   return true;
 };
 
+/** Canonical portal landmark recognizer shared across ALL chunks (0_0 and remote chunks). */
+export const isPortalArtifact = (art: SemanticArtifact | null | undefined): boolean =>
+  Boolean(
+    art && (
+      art.propKind === 'portal_arch'
+      || art.propKind === 'portal'
+      || art.propKind === 'portal_gate'
+      || art.catalogId === 'portal_arch'
+      || art.catalogId === 'portal_gate'
+    ),
+  );
+
 /** Short localized verb for direct RMB interaction, or `null` for plain decorative/building artifacts. */
 export const getPrimaryActionLabel = (art: SemanticArtifact, inv: ActorInventory): string | null => {
   if (art.station?.kind === 'gramophone' || art.catalogId === 'gramophone') {
@@ -103,6 +115,7 @@ export const getPrimaryActionLabel = (art: SemanticArtifact, inv: ActorInventory
   if (art.station?.kind === 'smelter' || art.catalogId === 'cooking_stove') return t('打开炉灶');
   if (art.station?.kind === 'workbench' || art.catalogId === 'craft_workbench') return t('打开工作台');
   if (art.relic) return t('拾取');
+  if (isPortalArtifact(art)) return t('开启传送门');
   if (art.propKind === 'lamp' || art.catalogId === 'street_lamp') return t('开关路灯');
   if (art.propKind === 'fountain' || art.catalogId === 'fountain') return t('许愿');
   if (art.catalogId === 'upright_piano' || art.catalogId === 'piano') return t('弹奏');

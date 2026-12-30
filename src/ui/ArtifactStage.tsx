@@ -16,6 +16,7 @@ import {
   isArtifactDamaged,
   isArtifactOwner,
   isArtifactStageInputElement,
+  isPortalArtifact,
 } from '../world/directActions';
 import { EaselPad, LeaveNote } from './ArtifactToys';
 import { BallotBoxSection } from './BallotBoxSection';
@@ -93,6 +94,10 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
   };
 
   const runPrimary = (): boolean => {
+    if (isPortalArtifact(artifact)) {
+      patchTown({ inspectedArtifactId: null, panel: 'portal' });
+      return true;
+    }
     if (artifact.propKind === 'lamp') {
       const err = town.toggleLamp(artifact.artifactId);
       if (err) showToast(err);
@@ -114,7 +119,8 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
     }
     return false;
   };
-  const hasPrimary = artifact.propKind === 'lamp'
+  const hasPrimary = isPortalArtifact(artifact)
+    || artifact.propKind === 'lamp'
     || artifact.propKind === 'fountain'
     || artifact.propKind === 'bench'
     || Boolean(gramophone && gramDisc);
@@ -236,6 +242,13 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
       {canEdit && <StationModal artifact={artifact} />}
       {artifact.lastActorName && <p className="hint">{t('最近使用：{0}', cleanText(artifact.lastActorName))}</p>}
       {!canEdit && <p className="hint">{t('这件东西现在不让你动')}</p>}
+      {isPortalArtifact(artifact) && (
+        <div className="artifact-actions">
+          <button type="button" className="primary" onClick={runPrimary}>
+            <kbd>E</kbd>{t('开启传送门')}
+          </button>
+        </div>
+      )}
       {artifact.propKind === 'lamp' && (
         <div className="artifact-actions">
           <button type="button" onClick={runPrimary}>

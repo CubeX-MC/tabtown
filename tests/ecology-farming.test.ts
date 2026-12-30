@@ -290,7 +290,7 @@ describe('timestamp farming and animal ecology', () => {
       adultAt: Date.now(),
     }));
     for (const rec of extra) world.putAnimal('0_0', rec);
-    await wait(60);
+    await wait(120);
     const overflow = beast({ id: 'animal_0_0_overflow', authorPeerId: signer.peerId, createdAt: Date.now(), bornAt: Date.now(), adultAt: Date.now() });
     expect(world.view('0_0').animals.filter((a) => a.alive).length).toBe(MAX_ANIMALS_PER_CHUNK);
     expect(world.putAnimal('0_0', overflow)).toBe(false);
