@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { lerpAngle } from '../app/haulRuntime';
@@ -10,14 +10,16 @@ import { glowMaterial, mergeParts } from './geometry';
 import { layoutOf } from './layout';
 import { buildingsOfChunk } from './townBuildings';
 
-const BuildingMesh = ({ chunk, buildingId }: { chunk: string; buildingId: string }) => {
-  const artifacts = useTownStore((s) => s.artifacts);
-  const hauls = useTownStore((s) => s.activeHauls);
+const WEAR_MAT_FULL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#ffffff' });
+const WEAR_MAT_WORN = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#c8b8a4' });
+const WEAR_MAT_CRIT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#6a5848' });
+
+const BuildingMesh = memo(({ chunk, buildingId }: { chunk: string; buildingId: string }) => {
+  const artifactKey = `bldg_${buildingId}`;
+  const artifact = useTownStore((s) => s.artifacts.find((a) => a.artifactId === artifactKey));
   const groupRef = useRef<THREE.Group>(null);
   const building = buildingsOfChunk(chunk as `${number}_${number}`).find((b) => b.id === buildingId);
-  const artifact = artifacts.find((a) => a.artifactId === `bldg_${buildingId}`);
-  const haul = hauls.find((h) => h.artifactId === `bldg_${buildingId}`);
-  const yawRef = useRef(haul?.rot ?? artifact?.rot ?? 0);
+  const yawRef = useRef(artifact?.rot ?? 0);
   const { solidGeo, glowGeo } = useMemo(() => {
     if (!building) return { solidGeo: null, glowGeo: null };
     const item = layoutOf(chunk as `${number}_${number}`).items[building.itemIndex];
@@ -28,15 +30,14 @@ const BuildingMesh = ({ chunk, buildingId }: { chunk: string; buildingId: string
       glowGeo: parts.glow.length ? mergeParts(parts.glow) : null,
     };
   }, [building, chunk]);
-  const material = useMemo(() => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05 }), []);
   useEffect(() => () => {
     solidGeo?.dispose();
     glowGeo?.dispose();
-    material.dispose();
-  }, [solidGeo, glowGeo, material]);
+  }, [solidGeo, glowGeo]);
   useFrame((_, dt) => {
     const g = groupRef.current;
     if (!g || !building) return;
+    const haul = useTownStore.getState().activeHauls.find((h) => h.artifactId === artifactKey);
     const center = chunkCenter(chunk as `${number}_${number}`);
     const x = haul?.x ?? artifact?.pos?.x ?? center.x + building.x;
     const z = haul?.z ?? artifact?.pos?.z ?? center.z + building.z;
@@ -50,12 +51,12 @@ const BuildingMesh = ({ chunk, buildingId }: { chunk: string; buildingId: string
   });
   if (!building || !solidGeo || artifact?.dismantled || (artifact && resolveArtifactPhysics(artifact).durability <= 0)) return null;
   const center = chunkCenter(chunk as `${number}_${number}`);
-  const x = haul?.x ?? artifact?.pos?.x ?? center.x + building.x;
-  const z = haul?.z ?? artifact?.pos?.z ?? center.z + building.z;
-  const rot = haul?.rot ?? artifact?.rot ?? 0;
+  const x = artifact?.pos?.x ?? center.x + building.x;
+  const z = artifact?.pos?.z ?? center.z + building.z;
+  const rot = artifact?.rot ?? 0;
   const physics = artifact ? resolveArtifactPhysics(artifact) : null;
   const wear = physics ? physics.durability / physics.maxDurability : 1;
-  material.color.set(wear < 0.35 ? '#6a5848' : wear < 0.7 ? '#c8b8a4' : '#ffffff');
+  const material = wear < 0.35 ? WEAR_MAT_CRIT : wear < 0.7 ? WEAR_MAT_WORN : WEAR_MAT_FULL;
   return (
     <group
       ref={groupRef}
@@ -67,11 +68,12 @@ const BuildingMesh = ({ chunk, buildingId }: { chunk: string; buildingId: string
         if (artifact) patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
       }}
     >
-      <mesh geometry={solidGeo} material={material} castShadow receiveShadow />
-      {glowGeo && <mesh geometry={glowGeo} material={glowMaterial} />}
+      <mesh geometry={solidGeo} material={material} castShadow receiveShadow dispose={null} />
+      {glowGeo && <mesh geometry={glowGeo} material={glowMaterial} dispose={null} />}
     </group>
   );
-};
+});
+BuildingMesh.displayName = 'BuildingMesh';
 
 export const BuildingsLayer = () => {
   const windowKeys = useTownStore((s) => s.window);

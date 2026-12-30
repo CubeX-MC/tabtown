@@ -97,6 +97,7 @@ export const sampleVoxelMaterial = (cells: Uint8Array, x: number, y: number, z: 
   return mat > 0 && mat < 16 ? mat : null;
 };
 
+import { CHAT_PROXIMITY_RADIUS_M } from '../../packages/core/src/protocol/salience';
 /** Determine chat broadcast scope based on proximity to an active `plaza_microphone`. */
 export const chatScopeAt = (
   pos: { x: number; z: number },
@@ -104,7 +105,7 @@ export const chatScopeAt = (
   now = Date.now(),
 ): { channel: 'proximity' | 'chunk'; isMic: boolean; radiusM: number } => {
   const isMic = isNearActiveMic(pos, artifacts, undefined, now);
-  return { channel: isMic ? 'chunk' : 'proximity', isMic, radiusM: 15 };
+  return { channel: isMic ? 'chunk' : 'proximity', isMic, radiusM: CHAT_PROXIMITY_RADIUS_M };
 };
 
 /** Normalize virtual joystick drag vector with deadzone, clamped magnitude, and outer-rim sprint flag. */

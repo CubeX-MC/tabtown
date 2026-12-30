@@ -81,7 +81,7 @@ export const SpriteMesh = memo(({ id }: { id: string }) => {
   return (
     <group ref={root}>
       <group ref={hull}>
-        <mesh geometry={parts.shell} material={flatMaterial} castShadow />
+        <mesh geometry={parts.shell} material={flatMaterial} />
         <mesh geometry={parts.glow} material={glowMaterial} />
         <mesh ref={spinner} geometry={parts.spinner} material={flatMaterial} position={SPINNER_AT[isLantern ? 1 : 0]} />
       </group>

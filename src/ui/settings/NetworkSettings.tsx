@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useTown } from '../../app/context';
 import { DEFAULT_RELAYS, isValidRelayUrl, loadRelayConfig, saveRelayConfig, type RelayConfig } from '../../net/relays';
-import { formatTurnLines, isValidEndpoint, parseTurnLines } from '../../net/turn';
+import { formatTurnLines, isValidEndpoint, loadCustomIceJson, parseCustomIceJson, parseTurnLines, saveCustomIceJson } from '../../net/turn';
+import { ConnectionDiagnostics } from './ConnectionDiagnostics';
 import { ReachHelp } from './ReachHelp';
 import { downloadText } from '../download';
 import { showToast, useTownStore } from '../../state/useTownStore';
@@ -33,14 +34,17 @@ export const NetworkSettings = () => {
   const trouble = useTownStore((s) => s.network.trouble);
   const file = useRef<HTMLInputElement>(null);
   const [drafts, setDrafts] = useState<Drafts>(toDrafts(DEFAULT_RELAYS));
+  const [customIceJson, setCustomIceJson] = useState<string>(() => loadCustomIceJson());
 
   useEffect(() => {
     loadRelayConfig().then((c) => setDrafts(toDrafts(c)), reportError);
   }, []);
 
-  const save = async (config: RelayConfig) => {
+  const save = async (config: RelayConfig, nextCustomIceJson: string) => {
     const invalid = [...config.nostr, ...config.torrent, ...config.mqtt].find((url) => !isValidRelayUrl(url));
     if (invalid) throw new Error(t('地址无效，需要以 wss:// 开头：{0}', invalid));
+    parseCustomIceJson(nextCustomIceJson);
+    saveCustomIceJson(nextCustomIceJson);
     await saveRelayConfig(config);
     window.location.reload();
   };
@@ -64,6 +68,7 @@ export const NetworkSettings = () => {
 
   return (
     <div className="stack">
+      <ConnectionDiagnostics />
       {(trouble === 'hidden' || trouble === 'local') && <ReachHelp trouble={trouble} hasTurn={turnServers > 0} />}
       <ul className="relays">
         {relays.map((r) => <li key={r.url} className={r.alive ? 'up' : 'down'}>{r.url.replace('wss://', '')}<span>{r.alive ? t('在线') : t('离线')}</span></li>)}
@@ -84,11 +89,21 @@ export const NetworkSettings = () => {
           <label>{t('或：换取临时凭证的地址')}
             <input value={drafts.turnEndpoint} spellCheck={false} placeholder="https://" onChange={(e) => setDrafts({ ...drafts, turnEndpoint: e.target.value })} />
           </label>
+          <label>{t('自定义 TURN / ICE 服务器（JSON，仅存本机）')}
+            <textarea
+              rows={3}
+              value={customIceJson}
+              spellCheck={false}
+              data-testid="custom-ice-json"
+              placeholder='[{"urls":"turns:turn.example.com:443?transport=tcp","username":"u","credential":"p"}]'
+              onChange={(e) => setCustomIceJson(e.target.value)}
+            />
+          </label>
         </div>
       </details>
       <div className="row wrap">
-        <button type="button" className="primary" onClick={() => void (async () => save(fromDrafts(drafts)))().catch(reportError)}>{t('保存并重连')}</button>
-        <button type="button" onClick={() => save(DEFAULT_RELAYS).catch(reportError)}>{t('恢复默认')}</button>
+        <button type="button" className="primary" onClick={() => void (async () => save(fromDrafts(drafts), customIceJson))().catch(reportError)}>{t('保存并重连')}</button>
+        <button type="button" onClick={() => save(DEFAULT_RELAYS, '').catch(reportError)}>{t('恢复默认')}</button>
       </div>
       <h3>{t('街区记忆')}</h3>
       <label className="check">

@@ -1,6 +1,24 @@
-import { classifyCandidates, diagnose, type Reach, type Trouble } from '../../packages/core/src/net/reach';
+import {
+  classifyCandidates,
+  diagnose,
+  summarizeConnectionDiagnostics,
+  type ConnectionDiagnosticSummary,
+  type DiagnosticHintCode,
+  type Reach,
+  type RelayCountSummary,
+  type Trouble,
+} from '../../packages/core/src/net/reach';
 
-export { classifyCandidates, diagnose, type Reach, type Trouble };
+export {
+  classifyCandidates,
+  diagnose,
+  summarizeConnectionDiagnostics,
+  type ConnectionDiagnosticSummary,
+  type DiagnosticHintCode,
+  type Reach,
+  type RelayCountSummary,
+  type Trouble,
+};
 
 const GATHER_TIMEOUT_MS = 6_000;
 

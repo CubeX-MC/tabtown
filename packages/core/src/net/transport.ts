@@ -217,6 +217,7 @@ export interface CoreNetworkStats {
   relays: RelayHealth[];
   directPeers: number;
   trouble: Trouble;
+  reach?: Reach;
   rejected: Partial<Record<CoreRejectReason | 'rate' | 'transform' | 'speed', number>>;
 }
 
@@ -566,6 +567,7 @@ export const createWebRtcTransport = <
         relays: relayHealth(pool),
         directPeers: authed().length,
         trouble: diagnose(reach, isStuck, authed().length),
+        reach,
         rejected: { ...rejected },
       };
     },

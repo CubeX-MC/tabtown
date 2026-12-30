@@ -13,8 +13,11 @@ import { evaluateGramophoneState, evaluateSmelterState, summarizeStationForAgent
 import { escapeUntrustedWorldText, wrapUntrustedArtifactText, type SemanticArtifact } from './v2_1.js';
 
 export const CROUCH_STEALTH_RANGE_M = 3.5;
+export const CHAT_PROXIMITY_RADIUS_M = 32;
+export const CHAT_HEARING_LIMIT_M = 38;
+export const DISTRESS_CALL_RADIUS_M = 45;
 export const GRAMOPHONE_HEAR_RANGE_M = 22;
-export const DISTRESS_HEAR_RANGE_M = 24;
+export const DISTRESS_HEAR_RANGE_M = DISTRESS_CALL_RADIUS_M;
 export const PIANO_HEAR_RANGE_M = 18;
 export const SOUND_RECENCY_MS = 30_000;
 export const TOWN_PLAZA_RADIUS_M = 13;

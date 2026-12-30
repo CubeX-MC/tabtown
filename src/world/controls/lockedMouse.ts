@@ -150,6 +150,10 @@ export const executeMcRmb = (
       release();
       patchTown({ stationModalId: action.artifactId, inspectedArtifactId: null, mediaStationId: null });
       return;
+    case 'inspect_artifact':
+      release();
+      patchTown({ inspectedArtifactId: action.artifactId, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });
+      return;
     case 'pickup_relic': {
       const err = town.pickupRelicArtifact(action.artifactId);
       if (err) showToast(err);
@@ -206,6 +210,11 @@ export const executeMcRmb = (
       return;
     case 'place_held_relic': {
       const err = town.placeRelicArtifact(action.slotIndex, action.x, action.z);
+      if (err) showToast(err);
+      return;
+    }
+    case 'place_held_artifact': {
+      const err = town.placeCarriedArtifact(action.slotIndex, { x: action.x, z: action.z });
       if (err) showToast(err);
       return;
     }

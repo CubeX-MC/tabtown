@@ -76,7 +76,7 @@ export interface ChatEntry {
   isEchoed?: boolean;
   /** 经附议或钟楼升级为全区可见 */
   isAmplified?: boolean;
-  /** 发言发生位置，用于人类前端 >15m 纯 AI 互聊折叠 */
+  /** 发言发生位置，用于人类前端 >32m 纯 AI 互聊折叠 */
   pos?: Vec3;
   /** 是否属于 AI 间的自主发言（供聊天面板折叠） */
   isAiChatter?: boolean;
