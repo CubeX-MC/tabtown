@@ -21,6 +21,7 @@ import {
 } from './landmarkGeometry';
 import { buildPrefab } from './prefabs';
 import { heightAt } from './relief';
+import { isPortalArtifact } from './directActions';
 import { ResonanceBell } from './ResonanceBell';
 
 const PREFAB_KINDS = new Set<string>(['bench', 'lamp', 'tree', 'signpost', 'stall', 'cube_block', 'lighthouse', 'knowledge_pavilion', 'portal_gate', 'sculpture', 'native_cradle']);
@@ -166,6 +167,10 @@ const PropMesh = memo(({ artifact }: { artifact: SemanticArtifact }) => {
       onClick={(e) => {
         if (useTownStore.getState().cameraMode !== '2.5d') return;
         e.stopPropagation();
+        if (isPortalArtifact(artifact)) {
+          patchTown({ panel: 'portal', inspectedArtifactId: null, inspectedId: null, mediaStationId: null, stationModalId: null });
+          return;
+        }
         patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null, mediaStationId: null });
       }}
     >

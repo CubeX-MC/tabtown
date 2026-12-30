@@ -11,6 +11,7 @@ import {
   findHeldRepairMaterial,
   isArtifactDamaged,
   isCustomInspectableArtifact,
+  isPortalArtifact,
   resolveActiveTargetArtifact,
 } from '../world/directActions';
 import { pointer } from '../world/pointer';
@@ -276,6 +277,13 @@ export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): v
       interactWithGramophone(town, art, opts.shiftKey);
       return;
     }
+    if (isPortalArtifact(art)) {
+      if (typeof document !== 'undefined' && document.pointerLockElement) {
+        try { document.exitPointerLock(); } catch { /* ignore */ }
+      }
+      patchTown({ panel: 'portal', inspectedArtifactId: null, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });
+      return;
+    }
     if (isCustomInspectableArtifact(art)) {
       if (typeof document !== 'undefined' && document.pointerLockElement) {
         try { document.exitPointerLock(); } catch { /* ignore */ }
@@ -319,6 +327,8 @@ export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): v
       || art?.catalogId === 'cooking_stove' || art?.catalogId === 'craft_workbench';
     if (art?.station?.kind === 'archive_desk' || art?.catalogId === 'archive_desk') {
       patchTown({ isArchiveMintOpen: true, inspectedArtifactId: null, mediaStationId: null, stationModalId: null });
+    } else if (isPortalArtifact(art)) {
+      patchTown({ panel: 'portal', inspectedArtifactId: null, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });
     } else if (art?.relic) {
       patchTown({ inspectedRelicId: art.relic.id, inspectedArtifactId: null, mediaStationId: null, inspectedId: null });
     } else if (media) {

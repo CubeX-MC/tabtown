@@ -1,7 +1,9 @@
+import { useEffect } from 'react';
 import { useTown } from '../app/context';
 import { useTownStore } from '../state/useTownStore';
 import type { ChunkKey } from '../types/protocol';
 import { chunkKey } from '../types/world';
+import { isArtifactStageInputElement } from '../world/directActions';
 import { closePanel, Modal } from './Modal';
 import { t } from '../i18n';
 
@@ -11,6 +13,18 @@ export const PortalModal = () => {
   const town = useTown();
   const heat = useTownStore((s) => s.heatmap);
   const current = useTownStore((s) => s.chunk);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.metaKey || e.altKey || e.ctrlKey) return;
+      if (isArtifactStageInputElement(e.target) || isArtifactStageInputElement(document.activeElement)) return;
+      if (e.code === 'KeyE' || e.code === 'Escape') {
+        e.preventDefault();
+        closePanel();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   const go = (to: ChunkKey) => {
     closePanel();
     town.teleport(to);

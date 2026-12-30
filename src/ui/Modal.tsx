@@ -26,7 +26,10 @@ export const Modal = ({ title, children, onClose = closePanel }: { title: string
       <div className="modal-body">
         <header>
           <h2>{title}</h2>
-          <button type="button" onClick={onClose}>{t('关闭')}</button>
+          <button type="button" className="panel-close-btn" onClick={onClose} aria-label={t('关闭')}>
+            <span className="close-x" aria-hidden="true">×</span>
+            <kbd>Esc</kbd>
+          </button>
         </header>
         {children}
       </div>
