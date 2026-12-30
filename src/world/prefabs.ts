@@ -14,26 +14,42 @@ const legs = (dx: number, h: number, dz: number, color: string, width = 0.1) =>
 
 const BUILDERS: Record<PrefabId, (color: string) => THREE.BufferGeometry[]> = {
   bench: (c) => [
-    ...[-1, 0, 1].map((i) => box(1.7, 0.09, 0.155, c, { at: [0, 0.48, i * 0.172] })),
-    ...[-1, 1].map((i) => box(1.7, 0.18, 0.08, c, { at: [0, 0.82 + i * 0.11, -0.24 - i * 0.017], rot: [-0.15, 0, 0] })),
-    ...legs(0.72, 0.46, 0.18, DARK),
-    ...[-0.72, 0.72].flatMap((x) => [
-      box(0.09, 0.59, 0.07, DARK, { at: [x, 0.7, -0.29], rot: [-0.15, 0, 0] }),
-      box(0.08, 0.21, 0.08, DARK, { at: [x, 0.61, 0.18] }),
-      box(0.12, 0.06, 0.55, WOOD, { at: [x, 0.72, -0.04] }),
-      blob(0.035, BRASS, { at: [x, 0.93, -0.215] }),
+    // Contoured 3-slat seat facing canonical +Z
+    box(1.74, 0.075, 0.15, c, { at: [0, 0.47, -0.175], rot: [0.06, 0, 0] }),
+    box(1.74, 0.075, 0.15, c, { at: [0, 0.46, 0] }),
+    box(1.74, 0.075, 0.15, c, { at: [0, 0.475, 0.175], rot: [-0.1, 0, 0] }),
+    // Slatted gently curved backrest on -Z side
+    box(1.74, 0.15, 0.07, c, { at: [0, 0.72, -0.255], rot: [-0.18, 0, 0] }),
+    box(1.74, 0.16, 0.07, c, { at: [0, 0.91, -0.295], rot: [-0.26, 0, 0] }),
+    // Sculpted cast-iron/dark-wood side frames, curved armrests & leg scrolls
+    ...legs(0.74, 0.45, 0.19, DARK, 0.085),
+    ...[-0.74, 0.74].flatMap((x) => [
+      box(0.085, 0.56, 0.075, DARK, { at: [x, 0.72, -0.28], rot: [-0.2, 0, 0] }),
+      box(0.08, 0.24, 0.075, DARK, { at: [x, 0.58, 0.19] }),
+      box(0.085, 0.06, 0.42, DARK, { at: [x, 0.06, 0] }),
+      box(0.115, 0.055, 0.52, WOOD, { at: [x, 0.7, -0.04], rot: [0.04, 0, 0] }),
+      blob(0.036, BRASS, { at: [x, 0.91, -0.26] }),
+      blob(0.024, BRASS, { at: [x, 0.515, 0.175] }),
     ]),
   ],
   lamp: (c) => [
-    cylinder(0.16, 0.22, 0.25, 6, c, { at: [0, 0.12, 0] }),
-    cylinder(0.05, 0.07, 2.58, 6, c, { at: [0, 1.52, 0] }),
-    cylinder(0.09, 0.15, 0.46, 6, c, { at: [0, 0.47, 0] }),
-    cylinder(0.11, 0.11, 0.06, 6, BRASS, { at: [0, 0.7, 0] }),
-    cylinder(0.24, 0.07, 0.11, 6, c, { at: [0, 2.77, 0] }),
-    ...legs(0.155, 0.39, 0.155, c, 0.035).map((g) => g.translate(0, 2.81, 0)),
-    cylinder(0.32, 0.32, 0.04, 6, BRASS, { at: [0, 3.2, 0] }),
-    cone(0.34, 0.23, 6, c, { at: [0, 3.33, 0] }),
-    blob(0.06, BRASS, { at: [0, 3.45, 0] }),
+    // Stepped octagonal plinth base + ornate collar
+    cylinder(0.17, 0.25, 0.22, 8, STONE, { at: [0, 0.11, 0] }),
+    cylinder(0.14, 0.19, 0.16, 8, c, { at: [0, 0.29, 0] }),
+    cylinder(0.1, 0.145, 0.42, 8, c, { at: [0, 0.56, 0] }),
+    cylinder(0.12, 0.12, 0.06, 8, BRASS, { at: [0, 0.78, 0] }),
+    // Fluted slender post
+    cylinder(0.05, 0.072, 1.98, 8, c, { at: [0, 1.78, 0] }),
+    cylinder(0.095, 0.095, 0.045, 8, BRASS, { at: [0, 2.66, 0] }),
+    // Beveled hexagonal lantern cage housing warm glowing core
+    cylinder(0.24, 0.09, 0.12, 6, c, { at: [0, 2.75, 0] }),
+    ...[0, 1, 2, 3, 4, 5].map((i) => {
+      const a = (i / 6) * Math.PI * 2;
+      return box(0.032, 0.4, 0.032, c, { at: [Math.cos(a) * 0.195, 3.01, Math.sin(a) * 0.195], rot: [0, -a, 0] });
+    }),
+    cylinder(0.27, 0.27, 0.045, 6, BRASS, { at: [0, 3.22, 0] }),
+    cone(0.32, 0.24, 6, c, { at: [0, 3.36, 0] }),
+    blob(0.058, BRASS, { at: [0, 3.49, 0] }),
   ],
   tree: (c) => [
     cylinder(0.14, 0.24, 1.3, 5, WOOD, { at: [0, 0.65, 0] }),

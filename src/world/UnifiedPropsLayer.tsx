@@ -2,6 +2,8 @@ import { useFrame } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import { lerpAngle } from '../app/haulRuntime';
+import { computeDropSquash, enqueueDropDust } from './dropJuice';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import type { PrefabId, SemanticArtifact } from '../types/protocol';
 import { PREFABS, RITUAL_PREFABS } from '../types/world';
@@ -89,7 +91,19 @@ const FountainLifeLocal = ({ lastWishAt }: { lastWishAt: number }) => {
 
 const PropMesh = ({ artifact }: { artifact: SemanticArtifact }) => {
   const haul = useTownStore((s) => s.activeHauls.find((h) => h.artifactId === artifact.artifactId));
+  const groupRef = useRef<THREE.Group>(null);
+  const yawRef = useRef(haul?.rot ?? artifact.rot ?? 0);
+  const wasHauledRef = useRef(false);
+  const dropAtRef = useRef(-1000);
   const kind = artifact.propKind ?? '';
+
+  useEffect(() => {
+    if (wasHauledRef.current && !haul && artifact.pos) {
+      dropAtRef.current = performance.now();
+      enqueueDropDust(artifact.pos.x, artifact.pos.z, artifact.physics?.footprintRadiusM ?? 0.85);
+    }
+    wasHauledRef.current = !!haul;
+  }, [haul, artifact.pos, artifact.physics?.footprintRadiusM]);
   const { geometry, glowGeo } = useMemo(() => {
     if (kind === 'fence') return { geometry: fenceGeo(artifact.artifactId.endsWith('_21') || artifact.artifactId.endsWith('_23') ? 9.8 : 21), glowGeo: null };
     if (kind === 'fountain') return { geometry: mergeLandmarkSolid(fountainParts()), glowGeo: null };
@@ -118,6 +132,22 @@ const PropMesh = ({ artifact }: { artifact: SemanticArtifact }) => {
     material.dispose();
   }, [geometry, glowGeo, material]);
 
+  useFrame((_, dt) => {
+    const g = groupRef.current;
+    if (!g || !artifact.pos) return;
+    const x = haul?.x ?? artifact.pos.x;
+    const z = haul?.z ?? artifact.pos.z;
+    const targetRot = haul?.rot ?? artifact.rot ?? 0;
+    const alpha = haul ? 1 - Math.exp(-Math.min(dt, 0.08) * 12) : 1;
+    yawRef.current = lerpAngle(yawRef.current, targetRot, alpha);
+    const straining = !!haul && (haul.strain01 > 0.7 || (haul.strainWobbleUntil ?? 0) > Date.now());
+    const wobble = straining ? Math.sin(performance.now() / 36) * 0.032 : 0;
+    g.position.set(x + wobble, heightAt(x, z), z);
+    g.rotation.y = yawRef.current + (straining ? wobble * 0.6 : 0);
+    const sq = computeDropSquash(performance.now() - dropAtRef.current);
+    g.scale.set(sq.sx, sq.sy, sq.sz);
+  });
+
   if (!artifact.pos || artifact.dismantled || resolveArtifactPhysics(artifact).durability <= 0) return null;
   const x = haul?.x ?? artifact.pos.x;
   const z = haul?.z ?? artifact.pos.z;
@@ -125,13 +155,13 @@ const PropMesh = ({ artifact }: { artifact: SemanticArtifact }) => {
   const physics = resolveArtifactPhysics(artifact);
   const wear = physics.durability / physics.maxDurability;
   material.color.set(wear < 0.35 ? '#6a5848' : wear < 0.7 ? '#c8b8a4' : '#ffffff');
-  const wobble = haul && haul.strain01 > 0.7 ? Math.sin(performance.now() / 40) * 0.025 : 0;
   const lampOff = kind === 'lamp' && (artifact.activityKind === 'off' || artifact.stateText === 'off');
   const y = heightAt(x, z);
 
   return (
     <group
-      position={[x + wobble, y, z]}
+      ref={groupRef}
+      position={[x, y, z]}
       rotation={[0, rot, 0]}
       onClick={(e) => {
         e.stopPropagation();

@@ -14,7 +14,6 @@ import { wonder } from './wonders';
 const GLASS = '#ffe2ab';
 const STONE = '#cfc3ad';
 const STONE_DARK = '#b5a890';
-const PLOT_FRAME = '#a8683f';
 
 const BRASS = '#dca653';
 const JADE = '#347975';
@@ -201,13 +200,47 @@ const groundMesh = (key: ChunkKey, plazaRadius: number): THREE.BufferGeometry =>
   return geometry;
 };
 
-/** 方块地块四周的矮木框 */
+/** 方块/农园地块四周的低矮原木围边：带斜切感木梁、转角与分段短桩和垫脚石 */
 const plotFrame = ({ x, z }: PlotCorner): THREE.BufferGeometry[] => {
   const half = PLOT_SIZE / 2;
-  return [
-    ...[z, z + PLOT_SIZE].map((edge) => box(PLOT_SIZE + 0.18, 0.14, 0.18, PLOT_FRAME, { at: [x + half, 0.07, edge] })),
-    ...[x, x + PLOT_SIZE].map((edge) => box(0.18, 0.14, PLOT_SIZE + 0.18, PLOT_FRAME, { at: [edge, 0.07, z + half] })),
+  const postWood = '#7d5636';
+  const railWood = '#a87c4e';
+  const capWood = '#bd9260';
+  const parts: THREE.BufferGeometry[] = [
+    ...[z, z + PLOT_SIZE].flatMap((edge) => [
+      box(PLOT_SIZE + 0.14, 0.14, 0.15, railWood, { at: [x + half, 0.075, edge] }),
+      box(PLOT_SIZE + 0.18, 0.055, 0.19, capWood, { at: [x + half, 0.16, edge] }),
+    ]),
+    ...[x, x + PLOT_SIZE].flatMap((edge) => [
+      box(0.15, 0.14, PLOT_SIZE + 0.14, railWood, { at: [edge, 0.075, z + half] }),
+      box(0.19, 0.055, PLOT_SIZE + 0.18, capWood, { at: [edge, 0.16, z + half] }),
+    ]),
   ];
+  const steps = 4;
+  for (let i = 0; i <= steps; i += 1) {
+    const t = i / steps;
+    const isCorner = i === 0 || i === steps;
+    const h = isCorner ? 0.34 : 0.25;
+    const w = isCorner ? 0.24 : 0.17;
+    const px = x + t * PLOT_SIZE;
+    const pz = z + t * PLOT_SIZE;
+    parts.push(
+      box(w, h, w, postWood, { at: [px, h / 2, z] }),
+      box(w, h, w, postWood, { at: [px, h / 2, z + PLOT_SIZE] }),
+    );
+    if (!isCorner) {
+      parts.push(
+        box(w, h, w, postWood, { at: [x, h / 2, pz] }),
+        box(w, h, w, postWood, { at: [x + PLOT_SIZE, h / 2, pz] }),
+      );
+    } else {
+      parts.push(
+        box(0.32, 0.07, 0.32, STONE_DARK, { at: [px, 0.035, z] }),
+        box(0.32, 0.07, 0.32, STONE_DARK, { at: [px, 0.035, z + PLOT_SIZE] }),
+      );
+    }
+  }
+  return parts;
 };
 
 /** 某区块的全部静态几何：solid 走光照材质，glow 走夜间发光材质 */

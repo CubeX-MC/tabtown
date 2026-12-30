@@ -2,7 +2,7 @@ import { useFrame } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useTown } from '../app/context';
-import { playEffect } from '../app/sounds';
+import { playFootstep, surfaceKindAt } from '../audio/foley';
 import { actors, type ActorRuntime } from '../state/actors';
 import { useTownStore } from '../state/useTownStore';
 import { air } from './atmosphere';
@@ -60,7 +60,9 @@ export const FootDust = () => {
     const isRunning = actor.pose === 'run';
     track.wait = isRunning ? RUN_STEP_S : WALK_STEP_S;
     if (isRunning || isWet) dust.kick({ ...at, count: isRunning ? 4 : 2, force: isRunning ? 0.95 : 0.6 });
-    if (actor.id === town.self.id && actor.pose !== 'crouch') playEffect('step');
+    if (actor.id === town.self.id && actor.pose !== 'crouch') {
+      playFootstep(surfaceKindAt(pos.x, pos.z), isRunning);
+    }
   };
 
   useFrame((_, dt) => {

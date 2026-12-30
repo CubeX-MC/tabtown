@@ -80,7 +80,12 @@ export const cap = (color: string): Part[] => [block([[0.085, 0.157, 0.161, -0.0
 export const plumeHat = (color: string): Part[] => [block([[0.1, 0.27, 0.26, -0.01], [0.122, 0.27, 0.26, -0.01]], color), block([[0.12, 0.15, 0.15, -0.012], [0.27, 0.11, 0.11, -0.02]], color), spike([0.13, 0.15, 0], [0.24, 0.43, -0.2], 0.07, PAPER, { belly: 0.6, thick: 0.25 })];
 export const headband = (color: string): Part[] => [band(0.085, 0.045, color), spike([0.02, 0.1, -0.15], [0.12, -0.1, -0.36], 0.05, color, { thick: 0.3 })];
 export const bow = (color: string): Part[] => [...mirror((s) => [panel([up([0, 0.24, 0.05]), up([s * 0.15, 0.31, 0.03]), up([s * 0.15, 0.17, 0.03])], color, { isDouble: true })]), box(0.045, 0.055, 0.04, darker(color, 0.85), { at: up([0, 0.24, 0.05]) })];
-export const strawHat = (): Part[] => [block([[0.1, 0.29, 0.28, -0.01], [0.122, 0.29, 0.28, -0.01]], '#e6cc8e'), block([[0.12, 0.155, 0.155, -0.012], [0.23, 0.115, 0.115, -0.015]], '#e6cc8e')];
+export const strawHat = (): Part[] => [
+  block([[0.095, 0.295, 0.285, -0.01], [0.104, 0.292, 0.282, -0.01]], '#b99c62'),
+  block([[0.104, 0.295, 0.285, -0.01], [0.124, 0.292, 0.282, -0.01]], '#ead396'),
+  band(0.124, 0.026, '#b8503c'),
+  block([[0.145, 0.155, 0.155, -0.012], [0.235, 0.115, 0.115, -0.015]], '#e6cc8e'),
+];
 
 // ---------- 衣上与背后 ----------
 export const tie = (color: string, { torso }: Tones): Part[] => [strip([[1.39, -0.016, 0.016], [1.15, -0.03, 0.03], [1.1, -0.004, 0.004]], torso, color, 0.014)];

@@ -1384,3 +1384,45 @@ button:active { transform: translateY(0) scale(.98); }
   .media-pack-grid { grid-template-columns: repeat(4, 1fr); }
   .bookshelf-grid { grid-template-columns: repeat(3, 1fr); }
 }
+
+/* ---------- v3.9 Haul Orientation Pill & Mobile Floating Controls ---------- */
+.nearby.haul-pill {
+  white-space: normal;
+  text-align: center;
+  max-width: min(640px, calc(100vw - 28px));
+  line-height: 1.35;
+}
+.mobile-haul-bar {
+  position: fixed;
+  left: 50%;
+  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 258px);
+  transform: translateX(-50%);
+  z-index: 29;
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  max-width: calc(100vw - 20px);
+  pointer-events: auto;
+  border-radius: 999px;
+}
+.mobile-haul-btn {
+  min-height: 40px;
+  padding: 6px 11px;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 999px;
+  white-space: nowrap;
+  touch-action: manipulation;
+}
+@media (max-width: 768px) {
+  .nearby.haul-pill {
+    display: inline-flex;
+    bottom: calc(max(12px, env(safe-area-inset-bottom)) + 318px);
+    max-width: calc(100vw - 24px);
+    white-space: nowrap;
+    font-size: 12px;
+    padding: 6px 13px;
+  }
+}

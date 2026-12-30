@@ -51,6 +51,25 @@ export const cylinder = (top: number, bottom: number, h: number, sides: number, 
   paint(new THREE.CylinderGeometry(top, bottom, h, sides), color, place);
 export const cone = (r: number, h: number, sides: number, color: string, place?: Placement) =>
   paint(new THREE.ConeGeometry(r, h, sides), color, place);
+export const lathe = (
+  points: ReadonlyArray<readonly [number, number]>,
+  segments: number,
+  color: string,
+  place?: Placement,
+) => {
+  const vecs = points.map(([r, y]) => new THREE.Vector2(Math.max(0.001, r), y));
+  return paint(new THREE.LatheGeometry(vecs, segments), color, place);
+};
+export const torus = (
+  radius: number,
+  tube: number,
+  radialSegments: number,
+  tubularSegments: number,
+  color: string,
+  place?: Placement,
+) => paint(new THREE.TorusGeometry(radius, tube, radialSegments, tubularSegments), color, place);
+export const pebble = (r: number, widthSeg: number, heightSeg: number, color: string, place?: Placement) =>
+  paint(new THREE.SphereGeometry(r, widthSeg, heightSeg), color, place);
 const unitBalls = new Map<number, THREE.BufferGeometry>();
 /** 细分二十面体很费时，每种细度只做一次，之后都从它复制 */
 const ballOf = (detail: number): THREE.BufferGeometry => {
@@ -68,7 +87,7 @@ export const blob = round(1);
 export const speck = round(0);
 /** 会发光的圆面：中心亮，边缘化进本色 */
 export const halo = (r: number, color: string, place?: Placement) => {
-  const flat = new THREE.RingGeometry(0, r, 28, 6);
+  const flat = new THREE.RingGeometry(0, r, 20, 4);
   const at = flat.toNonIndexed().getAttribute('position');
   const geometry = paint(flat, color, place);
   const colors = geometry.getAttribute('color');

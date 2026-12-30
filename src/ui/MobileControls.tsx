@@ -41,6 +41,7 @@ export const MobileControls = () => {
   const prompt = useNearbyPrompt();
   const isBuilding = useTownStore((s) => s.isBuilding);
   const isChatOpen = useTownStore((s) => s.isChatSheetOpen);
+  const leadingHaul = useTownStore((s) => s.activeHauls.find((h) => h.leaderId === town.peerId));
   const knobRef = useRef<HTMLDivElement>(null);
   const ringRef = useRef<HTMLDivElement>(null);
   const originRef = useRef<{ x: number; y: number } | null>(null);
@@ -98,6 +99,43 @@ export const MobileControls = () => {
 
   return (
     <div className="mobile-controls" aria-hidden="false">
+      {leadingHaul && (
+        <div className="mobile-haul-bar card" role="toolbar" aria-label={t('搬运旋转控制')}>
+          <button
+            type="button"
+            className="mobile-haul-btn"
+            aria-label={t('左转')}
+            onClick={() => town.rotateHaul(Math.PI / 4)}
+          >
+            {t('↺ 左转')}
+          </button>
+          <button
+            type="button"
+            className="mobile-haul-btn"
+            aria-label={t('右转')}
+            onClick={() => town.rotateHaul(-Math.PI / 4)}
+          >
+            {t('↻ 右转')}
+          </button>
+          <button
+            type="button"
+            className="mobile-haul-btn"
+            aria-label={t('对齐')}
+            onClick={() => town.snapHaulFacing()}
+          >
+            {t('⊞ 对齐')}
+          </button>
+          <button
+            type="button"
+            className="mobile-haul-btn primary"
+            aria-label={t('放下')}
+            onClick={() => town.finishHaul(leadingHaul.artifactId)}
+          >
+            {t('放下')}
+          </button>
+        </div>
+      )}
+
       {/* Left Thumb Zone: Floating Translucent Virtual Joystick */}
       <div
         ref={ringRef}
@@ -114,7 +152,7 @@ export const MobileControls = () => {
 
       {/* Right Thumb Zone: Ergonomic >= 44x44px Action Cluster */}
       <div className="mobile-action-cluster">
-        {prompt && (
+        {!leadingHaul && prompt && (
           <button
             type="button"
             className="mobile-action-btn primary contextual"
