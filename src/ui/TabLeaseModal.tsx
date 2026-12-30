@@ -32,7 +32,7 @@ export const TabLeaseModal = ({ onTakeOver, onWatchObserver, onJoinGuest }: TabL
             type="button"
             onClick={() => {
               onWatchObserver();
-              patchTown({ tabLeaseMode: 'observer', viewMode: 'observer', isFirstPerson: false });
+              patchTown({ tabLeaseMode: 'observer', cameraMode: 'overview', viewMode: 'observer', isFirstPerson: false });
             }}
           >
             {t('以只读观察者模式观看')}

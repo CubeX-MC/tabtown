@@ -8,7 +8,7 @@ import { isActivationRecord, isBulletinNote, isGroundItemRecord, isIncidentEvide
 import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, GroundItemRecord, IncidentEvidence, LinkPayload, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PoseRecord, SemanticArtifact, SignedClaim, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
 import { chunkAt, chunkDistance, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
-import { DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, writeCold } from './coldStore';
+import { chunkDbName, chunkDbPrefix, DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, ROOM_DB_PREFIX, writeCold } from './coldStore';
 import { seedBuildingArtifacts } from '../world/townBuildings';
 import { generateSeedWorldArtifacts, migrateLegacyProp } from '../world/worldSeeds';
 import { withResolvedPhysics } from '../../packages/core/src/protocol/physics';
@@ -83,6 +83,8 @@ export interface WorldDeps {
   /** 我补给了对方缺失的数据 */
   onServed?: (link: AuthedLink) => void;
   onCold?: (payload: Extract<LinkPayload, { type: 'crdt_state_vector' | 'crdt_update' }>, link: AuthedLink) => void;
+  /** Optional custom room ID for IndexedDB chunk isolation (default/main preserves `town-v1-chunk-<chunk>`). */
+  roomId?: string;
 }
 
 const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [], groundItems: [], containers: [], incidents: [], crops: [], animals: [], relics: [] };
@@ -121,7 +123,7 @@ const createdAtOf = (env: unknown): number => {
  * 每个区块一份 Y.Doc，经可靠通道做增量同步：
  *   状态向量 → 对方回传缺失的差异；若发现对方领先，再回以自己的状态向量索取。
  */
-export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onServed, onCold }: WorldDeps) => {
+export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onServed, onCold, roomId }: WorldDeps) => {
   const chunks = new Map<ChunkKey, ChunkDoc>();
   let refreshTimer: ReturnType<typeof setTimeout> | undefined;
   const restoring = new Map<string, { link: AuthedLink; chunk: ChunkKey; ids: Set<string>; isCarrier: boolean }>();
@@ -218,7 +220,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
   const open = (chunk: ChunkKey) => {
     if (chunks.has(chunk)) return;
     const doc = new Y.Doc();
-    const persistence = new IndexeddbPersistence(`${DB_PREFIX}${chunk}`, doc);
+    const persistence = new IndexeddbPersistence(chunkDbName(chunk, roomId), doc);
     chunks.set(chunk, { doc, persistence, view: EMPTY_VIEW, openedAt: Date.now() });
     doc.on('update', (update: Uint8Array, origin: unknown) => {
       scheduleRefresh();
@@ -292,7 +294,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     await Promise.all([...new Set(keys)].map(async (key) => {
       const entry = chunks.get(key);
       if (entry) change(entry.doc);
-      else await writeCold(key, change);
+      else await writeCold(key, change, roomId);
     }));
   };
 
@@ -447,7 +449,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     portalsIn: async (chunk: ChunkKey): Promise<PortalAnchor[]> => {
       const open = chunks.get(chunk);
       if (open) return open.view.portals;
-      const envs = await readCold(chunk, (doc) => [...doc.getMap<{ payload?: unknown }>('portals').values()]);
+      const envs = await readCold(chunk, (doc) => [...doc.getMap<{ payload?: unknown }>('portals').values()], roomId);
       return envs.map((e) => e?.payload).filter(isPortalAnchor);
     },
     /** 向见闻持有者索取一个已打开的区块，不受对方兴趣区限制 */
@@ -466,7 +468,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     absorb: async (chunk: ChunkKey, update: Uint8Array) => {
       const entry = chunks.get(chunk);
       if (entry) Y.applyUpdate(entry.doc, update, IMPORT_ORIGIN);
-      else await writeCold(chunk, (doc) => Y.applyUpdate(doc, update));
+      else await writeCold(chunk, (doc) => Y.applyUpdate(doc, update), roomId);
     },
     /** 人在远处时直接落盘，下次到镇中心时随常规对账传播 */
     addDispute: async (chunk: ChunkKey, record: DisputeRecord) => {
@@ -498,10 +500,12 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
 
 export type YjsWorld = ReturnType<typeof createYjsWorld>;
 
-/** 清空本机保存的世界副本；在线邻居仍持有的数据会在下次连接时重新同步回来 */
-export const wipeLocalWorld = async (): Promise<void> => {
+/** 清空本机保存的世界副本；传 roomId 仅清除该房间，不传清除全部本地区块 */
+export const wipeLocalWorld = async (roomId?: string): Promise<void> => {
   const databases = await indexedDB.databases();
-  const names = databases.map((d) => d.name ?? '').filter((n) => n.startsWith(DB_PREFIX));
+  const names = databases
+    .map((d) => d.name ?? '')
+    .filter((n) => (roomId !== undefined ? n.startsWith(chunkDbPrefix(roomId)) : n.startsWith(DB_PREFIX) || n.startsWith(ROOM_DB_PREFIX)));
   await Promise.all(
     names.map((name) => new Promise<void>((resolve, reject) => {
       const req = indexedDB.deleteDatabase(name);

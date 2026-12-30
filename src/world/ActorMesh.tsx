@@ -108,16 +108,18 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     const actor = actors.get(id);
     const group = root.current;
     if (!actor || !group || !torso.current) return;
-    const { isTuring, isMeshVisible, isFirstPerson, isLocked, viewMode, metabolicByPeer, activeHauls } = useTownStore.getState();
+    const { isTuring, isMeshVisible, isFirstPerson, isLocked, viewMode, cameraMode, metabolicByPeer, activeHauls } = useTownStore.getState();
     const isSelf = actor.id === town.self.id;
+    const isSelfFp = cameraMode === '1p' || isFirstPerson;
+    const isOverview = cameraMode === 'overview' || viewMode === 'observer';
     const activeHaul = activeHauls.find((h) => h.leaderId === actor.ownerPeerId || h.helperIds.includes(actor.ownerPeerId));
     const haulAnim = activeHaul ? { isHauling: true, strain01: activeHaul.strain01 } : undefined;
-    // 上帝观测视角隐藏自身物理模型，进入只读观测态
-    group.visible = !town.isHidden(actor.ownerPeerId) && !(isSelf && viewMode === 'observer');
+    // 俯瞰模式隐藏自身模型进入只读观测态；第一人称也隐藏自身网格避免近裁剪穿模
+    group.visible = !town.isHidden(actor.ownerPeerId) && !(isSelf && isOverview);
     if (!group.visible) return;
     // v2.1 代谢视觉反馈：观测模式下微弱公民轻度缩放提示边缘态，共鸣态呈现光环
     const tier = metabolicByPeer[actor.ownerPeerId]?.tier;
-    const obsScale = viewMode === 'observer' && tier === 'faint' ? 0.9 : 1;
+    const obsScale = isOverview && tier === 'faint' ? 0.9 : 1;
     torso.current.scale.setScalar(FRAME_SCALE * obsScale);
     // 休眠的原住民：低饱和的半透明光晕罩住静坐的身形
     if (veil.current) veil.current.visible = actor.id.startsWith('native:') && actor.anim === 'sit';
@@ -134,7 +136,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     // 渐隐连续变化，残缺分档变化：贴图只在跨档时重绘
     const clarity = clarityAt(Math.hypot(actor.pos.x - town.self.pos.x, actor.pos.z - town.self.pos.z));
     // 第一人称看不见自己
-    const isShown = !isSelf || !isFirstPerson;
+    const isShown = !isSelf || !isSelfFp;
     torso.current.visible = isShown && !mbtiRig;
     if (mbtiRig) mbtiRig.root.visible = isShown;
     const [name, overhead] = [nameOf(actor, isSelf, isTuring), overheadOf(actor, clarityStep(clarity), Date.now())];
@@ -154,8 +156,8 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       sos.current.scale.setScalar(pulse);
     }
     if (selfRing.current) {
-      const isResonant = viewMode === 'observer' && tier === 'resonant';
-      selfRing.current.visible = isResonant || (isSelf && !isFirstPerson && !isLocked && actor.pose !== 'lie' && actor.pose !== 'belly');
+      const isResonant = isOverview && tier === 'resonant';
+      selfRing.current.visible = isResonant || (isSelf && !isSelfFp && !isLocked && actor.pose !== 'lie' && actor.pose !== 'belly');
       selfRing.current.scale.setScalar(1 + Math.sin(clock.elapsedTime * 2.8) * 0.045);
       const ringMat = selfRing.current.material as THREE.MeshBasicMaterial;
       ringMat.color.set(isResonant ? '#38d3b5' : '#ffe3a8');

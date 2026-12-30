@@ -1,6 +1,9 @@
-import { interact } from '../../app/interact';
+import { interact, interactWithGramophone } from '../../app/interact';
+import { playEffect, } from '../../app/sounds';
+import { playWarmChord } from '../../audio/foley';
 import type { TownClient } from '../../app/townClient';
 import { t } from '../../i18n';
+import { isMcCameraMode, isTouchDevice, shouldReleasePointerLock } from '../../state/cameraMode';
 import { cycleHotbarSlot, sampleVoxelMaterial } from '../../state/ux';
 import { patchTown, showToast, useTownStore } from '../../state/useTownStore';
 import { pointer } from '../pointer';
@@ -8,7 +11,9 @@ import { VOXEL_PALETTE } from '../voxel';
 import { clampPitch, type Rig } from './cameraRig';
 import { beginReply } from '../../app/reply';
 import { placeCatalogAt } from './freePointer';
+import { decideMcLmbAction, decideMcRmbAction } from './mouseControls';
 import { isCatalogPlacing, isMasonry, type Picker } from './picker';
+import { createWheelHotbarController } from './wheelHotbar';
 
 const TURN = 0.0024;
 const TILT = 0.0021;
@@ -19,6 +24,185 @@ const MINE_HOLD_MS = 300;
 const MAX_JERK_PX = 400;
 const MATERIALS = VOXEL_PALETTE.length - 1;
 
+/** Execute Minecraft-style Left-Click (Attack / Strike / Gather). Haul-safe! */
+export const executeMcLmb = (town: TownClient): void => {
+  pointer.handSwingAt = performance.now();
+  town.self.lastSwingAt = Date.now();
+  const leading = useTownStore.getState().activeHauls.find((h) => h.leaderId === town.peerId);
+  const action = decideMcLmbAction({
+    leadingHaulId: leading?.artifactId ?? null,
+    target: pointer.crosshair,
+  });
+  switch (action.type) {
+    case 'noop_hauling':
+      return;
+    case 'damage_artifact': {
+      const err = town.damageArtifact(action.artifactId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'gather_node': {
+      const err = town.gatherNearest();
+      if (err) showToast(err);
+      return;
+    }
+    case 'hunt_animal': {
+      const err = town.huntAnimal(action.animalId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'damage_container': {
+      const err = town.damageNearest();
+      if (err) showToast(err);
+      return;
+    }
+    case 'strike_actor': {
+      const err = town.strikeNearest();
+      if (err) showToast(err);
+      return;
+    }
+    case 'swing_air':
+      return;
+  }
+};
+
+/** Execute Minecraft-style Right-Click (Interact / Use / Eat / Direct Gramophone / Drop Haul). */
+export const executeMcRmb = (
+  town: TownClient,
+  release: () => void,
+  groundHit?: { x: number; z: number } | null,
+): void => {
+  pointer.handUseAt = performance.now();
+  const s = useTownStore.getState();
+  const leading = s.activeHauls.find((h) => h.leaderId === town.peerId);
+  const action = decideMcRmbAction({
+    leadingHaulId: leading?.artifactId ?? null,
+    isSeated: town.body.isSeated(),
+    target: pointer.crosshair,
+    inventory: s.inventory,
+    hp: s.hp,
+    hunger: s.hunger,
+    hasNearby: !!s.nearby,
+    groundHit,
+    playerPos: town.self.pos,
+  });
+  switch (action.type) {
+    case 'finish_haul': {
+      const err = town.finishHaul(action.artifactId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'rise_seat':
+      town.body.rise();
+      return;
+    case 'gramophone': {
+      const art = s.artifacts.find((a) => a.artifactId === action.artifactId);
+      if (art) interactWithGramophone(town, art, false);
+      return;
+    }
+    case 'sit': {
+      town.sit();
+      return;
+    }
+    case 'toggle_lamp': {
+      const err = town.toggleLamp(action.artifactId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'wish_fountain': {
+      const err = town.wishAtFountain(action.artifactId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'play_piano': {
+      const err = town.mutateArtifact(action.artifactId, 'play', t('在广场钢琴上弹了一段旋律'));
+      if (err) showToast(err);
+      else playWarmChord();
+      return;
+    }
+    case 'open_archive_desk':
+      release();
+      patchTown({ isArchiveMintOpen: true, inspectedArtifactId: null, mediaStationId: null, stationModalId: null });
+      return;
+    case 'open_media_station':
+      release();
+      patchTown({ mediaStationId: action.artifactId, inspectedArtifactId: null, stationModalId: null });
+      return;
+    case 'open_station':
+      release();
+      patchTown({ stationModalId: action.artifactId, inspectedArtifactId: null, mediaStationId: null });
+      return;
+    case 'pickup_relic': {
+      const err = town.pickupRelicArtifact(action.artifactId);
+      if (err) showToast(err);
+      else showToast(t('已拾取到背包'));
+      return;
+    }
+    case 'open_artifact':
+      release();
+      patchTown({ inspectedArtifactId: action.artifactId, mediaStationId: null, stationModalId: null, inspectedId: null });
+      return;
+    case 'harvest_crop': {
+      const err = town.harvestCrop(action.plotId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'water_crop': {
+      const err = town.waterCrop(action.plotId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'feed_animal': {
+      const err = town.feedAnimal(action.animalId, action.itemId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'collect_animal': {
+      const err = town.collectAnimal(action.animalId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'revive_actor': {
+      const err = town.reviveNearest();
+      if (err) showToast(err);
+      return;
+    }
+    case 'inspect_actor':
+      release();
+      patchTown({ inspectedId: action.actorId, inspectedArtifactId: null });
+      return;
+    case 'open_container': {
+      const err = town.containerWithdraw(action.containerId, 0);
+      if (err) showToast(err);
+      return;
+    }
+    case 'pickup_ground': {
+      const err = town.pickupNearest();
+      if (err) showToast(err);
+      return;
+    }
+    case 'consume_held': {
+      const err = town.consumeHeld();
+      if (err) showToast(err);
+      return;
+    }
+    case 'open_held_relic':
+      release();
+      patchTown({ inspectedRelicId: action.relicId, inspectedArtifactId: null });
+      return;
+    case 'place_held_relic': {
+      const err = town.placeRelicArtifact(action.slotIndex, action.x, action.z);
+      if (err) showToast(err);
+      return;
+    }
+    case 'fallback_interact':
+      interact(town);
+      return;
+    case 'noop':
+      return;
+  }
+};
+
 interface LockedMouseDeps {
   canvas: HTMLCanvasElement;
   town: TownClient;
@@ -27,20 +211,27 @@ interface LockedMouseDeps {
   zoom: (factor: number) => void;
 }
 
-/** 点一下画面锁定鼠标：移动即转视角，左键长按开采/拆，右键使用/搭，中键/Alt+左键吸管，滚轮切换快捷栏或材质。Esc 松开 */
-export const attachLockedMouse = ({ canvas, town, rig, picker, zoom }: LockedMouseDeps) => {
+/** 点一下画面锁定鼠标：移动即转视角，左键攻击/采集/敲击，右键互动/使用/吃食物/放唱片/放下搬运，Esc 松开 */
+export const attachLockedMouse = ({ canvas, town, rig, picker }: LockedMouseDeps) => {
   let repeat: ReturnType<typeof setTimeout> | undefined;
   let mineRaf = 0;
   let mineStart = 0;
   const isLocked = () => document.pointerLockElement === canvas;
 
   const lock = () => {
-    // Esc 之后约一秒内浏览器会拒绝再次锁定，再点一次即可，不用打扰玩家
-    const asked: Promise<void> | void = canvas.requestPointerLock();
-    asked?.catch((err: unknown) => console.info('[controls] 暂时没能锁定鼠标', err));
+    if (isTouchDevice()) return;
+    if (!isMcCameraMode(useTownStore.getState().cameraMode)) return;
+    try {
+      const asked: Promise<void> | void = canvas.requestPointerLock?.();
+      asked?.catch(() => { /* Esc cooldown or browser security rejection — stay quiet */ });
+    } catch {
+      /* ignore pointer lock rejections cleanly */
+    }
   };
   const release = () => {
-    if (isLocked()) document.exitPointerLock();
+    if (isLocked()) {
+      try { document.exitPointerLock(); } catch { /* ignore */ }
+    }
   };
   const stopMine = () => {
     cancelAnimationFrame(mineRaf);
@@ -68,7 +259,6 @@ export const attachLockedMouse = ({ canvas, town, rig, picker, zoom }: LockedMou
     patchTown({ buildMaterial: mat, buildBrush: 'single' });
     showToast(t('已吸取材质：{0}', VOXEL_PALETTE[mat]?.name ?? `#${mat}`));
   };
-  /** 按住不放就持续搭或拆（左键挖方块带环形进度） */
   const startMasonry = (button: number) => {
     picker.aimCenter();
     if (!pointer.plot) return;
@@ -103,59 +293,30 @@ export const attachLockedMouse = ({ canvas, town, rig, picker, zoom }: LockedMou
     repeat = setTimeout(again, REPEAT_DELAY_MS);
   };
 
-  /** Hold-to-mine/harvest outside plot-build mode (gather/damage/strike with circular ring). */
-  const startWorldMine = () => {
-    mineStart = performance.now();
-    const step = () => {
-      if (!mineStart || !isLocked()) return;
-      const p = Math.min(1, (performance.now() - mineStart) / MINE_HOLD_MS);
-      pointer.mineProgress = p;
-      if (p >= 1) {
-        stopMine();
-        const err = town.gatherNearest();
-        if (err) {
-          const hunt = town.huntNearestAnimal();
-          if (hunt) {
-            const hitDmg = town.damageNearest();
-            if (hitDmg) town.strikeNearest();
-          }
-        }
-        return;
-      }
-      mineRaf = requestAnimationFrame(step);
-    };
-    mineRaf = requestAnimationFrame(step);
-  };
-
   const use = (button: number, altKey = false) => {
-    const { isBuilding, buildRotY } = useTownStore.getState();
+    const { isBuilding, buildRotY, cameraMode } = useTownStore.getState();
     if (isMasonry() && (button === 1 || (button === 0 && altKey))) return eyedrop();
     if (isMasonry()) return startMasonry(button);
     const ground = picker.aimCenter();
     const speaking = !isBuilding ? picker.bubble() : null;
-    if (speaking && (button === 0 || button === 2)) {
+    if (speaking && !pointer.crosshair && (button === 0 || button === 2)) {
       release();
       return beginReply(speaking);
     }
     if (button === 2) {
       if (isCatalogPlacing() && ground) return void placeCatalogAt(town, ground.x, ground.z);
       if (isBuilding && ground) return void town.buildAt(ground.x, ground.z, buildRotY);
-      const hitObj = picker.interactable();
-      if (hitObj?.kind === 'artifact') {
-        release();
-        return patchTown({ inspectedArtifactId: hitObj.id, inspectedId: null });
+      if (isMcCameraMode(cameraMode)) {
+        executeMcRmb(town, release, ground);
+        return;
       }
-      const picked = picker.actor();
-      if (picked) {
-        release();
-        return patchTown({ inspectedId: picked, inspectedArtifactId: null });
-      }
-      return interact(town);
+      interact(town);
+      return;
     }
     if (button === 0) {
       if (isCatalogPlacing() && ground) return void placeCatalogAt(town, ground.x, ground.z);
       if (isBuilding && ground) return void town.buildAt(ground.x, ground.z, buildRotY);
-      startWorldMine();
+      executeMcLmb(town);
     }
   };
 
@@ -170,19 +331,20 @@ export const attachLockedMouse = ({ canvas, town, rig, picker, zoom }: LockedMou
     rig.yaw -= e.movementX * TURN;
     rig.pitch = clampPitch(rig.pitch + e.movementY * TILT, useTownStore.getState());
   };
+  const wheelCtrl = createWheelHotbarController({
+    onStep: (step) => {
+      if (isMasonry()) {
+        patchTown((s) => ({ buildMaterial: ((Math.max(1, s.buildMaterial) - 1 + step + MATERIALS) % MATERIALS) + 1, buildBrush: 'single' }));
+        return;
+      }
+      const { inventory } = useTownStore.getState();
+      town.equipSlot(cycleHotbarSlot(inventory.heldSlot, step, inventory.capacity));
+      playEffect('tap');
+    },
+  });
   const onWheel = (e: WheelEvent) => {
     if (!isLocked()) return;
-    if (isMasonry()) {
-      const step = Math.sign(e.deltaY);
-      patchTown((s) => ({ buildMaterial: ((Math.max(1, s.buildMaterial) - 1 + step + MATERIALS) % MATERIALS) + 1, buildBrush: 'single' }));
-      return;
-    }
-    const { isFirstPerson, inventory } = useTownStore.getState();
-    if (isFirstPerson) {
-      town.equipSlot(cycleHotbarSlot(inventory.heldSlot, e.deltaY, inventory.capacity));
-      return;
-    }
-    zoom(Math.exp(e.deltaY * 0.001));
+    wheelCtrl.handle(e);
   };
   const onKey = (e: KeyboardEvent) => {
     const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
@@ -193,17 +355,10 @@ export const attachLockedMouse = ({ canvas, town, rig, picker, zoom }: LockedMou
     rig.pitch = clampPitch(rig.pitch, { ...useTownStore.getState(), isLocked: isLocked() });
     patchTown({ isLocked: isLocked() });
   };
-  // 打开面板、聊天弹层、动作菜单或名片时把鼠标还给玩家（不突变相机）
+  // 打开任何面板、抽屉、弹窗、建造栏、聊天或切回 2.5D/俯瞰时立即释放鼠标
   const unsubscribe = useTownStore.subscribe((s, before) => {
-    const isBusy =
-      (s.panel !== 'none' && s.panel !== before.panel) ||
-      (s.isPoseMenuOpen && !before.isPoseMenuOpen) ||
-      (s.isChatSheetOpen && !before.isChatSheetOpen) ||
-      (!!s.postcard && !before.postcard) ||
-      (!s.isFirstPerson && before.isFirstPerson && s.controls !== 'mc');
-    if (isBusy || s.controls !== before.controls) release();
+    if (shouldReleasePointerLock(s, before) || s.controls !== before.controls) release();
   });
-  // 回车聊天时输入框获得焦点，鼠标也一并放开
   const onFocus = (e: FocusEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) release();
   };
@@ -217,6 +372,7 @@ export const attachLockedMouse = ({ canvas, town, rig, picker, zoom }: LockedMou
   window.addEventListener('keydown', onKey);
   return {
     lock,
+    release,
     isLocked,
     detach: () => {
       stopRepeat();
