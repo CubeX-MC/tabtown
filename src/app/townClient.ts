@@ -926,6 +926,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const nextInv = consumeItemCount(useTownStore.getState().inventory, itemId as never, 1);
     if (!nextInv) return t('材料不够');
     patchTown({ inventory: nextInv });
+    syncSelfHeld();
     world.putArtifact(chunkOfArtifact(artifact), repaired.artifact);
     haulYjsWrites += 1;
     broadcast({ type: 'repair_artifact', artifactId, itemId, chunk: chunkOfArtifact(artifact) });

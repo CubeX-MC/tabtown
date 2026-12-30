@@ -76,6 +76,7 @@ export const Toolbar = () => {
   const isPosing = useTownStore((s) => s.isPoseMenuOpen);
   const pending = useTownStore((s) => s.exchange.requests.length);
   const cameraMode = useTownStore((s) => s.cameraMode);
+  const isLocked = useTownStore((s) => s.isLocked);
   const isTuring = useTownStore((s) => s.isTuring);
   const directPeers = useTownStore((s) => s.network.directPeers);
   const aliveRelays = useTownStore((s) => s.network.relays.filter((r) => r.alive).length);
@@ -93,7 +94,7 @@ export const Toolbar = () => {
   return (
     <>
       {/* Desktop Top Toolbar */}
-      <nav className="toolbar card desktop-only-bar" aria-label={t('工具')}>
+      <nav className="toolbar card desktop-only-bar" aria-label={t('工具')} data-locked={isLocked ? '1' : '0'}>
         <button
           type="button"
           className={`tool ai-status-pill tone-${ai.tone}`}

@@ -3,7 +3,6 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { lerpAngle } from '../app/haulRuntime';
-import { isMcCameraMode } from '../state/cameraMode';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import { chunkCenter } from '../types/world';
 import { house, library } from './buildings';
@@ -63,7 +62,7 @@ const BuildingMesh = ({ chunk, buildingId }: { chunk: string; buildingId: string
       position={[x, 0, z]}
       rotation={[0, rot, 0]}
       onClick={(e) => {
-        if (isMcCameraMode(useTownStore.getState().cameraMode)) return;
+        if (useTownStore.getState().cameraMode !== '2.5d') return;
         e.stopPropagation();
         if (artifact) patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
       }}
