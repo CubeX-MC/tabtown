@@ -5,7 +5,7 @@ import { createTransformersEngine } from './engines/transformersEngine';
 import { createWebllmEngine } from './engines/webllmEngine';
 import { buildMinutesPrompt, isWorthMinutes, MINUTES_TOKENS, parseMinutes } from './minutes';
 import {
-  loadMemory, loadSocialLedger, remember, saveMemory, saveSocialLedger, summarizeEpisodes, touchSocialLedger, type SocialLedger,
+  loadMemory, loadSocialLedger, loadWorkingState, remember, saveMemory, saveSocialLedger, saveWorkingState, summarizeEpisodes, touchSocialLedger, WORKING_DEDUP_LIMIT, type SocialLedger,
 } from './memory';
 import { createComputeBudget } from './noiseBudget';
 import {
@@ -234,8 +234,38 @@ const agentOf = (id: string): Agent => {
     (stored) => { agent.social = { ...stored, ...agent.social }; },
     (err: unknown) => console.warn('[agent] 关系账本读取失败', err),
   );
+  loadWorkingState(stableId).then(
+    (ws) => {
+      if (!ws) return;
+      if (!agent.plan.length && ws.plan.length) {
+        agent.plan = ws.plan as DailyPlanBlock[];
+        agent.planAt = ws.planAt;
+      }
+      for (const [k, turns] of Object.entries(ws.dialogues)) {
+        if (!agent.dialogues.has(k)) agent.dialogues.set(k, turns);
+      }
+      agent.mind.greeted = { ...ws.greeted, ...agent.mind.greeted };
+      agent.mind.readIds = [...new Set([...ws.readIds, ...(agent.mind.readIds ?? [])])].slice(-WORKING_DEDUP_LIMIT);
+      agent.mind.answeredIds = [...new Set([...ws.answeredIds, ...(agent.mind.answeredIds ?? [])])].slice(-WORKING_DEDUP_LIMIT);
+      agent.mind.restoredIds = [...new Set([...ws.restoredIds, ...(agent.mind.restoredIds ?? [])])].slice(-WORKING_DEDUP_LIMIT);
+      agent.mind.echoedIds = [...new Set([...ws.echoedIds, ...(agent.mind.echoedIds ?? [])])].slice(-WORKING_DEDUP_LIMIT);
+    },
+    (err: unknown) => console.warn('[agent] 工作记忆读取失败', err),
+  );
   return agent;
 };
+
+const snapshotWorkingState = (agent: Agent) => ({
+  plan: agent.plan,
+  planAt: agent.planAt,
+  dialogues: Object.fromEntries(agent.dialogues.entries()),
+  greeted: agent.mind.greeted,
+  readIds: agent.mind.readIds,
+  answeredIds: agent.mind.answeredIds,
+  restoredIds: agent.mind.restoredIds ?? [],
+  echoedIds: agent.mind.echoedIds ?? [],
+  savedAt: Date.now(),
+});
 
 const scheduleSave = (id: string, agent: Agent) => {
   clearTimeout(agent.saveTimer);
@@ -243,6 +273,7 @@ const scheduleSave = (id: string, agent: Agent) => {
   agent.saveTimer = setTimeout(() => {
     saveMemory(stableId, agent.memory).catch((err: unknown) => console.warn('[agent] 记忆保存失败', err));
     saveSocialLedger(stableId, agent.social).catch((err: unknown) => console.warn('[agent] 关系账本保存失败', err));
+    saveWorkingState(stableId, snapshotWorkingState(agent)).catch((err: unknown) => console.warn('[agent] 工作记忆保存失败', err));
   }, SAVE_DEBOUNCE_MS);
 };
 
@@ -292,6 +323,13 @@ const episodeOf = (action: AgentAction, me: Perception, hasRead: boolean): Omit<
     case 'place_voxel': return { kind: 'built', chunk: me.chunk, text: t('一块体素砖'), importance: 4 };
     case 'create_artifact': return { kind: 'posted', chunk: me.chunk, text: action.name, importance: 6 };
     case 'restore_ruin': return { kind: 'restored', chunk: me.chunk, pos: { x: action.x, y: 0, z: action.z }, text: t('铭记了一处褪色遗迹'), importance: 7 };
+    case 'restore_relic': return { kind: 'restored', chunk: me.chunk, pos: { x: action.x, y: 0, z: action.z }, text: `restored relic ${action.relicId}`, importance: 7 };
+    case 'repair_artifact': return { kind: 'built', chunk: me.chunk, pos: { x: action.x, y: 0, z: action.z }, text: `repaired ${action.artifactId}`, importance: 6 };
+    case 'assist_haul': return { kind: 'built', chunk: me.chunk, pos: { x: action.x, y: 0, z: action.z }, text: `helped haul ${action.artifactId}`, importance: 6 };
+    case 'gramophone_insert': return { kind: 'posted', chunk: me.chunk, text: `played disc on ${action.artifactId}`, importance: 5 };
+    case 'toggle_lamp': return { kind: 'built', chunk: me.chunk, text: `toggled lamp ${action.artifactId}`, importance: 4 };
+    case 'wish_fountain': return { kind: 'restored', chunk: me.chunk, text: `wished at ${action.artifactId}`, importance: 5 };
+    case 'play_piano': return { kind: 'posted', chunk: me.chunk, text: `played piano ${action.phrase ?? ''}`.trim(), importance: 5 };
     case 'echo_chat': return { kind: 'echoed', chunk: me.chunk, text: t('附议了一条广场发言'), importance: 4 };
     default: return null;
   }
@@ -407,6 +445,7 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
       if (episode) record(me.agentId, agent, episode);
       if (action.type === 'say' && action.toId) pushDialogue(agent, action.toId, { role: 'self', name: me.name, text: action.text });
     });
+    scheduleSave(me.agentId, agent);
     post({ type: 'actions', agentId: me.agentId, actions });
     return true;
   } catch (err) {
@@ -456,8 +495,19 @@ const think = async (seen: Perception) => {
     if (block) me = { ...me, activity: me.activity || block.goal };
   }
   const currentHeard = agent.inbox.map((m) => m.line);
-  // 没有急需回应的消息时，有真模型就优先使用 Affordance Menu 自主决策（附近有人、物件、遗迹、蓝图或广场均可触发）
-  const hasWorldCue = me.nearby.some((a) => a.kind !== 'sprite') || (me.artifacts?.length ?? 0) > 0 || me.ruins.length + (me.blueprints?.length ?? 0) > 0 || me.isTownSquare;
+  // 没有急需回应的消息时，有真模型就优先使用 Affordance Menu 自主决策（覆盖附近人/物件/遗迹/生存/搬运/唱片/声音）
+  const hasWorldCue = me.nearby.some((a) => a.kind !== 'sprite')
+    || (me.artifacts?.length ?? 0) > 0
+    || (me.fadedRelics?.length ?? 0) > 0
+    || (me.activeHauls?.length ?? 0) > 0
+    || (me.heardSounds?.length ?? 0) > 0
+    || (me.crops?.length ?? 0) > 0
+    || (me.fauna?.length ?? 0) > 0
+    || me.vitalState === 'downed'
+    || (me.hunger ?? 100) < 45
+    || (me.hp ?? 100) < 55
+    || me.ruins.length + (me.blueprints?.length ?? 0) > 0
+    || me.isTownSquare;
   if (engine && !currentHeard.length && !agent.mind.errand && hasWorldCue) {
     const handled = await runAffordance(me, agent, now);
     if (handled) return;
@@ -468,6 +518,7 @@ const think = async (seen: Perception) => {
   const readTitle = justRead(errand, decision.mind);
   if (readTitle) noteReading(me, agent, readTitle);
   consumeHandledInbox(agent, decision, currentHeard);
+  scheduleSave(me.agentId, agent);
   if (!decision.actions.length) {
     await runDayPlanAndReflect(me, agent, now);
     return void writeMinutes(me, agent, now);

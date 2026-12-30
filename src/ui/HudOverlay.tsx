@@ -44,7 +44,7 @@ const useHotkeys = () => {
       if (e.code === 'KeyH' && useTownStore.getState().vitalState === 'downed') { const err = town.distressCall(); if (err) showToast(err); }
       else if (e.code === 'KeyF') { const err = town.consumeHeld(); if (err) showToast(err); }
       else if (e.ctrlKey) return;
-      else if (e.code === 'KeyE' && nearby) interact(town);
+      else if (e.code === 'KeyE' && nearby) interact(town, { shiftKey: e.shiftKey });
       else if (e.code === 'KeyB') toggleBuild();
       else if (e.code === 'KeyR' && isBuilding) patchTown((s) => ({ buildRotY: stepBuildRotation(s.buildRotY, 45) }));
       else if (e.code === 'KeyG') town.beckon();

@@ -193,7 +193,7 @@ const GramophoneNode = ({ artifact, x, z }: { artifact: SemanticArtifact; x: num
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
         e.stopPropagation();
-        patchTown({ mediaStationId: artifact.artifactId, inspectedArtifactId: null, inspectedRelicId: null, inspectedId: null });
+        patchTown({ inspectedArtifactId: artifact.artifactId, mediaStationId: null, inspectedRelicId: null, inspectedId: null });
       }}
     >
       <mesh geometry={baseGeo} castShadow receiveShadow>

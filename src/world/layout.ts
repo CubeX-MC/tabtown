@@ -1,3 +1,4 @@
+import { resolveCircleVsCircle, resolveCircleVsOBB } from '../../packages/core/src/protocol/collision';
 import type { ChunkKey, Vec3 } from '../types/protocol';
 import { CHUNK_SIZE, chunkAt, chunkCenter, parseChunkKey, PLOT_SIZE, TOWN_SEED, WORLD_LIMIT } from '../types/world';
 import { regionOf, type Biome, type RoofStyle, type Wonder } from './biomes';
@@ -23,8 +24,9 @@ export interface LayoutItem {
 }
 
 export type Collider =
-  | { type: 'circle'; x: number; z: number; r: number }
-  | { type: 'box'; x: number; z: number; hx: number; hz: number };
+  | { type: 'circle'; x: number; z: number; r: number; id?: string }
+  | { type: 'box'; x: number; z: number; hx: number; hz: number; id?: string }
+  | { type: 'obb'; x: number; z: number; hx: number; hz: number; rot: number; id?: string };
 
 export interface ChunkLayout {
   key: ChunkKey;
@@ -186,7 +188,7 @@ const PLOT_CORNERS: readonly PlotCorner[] = [{ x: 11, z: 10 }, { x: -27, z: 10 }
 const PLOT_MARGIN = 0.8;
 const isOnPlot = (it: LayoutItem, plot: PlotCorner, margin: number): boolean => {
   const c = colliderOf(it);
-  const [hx, hz] = c?.type === 'box' ? [c.hx, c.hz] : [c?.r ?? 0, c?.r ?? 0];
+  const [hx, hz] = c?.type === 'box' || c?.type === 'obb' ? [c.hx, c.hz] : [c?.type === 'circle' ? c.r : 0, c?.type === 'circle' ? c.r : 0];
   return it.x + hx > plot.x - margin && it.x - hx < plot.x + PLOT_SIZE + margin && it.z + hz > plot.z - margin && it.z - hz < plot.z + PLOT_SIZE + margin;
 };
 /** 选房子最少的一角留作地块，尽量不动原有街景 */
@@ -292,12 +294,12 @@ export const plotOf = (key: ChunkKey): PlotCorner => layoutOf(key).plot;
 
 const pushOut = (x: number, z: number, c: Collider, radius: number): [number, number] => {
   if (c.type === 'circle') {
-    const dx = x - c.x;
-    const dz = z - c.z;
-    const dist = Math.hypot(dx, dz);
-    const min = c.r + radius;
-    if (dist >= min) return [x, z];
-    return dist < 1e-4 ? [c.x + min, z] : [c.x + (dx / dist) * min, c.z + (dz / dist) * min];
+    const res = resolveCircleVsCircle(x, z, radius, c.x, c.z, c.r);
+    return [res.x, res.z];
+  }
+  if (c.type === 'obb') {
+    const res = resolveCircleVsOBB(x, z, radius, c.x, c.z, c.hx, c.hz, c.rot);
+    return [res.x, res.z];
   }
   const px = c.hx + radius - Math.abs(x - c.x);
   const pz = c.hz + radius - Math.abs(z - c.z);
@@ -318,20 +320,36 @@ export const setLiveColliderProvider = (provider: (chunk: ChunkKey) => LiveColli
   liveColliderPatch = provider;
 };
 
-/** 把目标位置推出障碍物并夹在世界边界内；沿墙滑动自然成立 */
-export const resolveCollisions = (x: number, z: number, radius = PLAYER_RADIUS, feet = 0): { x: number; z: number } => {
+/** 把目标位置推出障碍物并夹在世界边界内；支持 OBB 与圆的多轮 MTV 滑动解析 */
+export const resolveCollisions = (
+  x: number,
+  z: number,
+  radius = PLAYER_RADIUS,
+  feet = 0,
+  opts?: { ignoreIds?: ReadonlySet<string> },
+): { x: number; z: number } => {
   const key = chunkAt({ x, z });
   const center = chunkCenter(key);
   const layout = layoutOf(key);
   const live = liveColliderPatch(key);
+  const ignore = opts?.ignoreIds;
   const staticColliders = layout.colliders.filter((c) =>
     live.skipFootprints.every((foot) => Math.hypot(c.x - foot.x, c.z - foot.z) > foot.r));
-  const extras = live.extras.map((c) => c.type === 'circle'
-    ? { ...c, x: c.x - center.x, z: c.z - center.z }
-    : { ...c, x: c.x - center.x, z: c.z - center.z });
+  const extras = live.extras
+    .filter((c) => !c.id || !ignore?.has(c.id))
+    .map((c) => ({ ...c, x: c.x - center.x, z: c.z - center.z }));
   const colliders = [...staticColliders, ...extras, ...wallsNear(key, x - center.x, z - center.z, feet)];
-  const [lx, lz] = colliders.reduce<[number, number]>(([px, pz], c) => pushOut(px, pz, c, radius), [x - center.x, z - center.z]);
-  return { x: clampWorld(lx + center.x), z: clampWorld(lz + center.z) };
+  let px = x - center.x;
+  let pz = z - center.z;
+  for (let iter = 0; iter < 3; iter += 1) {
+    const beforeX = px;
+    const beforeZ = pz;
+    for (const c of colliders) {
+      [px, pz] = pushOut(px, pz, c, radius);
+    }
+    if (Math.hypot(px - beforeX, pz - beforeZ) < 1e-4) break;
+  }
+  return { x: clampWorld(px + center.x), z: clampWorld(pz + center.z) };
 };
 
 /** Garden plots may sit on plaza lawn, but never inside buildings, trees, or the fountain. */

@@ -8,7 +8,7 @@ import {
 import { buildTickCommit } from './commit.js';
 import { isCrowdedOut, roomyChunk } from './crowding.js';
 import { electLeaseHost, leaseBucketOf, redemptionKey, verifyRedemption, type SeenBid } from './market.js';
-import { buildActPrompt, buildConsolidatePrompt, planTick, type NativeStimulus, type PromptMessage, type TickPlan } from './prompt.js';
+import { buildActPrompt, buildConsolidatePrompt, planTick, type NativeSensoryContext, type NativeStimulus, type PromptMessage, type TickPlan } from './prompt.js';
 import type { NativeRecord, NativeRegistry } from './registry.js';
 
 /** The same rental engine runs in the browser (WebGPU / bridge) and in the Node daemon. */
@@ -30,6 +30,8 @@ export interface RentalEngineDeps {
   persist: (record: NativeRecord) => void;
   sendRedeem?: (issuer: PeerId, payload: NativeClaimRedeemPayload) => void;
   trustOf?: (peer: PeerId) => number;
+  /** Resident-centered sensory snapshot strictly derived from `native.pos`. */
+  sense?: (native: NativeSwarmHarness) => NativeSensoryContext;
   /** faded things of this host that a bartering native may tend in return */
   hostRuins?: () => { kind: 'prop' | 'note'; id: string }[];
   isLowQuality?: (peer: PeerId) => boolean;
@@ -117,11 +119,12 @@ export const createRentalEngine = (deps: RentalEngineDeps) => {
   const tick = async (s: NativeSwarmHarness): Promise<boolean> => {
     const kind = s.episodicBuffer.length >= CONSOLIDATE_AT ? 'consolidate' : 'act';
     const heard = stimuli.get(s.nativeId) ?? [];
+    const senses = kind === 'act' ? deps.sense?.(s) : undefined;
     tickTimes.push(now());
-    const raw = await deps.generate(kind === 'act' ? buildActPrompt(s, heard) : buildConsolidatePrompt(s), TICK_TOKENS);
+    const raw = await deps.generate(kind === 'act' ? buildActPrompt(s, heard, senses) : buildConsolidatePrompt(s), TICK_TOKENS);
     const current = registry.get(s.nativeId);
     if (!current || current.stateHash !== s.stateHash) return false; // someone else moved it while we were thinking
-    const planned = planTick(current, raw, kind, heard, now());
+    const planned = planTick(current, raw, kind, heard, now(), senses);
     const repaid = planned && kind === 'act' && deps.config().pricingMode === 'witness_barter'
       ? repayHost(current, planned, signer.peerId, deps.hostRuins?.()[0], now())
       : planned;

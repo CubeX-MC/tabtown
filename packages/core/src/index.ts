@@ -187,3 +187,5 @@ export * from './protocol/mediaRelic.js';
 export * from './protocol/safeMarkdown.js';
 export * from './protocol/physics.js';
 export * from './protocol/townWorldSeeds.js';
+export * from './protocol/collision.js';
+export * from './protocol/salience.js';

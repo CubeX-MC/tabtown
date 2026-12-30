@@ -175,7 +175,12 @@ const catalogPhysics = (artifact: Pick<SemanticArtifact, 'catalogId' | 'relic' |
     hall: { massKg: 35_000, durability: 8_000, maxDurability: 8_000, hardness: 3.8, footprintRadiusM: 6 },
     town_hall: { massKg: 35_000, durability: 8_000, maxDurability: 8_000, hardness: 3.8, footprintRadiusM: 6 },
     library: { massKg: 28_000, durability: 7_200, maxDurability: 7_200, hardness: 3.8, footprintRadiusM: 5.6 },
-    portal_arch: { massKg: 25_000, durability: 6_400, maxDurability: 6_400, hardness: 3.8, footprintRadiusM: 3.2 },
+    portal_arch: { massKg: 25_000, durability: 6_400, maxDurability: 6_400, hardness: 3.8, footprintRadiusM: 2.3 },
+    portal: { massKg: 25_000, durability: 6_400, maxDurability: 6_400, hardness: 3.8, footprintRadiusM: 2.3 },
+    fountain: { massKg: 18_000, durability: 6_000, maxDurability: 6_000, hardness: 3.8, footprintRadiusM: 3.6 },
+    board: { massKg: 90, durability: 140, maxDurability: 140, hardness: 1.5, footprintRadiusM: 1.55 },
+    bell: { massKg: 4_200, durability: 1_600, maxDurability: 1_600, hardness: 3.2, footprintRadiusM: 1.45 },
+    notebox: { massKg: 65, durability: 110, maxDurability: 110, hardness: 1.2, footprintRadiusM: 1.0 },
   };
   if (table[key]) return { ...table[key]! };
   if (artifact.buildingKind) return { ...table.house! };

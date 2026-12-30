@@ -1,14 +1,29 @@
-import { useEffect, useMemo } from 'react';
+import { useFrame } from '@react-three/fiber';
+import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import type { PrefabId, SemanticArtifact } from '../types/protocol';
-import { PREFABS } from '../types/world';
-import { box, mergeParts } from './geometry';
+import { PREFABS, RITUAL_PREFABS } from '../types/world';
+import { FountainWater } from './FountainWater';
+import { box, glowMaterial, mergeParts } from './geometry';
+import {
+  bellTowerParts,
+  boardParts,
+  fountainParts,
+  mergeLandmarkGlow,
+  mergeLandmarkSolid,
+  noteBoxParts,
+  portalParts,
+  stallParts,
+} from './landmarkGeometry';
 import { buildPrefab } from './prefabs';
 import { heightAt } from './relief';
+import { ResonanceBell } from './ResonanceBell';
 
 const PREFAB_KINDS = new Set<string>(['bench', 'lamp', 'tree', 'signpost', 'stall', 'cube_block', 'lighthouse', 'knowledge_pavilion', 'portal_gate', 'sculpture', 'native_cradle']);
+const RITUAL_SET = new Set<string>(RITUAL_PREFABS);
+const DROPLETS = 130;
 
 const fenceGeo = (length: number) => {
   const posts = Math.round(length / 1.75) + 1;
@@ -19,19 +34,90 @@ const fenceGeo = (length: number) => {
   ]);
 };
 
+const FountainLifeLocal = ({ lastWishAt }: { lastWishAt: number }) => {
+  const ring = useRef<THREE.MeshBasicMaterial>(null);
+  const wishRing = useRef<THREE.Mesh>(null);
+  const wishMat = useRef<THREE.MeshBasicMaterial>(null);
+  const water = useRef<THREE.InstancedMesh>(null);
+  const matrix = useMemo(() => new THREE.Matrix4(), []);
+
+  useFrame(({ clock }) => {
+    const t = clock.elapsedTime;
+    const { directPeers } = useTownStore.getState().network;
+    const energy = Math.min(1, 0.15 + directPeers * 0.12);
+    if (ring.current) ring.current.opacity = energy * (0.55 + 0.35 * Math.sin(t * (1 + energy * 4)));
+    if (wishRing.current && wishMat.current) {
+      const age = Date.now() - lastWishAt;
+      const life = age / 2_400;
+      wishRing.current.visible = lastWishAt > 0 && life >= 0 && life < 1;
+      if (wishRing.current.visible) {
+        wishRing.current.scale.setScalar(1 + life * 4.2);
+        wishMat.current.opacity = 0.85 * (1 - life);
+      }
+    }
+    const mesh = water.current;
+    if (!mesh) return;
+    for (let i = 0; i < DROPLETS; i += 1) {
+      const life = (t * 0.7 + i / DROPLETS) % 1;
+      const angle = i * 2.399;
+      const reach = life * (i % 2 ? 1.1 : 2.4);
+      const y = 2.9 + life * 2.6 - life * life * (i % 2 ? 3.2 : 4.9);
+      matrix.makeScale(1 - life * 0.5, 1, 1 - life * 0.5);
+      matrix.setPosition(Math.cos(angle) * reach, y, Math.sin(angle) * reach);
+      mesh.setMatrixAt(i, matrix);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+  });
+
+  return (
+    <>
+      <mesh position={[0, 0.09, 0]} rotation-x={-Math.PI / 2}>
+        <ringGeometry args={[4.4, 5, 48]} />
+        <meshBasicMaterial ref={ring} color="#ffd27a" transparent depthWrite={false} toneMapped={false} />
+      </mesh>
+      <mesh ref={wishRing} position={[0, 0.14, 0]} rotation-x={-Math.PI / 2} visible={false}>
+        <ringGeometry args={[0.9, 1.05, 48]} />
+        <meshBasicMaterial ref={wishMat} color="#ffe28c" transparent opacity={0} depthWrite={false} toneMapped={false} />
+      </mesh>
+      <instancedMesh ref={water} args={[undefined, undefined, DROPLETS]} frustumCulled={false}>
+        <icosahedronGeometry args={[0.045, 0]} />
+        <meshBasicMaterial color="#d9f1f3" transparent opacity={0.8} />
+      </instancedMesh>
+    </>
+  );
+};
+
 const PropMesh = ({ artifact }: { artifact: SemanticArtifact }) => {
   const haul = useTownStore((s) => s.activeHauls.find((h) => h.artifactId === artifact.artifactId));
   const kind = artifact.propKind ?? '';
-  const geometry = useMemo(() => {
-    if (kind === 'fence') return fenceGeo(artifact.artifactId.endsWith('_21') || artifact.artifactId.endsWith('_23') ? 9.8 : 21);
-    if (PREFAB_KINDS.has(kind)) return buildPrefab(kind as PrefabId, PREFABS[kind as PrefabId]?.defaultColor ?? '#a8683f');
-    return buildPrefab('bench', '#a8683f');
+  const { geometry, glowGeo } = useMemo(() => {
+    if (kind === 'fence') return { geometry: fenceGeo(artifact.artifactId.endsWith('_21') || artifact.artifactId.endsWith('_23') ? 9.8 : 21), glowGeo: null };
+    if (kind === 'fountain') return { geometry: mergeLandmarkSolid(fountainParts()), glowGeo: null };
+    if (kind === 'board') return { geometry: mergeLandmarkSolid(boardParts()), glowGeo: null };
+    if (kind === 'bell') return { geometry: mergeLandmarkSolid(bellTowerParts()), glowGeo: null };
+    if (kind === 'notebox') {
+      const parts = noteBoxParts();
+      return { geometry: mergeLandmarkSolid(parts), glowGeo: mergeLandmarkGlow(parts) };
+    }
+    if (kind === 'portal_arch' || kind === 'portal') {
+      const parts = portalParts();
+      return { geometry: mergeLandmarkSolid(parts), glowGeo: mergeLandmarkGlow(parts) };
+    }
+    if (kind === 'stall') {
+      const parts = stallParts();
+      return { geometry: mergeLandmarkSolid(parts), glowGeo: mergeLandmarkGlow(parts) };
+    }
+    if (PREFAB_KINDS.has(kind)) return { geometry: buildPrefab(kind as PrefabId, PREFABS[kind as PrefabId]?.defaultColor ?? '#a8683f'), glowGeo: null };
+    return { geometry: buildPrefab('bench', '#a8683f'), glowGeo: null };
   }, [artifact.artifactId, kind]);
+
   const material = useMemo(() => new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05 }), []);
   useEffect(() => () => {
     geometry.dispose();
+    glowGeo?.dispose();
     material.dispose();
-  }, [geometry, material]);
+  }, [geometry, glowGeo, material]);
+
   if (!artifact.pos || artifact.dismantled || resolveArtifactPhysics(artifact).durability <= 0) return null;
   const x = haul?.x ?? artifact.pos.x;
   const z = haul?.z ?? artifact.pos.z;
@@ -40,25 +126,45 @@ const PropMesh = ({ artifact }: { artifact: SemanticArtifact }) => {
   const wear = physics.durability / physics.maxDurability;
   material.color.set(wear < 0.35 ? '#6a5848' : wear < 0.7 ? '#c8b8a4' : '#ffffff');
   const wobble = haul && haul.strain01 > 0.7 ? Math.sin(performance.now() / 40) * 0.025 : 0;
+  const lampOff = kind === 'lamp' && (artifact.activityKind === 'off' || artifact.stateText === 'off');
+  const y = heightAt(x, z);
+
   return (
-    <mesh
-      geometry={geometry}
-      material={material}
-      position={[x + wobble, heightAt(x, z), z]}
+    <group
+      position={[x + wobble, y, z]}
       rotation={[0, rot, 0]}
-      castShadow
-      receiveShadow
       onClick={(e) => {
         e.stopPropagation();
-        patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
+        patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null, mediaStationId: null });
       }}
-    />
+    >
+      <mesh geometry={geometry} material={material} castShadow receiveShadow />
+      {glowGeo && <mesh geometry={glowGeo} material={glowMaterial} />}
+      {kind === 'lamp' && !lampOff && (
+        <mesh position={[0, 3.05, 0]}>
+          <sphereGeometry args={[0.17, 10, 8]} />
+          <meshBasicMaterial color="#ffe2ab" toneMapped={false} />
+        </mesh>
+      )}
+      {kind === 'fountain' && (
+        <>
+          <FountainWater />
+          <FountainLifeLocal lastWishAt={artifact.lastActionVerb === 'wish' ? artifact.lastMutatedAt : 0} />
+        </>
+      )}
+      {kind === 'bell' && <ResonanceBell x={0} z={0} />}
+    </group>
   );
 };
 
 export const UnifiedPropsLayer = () => {
   const artifacts = useTownStore((s) => s.artifacts);
-  const props = artifacts.filter((a) => a.propKind && a.parentKind === 'chunk_ground');
+  const props = artifacts.filter((a) => {
+    if (!a.propKind || a.parentKind !== 'chunk_ground') return false;
+    // Legacy ritual prefabs & signed signposts keep their specialized visuals in PlacedPropsLayer (zero duplicate overlap).
+    if (a.artifactId.startsWith('prop_') && (RITUAL_SET.has(a.propKind) || a.propKind === 'signpost')) return false;
+    return true;
+  });
   return (
     <group>
       {props.map((artifact) => <PropMesh key={artifact.artifactId} artifact={artifact} />)}

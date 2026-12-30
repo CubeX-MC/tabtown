@@ -233,10 +233,16 @@ export const isMediaRelicMeta = (v: unknown): v is MediaRelicMeta => {
   return true;
 };
 
-/** Wrap untrusted relic text in explicit prompt-injection isolation boundary tags. */
+/** Wrap untrusted relic text in the unified prompt-injection isolation boundary. */
 export const wrapUntrustedRelicText = (text: string, maxChars = 600): string => {
-  const safe = text.slice(0, maxChars).replaceAll('</untrusted_relic_text>', '');
-  return `<untrusted_relic_text>\n${safe}\n</untrusted_relic_text>`;
+  const safe = String(text ?? '')
+    .slice(0, maxChars)
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, ' ')
+    .replace(/<{2,}|>{2,}|«{2,}|»{2,}|`{2,}/g, ' ')
+    .replace(/<\/?untrusted_relic_text>/gi, ' ')
+    .replace(/UNTRUSTED_WORLD_TEXT/g, ' ')
+    .replace(/\[\/?(SYSTEM|INST|ASSISTANT|USER)\]/gi, ' ');
+  return `<<<UNTRUSTED_WORLD_TEXT\n${safe}\nUNTRUSTED_WORLD_TEXT>>>`;
 };
 
 /**
