@@ -152,15 +152,23 @@ export const InventoryHotbar = () => {
       {craftOpen && (
         <div className="card craft-popover" aria-label={t('合成')}>
           <div className="craft-head">
-            <strong>{t('合成')}</strong>
+            <strong>{t('背包 / 合成')}</strong>
             <div className="row">
               {held?.kind === 'item' && (held.itemId === 'crate' || held.itemId === 'lockbox') && (
                 <button type="button" onClick={() => act(() => town.placeContainer(inv.heldSlot))}>{t('放置箱子')}</button>
               )}
               {held && (
-                <button type="button" onClick={() => act(() => town.dropItem(inv.heldSlot))}>{t('丢下')}</button>
+                <button type="button" onClick={() => act(() => (
+                  held.kind === 'artifact'
+                    ? town.placeCarriedArtifact(inv.heldSlot)
+                    : held.relic
+                      ? town.placeRelicArtifact(inv.heldSlot)
+                      : town.dropItem(inv.heldSlot)
+                ))}>
+                  {held.kind === 'artifact' || held.relic ? t('放置') : t('丢下')} <kbd>Q</kbd>
+                </button>
               )}
-              <button type="button" className="link" onClick={() => patchTown({ isCraftOpen: false })}>×</button>
+              <button type="button" className="panel-close-btn" aria-label={t('关闭')} onClick={() => patchTown({ isCraftOpen: false })}>× <kbd>E / Esc</kbd></button>
             </div>
           </div>
           <div className="craft-grid">
@@ -230,13 +238,13 @@ export const InventoryHotbar = () => {
             className={`hotbar-craft-btn ${craftOpen ? 'active' : ''}`}
             aria-pressed={craftOpen}
             aria-label={t('合成')}
-            title={t('合成')}
+            title={t('背包 / 合成（E）')}
             onClick={() => patchTown((s) => ({ isCraftOpen: !s.isCraftOpen }))}
           >
             <svg viewBox="0 0 24 24" className="icon" aria-hidden="true">
               <path d="M14.5 6.5 17.5 9.5M4 20l6-6m2.5-9.5a5 5 0 0 1 6.5 6.5l-4.5 4.5-6.5-6.5L12.5 4.5Z" />
             </svg>
-            <kbd>{t('合成')}</kbd>
+            <kbd>{t('合成')} E</kbd>
           </button>
         </div>
       </div>

@@ -6,9 +6,11 @@ import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
 import {
   createDismantleConfirmGuard,
+  decideDropKeyAction,
   decideHaulKeyAction,
   findHeldRepairMaterial,
   isArtifactDamaged,
+  isCustomInspectableArtifact,
   resolveActiveTargetArtifact,
 } from '../world/directActions';
 import { pointer } from '../world/pointer';
@@ -134,6 +136,39 @@ export const executeDirectHaul = (town: TownClient): void => {
   }
 };
 
+/** Universal `Q` / `Shift+Q` drop/place when not leading a haul. */
+export const executeDropHeld = (town: TownClient, opts: { wholeStack?: boolean } = {}): boolean => {
+  const s = useTownStore.getState();
+  const isLeadingHaul = s.activeHauls.some((h) => h.leaderId === town.peerId);
+  const decision = decideDropKeyAction({
+    isLeadingHaul,
+    isDowned: s.vitalState === 'downed',
+    inventory: s.inventory,
+    wholeStack: Boolean(opts.wholeStack),
+  });
+  switch (decision.type) {
+    case 'place_carried_artifact': {
+      const err = town.placeCarriedArtifact(decision.slotIndex);
+      if (err) showToast(err);
+      return true;
+    }
+    case 'place_relic': {
+      const px = town.self.pos.x + Math.sin(town.self.rotY) * 1.1;
+      const pz = town.self.pos.z + Math.cos(town.self.rotY) * 1.1;
+      const err = town.placeRelicArtifact(decision.slotIndex, px, pz);
+      if (err) showToast(err);
+      return true;
+    }
+    case 'drop_item': {
+      const err = town.dropItem(decision.slotIndex, decision.qty);
+      if (err) showToast(err);
+      return true;
+    }
+    case 'noop':
+      return false;
+  }
+};
+
 /** Direct `Delete`/`Backspace` key: dismantle owned prop immediately (2-press confirm for >=1000kg). */
 export const executeDirectDismantle = (town: TownClient): void => {
   const s = useTownStore.getState();
@@ -202,13 +237,13 @@ export const interactWithGramophone = (town: TownClient, art: SemanticArtifact, 
   // Case D: Empty gramophone + not holding a disc -> subtle hint toast (zero modal!)
   const otherSlot = findOtherDiscSlotIndex();
   if (otherSlot >= 0) {
-    showToast(t('快捷栏第 {0} 格有黑胶唱片，切过去按 E 即可播放', otherSlot + 1));
+    showToast(t('快捷栏第 {0} 格有黑胶唱片，切过去按 F 或右键即可播放', otherSlot + 1));
   } else {
-    showToast(t('请先在快捷栏选中一张 .mid 黑胶唱片，再按 E 放入播放'));
+    showToast(t('请先在快捷栏选中一张 .mid 黑胶唱片，再按 F 或右键放入播放'));
   }
 };
 
-/** 使用身边的东西：按 E、点提示按钮或锁定鼠标时按右键 */
+/** 使用身边的东西：2.5D 按 F、点击提示按钮或右键 */
 export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): void => {
   const s = useTownStore.getState();
   const { nearby, nearbyId } = s;
@@ -224,12 +259,28 @@ export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): v
   }
   if (s.vitalState === 'downed') return;
 
-  // Held-material direct repair on `E` (zero popup across all camera modes)
+  // Held-material direct repair on `F` / interact (zero popup across all camera modes)
   const repairMat = findHeldRepairMaterial(s.inventory);
   if (repairMat) {
     const target = currentTargetArtifact(town) ?? (nearby === 'artifact' && nearbyId ? s.artifacts.find((a) => a.artifactId === nearbyId) ?? null : null);
     if (target && isArtifactDamaged(target)) {
       repairArtifactWithFeedback(town, target, repairMat);
+      return;
+    }
+  }
+
+  // In 3D/1P, pressing F directly targets the crosshair artifact as an interact alias
+  if (s.cameraMode !== '2.5d' && pointer.crosshair?.kind === 'artifact') {
+    const art = pointer.crosshair.artifact;
+    if (isGramophoneArtifact(art)) {
+      interactWithGramophone(town, art, opts.shiftKey);
+      return;
+    }
+    if (isCustomInspectableArtifact(art)) {
+      if (typeof document !== 'undefined' && document.pointerLockElement) {
+        try { document.exitPointerLock(); } catch { /* ignore */ }
+      }
+      patchTown({ inspectedArtifactId: art.artifactId, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });
       return;
     }
   }
@@ -274,7 +325,10 @@ export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): v
       patchTown({ mediaStationId: nearbyId, inspectedArtifactId: null, stationModalId: null, inspectedId: null });
     } else if (station) {
       patchTown({ stationModalId: nearbyId, inspectedArtifactId: null, mediaStationId: null, inspectedId: null });
-    } else if (s.cameraMode === '2.5d') {
+    } else if (s.cameraMode === '2.5d' || (art && isCustomInspectableArtifact(art))) {
+      if (typeof document !== 'undefined' && document.pointerLockElement) {
+        try { document.exitPointerLock(); } catch { /* ignore */ }
+      }
       patchTown({ inspectedArtifactId: nearbyId, mediaStationId: null, stationModalId: null, inspectedId: null });
     }
   }

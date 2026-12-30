@@ -3,7 +3,7 @@
  * Shared across MC crosshair controls (`3d`/`1p`), keyboard direct actions (`G`/`E`/`Del`/`I`),
  * spectator `overview` free-fly bounds, and keyboard-driven `ArtifactStage`.
  */
-import type { ActorInventory } from '../../packages/core/src/protocol/items';
+import type { ActorInventory, ItemSlot } from '../../packages/core/src/protocol/items';
 import { canPocketArtifact, resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import type { HaulSession } from '../app/haulRuntime';
 import { t } from '../i18n';
@@ -61,6 +61,31 @@ export const clampOverviewAltitude = (y: number, terrainY: number): number =>
 export const clampOverviewPitch = (pitch: number): number =>
   Math.min(OVERVIEW_PITCH_MAX, Math.max(OVERVIEW_PITCH_MIN, pitch));
 
+const SPECIALIZED_PROP_KINDS = new Set([
+  'bench', 'chair', 'stool', 'lamp', 'fountain', 'portal_arch',
+  'board', 'turing_stall', 'stall', 'notebox', 'bell', 'fence', 'planter',
+]);
+
+const SPECIALIZED_CATALOG_IDS = new Set([
+  'gramophone', 'cooking_stove', 'craft_workbench', 'bookshelf', 'lectern',
+  'archive_desk', 'espresso_machine', 'storage_chest', 'bench', 'chair', 'stool',
+  'street_lamp', 'campfire_hearth', 'upright_piano', 'piano', 'fountain',
+  'portal_arch', 'ballot_box', 'board', 'turing_stall', 'notebox', 'bell',
+  'fence', 'planter', 'garden_bed',
+]);
+
+/**
+ * True for custom / agent-placed SemanticArtifacts (microGeo, totems, note stones, signs,
+ * stateText/historyTail entries) without a specialized station/tactile verb.
+ * Excludes structural buildings and decorative fences/planters.
+ */
+export const isCustomInspectableArtifact = (art: SemanticArtifact): boolean => {
+  if (art.dismantled || art.relic || art.station || art.buildingKind) return false;
+  if (art.propKind && SPECIALIZED_PROP_KINDS.has(art.propKind)) return false;
+  if (art.catalogId && SPECIALIZED_CATALOG_IDS.has(art.catalogId)) return false;
+  return true;
+};
+
 /** Short localized verb for direct RMB interaction, or `null` for plain decorative/building artifacts. */
 export const getPrimaryActionLabel = (art: SemanticArtifact, inv: ActorInventory): string | null => {
   if (art.station?.kind === 'gramophone' || art.catalogId === 'gramophone') {
@@ -90,6 +115,7 @@ export const getPrimaryActionLabel = (art: SemanticArtifact, inv: ActorInventory
   ) {
     return t('坐下');
   }
+  if (isCustomInspectableArtifact(art)) return t('查看');
   return null;
 };
 
@@ -334,4 +360,67 @@ export const decideMediaStationKey = (
 ): 'close' | 'noop' => {
   if (isTyping) return 'noop';
   return code === 'Escape' || code === 'KeyE' ? 'close' : 'noop';
+};
+
+export type CarriedArtifactDropDecision =
+  | { type: 'not_artifact' }
+  | { type: 'clear_orphan'; reason: 'missing' | 'dismantled' | 'already_grounded' }
+  | { type: 'place_ground'; artifact: SemanticArtifact; useLegacyForceGround: boolean };
+
+/** Classify a carried `3D` inventory slot for safe placement or zombie-slot recovery. */
+export const resolveCarriedArtifactPlacement = (
+  slot: ItemSlot | null | undefined,
+  artifacts: readonly SemanticArtifact[],
+): CarriedArtifactDropDecision => {
+  if (!slot || slot.kind !== 'artifact') return { type: 'not_artifact' };
+  const art = artifacts.find((a) => a.artifactId === slot.artifactId);
+  if (!art) return { type: 'clear_orphan', reason: 'missing' };
+  if (art.dismantled) return { type: 'clear_orphan', reason: 'dismantled' };
+  if (art.parentKind !== 'actor_inventory') return { type: 'clear_orphan', reason: 'already_grounded' };
+  return { type: 'place_ground', artifact: art, useLegacyForceGround: !art.portable };
+};
+
+export type DropKeyDecision =
+  | { type: 'noop' }
+  | { type: 'place_carried_artifact'; slotIndex: number }
+  | { type: 'place_relic'; slotIndex: number }
+  | { type: 'drop_item'; slotIndex: number; qty: number };
+
+/** Pure `Q` / `Shift+Q` drop-or-place decision when NOT actively leading a haul. */
+export const decideDropKeyAction = (input: {
+  isLeadingHaul: boolean;
+  isDowned: boolean;
+  inventory: ActorInventory;
+  wholeStack: boolean;
+}): DropKeyDecision => {
+  if (input.isLeadingHaul || input.isDowned) return { type: 'noop' };
+  const idx = input.inventory.heldSlot;
+  const slot = input.inventory.slots[idx];
+  if (!slot) return { type: 'noop' };
+  if (slot.kind === 'artifact') return { type: 'place_carried_artifact', slotIndex: idx };
+  if (slot.relic) return { type: 'place_relic', slotIndex: idx };
+  return { type: 'drop_item', slotIndex: idx, qty: input.wholeStack ? slot.qty : 1 };
+};
+
+export type GlobalKeyEDecision = 'close_craft' | 'finish_haul' | 'open_craft';
+
+/** MC-aligned `E`: close Inventory/Craft, finish active haul, or open Inventory/Craft. */
+export const decideGlobalKeyEAction = (input: {
+  isCraftOpen: boolean;
+  isLeadingHaul: boolean;
+}): GlobalKeyEDecision => {
+  if (input.isCraftOpen) return 'close_craft';
+  if (input.isLeadingHaul) return 'finish_haul';
+  return 'open_craft';
+};
+
+export type GlobalKeyFDecision = 'noop_hauling' | 'interact' | 'consume_held';
+
+/** `F`: cardinal snap while hauling; interact with nearby/targeted object otherwise, else consume held item. */
+export const decideGlobalKeyFAction = (input: {
+  isLeadingHaul: boolean;
+  hasInteractTarget: boolean;
+}): GlobalKeyFDecision => {
+  if (input.isLeadingHaul) return 'noop_hauling';
+  return input.hasInteractTarget ? 'interact' : 'consume_held';
 };

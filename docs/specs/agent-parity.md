@@ -32,7 +32,8 @@ Canonical code sources:
 3. **Auditory feed (`collectHeardSounds`)**: Unified across browser `Perception.heardSounds`, daemon `town://spatial-context` / `town://nearby`, and Mode 4 `NativeSensoryContext`:
    - Playing `gramophone`: `GRAMOPHONE_HEAR_RANGE_M = 22 m`, with `offsetSec/durationSec` & `crisp`/`dusty`/`warped`/`faded` clarity label
    - Piano riffs: `PIANO_HEAR_RANGE_M = 18 m` (self-heard and remote)
-   - `[H]` SOS `distress` calls: `DISTRESS_HEAR_RANGE_M = 24 m`
+   - `[H]` SOS `distress` calls: `DISTRESS_CALL_RADIUS_M = 45 m` (`DISTRESS_HEAR_RANGE_M`)
+   - Proximity chat: `CHAT_PROXIMITY_RADIUS_M = 32 m` (fading linearly to `0` at `CHAT_HEARING_LIMIT_M = 38 m`)
    - Ephemeral `sensory_sound` events within `SOUND_RECENCY_MS = 30 s`
 4. **Physiological, kinesthetic & stealth state**: Exposes `hp`, `hunger`, `vitalState`, `pose`, `canSprint`, `weakened`, `haulHungerDrainPerMin`, `terrainSurface`/`terrainSlopeTan`, collision-blocking flag, and active haul telemetry (`helperCount`, `massKg`, `totalForce`, `loadRatio`, `strain01`, `canMove`, `speedMultiplier`). Remote actors honor `CROUCH_STEALTH_RANGE_M = 3.5 m` crouch stealth across both browser and daemon perception.
 

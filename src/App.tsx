@@ -14,7 +14,7 @@ import { loadOrCreateGuestIdentity, loadOrCreateMasterIdentity, saveIdentity, ty
 import { loadSovereignIdentity, readStoredSovereignPeerId } from './crypto/sovereign';
 import { acquireTabLease, isGuestUrlParam, type TabLeaseHandle } from './crypto/tabLease';
 import { loadRelayConfig } from './net/relays';
-import { resolveTurn } from './net/turn';
+import { loadCustomIceJson, parseCustomIceJson, resolveTurn } from './net/turn';
 import { loadPlayerState } from './state/playerPersistence';
 import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { AmbientSound } from './ui/AmbientSound';
@@ -90,9 +90,19 @@ export const App = () => {
       const [relays, mutes, reputation, isSeeding, delegation, devices, materials, claims, sovereign, sovereignKeyPeerId, playerState] = await Promise.all([
         loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(), loadMaterials(), loadExchange(), loadSovereignIdentity(), readStoredSovereignPeerId(), loadPlayerState(roomId, identity.peerId),
       ]);
-      const turn = await resolveTurn(relays);
+      let customIce: ReturnType<typeof parseCustomIceJson> = { stun: [], turn: [] };
+      try {
+        customIce = parseCustomIceJson(loadCustomIceJson());
+      } catch (err) {
+        console.warn('[turn] 忽略无效的本地自定义 ICE 配置', err);
+      }
+      const mergedRelays = customIce.stun.length
+        ? { ...relays, stun: [...new Set([...customIce.stun, ...relays.stun])] }
+        : relays;
+      const resolvedTurn = await resolveTurn(mergedRelays);
+      const turn = customIce.turn.length ? [...resolvedTurn, ...customIce.turn] : resolvedTurn;
       if (isDisposed) return;
-      client = createTownClient(identity, relays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn, materials, claims, sovereign, sovereignKeyPeerId, playerState, ...(roomId && { roomId }) });
+      client = createTownClient(identity, mergedRelays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn, materials, claims, sovereign, sovereignKeyPeerId, playerState, ...(roomId && { roomId }) });
       window.__town = client;
       setTown(client);
     };

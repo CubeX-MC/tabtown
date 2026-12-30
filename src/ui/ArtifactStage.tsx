@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import { gardenStateAt, getSmallvilleTemplate, inferActivityKind } from '../../packages/core/src/protocol/smallvilleCatalog';
+import { gardenStateAt, getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { canPocketArtifact, resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { evaluateGramophoneState } from '../../packages/core/src/protocol/stations';
 import { artifactTitle, humanArtifactState, mutateHint } from '../app/artifactCopy';
 import { useTown } from '../app/context';
 import { dismantleArtifactWithConfirm, repairArtifactWithFeedback } from '../app/interact';
 import { lang, t } from '../i18n';
+import { actors } from '../state/actors';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
 import {
@@ -30,11 +31,35 @@ const NOTES: Record<string, { verb: string; lead: string; placeholder: string; a
   library_bookshelf: { verb: 'read', lead: 'Reading: ', placeholder: t('翻开哪一本'), action: t('开始读') },
 };
 
+const ACCESS_META = {
+  public: { label: t('公开'), color: '#2f8f83' },
+  holder_only: { label: t('仅持有人'), color: '#c45c4a' },
+  claim_gated: { label: t('承诺函限定'), color: '#d0932c' },
+  trust_gated: { label: t('信任限定'), color: '#4d6fa3' },
+} as const;
+
+const cleanText = (raw: string): string => raw.replace(/[\u0000-\u001f\u007f]/g, ' ').trim();
+
+const resolvePeerName = (peerId: string | undefined, selfPeerId: string): string | null => {
+  if (!peerId || peerId === 'world' || peerId === 'system' || peerId === 'seed') return null;
+  if (peerId === selfPeerId) {
+    const selfName = [...actors.values()].find((a) => a.ownerPeerId === selfPeerId)?.name;
+    return selfName ? cleanText(selfName) : peerId.slice(0, 6);
+  }
+  const hit = [...actors.values()].find((a) => a.ownerPeerId === peerId)?.name;
+  return hit ? cleanText(hit) : peerId.slice(0, 6);
+};
+
+const durabilityColor = (ratio: number): string => {
+  if (ratio >= 0.6) return '#5ea06d';
+  if (ratio >= 0.3) return '#d69b3a';
+  return '#cc5646';
+};
+
 export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
   const town = useTown();
   const [verb, setVerb] = useState('');
   const [nextState, setNextState] = useState('');
-  const [pulse, setPulse] = useState(0);
   const inv = useTownStore((s) => s.inventory);
   const activeHauls = useTownStore((s) => s.activeHauls);
   const tpl = getSmallvilleTemplate(artifact.catalogId);
@@ -43,13 +68,15 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
   const [notesOpen, setNotesOpen] = useState(false);
   const canEdit = artifact.accessRule === 'public' || artifact.holderPeerId === town.peerId;
   const live = humanArtifactState(artifact);
-  const display = artifact.catalogId === 'garden_bed'
-    ? gardenStateAt(artifact.stateText, artifact.lastMutatedAt, Date.now())
-    : artifact.stateText;
-  const kind = inferActivityKind(display, artifact.catalogId);
   const title = artifactTitle(artifact);
   const note = artifact.catalogId ? NOTES[artifact.catalogId] : undefined;
   const physics = resolveArtifactPhysics(artifact);
+  const durRatio = physics.maxDurability > 0
+    ? Math.max(0, Math.min(1, physics.durability / physics.maxDurability))
+    : 0;
+  const accessMeta = ACCESS_META[artifact.accessRule] ?? ACCESS_META.public;
+  const creatorName = resolvePeerName(artifact.creatorPeerId, town.peerId);
+  const holderName = resolvePeerName(artifact.holderPeerId, town.peerId);
   const repairItem = findAnyRepairMaterial(inv);
   const damaged = isArtifactDamaged(artifact);
   const canRepair = damaged && !!repairItem;
@@ -63,7 +90,6 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
   const act = (action: string, state: string) => {
     const err = town.mutateArtifact(artifact.artifactId, action, state);
     if (err) showToast(mutateHint(err));
-    else setPulse((n) => n + 1);
   };
 
   const runPrimary = (): boolean => {
@@ -183,15 +209,33 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
           <kbd>Esc</kbd>
         </button>
       </header>
+      <div className="artifact-meta-strip">
+        <span className="artifact-access-badge">
+          <i className="artifact-access-dot" style={{ background: accessMeta.color }} aria-hidden="true" />
+          {accessMeta.label}
+        </span>
+        {creatorName && <span className="artifact-owner-text">{t('创建者')} {creatorName}</span>}
+        {holderName && holderName !== creatorName && <span className="artifact-owner-text">{t('持有人')} {holderName}</span>}
+      </div>
+      <div className="artifact-metrics">
+        <span className="hint">{t('质量 {0} kg', Math.round(physics.massKg))} · {t('耐久 {0} / {1}', Math.round(physics.durability), Math.round(physics.maxDurability))}</span>
+        <div
+          className="artifact-dur-bar"
+          role="progressbar"
+          aria-valuenow={Math.round(physics.durability)}
+          aria-valuemin={0}
+          aria-valuemax={Math.round(physics.maxDurability)}
+        >
+          <i style={{ width: `${Math.round(durRatio * 100)}%`, background: durabilityColor(durRatio) }} />
+        </div>
+      </div>
       {isStation && (
         <button type="button" className="link" onClick={() => setNotesOpen(!notesOpen)}>{notesOpen ? t('收起说明') : t('笔记 / 扮演状态')}</button>
       )}
-      {(!isStation || notesOpen) && <div key={pulse} className={`artifact-scene kind-${kind}${pulse ? ' live' : ''}`} aria-hidden="true"><i /><i /><i /></div>}
-      {(!isStation || notesOpen) && <p className="artifact-now">{live}</p>}
+      {(!isStation || notesOpen) && live && <p className="artifact-now">{artifact.catalogId === 'garden_bed' ? gardenStateAt(artifact.stateText, artifact.lastMutatedAt, Date.now()) : live}</p>}
       {canEdit && <StationModal artifact={artifact} />}
-      {artifact.lastActorName && <p className="hint">{t('最近使用：{0}', artifact.lastActorName)}</p>}
+      {artifact.lastActorName && <p className="hint">{t('最近使用：{0}', cleanText(artifact.lastActorName))}</p>}
       {!canEdit && <p className="hint">{t('这件东西现在不让你动')}</p>}
-      <p className="hint">{t('质量 {0} kg', Math.round(physics.massKg))} · {t('耐久 {0} / {1}', Math.round(physics.durability), Math.round(physics.maxDurability))}</p>
       {artifact.propKind === 'lamp' && (
         <div className="artifact-actions">
           <button type="button" onClick={runPrimary}>
@@ -267,11 +311,21 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
         </form>
       )}
       {artifact.historyTail.length > 0 && (
-        <ul className="mind-stream">
-          {[...artifact.historyTail].reverse().slice(0, 3).map((h, i) => (
-            <li key={`${h.ts}-${i}`}><b>{h.verb}</b><p>{humanArtifactState({ ...artifact, stateText: h.statePreview, lastMutatedAt: 0 })}</p></li>
-          ))}
-        </ul>
+        <div className="artifact-history-wrap" aria-label={t('变更记录')}>
+          <ul className="artifact-history">
+            {[...artifact.historyTail].reverse().slice(0, 5).map((h, i) => {
+              const actor = resolvePeerName(h.actorPeerId, town.peerId);
+              const preview = cleanText(humanArtifactState({ ...artifact, stateText: cleanText(h.statePreview), lastMutatedAt: 0 }));
+              return (
+                <li key={`${h.ts}-${i}`}>
+                  {actor && <span className="history-actor">{actor}</span>}
+                  <b>{cleanText(h.verb)}</b>
+                  <span className="history-preview">{preview}</span>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
       )}
     </section>
   );

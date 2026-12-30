@@ -53,6 +53,71 @@ const readCredentials = (body: unknown): TurnServer[] => {
   );
 };
 
+export const CUSTOM_ICE_STORAGE_KEY = 'tabtown-custom-ice-servers';
+const STUN_URL_RE = /^stuns?:[\w.-]+(:\d{1,5})?$/;
+
+export interface CustomIceConfig {
+  stun: string[];
+  turn: TurnServer[];
+}
+
+export const parseCustomIceJson = (text: string): CustomIceConfig => {
+  const trimmed = text.trim();
+  if (!trimmed) return { stun: [], turn: [] };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    throw new Error('ICE JSON 格式无效，请填写包含 urls 的数组或 { iceServers: [...] }');
+  }
+  const rawList = Array.isArray(parsed)
+    ? parsed
+    : parsed && typeof parsed === 'object' && Array.isArray((parsed as { iceServers?: unknown }).iceServers)
+      ? (parsed as { iceServers: unknown[] }).iceServers
+      : null;
+  if (!rawList) {
+    throw new Error('ICE JSON 格式无效，请填写包含 urls 的数组或 { iceServers: [...] }');
+  }
+  const stun: string[] = [];
+  const turn: TurnServer[] = [];
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object') continue;
+    const entry = item as { urls?: unknown; username?: unknown; credential?: unknown };
+    const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+    for (const rawUrl of urls) {
+      if (typeof rawUrl !== 'string') continue;
+      const u = rawUrl.trim();
+      if (STUN_URL_RE.test(u)) {
+        if (!stun.includes(u)) stun.push(u);
+      } else {
+        const candidate = { urls: u, username: entry.username, credential: entry.credential };
+        if (isTurnServer(candidate) && turn.length < MAX_SERVERS) turn.push(candidate);
+      }
+    }
+  }
+  return { stun: stun.slice(0, MAX_SERVERS), turn };
+};
+
+export const loadCustomIceJson = (): string => {
+  try {
+    return globalThis.localStorage?.getItem(CUSTOM_ICE_STORAGE_KEY) ?? '';
+  } catch {
+    return '';
+  }
+};
+
+export const saveCustomIceJson = (text: string): CustomIceConfig => {
+  const trimmed = text.trim();
+  const parsed = parseCustomIceJson(trimmed);
+  try {
+    if (!trimmed) globalThis.localStorage?.removeItem(CUSTOM_ICE_STORAGE_KEY);
+    else globalThis.localStorage?.setItem(CUSTOM_ICE_STORAGE_KEY, trimmed);
+  } catch {
+    /* ignore storage quota/privacy failures */
+  }
+  return parsed;
+};
+
 /** 换取临时凭证；任何失败都退回只用 STUN，不妨碍进入小镇 */
 export const resolveTurn = async ({ turn, turnEndpoint }: { turn: TurnServer[]; turnEndpoint: string }): Promise<TurnServer[]> => {
   if (!turnEndpoint) return turn;

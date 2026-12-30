@@ -161,7 +161,7 @@ const ChunkDecor = memo(({ chunk }: { chunk: ChunkKey }) => {
         <instancedMesh ref={flowerRef} args={[flowerGeo, flowerMat, data.flowerCount]} receiveShadow />
       )}
       {data.pebbleCount > 0 && (
-        <instancedMesh ref={pebbleRef} args={[pebbleGeo, pebbleMat, data.pebbleCount]} castShadow receiveShadow />
+        <instancedMesh ref={pebbleRef} args={[pebbleGeo, pebbleMat, data.pebbleCount]} receiveShadow />
       )}
     </group>
   );

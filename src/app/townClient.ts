@@ -70,6 +70,8 @@ import { kvGet } from '../crypto/idb';
 import { floorAt } from '../world/blockWalls';
 import { mountedMicroGroups } from '../world/microTransforms';
 import { heightAt } from '../world/relief';
+import { resolveCarriedArtifactPlacement } from '../world/directActions';
+import { createCoalescedScheduler } from '../state/syncCoalesce';
 import { generateSeedWorldArtifacts } from '../world/worldSeeds';
 import { filterHiddenArtifacts, hiddenArtifactIds, hideArtifactLocally } from '../state/hiddenArtifacts';
 import {
@@ -343,7 +345,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     signer,
     links: () => transport.links(),
     send: (link, payload) => transport.send(link, payload),
-    onChange: () => syncWorldView(),
+    onChange: () => remoteWorldSync.schedule(),
     onRestored: (restoration) => onRestored(restoration),
     onServed: (link) => aid.onSeeded(link.peerId),
     onCold: (payload, link) => backpack.onCold(payload, link),
@@ -447,7 +449,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
   });
 
+  const remoteWorldSync = createCoalescedScheduler(64, () => syncWorldView());
   const syncWorldView = () => {
+    remoteWorldSync.cancel();
     world.flushView();
     const town = world.view(TOWN_CHUNK);
     const visible = (n: BulletinNote) => !social.isHidden(n.authorPeerId);
@@ -1232,6 +1236,49 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (err) return err;
     patchTown({inventory:{...added.inventory,heldSlot:added.slotIndex}});
     syncSelfHeld();
+    return null;
+  };
+  const placeCarriedArtifact = (slotIndex: number, targetPos?: { x: number; z: number }): string | null => {
+    const state = useTownStore.getState();
+    if (Date.now() < state.staggeredUntil) return t('失衡中，无法行动');
+    const decision = resolveCarriedArtifactPlacement(state.inventory.slots[slotIndex], state.artifacts);
+    if (decision.type === 'not_artifact') return t('该格不是微雕物件');
+    const rem = removeSlotFromInventory(state.inventory, slotIndex, 1);
+    if (!rem.ok) return t('该格为空');
+    if (decision.type === 'clear_orphan') {
+      patchTown({ inventory: rem.inventory });
+      syncSelfHeld();
+      showToast(t('已清理失效物件槽位'));
+      return null;
+    }
+    const art = decision.artifact;
+    const rawX = targetPos?.x ?? self.pos.x + Math.sin(self.rotY) * 1.15;
+    const rawZ = targetPos?.z ?? self.pos.z + Math.cos(self.rotY) * 1.15;
+    const phys = resolveArtifactPhysics(art);
+    const radius = Math.max(0.45, Math.min(1.2, phys.footprintRadiusM * 0.5));
+    const safe = resolveCollisions(rawX, rawZ, radius, self.pos.y, { ignoreIds: new Set([art.artifactId]) });
+    const safePos: Vec3 = { x: safe.x, y: heightAt(safe.x, safe.z), z: safe.z };
+    const targetChunk = chunkAt(safePos);
+    if (!decision.useLegacyForceGround) {
+      const err = moveArtifact(art.artifactId, 'chunk_ground', targetChunk, safePos);
+      if (err) return err;
+    } else {
+      const grounded: SemanticArtifact = {
+        ...art,
+        parentKind: 'chunk_ground',
+        parentId: targetChunk,
+        pos: safePos,
+        lastMutatedAt: Date.now(),
+      };
+      world.putArtifact(targetChunk, grounded);
+      patchTown((s) => ({
+        artifacts: s.artifacts.map((old) => (old.artifactId === art.artifactId ? grounded : old)),
+      }));
+    }
+    patchTown({ inventory: rem.inventory });
+    syncSelfHeld();
+    resolveAntiTrapSelf();
+    showToast(t('已将「{0}」放回地面', art.name));
     return null;
   };
   const dropToGround = (slot: ItemSlot, dropPos: Vec3, reason: GroundItemRecord['reason'] = 'drop', chunk = chunkAt(dropPos)) => {
@@ -2040,7 +2087,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           hungerDrainPerMin: prev?.hungerDrainPerMin ?? 0,
         });
         publishHauls();
-        syncWorldView();
         return undefined;
       }
       case 'damage_artifact':
@@ -3179,6 +3225,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     dropItem: (slotIndex: number, qty?: number): string | null => {
       if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+      const curSlot = useTownStore.getState().inventory.slots[slotIndex];
+      if (!curSlot) return t('该格为空');
+      if (curSlot.kind === 'artifact') return placeCarriedArtifact(slotIndex);
       const rem = removeSlotFromInventory(useTownStore.getState().inventory, slotIndex, qty);
       if (!rem.ok || !rem.removed) return t('该格为空');
       const point = { x:self.pos.x+Math.sin(self.rotY)*.9,y:self.pos.y,z:self.pos.z+Math.cos(self.rotY)*.9 };
@@ -3188,6 +3237,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       syncSelfHeld();
       return null;
     },
+    placeCarriedArtifact,
     pickupArtifact,
     pickupNearest: (): string | null => {
       if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
@@ -3846,8 +3896,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const slot = inv.slots[slotIndex];
       if (!slot || slot.kind !== 'item' || !slot.relic) return t('该槽位没有媒体物品');
       const chunk = aoi.current();
-      const px = x ?? self.pos.x + 1.0;
-      const pz = z ?? self.pos.z + 0.5;
+      const px = x ?? self.pos.x + Math.sin(self.rotY) * 1.1;
+      const pz = z ?? self.pos.z + Math.cos(self.rotY) * 1.1;
       const now = Date.now();
       const relic: MediaRelicMeta = { ...slot.relic, chunkKey: chunk, x: px, z: pz };
       const art: SemanticArtifact = {

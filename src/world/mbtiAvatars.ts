@@ -29,6 +29,10 @@ export interface MbtiRig {
 
 let cachedTemplates: Promise<Map<Mbti, THREE.Object3D>> | null = null;
 const upgradedMaterials = new WeakMap<THREE.Material, THREE.MeshStandardMaterial>();
+const cachedTemplateBounds = new WeakMap<THREE.Object3D, { scale: number; ox: number; oy: number; oz: number }>();
+const tmpBox = new THREE.Box3();
+const tmpSize = new THREE.Vector3();
+const tmpCenter = new THREE.Vector3();
 
 /** 把 GLB 的 KHR_materials_unlit (MeshBasicMaterial) 升级为带柔和自发光的 PBR 材质，保留色彩并吃进阳光与阴影 */
 const upgradeMaterial = (mat: THREE.Material): THREE.Material => {
@@ -106,22 +110,28 @@ export const buildMbtiRig = (template: THREE.Object3D): MbtiRig => {
 
   const holder = new THREE.Group();
   holder.add(cloned);
-  holder.updateMatrixWorld(true);
 
-  const box = new THREE.Box3().setFromObject(cloned);
-  const size = new THREE.Vector3();
-  const center = new THREE.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
-
-  const scale = size.y > 0.001 ? TARGET_HEIGHT_M / size.y : 1;
-  cloned.scale.multiplyScalar(scale);
+  let bounds = cachedTemplateBounds.get(template);
+  if (!bounds) {
+    holder.updateMatrixWorld(true);
+    tmpBox.setFromObject(cloned);
+    tmpBox.getSize(tmpSize);
+    tmpBox.getCenter(tmpCenter);
+    const scale = tmpSize.y > 0.001 ? TARGET_HEIGHT_M / tmpSize.y : 1;
+    bounds = {
+      scale,
+      ox: -tmpCenter.x * scale,
+      oy: -tmpBox.min.y * scale,
+      oz: -tmpCenter.z * scale,
+    };
+    cachedTemplateBounds.set(template, bounds);
+  }
+  cloned.scale.multiplyScalar(bounds.scale);
   cloned.position.set(
-    cloned.position.x - center.x * scale,
-    cloned.position.y - box.min.y * scale,
-    cloned.position.z - center.z * scale,
+    cloned.position.x + bounds.ox,
+    cloned.position.y + bounds.oy,
+    cloned.position.z + bounds.oz,
   );
-  holder.updateMatrixWorld(true);
 
   const bones: MbtiRig['bones'] = {
     body: findBone(cloned, /^body 1/i),

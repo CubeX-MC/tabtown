@@ -5,13 +5,14 @@ import { chooseControls, chooseFog, chooseQuality, patchTown, showToast, useTown
 import type { QualityChoice } from '../../world/quality';
 import { LANGS, lang, saveLang, t, type Lang } from '../../i18n';
 import { unhideAllArtifacts } from '../../state/hiddenArtifacts';
+import { ConnectionDiagnostics } from './ConnectionDiagnostics';
 
-const LEVEL_LABEL = { low: t('低'), normal: t('一般'), ultra: t('超高') } as const;
+const LEVEL_LABEL = { low: t('流畅'), normal: t('标准'), ultra: t('高') } as const;
 const QUALITIES: readonly { id: QualityChoice; name: string; detail: string }[] = [
-  { id: 'auto', name: t('自动'), detail: t('默认一般画质，跟不上时自动降低') },
-  { id: 'low', name: t('低'), detail: t('不画阴影与草丛，适合手机和老电脑') },
-  { id: 'normal', name: t('一般'), detail: t('阴影、草丛、灯光与水面') },
-  { id: 'ultra', name: t('超高'), detail: t('茂密草木、高动态光照、环境光遮蔽与泛光，建议有独立显卡') },
+  { id: 'auto', name: t('自动'), detail: t('桌面默认标准，触屏设备默认流畅') },
+  { id: 'low', name: t('流畅'), detail: t('DPR 1、仅接触阴影、精简粒子与草丛，帧率最稳') },
+  { id: 'normal', name: t('标准'), detail: t('DPR ≤ 1.5、1024 柔和阴影与适中粒子，多人同屏流畅') },
+  { id: 'ultra', name: t('高'), detail: t('DPR ≤ 2、2048 阴影、高密草木与泛光，适合独立显卡') },
 ];
 const CONTROLS = [
   { id: 'mc', name: t('点击锁定鼠标'), detail: t('像 Minecraft 那样，移动鼠标就能转视角') },
@@ -43,8 +44,8 @@ export const ViewSettings = () => {
         {LANGS.map(({ id, name }) => <button key={id} type="button" role="radio" aria-checked={lang === id} lang={id} onClick={() => switchTo(id)}>{name}</button>)}
       </div>
       <p className="hint">{t('切换后会重新载入页面。聊天、留言和告示牌保持原文。')}</p>
-      <h3>{t('画质')}</h3>
-      <div className="options" role="radiogroup" aria-label={t('画质')}>
+      <h3>{t('画质模式')}</h3>
+      <div className="options" role="radiogroup" aria-label={t('画质模式')}>
         {QUALITIES.map(({ id, name, detail }) => (
           <button key={id} type="button" role="radio" aria-checked={quality.choice === id} onClick={() => chooseQuality(id)}>
             <b>{name}{id === 'auto' && quality.choice === 'auto' && t('（当前：{0}）', LEVEL_LABEL[quality.level])}</b><small>{detail}</small>
@@ -75,12 +76,12 @@ export const ViewSettings = () => {
           </button>
         ))}
       </div>
-      <h3>{t('身份标签')}</h3>
+      <h3>{t('图灵迷雾')}</h3>
       <label className="check">
-        <input type="checkbox" checked={!isTuring} onChange={(e) => chooseFog(!e.target.checked)} />
-        {t('在名字后标明“主权公民”和“模型代玩”')}
+        <input type="checkbox" checked={isTuring} onChange={(e) => chooseFog(e.target.checked)} />
+        {t('图灵迷雾（隐藏人类 / AI 身份标签）')}
       </label>
-      <p className="hint">{t('默认不标，留给你自己猜。猜过并揭晓的人，名片上会写明是谁在操作。')}</p>
+      <p className="hint">{t('开启后隐藏身份标签，留给你自己猜；猜过并揭晓的人，名片上会写明是谁在操作。')}</p>
       {hiddenCount > 0 && (
         <button type="button" onClick={() => { unhideAllArtifacts(); patchTown({ hiddenArtifactIds: [] }); }}>{t('取消隐藏物件（{0}）', hiddenCount)}</button>
       )}
@@ -93,6 +94,7 @@ export const ViewSettings = () => {
         <input type="checkbox" checked={hasAmbience} onChange={(e) => { setAmbienceOn(e.target.checked); setHasAmbience(e.target.checked); }} />
         {t('风声、雨声、水声与虫鸟')}
       </label>
+      <ConnectionDiagnostics compact />
     </div>
   );
 };
