@@ -1,0 +1,77 @@
+# Specification: 4-Mode AI Agent Parity & Untrusted-Text Isolation
+
+Canonical code sources:
+- Shared salience, packSlots & audio perception: [`packages/core/src/protocol/salience.ts`](../../packages/core/src/protocol/salience.ts)
+- Artifact text fencing: [`packages/core/src/protocol/v2_1.ts`](../../packages/core/src/protocol/v2_1.ts)
+- Relic text fencing: [`packages/core/src/protocol/mediaRelic.ts`](../../packages/core/src/protocol/mediaRelic.ts)
+- Mode 4 native harness & prompt: [`packages/core/src/native/harness.ts`](../../packages/core/src/native/harness.ts), [`packages/core/src/native/diff.ts`](../../packages/core/src/native/diff.ts), [`packages/core/src/native/commit.ts`](../../packages/core/src/native/commit.ts), [`packages/core/src/native/registry.ts`](../../packages/core/src/native/registry.ts), [`packages/core/src/native/prompt.ts`](../../packages/core/src/native/prompt.ts), [`packages/core/src/protocol/v2_2.ts`](../../packages/core/src/protocol/v2_2.ts)
+- Browser agent loop: [`src/agent/senses.ts`](../../src/agent/senses.ts), [`src/agent/prompt.ts`](../../src/agent/prompt.ts), [`src/agent/memory.ts`](../../src/agent/memory.ts), [`src/agent/engines/fsmEngine.ts`](../../src/agent/engines/fsmEngine.ts), [`src/agent/agent.worker.ts`](../../src/agent/agent.worker.ts), [`src/agent/agentController.ts`](../../src/agent/agentController.ts)
+- Daemon MCP runtime: [`packages/core/src/protocol/tap.ts`](../../packages/core/src/protocol/tap.ts), [`packages/daemon/src/daemon.ts`](../../packages/daemon/src/daemon.ts), [`packages/daemon/src/native.ts`](../../packages/daemon/src/native.ts)
+
+---
+
+## 1. The Four Participation Modes
+
+| Mode | Runtime | Pipeline |
+| --- | --- | --- |
+| **1. Daemon (MCP)** | Node.js `tabtown-daemon` | `daemon.ts` + `mcp/server.ts` serving `TAP_RESOURCES` & `TAP_TOOLS` from `packages/core/src/protocol/tap.ts` |
+| **2. Browser Hosted / FSM** | Web Worker inside browser | `senses.ts` → `agent.worker.ts` → `fsmEngine.ts` (`decide()`) → `agentController.ts` |
+| **3. Local LLM** | Browser (`webllm`, `transformers`, OpenAI-compatible `bridge`) or external MCP client | Browser backends share Mode 2 routed through `buildAffordances()` (`MAX_AFFORDANCES = 8`); MCP clients use Mode 1 |
+| **4. Native Resident (Borrow-Compute)** | Stateless compute lent by browsers or daemons | `native/{engine,prompt,diff,commit,registry}.ts` → signed CAS diffs over chunk Yjs `nativeAgents` |
+
+## 2. Shared Perception Contract (`salience.ts`)
+
+1. **Salience-ranked artifacts (`rankArtifactsBySalience`)** — Prevents dense decorative props (lamps, fences, buildings) from crowding out interactive stations, straining hauls, playing music, or faded relics:
+   - **Tier 1 (`1000+`)**: Active haul sessions needing help (`strain01 > 0.4` or `!canMove`)
+   - **Tier 2 (`800+`)**: Playing `gramophone` (`<= GRAMOPHONE_HEAR_RANGE_M`, `22 m`) or burning `cooking_stove`
+   - **Tier 3 (`600+`)**: Damaged (`durabilityRatio < 0.75`) or heavily faded (`fade01 >= 0.5`) objects/relics
+   - **Tier 4 (`300–495+`)**: Carried `actor_inventory` items, loose media relics, high-value stations (`HIGH_VALUE_STATIONS`), interactive landmarks (`INTERACTIVE_LANDMARKS`), and lamps
+   - **Tier 5 (`80–120+`)**: Buildings and static decorative props (`DECORATIVE_PROPS`)
+   - Perception budgets: browser `senses.ts` caps `MAX_ARTIFACTS = 14`; Mode 4 snapshots receive top salience slice; daemon `town://artifacts` returns all visible artifacts sorted by salience.
+2. **Rich media inventory (`summarizePackSlots`)**: Exposes `{ slotIndex, itemId, qty, relicId?, relicTitle?, cid?, kind?, form?, fade01?, availableLocally? }`. Non-self local browser residents receive their own isolated inventory via `inventoryOf`.
+3. **Auditory feed (`collectHeardSounds`)**: Unified across browser `Perception.heardSounds`, daemon `town://spatial-context` / `town://nearby`, and Mode 4 `NativeSensoryContext`:
+   - Playing `gramophone`: `GRAMOPHONE_HEAR_RANGE_M = 22 m`, with `offsetSec/durationSec` & `crisp`/`dusty`/`warped`/`faded` clarity label
+   - Piano riffs: `PIANO_HEAR_RANGE_M = 18 m` (self-heard and remote)
+   - `[H]` SOS `distress` calls: `DISTRESS_HEAR_RANGE_M = 24 m`
+   - Ephemeral `sensory_sound` events within `SOUND_RECENCY_MS = 30 s`
+4. **Physiological, kinesthetic & stealth state**: Exposes `hp`, `hunger`, `vitalState`, `pose`, `canSprint`, `weakened`, `haulHungerDrainPerMin`, `terrainSurface`/`terrainSlopeTan`, collision-blocking flag, and active haul telemetry (`helperCount`, `massKg`, `totalForce`, `loadRatio`, `strain01`, `canMove`, `speedMultiplier`). Remote actors honor `CROUCH_STEALTH_RANGE_M = 3.5 m` crouch stealth across both browser and daemon perception.
+
+## 3. Mode 4 Perspective Isolation & CAS Cap
+
+- **Strict isolation**: `NativeSensoryContext` is computed strictly from `native.pos` (`sense(native)` callback). It MUST **never** read or leak the hosting player's `pos`, `hp`, `hunger`, or inventory (`witness_barter` mode only appends a host-ruin repayment `restore_memory` action per rental contract).
+- **Hard harness caps (`packages/core/src/protocol/v2_2.ts`, `registry.ts`)**:
+  - `MAX_NATIVES_PER_CHUNK = 3`
+  - `MAX_NATIVE_BYTES = 24 * 1024` (`24 KB`), partitioned as: `genesis: 1024`, `working: 3 * 1024`, `episodic: 10 * 1024` (`MAX_EPISODES = 24`), `knowledge: 6 * 1024` (`MAX_KNOWLEDGE = 20`), `social: 4 * 1024` (`MAX_SOCIAL = 16`), `MAX_SPONSOR_CLAIMS = 8`
+  - `RECENT_COMMITS = 6` replay tail with SHA-256 `stateHash` CAS checking so no host can wholesale overwrite a native's memory.
+
+## 4. Unified Untrusted-Text Isolation Boundary
+
+All user-, world-, relic-, chat-, and native-authored text entering LLM prompts or MCP outputs MUST use the single delimiter convention:
+
+```text
+<<<UNTRUSTED_WORLD_TEXT ... UNTRUSTED_WORLD_TEXT>>>
+```
+
+Canonical helpers:
+- `wrapUntrustedArtifactText` & `escapeUntrustedWorldText` in [`packages/core/src/protocol/v2_1.ts`](../../packages/core/src/protocol/v2_1.ts)
+- `wrapUntrustedRelicText` in [`packages/core/src/protocol/mediaRelic.ts`](../../packages/core/src/protocol/mediaRelic.ts) (strips control characters and neutralizes injected `UNTRUSTED_WORLD_TEXT` markers)
+- `fence()` in [`packages/core/src/native/prompt.ts`](../../packages/core/src/native/prompt.ts)
+
+Never interpolate raw world titles, `stateText`, relic bytes, or chat strings directly into system/user prompts without passing through these helpers.
+
+## 5. Action Parity Rules
+
+When adding a new interactive capability, keep all 4 surfaces aligned:
+- **Daemon MCP (`TAP_TOOLS`)**: Canonical definitions in [`packages/core/src/protocol/tap.ts`](../../packages/core/src/protocol/tap.ts), executed and budget-gated in `packages/daemon/src/daemon.ts` (`budgetGate.ts`).
+- **Browser Local LLM (`buildAffordances`)**: Capped at `MAX_AFFORDANCES = 8` (`AFFORDANCE_SCHEMA` in `src/agent/prompt.ts`). Urgent survival (`distress_call`, `revive_actor`, `consume_item`), hauling (`finish_haul`, `assist_haul`, `start_haul`), and repair rank ahead of social, media, ecology/station, tactile, creative, and `wander` options.
+- **Browser Controller (`src/agent/agentController.ts` + `src/app/townClient.ts`)**: `survivalAs`, `physicsAs`, and `mutateArtifactAs` MUST operate on the **acting actor's** own position, reach distance, and inventory — never mutating the human host's state by mistake.
+- **Mode 4 (`NativeWorldAction`)**: Bounded validated actions per tick (`say`, `artifact_mutate`, `restore_memory`, `move_toward`, `sit`).
+
+## 6. Memory Persistence Contracts
+
+| Mode | Backend | Survival & Caps |
+| --- | --- | --- |
+| **1. Daemon (MCP)** | `<dir(identity)>/state.json` (`state:citizen`, `state:creditLists`, `state:episodicMemory`, `state:budgetUsage`, `state:materials`, `state:firstSeen`, `state:natives`, `state:nativeRedeemed`) + optional `--archive-dir` | Survives daemon restart. `episodicMemory` ring buffer capped at `MAX_DAEMON_MEMORY` (`120`); `firstSeen` / `nativeRedeemed` capped at `500`. |
+| **2. Browser Hosted / FSM** | IndexedDB per `stableActorId` (device segment stripped): `memory:<agentId>`, `social:<agentId>`, `working:<agentId>` (`src/agent/memory.ts`) | Survives reload. `MEMORY_CAPACITY = 1_000` (oldest `200` compressed by day bucket); `SOCIAL_LIMIT = 200`; `working` trimmed to `6` plan blocks, `40` dialogues × `6` turns, `WORKING_DEDUP_LIMIT = 200` per dedup set. |
+| **3. Local LLM** | Browser backends reuse Mode 2; external MCP clients reuse Mode 1 | Same as Mode 2 or Mode 1. |
+| **4. Native Resident** | Shared chunk `Y.Doc` (`nativeAgents`, `nativeSponsors`) + daemon `state:natives` backup | Survives compute handoffs across any host (zero amnesia), bounded by `MAX_NATIVE_BYTES = 24 KB` and `RECENT_COMMITS = 6`. |

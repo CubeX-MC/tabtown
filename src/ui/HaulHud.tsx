@@ -4,8 +4,7 @@ import { angleDegrees } from '../app/haulRuntime';
 import { artifactTitle } from '../app/artifactCopy';
 import { useTown } from '../app/context';
 import { t } from '../i18n';
-import { patchTown, showToast, useTownStore } from '../state/useTownStore';
-import type { SemanticArtifact } from '../types/protocol';
+import { patchTown, useTownStore } from '../state/useTownStore';
 import { StationModal } from './StationModal';
 
 /** Pure formatter so mobile omits desktop `[Q/R] / [F] / [E]` keyboard hints. */
@@ -56,31 +55,28 @@ const useIsCompactHaulHud = (): boolean => {
 };
 
 export const StationHost = () => {
-  const town = useTown();
   const id = useTownStore((s) => s.stationModalId);
   const artifact = useTownStore((s) => s.artifacts.find((a) => a.artifactId === id));
   if (!artifact) return null;
   const physics = resolveArtifactPhysics(artifact);
-  const mine = artifact.creatorPeerId === town.peerId || artifact.holderPeerId === town.peerId;
-  const run = (err: string | null) => { if (err) showToast(err); };
+  const title = artifactTitle(artifact);
+  const close = () => patchTown({ stationModalId: null });
   return (
-    <section className="card actor-card inspector" aria-label={artifactTitle(artifact)}>
-      <button type="button" className="link" onClick={() => patchTown({ stationModalId: null })}>{t('收起')}</button>
-      <p className="hint">{t('质量 {0} kg', Math.round(physics.massKg))} · {t('耐久 {0} / {1}', Math.round(physics.durability), Math.round(physics.maxDurability))}</p>
-      <div className="artifact-actions">
-        <button type="button" onClick={() => run(town.startHaul(artifact.artifactId))}>{t('搬运 / 推动')}</button>
-        <button type="button" onClick={() => run(town.damageArtifact(artifact.artifactId))}>{t('敲击 / 破坏')}</button>
-        {physics.durability < physics.maxDurability && <button type="button" onClick={() => run(town.repairArtifact(artifact.artifactId, 'timber'))}>{t('修复')}</button>}
-        {mine && <button type="button" onClick={() => run(town.removeArtifact(artifact.artifactId))}>{t('拆除')}</button>}
-      </div>
-      <StationBody artifact={artifact} />
+    <section className="card actor-card inspector station-panel" role="dialog" aria-label={title}>
+      <header className="station-panel-head">
+        <span className="inspector-title">
+          <strong>{title}</strong>
+          <em className="mini-pill">{Math.round(physics.durability)} / {Math.round(physics.maxDurability)}</em>
+        </span>
+        <button type="button" className="panel-close-btn" onClick={close} aria-label={t('关闭')}>
+          <span className="close-x" aria-hidden="true">×</span>
+          <kbd>Esc</kbd>
+        </button>
+      </header>
+      <StationModal artifact={artifact} onClose={close} />
     </section>
   );
 };
-
-const StationBody = ({ artifact }: { artifact: SemanticArtifact }) => (
-  <StationModal artifact={artifact} />
-);
 
 export const HaulHud = () => {
   const town = useTown();

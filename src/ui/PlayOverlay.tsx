@@ -13,6 +13,7 @@ import { CROP_CONFIGS, evaluateCropStage } from '../../packages/core/src/protoco
 import { ANIMAL_SPECS, isFavoriteFood, yieldReady } from '../../packages/core/src/protocol/ecology';
 import { heldItemIdOf } from '../../packages/core/src/protocol/items';
 import { isMcCameraMode, isTouchDevice } from '../state/cameraMode';
+import { isAnyHudPanelOpen, isArtifactStageInputElement } from '../world/directActions';
 import { pointer } from '../world/pointer';
 import { VOXEL_PALETTE } from '../world/voxel';
 import { lang, t } from '../i18n';
@@ -25,9 +26,22 @@ export const Crosshair = () => {
   const cameraMode = useTownStore((s) => s.cameraMode);
   const isMasonry = useTownStore((s) => s.isBuilding && s.buildPrefab === 'voxel' && !s.buildCatalogId && !s.buildMicroSpec);
   const isBuilding = useTownStore((s) => s.isBuilding);
+  const isPanelOpen = useTownStore(isAnyHudPanelOpen);
+  const [isInputFocused, setInputFocused] = useState(false);
   const ringRef = useRef<SVGCircleElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [targetHint, setTargetHint] = useState('');
+
+  useEffect(() => {
+    const syncFocus = () => setInputFocused(isArtifactStageInputElement(document.activeElement));
+    document.addEventListener('focusin', syncFocus);
+    document.addEventListener('focusout', syncFocus);
+    syncFocus();
+    return () => {
+      document.removeEventListener('focusin', syncFocus);
+      document.removeEventListener('focusout', syncFocus);
+    };
+  }, []);
 
   useEffect(() => {
     let raf = 0;
@@ -49,6 +63,8 @@ export const Crosshair = () => {
     raf = requestAnimationFrame(sync);
     return () => cancelAnimationFrame(raf);
   }, []);
+
+  if (isPanelOpen || isInputFocused) return null;
 
   if (cameraMode === 'overview') {
     const touch = isTouchDevice();

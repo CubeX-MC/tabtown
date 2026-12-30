@@ -1,0 +1,76 @@
+# Specification: Camera Presets, Controls, Interaction & UI/i18n
+
+Canonical code sources:
+- Camera presets & pointer lock guards: [`src/state/cameraMode.ts`](../../src/state/cameraMode.ts), [`src/world/controls/cameraRig.ts`](../../src/world/controls/cameraRig.ts), [`src/world/PlayerController.tsx`](../../src/world/PlayerController.tsx)
+- Input handlers: [`src/world/controls/keyboard.ts`](../../src/world/controls/keyboard.ts), [`src/world/controls/lockedMouse.ts`](../../src/world/controls/lockedMouse.ts), [`src/world/controls/freePointer.ts`](../../src/world/controls/freePointer.ts), [`src/world/controls/mouseControls.ts`](../../src/world/controls/mouseControls.ts), [`src/world/controls/wheelHotbar.ts`](../../src/world/controls/wheelHotbar.ts)
+- Direct action logic: [`src/world/directActions.ts`](../../src/world/directActions.ts), [`src/world/crosshairTarget.ts`](../../src/world/crosshairTarget.ts), [`src/app/interact.ts`](../../src/app/interact.ts)
+- HUD & modals: [`src/ui/HudOverlay.tsx`](../../src/ui/HudOverlay.tsx), [`src/ui/PlayOverlay.tsx`](../../src/ui/PlayOverlay.tsx), [`src/ui/Toolbar.tsx`](../../src/ui/Toolbar.tsx), [`src/ui/HaulHud.tsx`](../../src/ui/HaulHud.tsx), [`src/ui/ArtifactStage.tsx`](../../src/ui/ArtifactStage.tsx), [`src/ui/MobileControls.tsx`](../../src/ui/MobileControls.tsx)
+- i18n: [`src/i18n/index.ts`](../../src/i18n/index.ts), [`src/i18n/en.ts`](../../src/i18n/en.ts) (`en-a.ts`–`en-d.ts`)
+
+---
+
+## 1. Unified 4-Preset Camera System (`cameraMode.ts`)
+
+`CAMERA_MODE_ORDER` defines four persisted presets (`localStorage` key `tabtown-camera-mode`, default `'2.5d'`), synchronized with legacy `viewMode` and `isFirstPerson`:
+
+| Mode | Legacy Mapping | Pointer Lock? | Controls & Role |
+| --- | --- | --- | --- |
+| `'2.5d'` | `iso25d`, `isFirstPerson: false` | **No** (cursor-only) | Click ground to walk, click actors/bubbles to inspect/reply, RMB artifact to open `ArtifactStage`, drag to orbit, `Alt + Wheel` or `+/-` zoom (`18..48m`). |
+| `'3d'` | `visitor`, `isFirstPerson: false` | **Yes** (desktop) | MC-style third-person camera (`THIRD_PERSON_DIST = 4.2`), centered reticle, LMB attack/gather, RMB direct interact/use. |
+| `'1p'` | `visitor`, `isFirstPerson: true` | **Yes** (desktop) | First-person view with `FirstPersonHand.tsx` viewmodel, centered reticle, same MC-style LMB/RMB actions as `'3d'`. |
+| `'overview'` | `observer`, `isFirstPerson: false` | **Yes** (desktop) | Cursor-free spectator free-fly: `WASD` fly, `Space` ascend, `Shift` descend (altitude clamped `10..48m`, pitch `-0.25..1.35 rad`). Never clicks/attacks/opens objects; RMB drag pans when unlocked. |
+
+- `V` cycles `2.5d → 3d → 1p → overview → 2.5d`.
+- `O` toggles `'overview'` ↔ `'2.5d'`.
+- `shouldReleasePointerLock()` immediately releases Pointer Lock whenever leaving `usesPointerLock` modes, opening any panel/modal/drawer/build bar/chat, or focusing a text input.
+- `isTouchDevice()` (`pointer: coarse` or `innerWidth <= 768`) **never** calls `requestPointerLock()`.
+
+## 2. Mouse, Wheel & Keyboard Bindings (Live Code)
+
+### Mouse & Wheel
+- **Global wheel hotbar (`wheelHotbar.ts`)**: Scrolling switches hotbar slots `1–8` across modes (with trackpad accumulation threshold `45`, cooldown `60 ms`, and strict scroll isolation inside modals/drawers/chat/inputs). When pointer-locked in voxel masonry mode, wheel cycles block materials instead.
+- **`Alt + Wheel`**: Zooms camera distance in `'2.5d'` or `'overview'`.
+- **MC-mode LMB (`decideMcLmbAction` in `mouseControls.ts`)**: Attack/strike/damage/gather/hunt the crosshair target. **Haul safety**: when leading a haul, LMB is a strict no-op (`noop_hauling`).
+- **MC-mode RMB (`decideMcRmbAction` in `mouseControls.ts`)**: Priority order — drop active haul → rise from seat → assist peer haul → repair damaged artifact (if holding `timber`/`stone`/`iron_ingot`) → Gramophone play/swap/eject → open station/archive desk/media station → pickup loose relic → toggle lamp / wish fountain / play piano / sit → harvest/water crop → feed/collect animal → revive/inspect actor → open container / pickup ground item → consume held food/bandage / read held book or floppy / place held relic on clear ground (`<= 4m`). Never opens `ArtifactStage` outside `'2.5d'`.
+
+### Keyboard (`keyboard.ts`, `HudOverlay.tsx`, `ArtifactStage.tsx`)
+| Key | Action |
+| --- | --- |
+| `W A S D` / Arrows | Walk (or fly in `overview`). While **leading a haul**, `ArrowUp`/`ArrowDown` nudge haul hold offset (`±0.6m`). |
+| `Shift` (hold) | Sprint (requires `hp >= 30`, `hunger >= 30`, not `downed`/crouching). In `overview`, descends. |
+| `Ctrl` (hold) / `C` (toggle) | Crouch (`3.5m` stealth range). |
+| `Space` | Jump (hold airborne to glide). In `overview`, ascends. |
+| `V` / `O` | Cycle 4 camera presets / toggle `overview` ↔ `2.5d`. |
+| `E` | Direct interact: drop haul, rise from seat, repair damaged target if holding repair material, Gramophone insert/swap/eject, or nearby action. `Shift + E` on a Gramophone opens `ArtifactStage`. |
+| `G` | Direct haul key (`executeDirectHaul`): drop active haul, assist peer haul, pocket light relic (`<= 5 kg`), or start hauling targeted artifact. *(Note: `RitualHud.tsx` / `Toolbar.tsx` still show legacy `G` hints for ritual `beckon`.)* |
+| `I` | Explicit inspect (`executeDirectInspect`): releases Pointer Lock and opens `ArtifactStage` for the active target. |
+| `Delete` / `Backspace` | Direct dismantle owned artifact (`2`-press confirmation within `2500 ms` for `massKg >= 1000`). Ignored while leading a haul. |
+| `F` | **While leading a haul**: snap facing to nearest `90°` cardinal. **Otherwise**: consume held item (`consumeHeld()`). |
+| `Q` / `R` | **While leading a haul**: rotate `±45°` (`Shift + Q/R` fine `±15°`). **While building** (not hauling): `R` rotates placement `45°`. |
+| `H` | Broadcast `24m` SOS `distress_call` when `downed`. |
+| `B` / `X` / `Tab` / `=` `-` | Toggle build mode / pose menu / mesh overlay / zoom step (`2.5d` & `overview`). |
+| Inside `ArtifactStage` | `G` haul/assist/pickup · `E` primary action (or close when none) · `R` repair · `K` strike/damage · `Delete`/`Backspace` dismantle (if owner) · `H` hide locally · `Esc` close (ignored while typing in inputs). |
+| Inside `StationModal` (`cooking_stove` / `craft_workbench`) | `1–8` quick-insert hotbar slot (4×2 pack grid, no horizontal scroll) · `Space`/`Enter`/`F` collect output or craft · `E`/`Esc` close (ignored while typing). Dedicated station panels omit redundant haul/strike/repair buttons. |
+| Inside `MediaStationModal` (`bookshelf` / `lectern`) | `E`/`Esc` close (ignored while typing). Unified `× Esc` close badge and zero redundant haul/strike buttons. |
+
+All global hotkeys MUST check `isInputFocused(...)` and active modals before acting.
+
+## 3. Direct World-Interaction Hierarchy
+
+Prefer **zero-modal tactile world feedback** over interrupting popups:
+1. **Tier 1 — Direct in-world action**: Minecraft-style Gramophone (`E` / RMB insert & play, 1-step swap, eject, subtle hint toast if empty), bench sit, lamp toggle, fountain wish, piano chord, held-material repair, haul/assist/drop (`G`), crop water/harvest, animal feed/collect.
+2. **Tier 2 — Single-line crosshair prompt (`3d`/`1p`)**: `formatDirectArtifactHint` shows concise key hints without floating card buttons.
+3. **Tier 3 — Compact contextual modal**: Only when multi-slot, authoring, inspection, or minting flows genuinely need UI (`MediaStationModal`, `StationModal`, `RelicModal`, `ArchiveMintModal`, `ArtifactStage`).
+
+## 4. Mobile (`<= 768px` / Coarse Pointer) Symmetry Rules
+
+- No horizontal overflow (`document.documentElement.scrollWidth <= window.innerWidth`).
+- Zero overlapping HUD elements; touch action buttons meet ergonomic `>= 44×44px` targets (`MobileControls.tsx`).
+- Hide desktop keyboard shortcuts mid-haul: `formatHaulHudText(..., isCompact)` omits `[Q/R] / [F] / [E]` copy, and `MobileControls.tsx` renders a dedicated touch haul bar (`↺ Left`, `↻ Right`, `⊞ Snap`, `Drop`) in place of the contextual `E` prompt.
+- Never invoke Pointer Lock on touch/coarse-pointer devices.
+
+## 5. Pure ZH Source String & `t(...)` Discipline
+
+- Chinese is the source key language in `src/i18n/index.ts`: `t('坐下')` returns the Chinese string verbatim in ZH mode and looks up `src/i18n/en.ts` (merging `en-a.ts`–`en-d.ts` + `EN_V35`) in EN mode.
+- Every new UI label, toast, prompt, ARIA label, and modal string MUST wrap pure Chinese source copy in `t(...)` and add the corresponding English key in `src/i18n/en.ts` (or a shard). Avoid hardcoded English strings leaking into ZH mode.
+- Note: User-authored chat, signs, notes, and relic titles remain in their original language.

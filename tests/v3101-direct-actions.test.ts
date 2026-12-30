@@ -1,5 +1,17 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { addSlotToInventory, emptyInventory } from '../packages/core/src/protocol/items';
+import {
+  canPocketArtifact,
+  POCKET_MAX_MASS_KG,
+  resolveArtifactPhysics,
+} from '../packages/core/src/protocol/physics';
+import {
+  generateSeedSmallvilleArtifacts,
+  SMALLVILLE_CATALOG,
+} from '../packages/core/src/protocol/smallvilleCatalog';
+import { generateSeedTownArtifacts } from '../packages/core/src/protocol/townWorldSeeds';
 import {
   isMcCameraMode,
   shouldReleasePointerLock,
@@ -12,16 +24,21 @@ import { decideMcLmbAction, decideMcRmbAction } from '../src/world/controls/mous
 import {
   clampOverviewAltitude,
   clampOverviewPitch,
+  classifySmelterInsert,
   createDismantleConfirmGuard,
   decideArtifactStageKey,
   decideHaulKeyAction,
+  decideMediaStationKey,
+  decideStationModalKey,
   findAnyRepairMaterial,
   findHeldRepairMaterial,
   formatDirectArtifactHint,
+  isAnyHudPanelOpen,
   isArtifactStageInputElement,
   OVERVIEW_Y_MAX,
   OVERVIEW_Y_MIN,
   resolveActiveTargetArtifact,
+  type HudPanelOpenState,
 } from '../src/world/directActions';
 
 const baseLockState = (over: Partial<PointerLockGuardState> = {}): PointerLockGuardState => ({
@@ -270,24 +287,28 @@ describe('v3.10.1 direct world actions (G haul, RMB/E repair, Del dismantle)', (
 });
 
 describe('v3.10.1 ArtifactStage keyboard navigation', () => {
-  it('fires G/E/R/Delete/H/Escape shortcuts and suppresses all while typing in inputs', () => {
-    const ownerCtx = { isTyping: false, canHaul: true, canPrimary: true, canRepair: true, isOwner: true, canHide: false };
+  it('fires G/E/R/K/Delete/H/Escape shortcuts, closes on E without primary action, and suppresses all while typing', () => {
+    const ownerCtx = { isTyping: false, canHaul: true, canPrimary: true, canRepair: true, canDamage: true, isOwner: true, canHide: false };
     expect(decideArtifactStageKey('KeyG', ownerCtx)).toBe('haul');
     expect(decideArtifactStageKey('KeyE', ownerCtx)).toBe('primary');
     expect(decideArtifactStageKey('KeyR', ownerCtx)).toBe('repair');
+    expect(decideArtifactStageKey('KeyK', ownerCtx)).toBe('damage');
     expect(decideArtifactStageKey('Delete', ownerCtx)).toBe('dismantle');
     expect(decideArtifactStageKey('Backspace', ownerCtx)).toBe('dismantle');
     expect(decideArtifactStageKey('KeyH', ownerCtx)).toBe('noop');
     expect(decideArtifactStageKey('Escape', ownerCtx)).toBe('close');
 
-    const guestCtx = { isTyping: false, canHaul: true, canPrimary: false, canRepair: false, isOwner: false, canHide: true };
+    const guestCtx = { isTyping: false, canHaul: true, canPrimary: false, canRepair: false, canDamage: false, isOwner: false, canHide: true };
     expect(decideArtifactStageKey('Delete', guestCtx)).toBe('noop');
     expect(decideArtifactStageKey('KeyH', guestCtx)).toBe('hide');
-    expect(decideArtifactStageKey('KeyE', guestCtx)).toBe('noop');
+    expect(decideArtifactStageKey('KeyE', guestCtx)).toBe('close');
     expect(decideArtifactStageKey('KeyR', guestCtx)).toBe('noop');
+    expect(decideArtifactStageKey('KeyK', guestCtx)).toBe('noop');
 
     // Suppressed when typing in any input/textarea/select/contentEditable
     expect(decideArtifactStageKey('KeyG', { ...ownerCtx, isTyping: true })).toBe('noop');
+    expect(decideArtifactStageKey('KeyE', { ...ownerCtx, isTyping: true })).toBe('noop');
+    expect(decideArtifactStageKey('KeyK', { ...ownerCtx, isTyping: true })).toBe('noop');
     expect(decideArtifactStageKey('Delete', { ...ownerCtx, isTyping: true })).toBe('noop');
     expect(decideArtifactStageKey('Escape', { ...ownerCtx, isTyping: true })).toBe('noop');
     expect(isArtifactStageInputElement({ tagName: 'INPUT' } as unknown as EventTarget)).toBe(true);
@@ -295,5 +316,168 @@ describe('v3.10.1 ArtifactStage keyboard navigation', () => {
     expect(isArtifactStageInputElement({ tagName: 'SELECT' } as unknown as EventTarget)).toBe(true);
     expect(isArtifactStageInputElement({ tagName: 'DIV', isContentEditable: true } as unknown as EventTarget)).toBe(true);
     expect(isArtifactStageInputElement({ tagName: 'BUTTON' } as unknown as EventTarget)).toBe(false);
+  });
+});
+
+describe('station panel UX, keyboard controls & lock-hint suppression', () => {
+  const cleanHud = (over: Partial<HudPanelOpenState> = {}): HudPanelOpenState => ({
+    panel: 'none',
+    stationModalId: null,
+    mediaStationId: null,
+    inspectedArtifactId: null,
+    inspectedRelicId: null,
+    inspectedId: null,
+    isArchiveMintOpen: false,
+    isChronicleOpen: false,
+    isChatSheetOpen: false,
+    isPoseMenuOpen: false,
+    isCraftOpen: false,
+    postcard: null,
+    ...over,
+  });
+
+  it('supports Esc/E close, 1-8 quick-insert, Space/Enter/F collect, and typing suppression in StationModal & MediaStationModal', () => {
+    expect(decideStationModalKey('Escape', { isTyping: false })).toEqual({ type: 'close' });
+    expect(decideStationModalKey('KeyE', { isTyping: false })).toEqual({ type: 'close' });
+    expect(decideStationModalKey('Space', { isTyping: false })).toEqual({ type: 'collect_output' });
+    expect(decideStationModalKey('Enter', { isTyping: false })).toEqual({ type: 'collect_output' });
+    expect(decideStationModalKey('KeyF', { isTyping: false })).toEqual({ type: 'collect_output' });
+    expect(decideStationModalKey('Digit1', { isTyping: false, slotCount: 8 })).toEqual({ type: 'slot', slotIndex: 0 });
+    expect(decideStationModalKey('Digit8', { isTyping: false, slotCount: 8 })).toEqual({ type: 'slot', slotIndex: 7 });
+    expect(decideStationModalKey('Digit9', { isTyping: false, slotCount: 8 })).toEqual({ type: 'noop' });
+
+    // Typing inside an input suppresses every shortcut
+    expect(decideStationModalKey('Escape', { isTyping: true })).toEqual({ type: 'noop' });
+    expect(decideStationModalKey('KeyE', { isTyping: true })).toEqual({ type: 'noop' });
+    expect(decideStationModalKey('Digit1', { isTyping: true })).toEqual({ type: 'noop' });
+    expect(decideStationModalKey('Space', { isTyping: true })).toEqual({ type: 'noop' });
+
+    expect(decideMediaStationKey('Escape', false)).toBe('close');
+    expect(decideMediaStationKey('KeyE', false)).toBe('close');
+    expect(decideMediaStationKey('KeyE', true)).toBe('noop');
+    expect(decideMediaStationKey('Escape', true)).toBe('noop');
+    expect(decideMediaStationKey('KeyG', false)).toBe('noop');
+
+    // Smelter classification
+    expect(classifySmelterInsert('raw_meat')).toBe('input');
+    expect(classifySmelterInsert('wheat')).toBe('input');
+    expect(classifySmelterInsert('iron_ore')).toBe('input');
+    expect(classifySmelterInsert('egg')).toBe('input');
+    expect(classifySmelterInsert('charcoal')).toBe('fuel');
+    expect(classifySmelterInsert('stick')).toBe('fuel');
+    expect(classifySmelterInsert('timber')).toBe('fuel');
+    expect(classifySmelterInsert('timber', { altKey: true })).toBe('input');
+    expect(classifySmelterInsert('stone')).toBeNull();
+  });
+
+  it('detects every modal/drawer/panel so the pointer-lock banner stays hidden while UI is open', () => {
+    expect(isAnyHudPanelOpen(cleanHud())).toBe(false);
+    expect(isAnyHudPanelOpen(cleanHud({ panel: 'debug' }))).toBe(false);
+    expect(isAnyHudPanelOpen(cleanHud({ panel: 'settings' }))).toBe(true);
+    expect(isAnyHudPanelOpen(cleanHud({ stationModalId: 'stove_1' }))).toBe(true);
+    expect(isAnyHudPanelOpen(cleanHud({ mediaStationId: 'shelf_1' }))).toBe(true);
+    expect(isAnyHudPanelOpen(cleanHud({ inspectedArtifactId: 'art_1' }))).toBe(true);
+    expect(isAnyHudPanelOpen(cleanHud({ inspectedRelicId: 'rel_1' }))).toBe(true);
+    expect(isAnyHudPanelOpen(cleanHud({ inspectedId: 'peer_1' }))).toBe(true);
+    expect(isAnyHudPanelOpen(cleanHud({ isArchiveMintOpen: true }))).toBe(true);
+    expect(isAnyHudPanelOpen(cleanHud({ isChronicleOpen: true }))).toBe(true);
+    expect(isAnyHudPanelOpen(cleanHud({ isChatSheetOpen: true }))).toBe(true);
+    expect(isAnyHudPanelOpen(cleanHud({ isPoseMenuOpen: true }))).toBe(true);
+    expect(isAnyHudPanelOpen(cleanHud({ isCraftOpen: true }))).toBe(true);
+    expect(isAnyHudPanelOpen(cleanHud({ postcard: { id: 'p1' } }))).toBe(true);
+  });
+
+  it('keeps dedicated station panels free of redundant world buttons, uses 4x2 pack layout, and wires unified Esc badges', () => {
+    const root = resolve(import.meta.dirname, '..');
+    const haulHud = readFileSync(resolve(root, 'src/ui/HaulHud.tsx'), 'utf8');
+    const mediaModal = readFileSync(resolve(root, 'src/ui/MediaStationModal.tsx'), 'utf8');
+    const stationModal = readFileSync(resolve(root, 'src/ui/StationModal.tsx'), 'utf8');
+    const artifactStage = readFileSync(resolve(root, 'src/ui/ArtifactStage.tsx'), 'utf8');
+    const relicModal = readFileSync(resolve(root, 'src/ui/RelicModal.tsx'), 'utf8');
+    const mintModal = readFileSync(resolve(root, 'src/ui/ArchiveMintModal.tsx'), 'utf8');
+    const playOverlay = readFileSync(resolve(root, 'src/ui/PlayOverlay.tsx'), 'utf8');
+    const styles = readFileSync(resolve(root, 'src/styles.css'), 'utf8');
+
+    for (const src of [haulHud, mediaModal, stationModal]) {
+      expect(src).not.toContain("t('搬运 / 推动')");
+      expect(src).not.toContain("t('敲击 / 破坏')");
+      expect(src).not.toContain("t('修复')");
+      expect(src).not.toContain("t('拆除')");
+    }
+
+    for (const src of [haulHud, mediaModal, artifactStage, relicModal, mintModal]) {
+      expect(src).toContain('panel-close-btn');
+      expect(src).toContain('<kbd>Esc</kbd>');
+    }
+
+    expect(stationModal).toContain('decideStationModalKey');
+    expect(stationModal).toContain('<kbd>1-8</kbd>');
+    expect(stationModal).toContain('<kbd>Space</kbd>');
+    expect(stationModal).toContain('<kbd>E / Esc</kbd>');
+    expect(artifactStage).toContain('<kbd>K</kbd>');
+    expect(playOverlay).toContain('isAnyHudPanelOpen');
+    expect(styles).toMatch(/\.station-pack\s*\{[^}]*repeat\(4,\s*minmax\(0,\s*1fr\)\)[^}]*overflow-x:\s*hidden/);
+  });
+
+  it('gives painting_easel and all Smallville/starter furniture massKg > 5 kg, routes G to start_haul, keeps book_relic pocketable, and hides local ActorMesh in 1P', () => {
+    for (const tpl of SMALLVILLE_CATALOG) {
+      const sample = makeArt({ artifactId: `sv_${tpl.id}`, catalogId: tpl.id, portable: tpl.portable, physics: undefined });
+      const physics = resolveArtifactPhysics(sample);
+      expect(physics.massKg, `${tpl.id} massKg`).toBeGreaterThan(POCKET_MAX_MASS_KG);
+      expect(canPocketArtifact(sample), `${tpl.id} must haul, not pocket`).toBe(false);
+    }
+
+    const easelTpl = SMALLVILLE_CATALOG.find((t) => t.id === 'painting_easel')!;
+    expect(easelTpl.portable).toBe(false);
+
+    // Even a legacy painting_easel carrying portable: true without explicit physics must haul, never pocket!
+    const legacyEasel = makeArt({
+      artifactId: 'sv_0_0_painting_easel',
+      catalogId: 'painting_easel',
+      portable: true,
+      physics: undefined,
+    });
+    expect(resolveArtifactPhysics(legacyEasel).massKg).toBe(18);
+    expect(decideHaulKeyAction({ leadingHaulId: null, target: legacyEasel, activeHauls: [], peerId: 'me' }))
+      .toEqual({ type: 'start_haul', artifactId: 'sv_0_0_painting_easel' });
+
+    for (const seed of [...generateSeedSmallvilleArtifacts('0_0'), ...generateSeedTownArtifacts('0_0')]) {
+      expect(resolveArtifactPhysics(seed).massKg, `${seed.artifactId} seed mass`).toBeGreaterThan(POCKET_MAX_MASS_KG);
+      expect(decideHaulKeyAction({ leadingHaulId: null, target: seed, activeHauls: [], peerId: 'me' }))
+        .toEqual({ type: 'start_haul', artifactId: seed.artifactId });
+    }
+
+    // Loose 0.5 kg book_relic remains pocketable via G!
+    const bookRelic = makeArt({
+      artifactId: 'relic_book_1',
+      portable: true,
+      physics: undefined,
+      relic: {
+        id: 'rel_1',
+        chunkKey: '0_0',
+        x: 0,
+        z: 0,
+        title: 'Pocket Guide',
+        kind: 'text',
+        form: 'book',
+        ext: '.md',
+        byteLength: 42,
+        authorId: '0'.repeat(64),
+        authorName: 'Alice',
+        createdAt: 1,
+        lastTouchedAt: 1,
+      },
+    });
+    expect(resolveArtifactPhysics(bookRelic).massKg).toBe(0.5);
+    expect(canPocketArtifact(bookRelic)).toBe(true);
+    expect(decideHaulKeyAction({ leadingHaulId: null, target: bookRelic, activeHauls: [], peerId: 'me' }))
+      .toEqual({ type: 'pickup', artifactId: 'relic_book_1' });
+
+    const root = resolve(import.meta.dirname, '..');
+    const townClient = readFileSync(resolve(root, 'src/app/townClient.ts'), 'utf8');
+    const actorMesh = readFileSync(resolve(root, 'src/world/ActorMesh.tsx'), 'utf8');
+    expect(townClient).toContain('if (!canPocketArtifact(a))');
+    expect(townClient).toContain('if (a.relic) return liveClient ? liveClient.pickupRelicArtifact(id)');
+    expect(actorMesh).toContain('!(isSelf && (isOverview || isSelfFp))');
   });
 });

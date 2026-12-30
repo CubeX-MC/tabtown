@@ -14,6 +14,7 @@ import { playPaperRustle } from '../audio/foley';
 import { t } from '../i18n';
 import { defaultMediaBlobStore } from '../state/mediaBlobStore';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
+import { isArtifactStageInputElement } from '../world/directActions';
 
 const renderInline = (nodes: InlineNode[], onLinkClick: (href: string) => void) =>
   nodes.map((n, i) => {
@@ -124,6 +125,19 @@ export const RelicModal = () => {
     return () => { cancelled = true; };
   }, [relic?.id, relic?.cid, town]);
 
+  useEffect(() => {
+    if (!relic) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isArtifactStageInputElement(e.target) || isArtifactStageInputElement(document.activeElement)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      patchTown({ inspectedRelicId: null });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [relic?.id]);
+
   if (!relic || !shellFade || !contentFade) return null;
 
   const form = normalizeRelicForm(relic.form);
@@ -195,7 +209,10 @@ export const RelicModal = () => {
               </div>
             </div>
           </div>
-          <button type="button" className="relic-close" onClick={close} aria-label={t('关闭')}>×</button>
+          <button type="button" className="panel-close-btn relic-close" onClick={close} aria-label={t('关闭')}>
+            <span className="close-x" aria-hidden="true">×</span>
+            <kbd>Esc</kbd>
+          </button>
         </div>
 
         <div className="relic-badges">

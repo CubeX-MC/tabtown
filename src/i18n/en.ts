@@ -329,6 +329,11 @@ const EN_V35: Readonly<Record<string, string>> = {
   '已拾取「{0}」': 'Picked up "{0}"',
   '鼠标转动视角 · WASD 飞行 · Space 上升 · Shift 下降 · V 返回 2.5D': 'Mouse look · WASD Fly · Space Up · Shift Down · V Return 2.5D',
   '点击画面锁定飞行视角 · V 返回 2.5D': 'Click canvas to lock free-fly · V Return 2.5D',
+  '放入材料': 'Insert',
+  '收取成品': 'Collect',
+  '填入材料': 'Fill slot',
+  '合成制作': 'Craft',
+  '太重了，按 G 拖拽搬运': 'Too heavy — press G to haul',
 };
 
 export const EN: Readonly<Record<string, string>> = { ...EN_1, ...EN_2, ...EN_3, ...EN_4, ...EN_V35 };

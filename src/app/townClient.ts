@@ -1224,6 +1224,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (Date.now()<staggeredUntil) return t('失衡中，无法行动');
     const a = artifacts.find(item => item.artifactId === id && item.parentKind === 'chunk_ground');
     if (!a?.pos) return t('找不到这个物件');
+    if (a.relic) return liveClient ? liveClient.pickupRelicArtifact(id) : t('找不到该媒体物件');
+    if (!canPocketArtifact(a)) return t('太重了，按 G 拖拽搬运');
     const added = addSlotToInventory(inventory,{kind:'artifact',artifactId:id,name:a.name});
     if (!added.ok) return t('背包已满');
     const err = moveArtifact(id,'actor_inventory',peerId);

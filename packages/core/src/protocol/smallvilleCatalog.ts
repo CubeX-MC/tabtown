@@ -274,7 +274,7 @@ export const SMALLVILLE_CATALOG: readonly SmallvilleTemplate[] = [
     defaultState: 'idle',
     activityKind: 'paint',
     effectHook: 'none',
-    portable: true,
+    portable: false,
     quickActions: [
       qa('landscape', 'paint', 'Painting the golden fountain plaza', 'Paint plaza', '画广场风景'),
       qa('portrait', 'paint', 'Sketching a resident portrait', 'Sketch portrait', '画人物肖像'),

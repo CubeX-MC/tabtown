@@ -125,6 +125,11 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
     patchTown({ inspectedArtifactId: null });
   };
 
+  const runDamage = () => {
+    const err = town.damageArtifact(artifact.artifactId);
+    if (err) showToast(err);
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.altKey || e.ctrlKey) return;
@@ -134,6 +139,7 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
         canHaul: true,
         canPrimary: hasPrimary,
         canRepair,
+        canDamage: true,
         isOwner: mine,
         canHide: !mine,
       });
@@ -149,6 +155,9 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
           return;
         case 'repair':
           runRepair();
+          return;
+        case 'damage':
+          runDamage();
           return;
         case 'dismantle':
           runDismantle();
@@ -167,10 +176,11 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
 
   return (
     <section className="card actor-card inspector artifact-stage" aria-label={title}>
-      <header>
+      <header className="station-panel-head">
         <span className="inspector-title"><strong>{title}</strong></span>
-        <button type="button" className="link" onClick={() => patchTown({ inspectedArtifactId: null })}>
-          <kbd>Esc</kbd>{t('收起')}
+        <button type="button" className="panel-close-btn" onClick={() => patchTown({ inspectedArtifactId: null })} aria-label={t('关闭')}>
+          <span className="close-x" aria-hidden="true">×</span>
+          <kbd>Esc</kbd>
         </button>
       </header>
       {isStation && (
@@ -224,7 +234,7 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
             <kbd>R</kbd>{t('修复')}
           </button>
         )}
-        <button type="button" onClick={() => { const err = town.damageArtifact(artifact.artifactId); if (err) showToast(err); }}>{t('敲击 / 破坏')}</button>
+        <button type="button" onClick={runDamage}><kbd>K</kbd>{t('敲击 / 破坏')}</button>
         {mine && <button type="button" onClick={runDismantle}><kbd>Del</kbd>{t('拆除')}</button>}
         {!mine && <button type="button" onClick={runHide}><kbd>H</kbd>{t('本地隐藏')}</button>}
       </div>
