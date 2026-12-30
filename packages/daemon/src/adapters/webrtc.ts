@@ -26,6 +26,8 @@ import {
   type TransportPlatformAdapter,
 } from 'tabtown-core';
 
+import { resolveNodeWebSocket } from './wsFallback.js';
+
 const CLOSE_DRAIN_MS = 80;
 
 interface CloseableChannel {
@@ -311,7 +313,12 @@ export interface LoadedNodeWebRtc {
   openPeerConnectionCount: () => number;
 }
 
-export const loadNodeWebRtcPlatform = async (): Promise<LoadedNodeWebRtc> => {
+export interface LoadNodeWebRtcOptions {
+  /** Optional WebSocket constructor override (defaults to native globalThis.WebSocket or `ws` fallback). */
+  WebSocket?: TransportPlatformAdapter['WebSocket'];
+}
+
+export const loadNodeWebRtcPlatform = async (opts: LoadNodeWebRtcOptions = {}): Promise<LoadedNodeWebRtc> => {
   let polyfill: {
     RTCPeerConnection: new (config?: Record<string, unknown>) => CloseablePeerConnection;
     RTCSessionDescription?: TransportPlatformAdapter['RTCSessionDescription'];
@@ -337,6 +344,7 @@ export const loadNodeWebRtcPlatform = async (): Promise<LoadedNodeWebRtc> => {
 
   const openPcs = new Set<{ close: () => void }>();
   const WrappedPC = wrapNodePeerConnection(polyfill.RTCPeerConnection, openPcs);
+  const { ctor: wsCtor } = await resolveNodeWebSocket(opts.WebSocket);
   let didCleanup = false;
 
   return {
@@ -344,7 +352,7 @@ export const loadNodeWebRtcPlatform = async (): Promise<LoadedNodeWebRtc> => {
       RTCPeerConnection: WrappedPC,
       RTCSessionDescription: polyfill.RTCSessionDescription,
       RTCIceCandidate: polyfill.RTCIceCandidate,
-      WebSocket: globalThis.WebSocket as unknown as TransportPlatformAdapter['WebSocket'],
+      WebSocket: wsCtor,
     },
     openPeerConnectionCount: () => openPcs.size,
     cleanup: async () => {

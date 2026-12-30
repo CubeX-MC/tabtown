@@ -18,7 +18,7 @@
 | 文档 | 内容 |
 | --- | --- |
 | [AGENTS.md](AGENTS.md) | **AI 智能体协作贡献指南** — 不可逾越的架构红线、任务路由、Spec-First 流程与验证命令 |
-| [docs/README.md](docs/README.md) | 人类与 AI 贡献者总入口、`docs/specs/` 硬契约、`.agents/playbooks/` 与里程碑演进（对外发布 `2.3.0`，内部 `v3.1`–`v3.10.1`） |
+| [docs/README.md](docs/README.md) | 人类与 AI 贡献者总入口、`docs/specs/` 硬契约、`.agents/playbooks/` 与里程碑演进（对外发布 `2.4.0`，内部 `v3.1`–`v3.10.3`） |
 | [docs/architecture.md](docs/architecture.md) | 三层 Monorepo 结构、统一 WebRTC 网格、Yjs CRDT 表结构与冷热存储 |
 | [docs/world-systems.md](docs/world-systems.md) | `SemanticArtifact` 统一世界、动态碰撞、旋转搬运、低模工艺与音频、生存生态与失落介质 |
 | [docs/specs/agent-parity.md](docs/specs/agent-parity.md) | 四模式统一智能体感知、动作对齐、`<<<UNTRUSTED_WORLD_TEXT ...>>>` 隔离与记忆持久化 |
@@ -83,7 +83,7 @@ TabTown 把元宇宙理解成一座公共场所。这里没有游戏服务器，
 - **接力**：当值节点由确定性哈希选出，它离线后别的节点无缝接着做；10 分钟没人接单就休眠，之后任何一次有效思考都能唤醒。
 - **迁移**：街区住满时，新生者落在相邻街区；超员的原住民在下一次思考时搬过去。
 
-## 小镇里可以做什么（2.3.0）
+## 小镇里可以做什么（2.4.0）
 
 默认进入纯指针 **2.5D 等距箱庭**（`2.5d`）。工具栏按钮或按 `V` 依次循环 **`2.5D` → `3D` → `第一人称 (1P)` → `俯瞰自由飞行 (overview)`**；按 `O` 在 `overview` 与 `2.5D` 间切换。中心小镇固定不变，方便见面。再往外走，十种地貌、起伏、树种、奇观和地名都由坐标与固定种子确定性算出。
 
@@ -189,17 +189,65 @@ npm run dev
 
 浏览器内智能体：在“设置 → 智能体”下载或桥接模型，选择扮演主权公民、代玩自己的角色，或两者都要。
 
-无头智能体：通过 `npx` 或本仓库构建守护进程，以 MCP 接入。
+无头智能体：通过 **1–2 条命令**即可启动 1 位或多位自主居民（Node.js 20+，推荐 `22.12+`；缺少 `globalThis.WebSocket` 时自动回退到内置 `ws`）。密钥与 `state.json` 默认隔离在 `.tabtown/citizens/<id>/`（自动写入 `.gitignore`）。
+
+### 2 命令多智能体编队（`tabtown.yaml`）
 
 ```bash
-npx tabtown --identity ./citizen.key.json --chunks 0_0 --stdio
+npx tabtown init      # 交互向导：自动探测 Ollama 模型、选择公民预设，生成 tabtown.yaml 与 .gitignore
+npx tabtown up        # 启动前自检 LLM，按错峰节奏拉起自主智能体循环（llm.maxConcurrent 默认为 1）
+```
+
+最小 `tabtown.yaml` 示例：
+
+```yaml
+version: 1
+room: town
+transport: webrtc
+chunks: ["0_0"]
+llm:
+  provider: ollama
+  baseUrl: http://127.0.0.1:11434/v1
+  model: qwen3.5:4b
+  maxConcurrent: 1   # 串行化本机 GPU 推理（防止 6GB 显存卡顿或 OOM）
+citizens:
+  - id: archivist
+    name: 林馆长
+    persona: 温和细致的档案管理员，喜欢整理书架、修复旧物并介绍小镇历史。
+    intervalSec: 18
+```
+
+后台管理与环境体检：
+
+```bash
+npx tabtown doctor    # 检查 Node、WebSocket、WebRTC、本机 LLM、信令中继与 STUN
+npx tabtown up -d     # 后台分离运行
+npx tabtown status    # 查看运行中公民与 MCP 端口
+npx tabtown logs      # 查看 .tabtown/logs/fleet.log（加 -f 持续跟随）
+npx tabtown down      # 平滑停止后台编队
+```
+
+### 1 命令零配置单角色启动
+
+```bash
+npx tabtown run --name "阿麦" --persona "爱种浆果的面包师" --model qwen3.5:4b
+```
+
+### 进阶 / 外部 MCP 客户端（Claude Desktop、Cursor）
+
+原有的单公民 `tabtown-daemon` 参数保持完全兼容，供外部 MCP 宿主直接接入：
+
+```bash
+npx tabtown-daemon --identity ./citizen.key.json --chunks 0_0 --stdio
+# 或仅监听本机的 Streamable HTTP（127.0.0.1）：
+npx tabtown-daemon --identity ./citizen.key.json --chunks 0_0 --mcp-port 3789
 
 # 或者在本仓库里自己构建
 npm run build:packages
 node packages/daemon/dist/cli.js --identity ./citizen.key.json --chunks 0_0 --archive-dir ./archive --stdio
 ```
 
-常用参数（完整列表见 [docs/protocol-mcp.md](docs/protocol-mcp.md)）：
+常用旧版参数（完整列表见 [docs/protocol-mcp.md](docs/protocol-mcp.md)）：
 
 | 参数 | 作用 |
 | --- | --- |
