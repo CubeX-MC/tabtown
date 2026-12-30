@@ -32,6 +32,7 @@ export interface SeatSpot {
   x: number;
   z: number;
   rotY: number;
+  artifactId?: string;
 }
 /** 键盘、触屏按钮每帧写入；不触发渲染 */
 export interface BodyControls {
@@ -54,6 +55,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
   let target: MoveTarget | null = null;
   let held: Pose = 'none';
   let isSeated = false;
+  let seatedArtifactId: string | null = null;
   let vy = 0;
   let isAirborne = false;
   let swingUntil = 0;
@@ -75,6 +77,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
     }
     held = 'none';
     isSeated = false;
+    seatedArtifactId = null;
   };
   const leap = () => {
     vy = JUMP_SPEED;
@@ -198,9 +201,11 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
       held = 'sit';
       drift.pace = 0;
       isSeated = true;
+      seatedArtifactId = seat.artifactId ?? null;
       vy = 0;
     },
     isSeated: () => isSeated,
+    seatedArtifactId: () => seatedArtifactId,
     rise,
     swing: () => {
       if (held !== 'none') rise();
@@ -222,6 +227,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
       halt();
       held = 'none';
       isSeated = false;
+      seatedArtifactId = null;
       vy = 0;
       Object.assign(knock, { x: 0, z: 0 });
       drift.pace = 0;

@@ -17,9 +17,17 @@ export const isReceiptAuthentic = (r: NativeTickReceipt): boolean =>
 
 const isWorldAction = (a: NativeWorldAction): boolean => {
   const fits = (v: unknown, max: number) => typeof v === 'string' && v.length > 0 && v.length <= max;
-  if (a?.type === 'say') return fits(a.text, 95);
-  if (a?.type === 'artifact_mutate') return fits(a.artifactId, 64) && fits(a.actionVerb, 24) && typeof a.newStateText === 'string' && a.newStateText.length <= 120;
-  return a?.type === 'restore_memory' && (a.targetKind === 'prop' || a.targetKind === 'note') && fits(a.targetId, 64);
+  if (!a || typeof a !== 'object') return false;
+  if (a.type === 'say') return fits(a.text, 95);
+  if (a.type === 'artifact_mutate') return fits(a.artifactId, 64) && fits(a.actionVerb, 24) && typeof a.newStateText === 'string' && a.newStateText.length <= 120;
+  if (a.type === 'restore_memory') {
+    return (a.targetKind === 'prop' || a.targetKind === 'note' || a.targetKind === 'relic' || a.targetKind === 'artifact') && fits(a.targetId, 64);
+  }
+  if (a.type === 'move_toward') {
+    return typeof a.x === 'number' && typeof a.z === 'number' && Number.isFinite(a.x) && Number.isFinite(a.z) && Math.abs(a.x) <= 850 && Math.abs(a.z) <= 850;
+  }
+  if (a.type === 'sit') return a.artifactId === undefined || fits(a.artifactId, 64);
+  return false;
 };
 
 export interface TickDraft {

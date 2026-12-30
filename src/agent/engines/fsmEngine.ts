@@ -99,7 +99,30 @@ export interface AffordanceOption {
     | 'reply'
     | 'echo_chat'
     | 'restore_ruin'
+    | 'restore_relic'
     | 'join_ritual'
+    | 'consume_item'
+    | 'revive_actor'
+    | 'distress_call'
+    | 'assist_haul'
+    | 'start_haul'
+    | 'finish_haul'
+    | 'repair_artifact'
+    | 'harvest_crop'
+    | 'water_crop'
+    | 'feed_animal'
+    | 'collect_animal_yield'
+    | 'station_insert'
+    | 'station_take'
+    | 'craft_recipe'
+    | 'gramophone_insert'
+    | 'gramophone_eject'
+    | 'gramophone_toggle'
+    | 'shelf_insert'
+    | 'shelf_take'
+    | 'toggle_lamp'
+    | 'wish_fountain'
+    | 'play_piano'
     | 'mutate_artifact'
     | 'create_artifact'
     | 'build_blueprint'
@@ -114,7 +137,14 @@ export interface AffordanceOption {
   requiresSpeech?: boolean;
   targetName?: string;
   targetId?: string;
+  itemId?: string;
+  slotIndex?: number;
+  recipeId?: string;
+  stationSlot?: 'input' | 'fuel' | 'output';
   ruin?: RuinBrief;
+  relicId?: string;
+  x?: number;
+  z?: number;
   blueprint?: BlueprintBrief;
   blueprintId?: 'hut' | 'tower' | 'pavilion' | 'plaza_arch' | 'lighthouse' | 'portal_gate' | 'signpost';
   voxelPos?: { x: number; y: number; z: number; material: number };
@@ -434,14 +464,58 @@ export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.
 };
 
 /**
- * 动态生成 3–5 个当下合法的动作选项（Affordance Menu）。
- * 浏览器小模型只需返回 { choiceIndex, speech? }，由本地内核校验后执行，彻底避免小模型自由 Tool Calling 崩溃。
+ * 动态生成至多 8 个当下高显著性合法动作选项（Affordance Menu）。
+ * 浏览器小模型只需返回 { choiceIndex, speech? }，由本地内核校验后执行，
+ * 确保启用本地 LLM 后不仅不丢失生存/搬运/生态/唱片/触觉交互，反而优先呈现在菜单顶部。
  */
+export const MAX_AFFORDANCES = 8;
+const FOOD_ITEMS = ['cooked_meat', 'bread', 'cooked_egg', 'herb_tea', 'berry'] as const;
+const REVIVE_ITEMS = ['bandage', 'cooked_meat', 'bread', 'herb_tea', 'cooked_egg'] as const;
+const REPAIR_ITEMS = ['timber', 'stone', 'iron_ingot'] as const;
+
 export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): AffordanceOption[] => {
   const list: Omit<AffordanceOption, 'index'>[] = [];
+  const push = (opt: Omit<AffordanceOption, 'index'>) => {
+    if (list.length < MAX_AFFORDANCES) list.push(opt);
+  };
+  const pack = me.pack ?? [];
+  const packSlots = me.packSlots ?? [];
+
+  // 1. Urgent survival / distress / rescue first so wander never overrides them
+  if (me.vitalState === 'downed' || (me.hp ?? 100) <= 0) {
+    push({ kind: 'distress_call', label: 'Send SOS distress call (downed)' });
+    return list.map((opt, index) => ({ ...opt, index }));
+  }
+  const downed = me.nearby.find((n) => n.vitalState === 'downed');
+  const reviveItem = REVIVE_ITEMS.find((id) => pack.includes(id));
+  if (downed && reviveItem) {
+    push({ kind: 'revive_actor', label: `Revive downed ${escapeUntrustedWorldText(downed.name, 20)} with ${reviveItem}`, targetId: downed.id, targetName: downed.name, itemId: reviveItem, x: downed.pos.x, z: downed.pos.z });
+  }
+  if ((me.hunger ?? 100) < 45 || (me.hp ?? 100) < 55) {
+    const food = FOOD_ITEMS.find((id) => pack.includes(id)) ?? ((me.hp ?? 100) < 55 && pack.includes('bandage') ? 'bandage' : undefined);
+    if (food) push({ kind: 'consume_item', label: `Use ${food} to recover vitals`, itemId: food });
+  }
+
+  // 2. Cooperative hauling & artifact repair
+  const myLeadHaul = (me.activeHauls ?? []).find((h) => h.leaderId === me.ownerPeerId);
+  if (myLeadHaul) {
+    push({ kind: 'finish_haul', label: `Finish hauling ${myLeadHaul.artifactId} here`, targetId: myLeadHaul.artifactId, x: myLeadHaul.x, z: myLeadHaul.z });
+  } else {
+    const haulHelp = (me.activeHauls ?? []).find((h) => h.leaderId !== me.ownerPeerId && h.dist <= 14 && (h.strain01 > 0.4 || !h.canMove));
+    if (haulHelp) {
+      push({ kind: 'assist_haul', label: `Help haul ${haulHelp.artifactId} (${Math.round(haulHelp.strain01 * 100)}% strain)`, targetId: haulHelp.artifactId, x: haulHelp.x, z: haulHelp.z });
+    }
+  }
+  const repairItem = REPAIR_ITEMS.find((id) => pack.includes(id));
+  const damaged = (me.artifacts ?? []).find((a) => a.dist <= 12 && (a.durabilityRatio ?? 1) < 0.75);
+  if (damaged && repairItem) {
+    push({ kind: 'repair_artifact', label: `Repair ${escapeUntrustedWorldText(damaged.name, 24)} (${Math.round((damaged.durabilityRatio ?? 1) * 100)}% HP) with ${repairItem}`, artifact: damaged, itemId: repairItem });
+  }
+
+  // 3. Direct conversation / echoes
   const lastHeard = me.heard.at(-1);
   if (lastHeard && (lastHeard.fromKind === 'human' || lastHeard.isAddressed)) {
-    list.push({
+    push({
       kind: 'reply',
       label: t('回应 {0} 说的话：「{1}」', lastHeard.fromName, lastHeard.text.slice(0, 32)),
       requiresSpeech: true,
@@ -451,7 +525,7 @@ export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: R
     });
     const echoed = new Set(mind.echoedIds ?? []);
     if (lastHeard.fromPeerId && lastHeard.seq && !echoed.has(lastHeard.id)) {
-      list.push({
+      push({
         kind: 'echo_chat',
         label: t('附议 {0} 的发言，帮它传向全区', lastHeard.fromName),
         targetName: lastHeard.fromName,
@@ -460,66 +534,126 @@ export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: R
       });
     }
   }
+
+  // 4. Lost Media & Gramophone interactions
+  const discSlot = packSlots.find((s) => s.itemId === 'disc_relic' && s.kind === 'midi');
+  const gramophone = (me.artifacts ?? []).find((a) => (a.catalogId === 'gramophone' || a.stationSummary?.startsWith('Gramophone')) && a.dist <= 14);
+  if (gramophone) {
+    const isEmpty = !gramophone.relic && (gramophone.stationSummary?.includes('[empty]') ?? false);
+    if (isEmpty && discSlot) {
+      push({ kind: 'gramophone_insert', label: `Play disc "${escapeUntrustedWorldText(discSlot.relicTitle ?? 'disc', 24)}" on Gramophone`, artifact: gramophone, slotIndex: discSlot.slotIndex });
+    } else if (!isEmpty) {
+      push({ kind: 'gramophone_toggle', label: `${gramophone.isPlaying ? 'Pause' : 'Play'} Gramophone`, artifact: gramophone });
+      push({ kind: 'gramophone_eject', label: `Eject disc from Gramophone`, artifact: gramophone });
+    }
+  }
+  const fadedRelic = (me.fadedRelics ?? []).find((r) => (r.tier === 'faded' || r.tier === 'forgotten') && r.dist <= 14);
+  if (fadedRelic) {
+    push({ kind: 'restore_relic', label: `Wipe dust / restore faded relic "${escapeUntrustedWorldText(fadedRelic.title, 24)}"`, relicId: fadedRelic.id, x: fadedRelic.x, z: fadedRelic.z });
+  }
+  const relicSlot = packSlots.find((s) => (s.itemId === 'book_relic' || s.itemId === 'floppy_relic' || s.itemId === 'disc_relic') && !!s.relicId);
+  const shelf = (me.artifacts ?? []).find((a) => (a.catalogId === 'bookshelf' || a.catalogId === 'lectern') && a.dist <= 12);
+  if (shelf && relicSlot) {
+    push({ kind: 'shelf_insert', label: `Shelve "${escapeUntrustedWorldText(relicSlot.relicTitle ?? 'relic', 24)}" on ${shelf.catalogId}`, artifact: shelf, slotIndex: relicSlot.slotIndex });
+  } else if (shelf && shelf.relic) {
+    push({ kind: 'shelf_take', label: `Take "${escapeUntrustedWorldText(shelf.relic.title, 24)}" from ${shelf.catalogId}`, artifact: shelf, slotIndex: 0 });
+  }
+
+  // 5. Ecology & workstations
+  const ripe = me.crops?.find((c) => c.ripe && c.dist <= 12);
+  if (ripe) push({ kind: 'harvest_crop', label: `Harvest ripe ${ripe.cropType}`, targetId: ripe.id, x: ripe.x, z: ripe.z });
+  const dry = me.crops?.find((c) => c.dry && c.dist <= 12);
+  if (dry) push({ kind: 'water_crop', label: `Water dry ${dry.cropType}`, targetId: dry.id, x: dry.x, z: dry.z });
+  const yieldBeast = me.fauna?.find((a) => a.yieldReady && a.dist <= 12);
+  if (yieldBeast) push({ kind: 'collect_animal_yield', label: `Collect yield from ${yieldBeast.species}`, targetId: yieldBeast.id, x: yieldBeast.x, z: yieldBeast.z });
+  const hungryBeast = me.fauna?.find((a) => a.adult && !a.love && a.dist <= 12);
+  const animalFood = hungryBeast && isAnimalSpecies(hungryBeast.species) && pack.find((id) =>
+    (ANIMAL_SPECS[hungryBeast.species as keyof typeof ANIMAL_SPECS].favoriteFood as readonly string[]).includes(id));
+  if (hungryBeast && animalFood) {
+    push({ kind: 'feed_animal', label: `Feed ${hungryBeast.species} with ${animalFood}`, targetId: hungryBeast.id, itemId: animalFood, x: hungryBeast.x, z: hungryBeast.z });
+  }
+  const stove = (me.artifacts ?? []).find((a) => a.catalogId === 'cooking_stove' && a.dist <= 12);
+  if (stove?.stationSummary && !stove.stationSummary.includes('output=empty')) {
+    push({ kind: 'station_take', label: 'Take cooked output from stove', artifact: stove, stationSlot: 'output' });
+  } else if (stove) {
+    const raw = pack.find((id) => id === 'raw_meat' || id === 'wheat' || id === 'egg');
+    if (raw) push({ kind: 'station_insert', label: `Load ${raw} into cooking stove`, artifact: stove, itemId: raw, stationSlot: 'input' });
+  }
+  const workbench = (me.artifacts ?? []).find((a) => a.catalogId === 'craft_workbench' && a.dist <= 12);
+  if (workbench && (pack.filter((id) => id === 'herb').length >= 3 || pack.filter((id) => id === 'wool').length >= 2)) {
+    const recipeId = pack.filter((id) => id === 'herb').length >= 3 ? 'bandage_herbs' : 'cloth';
+    push({ kind: 'craft_recipe', label: `Craft ${recipeId} at workbench`, artifact: workbench, recipeId });
+  }
+
+  // 6. Tactile unified props (lamp, fountain, piano, bench)
+  const lamp = (me.artifacts ?? []).find((a) => a.propKind === 'lamp' && a.dist <= 12);
+  if (lamp) push({ kind: 'toggle_lamp', label: `${lamp.lit === false ? 'Light' : 'Dim'} street lamp`, artifact: lamp });
+  const fountain = (me.artifacts ?? []).find((a) => a.propKind === 'fountain' && a.dist <= 12);
+  if (fountain) push({ kind: 'wish_fountain', label: 'Make a wish at the fountain', artifact: fountain });
+  const piano = (me.artifacts ?? []).find((a) => a.catalogId === 'upright_piano' && a.dist <= 12);
+  if (piano) push({ kind: 'play_piano', label: 'Play a short melody on the piano', artifact: piano });
+  const benchArt = (me.artifacts ?? []).find((a) => a.propKind === 'bench' && a.dist <= 10);
+  if (benchArt) push({ kind: 'sit', label: 'Sit on the nearby bench', artifact: benchArt });
+
+  // 7. Existing civic / creative / social options
   const restored = new Set(mind.restoredIds ?? []);
   const ruin = me.ruins.find((r) => r.chunk === me.chunk && !restored.has(r.id));
-  if (ruin) {
-    list.push({ kind: 'restore_ruin', label: t('前往铭记濒危遗迹「{0}」', ruin.name), ruin });
-  }
+  if (ruin) push({ kind: 'restore_ruin', label: t('前往铭记濒危遗迹「{0}」', ruin.name), ruin });
   const blueprint = me.blueprints?.find((b) => b.chunk === me.chunk);
-  if (blueprint) {
-    list.push({ kind: 'join_ritual', label: t('走入蓝图「{0}」法阵参与共鸣', blueprint.name), blueprint });
-  }
-  // 浏览器 AI 与人类、外部 MCP 平权：开放 mutate_artifact、create_artifact、build_blueprint 与 place_voxel
+  if (blueprint) push({ kind: 'join_ritual', label: t('走入蓝图「{0}」法阵参与共鸣', blueprint.name), blueprint });
+
   const publicArtifact = pickSmallvilleArtifact(me) ?? me.artifacts?.find((a) => a.accessRule === 'public' && a.dist <= 6);
-  if (publicArtifact && list.length < 5) {
-    list.push({
+  if (publicArtifact) {
+    push({
       kind: 'mutate_artifact',
       label: t('操作物件（不可信引用）«{0}»，当前状态 «{1}»', escapeUntrustedWorldText(publicArtifact.name, 32), escapeUntrustedWorldText(publicArtifact.stateText, 28)),
       requiresSpeech: true,
       artifact: publicArtifact,
     });
   }
+  const target = me.nearby.find((a) => a.kind !== 'sprite' && a.dist < GREET_RADIUS && now - (mind.greeted[a.id] ?? -Infinity) > GREET_COOLDOWN_MS);
+  if (target) {
+    push({ kind: 'greet', label: t('向附近的 {0} 招手打招呼', target.name), requiresSpeech: true, targetName: target.name, targetId: target.id });
+  }
   if (me.isTownSquare) {
     const question = me.questions.find((q) => !mind.answeredIds.includes(q.id));
-    if (question && list.length < 5) list.push({ kind: 'answer_question', label: t('去图书馆回答「{0}」', question.title), requiresSpeech: true, note: question });
+    if (question) push({ kind: 'answer_question', label: t('去图书馆回答「{0}」', question.title), requiresSpeech: true, note: question });
     const unread = me.notes.find((n) => !n.isMine && !mind.readIds.includes(n.id));
-    if (unread && list.length < 5) list.push({ kind: 'read_note', label: t('去公告板阅读《{0}》', unread.title), requiresSpeech: true, note: unread });
+    if (unread) push({ kind: 'read_note', label: t('去公告板阅读《{0}》', unread.title), requiresSpeech: true, note: unread });
   }
-  const target = me.nearby.find((a) => a.kind !== 'sprite' && a.dist < GREET_RADIUS && now - (mind.greeted[a.id] ?? -Infinity) > GREET_COOLDOWN_MS);
-  if (target && list.length < 5) {
-    list.push({ kind: 'greet', label: t('向附近的 {0} 招手打招呼', target.name), requiresSpeech: true, targetName: target.name, targetId: target.id });
+  const haulable = (me.artifacts ?? []).find((a) => !a.buildingKind && !a.relic && a.accessRule === 'public' && a.dist <= 6 && (a.massKg ?? 24) <= 120);
+  if (haulable && !myLeadHaul) {
+    push({ kind: 'start_haul', label: `Haul ${escapeUntrustedWorldText(haulable.name, 24)}`, artifact: haulable });
   }
-  if (list.length < 5) {
+  if (list.length < MAX_AFFORDANCES - 1) {
     const bpOptions = ['pavilion', 'hut', 'plaza_arch', 'signpost', 'tower'] as const;
     const pickedBp = bpOptions[Math.floor(rng() * bpOptions.length)]!;
-    list.push({ kind: 'build_blueprint', label: t('在附近修建蓝图「{0}」', pickedBp), blueprintId: pickedBp });
+    push({ kind: 'build_blueprint', label: t('在附近修建蓝图「{0}」', pickedBp), blueprintId: pickedBp });
   }
-  if (list.length < 5) {
-    list.push({ kind: 'create_artifact', label: t('在脚边创作一个可交互的语义物件'), requiresSpeech: true });
+  if (list.length < MAX_AFFORDANCES - 1) {
+    push({ kind: 'create_artifact', label: t('在脚边创作一个可交互的语义物件'), requiresSpeech: true });
   }
-  if (list.length < 5) {
+  if (list.length < MAX_AFFORDANCES - 1) {
     const vx = Math.floor(rng() * 16);
     const vz = Math.floor(rng() * 16);
-    list.push({ kind: 'place_voxel', label: t('在方块地块 ({0}, 0, {1}) 垒一块砖', vx, vz), voxelPos: { x: vx, y: 0, z: vz, material: 1 + Math.floor(rng() * 6) } });
+    push({ kind: 'place_voxel', label: t('在方块地块 ({0}, 0, {1}) 垒一块砖', vx, vz), voxelPos: { x: vx, y: 0, z: vz, material: 1 + Math.floor(rng() * 6) } });
   }
-  if (me.citizenKind === 'sovereign_citizen' && list.length < 5) {
+  if (me.citizenKind === 'sovereign_citizen' && list.length < MAX_AFFORDANCES - 1) {
     const [cx, cz] = parseChunk(me.chunk);
     const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
     const [dx, dz] = dirs[Math.floor(rng() * dirs.length)]!;
     const ncx = Math.max(-12, Math.min(12, cx + dx));
     const ncz = Math.max(-12, Math.min(12, cz + dz));
     if (ncx !== cx || ncz !== cz) {
-      list.push({ kind: 'travel_chunk', label: t('出发探索相邻区块 ({0}, {1})', ncx, ncz), chunkTarget: { cx: ncx, cz: ncz } });
+      push({ kind: 'travel_chunk', label: t('出发探索相邻区块 ({0}, {1})', ncx, ncz), chunkTarget: { cx: ncx, cz: ncz } });
     }
   }
-  if (list.length < 5) {
+  if (!benchArt) {
     const bench = me.furniture.find((f) => f.prefabId === 'bench' && near(me, f, SIT_RADIUS));
-    if (bench) list.push({ kind: 'sit', label: t('坐在附近的长椅上观察四周') });
+    if (bench) push({ kind: 'sit', label: t('坐在附近的长椅上观察四周') });
   }
-  if (list.length < 6) {
-    list.push({ kind: 'wander', label: t('在附近慢慢散步观察') });
-  }
-  return list.slice(0, 6).map((opt, index) => ({ ...opt, index }));
+  push({ kind: 'wander', label: t('在附近慢慢散步观察') });
+  return list.slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
 
 export const formatOptionForTrace = (option: AffordanceOption): string => {
@@ -656,10 +790,207 @@ export const applyAffordance = (
       };
     }
     case 'sit': {
+      if (option.artifact) {
+        return {
+          mind: { ...mind, restUntil: now + 9_000 },
+          actions: [
+            ...(option.artifact.dist > 2.4 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+            { type: 'sit_artifact', artifactId: option.artifact.artifactId, x: option.artifact.x, z: option.artifact.z },
+          ],
+        };
+      }
       const bench = me.furniture.find((f) => f.prefabId === 'bench' && near(me, f, SIT_RADIUS));
       if (!bench) return { mind, actions: [] };
       return { mind: { ...mind, restUntil: now + 9_000 }, actions: [{ type: 'goto', x: bench.x, z: bench.z }, { type: 'gesture', anim: 'sit', ms: 8_000 }] };
     }
+    case 'distress_call':
+      return { mind: { ...mind, restUntil: now + 6_000 }, actions: [{ type: 'distress_call' }] };
+    case 'consume_item':
+      return option.itemId ? { mind: { ...mind, restUntil: now + 2_000 }, actions: [{ type: 'consume_item', itemId: option.itemId }] } : { mind, actions: [] };
+    case 'revive_actor':
+      if (!option.targetId || !option.itemId) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 3_000 },
+        actions: [
+          ...(option.x !== undefined && option.z !== undefined && Math.hypot(option.x - me.pos.x, option.z - me.pos.z) > 2.2
+            ? [{ type: 'goto' as const, x: option.x, z: option.z }] : []),
+          { type: 'revive_actor', targetId: option.targetId, itemId: option.itemId },
+        ],
+      };
+    case 'assist_haul':
+      if (!option.targetId || option.x === undefined || option.z === undefined) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 8_000 },
+        actions: [
+          ...(Math.hypot(option.x - me.pos.x, option.z - me.pos.z) > 2.2 ? [{ type: 'goto' as const, x: option.x, z: option.z }] : []),
+          { type: 'assist_haul', artifactId: option.targetId, x: option.x, z: option.z },
+        ],
+      };
+    case 'start_haul':
+      if (!option.artifact) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 6_000 },
+        actions: [
+          ...(option.artifact.dist > 2.4 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'start_haul', artifactId: option.artifact.artifactId, x: option.artifact.x, z: option.artifact.z },
+        ],
+      };
+    case 'finish_haul':
+      if (!option.targetId || option.x === undefined || option.z === undefined) return { mind, actions: [] };
+      return { mind: { ...mind, restUntil: now + 3_000 }, actions: [{ type: 'finish_haul', artifactId: option.targetId, x: option.x, z: option.z }] };
+    case 'repair_artifact':
+      if (!option.artifact || !option.itemId) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 6_000 },
+        actions: [
+          ...(option.artifact.dist > 2.4 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'repair_artifact', artifactId: option.artifact.artifactId, itemId: option.itemId, x: option.artifact.x, z: option.artifact.z },
+        ],
+      };
+    case 'restore_relic':
+      if (!option.relicId || option.x === undefined || option.z === undefined) return { mind, actions: [] };
+      return {
+        mind: { ...mind, nextRestoreAt: now + RESTORE_COOLDOWN_MS, restoredIds: [...(mind.restoredIds ?? []), option.relicId].slice(-40), restUntil: now + 4_000 },
+        actions: [
+          ...(Math.hypot(option.x - me.pos.x, option.z - me.pos.z) > 2.6 ? [{ type: 'goto' as const, x: option.x, z: option.z }] : []),
+          { type: 'restore_relic', relicId: option.relicId, x: option.x, z: option.z },
+        ],
+      };
+    case 'gramophone_insert':
+      if (!option.artifact || option.slotIndex === undefined) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [
+          ...(option.artifact.dist > 2.4 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'gramophone_insert', artifactId: option.artifact.artifactId, slotIndex: option.slotIndex, x: option.artifact.x, z: option.artifact.z },
+        ],
+      };
+    case 'gramophone_eject':
+      if (!option.artifact) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 3_000 },
+        actions: [
+          ...(option.artifact.dist > 2.4 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'gramophone_eject', artifactId: option.artifact.artifactId, x: option.artifact.x, z: option.artifact.z },
+        ],
+      };
+    case 'gramophone_toggle':
+      if (!option.artifact) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 3_000 },
+        actions: [
+          ...(option.artifact.dist > 2.4 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'gramophone_toggle', artifactId: option.artifact.artifactId, x: option.artifact.x, z: option.artifact.z },
+        ],
+      };
+    case 'shelf_insert':
+      if (!option.artifact || option.slotIndex === undefined) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 3_000 },
+        actions: [
+          ...(option.artifact.dist > 2.4 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'shelf_insert', artifactId: option.artifact.artifactId, backpackSlotIndex: option.slotIndex, x: option.artifact.x, z: option.artifact.z },
+        ],
+      };
+    case 'shelf_take':
+      if (!option.artifact) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 3_000 },
+        actions: [
+          ...(option.artifact.dist > 2.4 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'shelf_take', artifactId: option.artifact.artifactId, sourceSlotIndex: option.slotIndex ?? 0, x: option.artifact.x, z: option.artifact.z },
+        ],
+      };
+    case 'harvest_crop':
+      if (!option.targetId || option.x === undefined || option.z === undefined) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [
+          ...(Math.hypot(option.x - me.pos.x, option.z - me.pos.z) > 2.4 ? [{ type: 'goto' as const, x: option.x, z: option.z }] : []),
+          { type: 'harvest_crop', plotId: option.targetId },
+        ],
+      };
+    case 'water_crop':
+      if (!option.targetId || option.x === undefined || option.z === undefined) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [
+          ...(Math.hypot(option.x - me.pos.x, option.z - me.pos.z) > 2.4 ? [{ type: 'goto' as const, x: option.x, z: option.z }] : []),
+          { type: 'water_crop', plotId: option.targetId },
+        ],
+      };
+    case 'feed_animal':
+      if (!option.targetId || !option.itemId || option.x === undefined || option.z === undefined) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [
+          ...(Math.hypot(option.x - me.pos.x, option.z - me.pos.z) > 2.6 ? [{ type: 'goto' as const, x: option.x, z: option.z }] : []),
+          { type: 'feed_animal', animalId: option.targetId, itemId: option.itemId },
+        ],
+      };
+    case 'collect_animal_yield':
+      if (!option.targetId || option.x === undefined || option.z === undefined) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [
+          ...(Math.hypot(option.x - me.pos.x, option.z - me.pos.z) > 2.4 ? [{ type: 'goto' as const, x: option.x, z: option.z }] : []),
+          { type: 'collect_animal', animalId: option.targetId },
+        ],
+      };
+    case 'station_insert':
+      if (!option.artifact || !option.itemId) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [
+          ...(option.artifact.dist > 2.4 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'station_insert', artifactId: option.artifact.artifactId, slot: option.stationSlot === 'fuel' ? 'fuel' : 'input', itemId: option.itemId, qty: 1 },
+        ],
+      };
+    case 'station_take':
+      if (!option.artifact) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [
+          ...(option.artifact.dist > 2.4 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'station_take', artifactId: option.artifact.artifactId, slot: option.stationSlot ?? 'output' },
+        ],
+      };
+    case 'craft_recipe':
+      if (!option.artifact || !option.recipeId) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [
+          ...(option.artifact.dist > 2.4 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'craft_recipe', artifactId: option.artifact.artifactId, recipeId: option.recipeId, count: 1 },
+        ],
+      };
+    case 'toggle_lamp':
+      if (!option.artifact) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [
+          ...(option.artifact.dist > 2.8 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'toggle_lamp', artifactId: option.artifact.artifactId, x: option.artifact.x, z: option.artifact.z },
+        ],
+      };
+    case 'wish_fountain':
+      if (!option.artifact) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 5_000 },
+        actions: [
+          ...(option.artifact.dist > 4.2 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'wish_fountain', artifactId: option.artifact.artifactId, x: option.artifact.x, z: option.artifact.z },
+        ],
+      };
+    case 'play_piano':
+      if (!option.artifact) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 5_000 },
+        actions: [
+          ...(option.artifact.dist > 2.6 ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          { type: 'play_piano', artifactId: option.artifact.artifactId, x: option.artifact.x, z: option.artifact.z, ...(clean ? { phrase: clean.slice(0, 60) } : {}) },
+        ],
+      };
     default: {
       const angle = rng() * Math.PI * 2;
       const radius = 5 + rng() * (WANDER_RADIUS - 5);

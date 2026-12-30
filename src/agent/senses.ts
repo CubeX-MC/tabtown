@@ -4,7 +4,18 @@ import { summarizeStationForAgents } from '../../packages/core/src/protocol/stat
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { evaluateCropStage } from '../../packages/core/src/protocol/farming';
 import { isAnimalAdult, yieldReady } from '../../packages/core/src/protocol/ecology';
+import { computeFadeForProfile } from '../../packages/core/src/protocol/fading';
+import type { ActorInventory } from '../../packages/core/src/protocol/items';
+import {
+  collectHeardSounds,
+  CROUCH_STEALTH_RANGE_M,
+  rankArtifactsBySalience,
+  summarizePackSlots,
+  terrainSlopeTanAt,
+  terrainSurfaceAt,
+} from '../../packages/core/src/protocol/salience';
 import { poseOf } from '../world/ecologyRuntime';
+import { heightAt } from '../world/relief';
 import { TOWN_CHUNK } from '../app/builder';
 import type { Zone } from '../app/zone';
 import { actors, type ActorRuntime } from '../state/actors';
@@ -19,8 +30,10 @@ import { clockLabel, WEATHER_LABEL } from '../world/dayCycle';
 import type { ArtifactBrief, BlueprintBrief, FurnitureBrief, HeardLine, NoteBrief, Perception, RuinBrief } from './types';
 
 const MAX_BRIEFS = 12;
+const MAX_ARTIFACTS = 14;
 const MAX_FURNITURE = 40;
 const DECAYING: readonly DecayStage[] = ['weathered', 'phantom'];
+const COLLISION_BLOCK_TTL_MS = 3_000;
 
 export interface Sensed {
   actor: ActorRuntime;
@@ -37,6 +50,8 @@ export interface SensesDeps {
   chunk: () => ChunkKey;
   isHidden: (id: PeerId) => boolean;
   isHushed: () => boolean;
+  /** Optional per-actor inventory provider so non-self residents see their own slots cleanly. */
+  inventoryOf?: (actor: ActorRuntime) => ActorInventory;
 }
 
 /** 所有智能体共用的环境快照：每轮感知只算一次 */
@@ -52,7 +67,7 @@ export interface Surroundings {
 }
 
 /** 把世界状态整理成可结构化克隆的感知数据 */
-export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: SensesDeps) => {
+export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventoryOf }: SensesDeps) => {
   const brief = (n: BulletinNote): NoteBrief => ({
     id: n.id, title: n.title, body: n.body, author: n.authorName, isMine: n.authorPeerId === peerId,
   });
@@ -96,85 +111,198 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed }: Senses
         return { id: p.id, prefabId: p.prefabId, x: p.pos.x, z: p.pos.z, rotY: p.rotY, origin: { x: origin.x, z: origin.z }, ...moverOf(p.movedBy, me) };
       });
 
-  const artifactBriefs = (actor: ActorRuntime): ArtifactBrief[] => {
-    const { artifacts, props } = useTownStore.getState();
-    return artifacts
-      .flatMap((a) => {
-        const spot = a.pos ?? (a.parentKind === 'prop' ? props.find((p) => p.id === a.parentId)?.pos : undefined);
-        if (!spot) return [];
-        const dist = Math.hypot(spot.x - actor.pos.x, spot.z - actor.pos.z);
-        const stateText = a.catalogId === 'garden_bed' ? gardenStateAt(a.stateText, a.lastMutatedAt, Date.now()) : a.stateText;
-        return dist <= 18 ? [{
-          artifactId: a.artifactId,
-          name: a.name,
-          ...(a.catalogId && { catalogId: a.catalogId }),
-          ...(a.arena && { arena: a.arena }),
-          ...(a.activityKind && { activityKind: a.activityKind }),
-          ...(a.lastActorName && { lastActorName: a.lastActorName }),
-          lastMutatedAt: a.lastMutatedAt,
-          stateText,
-          ...(a.microGeo && { microSummary: summarizeMicroGeometry(a.microGeo) }),
-          ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }),
-          accessRule: a.accessRule,
-          x: spot.x,
-          z: spot.z,
-          dist,
-          durabilityRatio: resolveArtifactPhysics(a).durability / resolveArtifactPhysics(a).maxDurability,
-          ...(summarizeStationForAgents(a, Date.now()) && { stationSummary: summarizeStationForAgents(a, Date.now()) }),
-        }] : [];
-      })
-      .sort((a, b) => a.dist - b.dist)
-      .slice(0, 8);
+  const artifactBriefs = (actor: ActorRuntime, nowMs: number): ArtifactBrief[] => {
+    const { artifacts, props, activeHauls, mediaSeedersByCid } = useTownStore.getState();
+    const isBlobAvailable = (cid: string) => (mediaSeedersByCid[cid] ?? 0) > 0;
+    const ranked = rankArtifactsBySalience(artifacts, actor.pos, activeHauls, nowMs, {
+      maxDist: 22,
+      fallbackPos: (a) => (a.parentKind === 'prop' ? props.find((p) => p.id === a.parentId)?.pos : undefined),
+      isBlobAvailable,
+    });
+    return ranked.slice(0, MAX_ARTIFACTS).map((r) => {
+      const a = r.artifact;
+      const physics = resolveArtifactPhysics(a);
+      const stateText = a.catalogId === 'garden_bed' ? gardenStateAt(a.stateText, a.lastMutatedAt, nowMs) : a.stateText;
+      const stationSummary = summarizeStationForAgents(a, nowMs);
+      const relicMeta = a.relic
+        ?? (a.station?.kind === 'gramophone' ? a.station.gramophone.disc : null)
+        ?? (a.station?.kind === 'lectern' ? a.station.lectern.relic : null)
+        ?? null;
+      return {
+        artifactId: a.artifactId,
+        name: a.name,
+        ...(a.catalogId && { catalogId: a.catalogId }),
+        ...(a.propKind && { propKind: a.propKind }),
+        ...(a.buildingKind && { buildingKind: a.buildingKind }),
+        ...(a.arena && { arena: a.arena }),
+        ...(a.activityKind && { activityKind: a.activityKind }),
+        ...(a.lastActorName && { lastActorName: a.lastActorName }),
+        lastMutatedAt: a.lastMutatedAt,
+        stateText,
+        ...(a.microGeo && { microSummary: summarizeMicroGeometry(a.microGeo) }),
+        ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }),
+        accessRule: a.accessRule,
+        x: r.x,
+        z: r.z,
+        dist: r.dist,
+        massKg: physics.massKg,
+        hardness: physics.hardness,
+        durabilityRatio: r.durabilityRatio,
+        ...(r.lit !== undefined && { lit: r.lit }),
+        ...(r.isPlaying && { isPlaying: true }),
+        ...(r.isBurning && { isBurning: true }),
+        ...(stationSummary && { stationSummary }),
+        ...(relicMeta && {
+          relic: {
+            id: relicMeta.id,
+            title: relicMeta.title,
+            ...(relicMeta.cid && { cid: relicMeta.cid }),
+            kind: relicMeta.kind,
+            form: relicMeta.form,
+            fade01: r.fade01 ?? computeFadeForProfile(relicMeta.lastTouchedAt, nowMs, relicMeta.kind === 'midi' ? 'midi_tape' : 'text_ink').fade01,
+            ...(relicMeta.cid && { availableLocally: isBlobAvailable(relicMeta.cid) }),
+          },
+        }),
+      };
+    });
   };
 
-  const perceive = ({ actor, persona, home, isMoving, activity, citizenKind }: Sensed, around: Surroundings, heard: HeardLine[] = []): Perception => ({
-    agentId: actor.id, ownerPeerId: actor.ownerPeerId, ...(citizenKind && { citizenKind }), name: actor.name, kind: actor.kind, persona, pos: { ...actor.pos }, home, isMoving,
-    isTownSquare: chunk() === TOWN_CHUNK, heard, chunk: chunkAt(actor.pos), activity, isHushed: isHushed(),
-    nearby: [...actors.values()]
-      .filter((a) => a.id !== actor.id && a.kind !== 'sprite' && !isHidden(a.ownerPeerId))
-      .map((a) => ({ id: a.id, peerId: a.ownerPeerId, name: a.name, kind: a.kind, pos: { ...a.pos }, anim: a.anim, dist: Math.hypot(a.pos.x - actor.pos.x, a.pos.z - actor.pos.z), vitalState: a.vitalState, pose: a.pose }))
-      .filter((a) => a.dist < (a.pose === 'crouch' ? 3.5 : PROXIMITY_RADIUS))
-      .sort((a, b) => a.dist - b.dist)
-      .slice(0, MAX_BRIEFS),
-    notes: around.notes, questions: around.questions, knowledge: around.cards, ruins: around.ruins, blueprints: around.blueprints,
-    artifacts: artifactBriefs(actor),
-    activeHauls: useTownStore.getState().activeHauls.map((haul) => ({
-      artifactId: haul.artifactId,
-      leaderId: haul.leaderId,
-      x: haul.x,
-      z: haul.z,
-      strain01: haul.strain01,
-      canMove: haul.canMove,
-      dist: Math.hypot(haul.x - actor.pos.x, haul.z - actor.pos.z),
-    })),
-    furniture: furnitureFor(actor, around.props),
-    ...(around.blocks && { blocks: around.blocks }),
-    timeLabel: clockLabel(zone.clock.seconds()), weatherLabel: WEATHER_LABEL[zone.clock.weather()],
-    hp: actor.hp ?? 100,
-    hunger: actor.hunger ?? 100,
-    vitalState: actor.vitalState ?? 'healthy',
-    vitalsLine: `HP: ${Math.round(actor.hp ?? 100)}/100, Hunger: ${Math.round(actor.hunger ?? 100)}/100${(actor.hunger ?? 100) < 30 || (actor.hp ?? 100) < 30 ? ' [LOW - cannot sprint]' : ''}`,
-    pack: actor.isLocal && actor.id.endsWith(':self')
-      ? useTownStore.getState().inventory.slots.flatMap((slot) => (slot?.kind === 'item' ? [slot.itemId] : []))
-      : [],
-    crops: useTownStore.getState().crops
-      .map((c) => {
-        const view = evaluateCropStage(c, Date.now());
-        return { id: c.id, cropType: c.cropType, x: c.x, z: c.z, dist: Math.hypot(c.x - actor.pos.x, c.z - actor.pos.z), ripe: view.isRipe, dry: !view.isWatered && !view.isRipe, progress01: view.progress01 };
+  const perceive = ({ actor, persona, home, isMoving, activity, citizenKind }: Sensed, around: Surroundings, heard: HeardLine[] = []): Perception => {
+    const nowMs = Date.now();
+    const state = useTownStore.getState();
+    const isBlobAvailable = (cid: string) => (state.mediaSeedersByCid[cid] ?? 0) > 0;
+    const inv = actor.isLocal
+      ? (inventoryOf ? inventoryOf(actor) : state.inventory)
+      : null;
+    const packSlots = inv ? summarizePackSlots(inv, nowMs, isBlobAvailable) : [];
+    const hp = actor.hp ?? 100;
+    const hunger = actor.hunger ?? 100;
+    const vitalState = actor.vitalState ?? 'healthy';
+    const weakened = vitalState === 'weakened' || hp < 20 || hunger <= 0;
+    const canSprint = vitalState !== 'downed' && hp >= 30 && hunger >= 30;
+    const myHaul = state.activeHauls.find((h) => h.leaderId === actor.ownerPeerId || h.helperIds.includes(actor.ownerPeerId));
+    const haulHungerDrainPerMin = myHaul ? myHaul.hungerDrainPerMin : 0;
+    const pose = actor.pose && actor.pose !== 'none' ? actor.pose : 'stand';
+    const terrainSurface = terrainSurfaceAt(actor.pos.x, actor.pos.z);
+    const fx = Math.sin(actor.rotY);
+    const fz = Math.cos(actor.rotY);
+    const terrainSlopeTan = terrainSlopeTanAt(actor.pos.x, actor.pos.z, actor.pos.x + fx, actor.pos.z + fz, heightAt);
+    const collisionBlocked = actor.isLocal && actor.id.endsWith(':self') && (nowMs - state.collisionBlockedAt < COLLISION_BLOCK_TTL_MS);
+
+    const fadedRelics = state.relics
+      .map((r) => {
+        const fade = computeFadeForProfile(r.lastTouchedAt, nowMs, r.kind === 'midi' ? 'midi_tape' : 'text_ink');
+        const dist = Math.hypot(r.x - actor.pos.x, r.z - actor.pos.z);
+        return {
+          id: r.id,
+          title: r.title,
+          x: r.x,
+          z: r.z,
+          dist,
+          fade01: fade.fade01,
+          ...(r.cid && { availableLocally: isBlobAvailable(r.cid) }),
+          tier: fade.tier,
+        };
       })
-      .filter((c) => c.dist <= 18)
-      .sort((a, b) => a.dist - b.dist)
-      .slice(0, 8),
-    fauna: useTownStore.getState().animals
-      .filter((a) => a.alive)
-      .map((a) => {
-        const p = poseOf(a);
-        return { id: a.id, species: a.species, x: p.x, z: p.z, dist: Math.hypot(p.x - actor.pos.x, p.z - actor.pos.z), adult: isAnimalAdult(a, Date.now()), love: (a.loveUntil ?? 0) > Date.now(), yieldReady: yieldReady(a, Date.now()) };
-      })
-      .filter((a) => a.dist <= 18)
-      .sort((a, b) => a.dist - b.dist)
-      .slice(0, 8),
-  });
+      .filter((r): r is typeof r & { tier: 'faded' | 'forgotten' } => (r.tier === 'faded' || r.tier === 'forgotten') && r.dist <= 22)
+      .sort((a, b) => b.fade01 - a.fade01 || a.dist - b.dist)
+      .slice(0, 8);
+
+    const heardSounds = collectHeardSounds({
+      observerPos: actor.pos,
+      artifacts: state.artifacts,
+      soundEvents: state.soundEvents,
+      nowMs,
+      selfPeerId: actor.ownerPeerId,
+      limit: 8,
+    });
+
+    const vitalsParts = [`HP: ${Math.round(hp)}/100`, `Hunger: ${Math.round(hunger)}/100`, `Pose: ${pose}`];
+    if (!canSprint) vitalsParts.push('[LOW - cannot sprint]');
+    if (weakened) vitalsParts.push('[WEAKENED]');
+    if (haulHungerDrainPerMin > 0) vitalsParts.push(`[HaulDrain: ${haulHungerDrainPerMin.toFixed(1)}/min]`);
+
+    return {
+      agentId: actor.id,
+      ownerPeerId: actor.ownerPeerId,
+      ...(citizenKind && { citizenKind }),
+      name: actor.name,
+      kind: actor.kind,
+      persona,
+      pos: { ...actor.pos },
+      home,
+      isMoving,
+      isTownSquare: chunk() === TOWN_CHUNK,
+      heard,
+      heardSounds,
+      chunk: chunkAt(actor.pos),
+      activity,
+      isHushed: isHushed(),
+      nearby: [...actors.values()]
+        .filter((a) => a.id !== actor.id && a.kind !== 'sprite' && !isHidden(a.ownerPeerId))
+        .map((a) => ({ id: a.id, peerId: a.ownerPeerId, name: a.name, kind: a.kind, pos: { ...a.pos }, anim: a.anim, dist: Math.hypot(a.pos.x - actor.pos.x, a.pos.z - actor.pos.z), vitalState: a.vitalState, pose: a.pose }))
+        .filter((a) => a.dist < (a.pose === 'crouch' ? CROUCH_STEALTH_RANGE_M : PROXIMITY_RADIUS))
+        .sort((a, b) => a.dist - b.dist)
+        .slice(0, MAX_BRIEFS),
+      notes: around.notes,
+      questions: around.questions,
+      knowledge: around.cards,
+      ruins: around.ruins,
+      blueprints: around.blueprints,
+      artifacts: artifactBriefs(actor, nowMs),
+      activeHauls: state.activeHauls.map((haul) => ({
+        artifactId: haul.artifactId,
+        leaderId: haul.leaderId,
+        helperCount: haul.helperIds.length,
+        x: haul.x,
+        z: haul.z,
+        rot: haul.rot,
+        massKg: haul.massKg,
+        totalForce: haul.totalForce,
+        loadRatio: haul.loadRatio,
+        strain01: haul.strain01,
+        canMove: haul.canMove,
+        speedMultiplier: haul.speedMultiplier,
+        hungerDrainPerMin: haul.hungerDrainPerMin,
+        dist: Math.hypot(haul.x - actor.pos.x, haul.z - actor.pos.z),
+      })),
+      fadedRelics,
+      furniture: furnitureFor(actor, around.props),
+      ...(around.blocks && { blocks: around.blocks }),
+      timeLabel: clockLabel(zone.clock.seconds()),
+      weatherLabel: WEATHER_LABEL[zone.clock.weather()],
+      hp,
+      hunger,
+      vitalState,
+      pose,
+      canSprint,
+      weakened,
+      haulHungerDrainPerMin,
+      terrainSurface,
+      terrainSlopeTan,
+      collisionBlocked,
+      vitalsLine: vitalsParts.join(' '),
+      pack: packSlots.map((s) => s.itemId),
+      packSlots,
+      crops: state.crops
+        .map((c) => {
+          const view = evaluateCropStage(c, nowMs);
+          return { id: c.id, cropType: c.cropType, x: c.x, z: c.z, dist: Math.hypot(c.x - actor.pos.x, c.z - actor.pos.z), ripe: view.isRipe, dry: !view.isWatered && !view.isRipe, progress01: view.progress01 };
+        })
+        .filter((c) => c.dist <= 18)
+        .sort((a, b) => a.dist - b.dist)
+        .slice(0, 8),
+      fauna: state.animals
+        .filter((a) => a.alive)
+        .map((a) => {
+          const p = poseOf(a);
+          return { id: a.id, species: a.species, x: p.x, z: p.z, dist: Math.hypot(p.x - actor.pos.x, p.z - actor.pos.z), adult: isAnimalAdult(a, nowMs), love: (a.loveUntil ?? 0) > nowMs, yieldReady: yieldReady(a, nowMs) };
+        })
+        .filter((a) => a.dist <= 18)
+        .sort((a, b) => a.dist - b.dist)
+        .slice(0, 8),
+    };
+  };
 
   return { survey, perceive, furnitureFor };
 };

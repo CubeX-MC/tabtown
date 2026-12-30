@@ -49,16 +49,21 @@ export const generateSeedTownArtifacts = (
     { id: '0_0:b10:canteen', name: 'Canteen', kind: 'cottage', x: -24.5, z: 12, mass: 9_000, hp: 3_000, r: 3.2 },
     { id: '0_0:b11:hall', name: 'Town Hall', kind: 'town_hall', x: -25, z: 24, mass: 35_000, hp: 8_000, r: 3.2 },
   ];
-  const furniture: Array<{ id: string; name: string; kind: string; x: number; z: number; rot?: number }> = [
+  const furniture: Array<{ id: string; name: string; kind: string; x: number; z: number; rot?: number; activityKind?: string }> = [
+    { id: 'world_0_0_fountain', name: 'Fountain', kind: 'fountain', x: 0, z: 0 },
+    { id: 'world_0_0_board', name: 'Notice Board', kind: 'board', x: 8.5, z: -8.5, rot: -Math.PI / 4 },
+    { id: 'world_0_0_bell', name: 'Resonance Bell', kind: 'bell', x: -8.5, z: 7.5 },
+    { id: 'world_0_0_notebox', name: 'Note Box', kind: 'notebox', x: 8.5, z: 7.5, rot: Math.atan2(-8.5, -7.5) },
+    { id: 'world_0_0_portal', name: 'Portal Arch', kind: 'portal_arch', x: 0, z: -19 },
     { id: 'world_0_0_stall_4', name: 'Stall', kind: 'stall', x: -8.5, z: -7.5, rot: 0.8478169733934057 },
-    { id: 'world_0_0_lamp_12', name: 'Lamp', kind: 'lamp', x: 11.456106203139957, z: 4.745274561327113 },
-    { id: 'world_0_0_lamp_13', name: 'Lamp', kind: 'lamp', x: 4.745274561327114, z: 11.456106203139957 },
-    { id: 'world_0_0_lamp_14', name: 'Lamp', kind: 'lamp', x: -4.745274561327113, z: 11.456106203139957 },
-    { id: 'world_0_0_lamp_15', name: 'Lamp', kind: 'lamp', x: -11.456106203139957, z: 4.745274561327115 },
-    { id: 'world_0_0_lamp_16', name: 'Lamp', kind: 'lamp', x: -11.456106203139957, z: -4.745274561327112 },
-    { id: 'world_0_0_lamp_17', name: 'Lamp', kind: 'lamp', x: -4.74527456132712, z: -11.456106203139953 },
-    { id: 'world_0_0_lamp_18', name: 'Lamp', kind: 'lamp', x: 4.745274561327117, z: -11.456106203139955 },
-    { id: 'world_0_0_lamp_19', name: 'Lamp', kind: 'lamp', x: 11.456106203139953, z: -4.745274561327121 },
+    { id: 'world_0_0_lamp_12', name: 'Lamp', kind: 'lamp', x: 11.456106203139957, z: 4.745274561327113, activityKind: 'lit' },
+    { id: 'world_0_0_lamp_13', name: 'Lamp', kind: 'lamp', x: 4.745274561327114, z: 11.456106203139957, activityKind: 'lit' },
+    { id: 'world_0_0_lamp_14', name: 'Lamp', kind: 'lamp', x: -4.745274561327113, z: 11.456106203139957, activityKind: 'lit' },
+    { id: 'world_0_0_lamp_15', name: 'Lamp', kind: 'lamp', x: -11.456106203139957, z: 4.745274561327115, activityKind: 'lit' },
+    { id: 'world_0_0_lamp_16', name: 'Lamp', kind: 'lamp', x: -11.456106203139957, z: -4.745274561327112, activityKind: 'lit' },
+    { id: 'world_0_0_lamp_17', name: 'Lamp', kind: 'lamp', x: -4.74527456132712, z: -11.456106203139953, activityKind: 'lit' },
+    { id: 'world_0_0_lamp_18', name: 'Lamp', kind: 'lamp', x: 4.745274561327117, z: -11.456106203139955, activityKind: 'lit' },
+    { id: 'world_0_0_lamp_19', name: 'Lamp', kind: 'lamp', x: 11.456106203139953, z: -4.745274561327121, activityKind: 'lit' },
     { id: 'world_0_0_fence_20', name: 'Fence', kind: 'fence', x: 19, z: 7.5 },
     { id: 'world_0_0_fence_21', name: 'Fence', kind: 'fence', x: 29.5, z: 12.4, rot: Math.PI / 2 },
     { id: 'world_0_0_fence_22', name: 'Fence', kind: 'fence', x: 19, z: 28.5 },
@@ -85,7 +90,11 @@ export const generateSeedTownArtifacts = (
     }));
   }
   for (const item of furniture) {
-    push(seed(item.id, item.name, chunk, item.x, item.z, { propKind: item.kind, rot: item.rot ?? 0 }));
+    push(seed(item.id, item.name, chunk, item.x, item.z, {
+      propKind: item.kind,
+      rot: item.rot ?? 0,
+      ...(item.activityKind ? { activityKind: item.activityKind, stateText: item.activityKind } : {}),
+    }));
   }
   const station = (id: string, name: string, catalogId: string, pos: { x: number; z: number }, state: SemanticArtifact['station']) =>
     seed(id, name, chunk, pos.x, pos.z, {

@@ -226,10 +226,65 @@ export const formatSocialContext = (ledger: SocialLedger, peerIds: readonly Peer
     })
     .join('\n');
 
+export const WORKING_DEDUP_LIMIT = 200;
+
+export interface WorkingDialogueTurn {
+  role: 'self' | 'other';
+  name: string;
+  text: string;
+}
+
+export interface WorkingPlanBlock {
+  startHour: number;
+  endHour: number;
+  goal: string;
+  preferredKind: string;
+  targetName?: string;
+}
+
+export interface WorkingStateSnapshot {
+  plan: WorkingPlanBlock[];
+  planAt: number;
+  dialogues: Record<string, WorkingDialogueTurn[]>;
+  greeted: Record<string, number>;
+  readIds: string[];
+  answeredIds: string[];
+  restoredIds: string[];
+  echoedIds: string[];
+  savedAt: number;
+}
+
+export const trimWorkingState = (raw: WorkingStateSnapshot): WorkingStateSnapshot => {
+  const greetedEntries = Object.entries(raw.greeted ?? {})
+    .sort(([, a], [, b]) => b - a)
+    .slice(0, WORKING_DEDUP_LIMIT);
+  const dialogueEntries = Object.entries(raw.dialogues ?? {})
+    .slice(-40)
+    .map(([k, turns]) => [k, (turns ?? []).slice(-6)] as const);
+  return {
+    plan: (raw.plan ?? []).slice(0, 6),
+    planAt: Number(raw.planAt) || 0,
+    dialogues: Object.fromEntries(dialogueEntries),
+    greeted: Object.fromEntries(greetedEntries),
+    readIds: (raw.readIds ?? []).slice(-WORKING_DEDUP_LIMIT),
+    answeredIds: (raw.answeredIds ?? []).slice(-WORKING_DEDUP_LIMIT),
+    restoredIds: (raw.restoredIds ?? []).slice(-WORKING_DEDUP_LIMIT),
+    echoedIds: (raw.echoedIds ?? []).slice(-WORKING_DEDUP_LIMIT),
+    savedAt: Number(raw.savedAt) || Date.now(),
+  };
+};
+
 const keyOf = (agentId: string) => `memory:${agentId}`;
 const socialKeyOf = (agentId: string) => `social:${agentId}`;
+const workingKeyOf = (agentId: string) => `working:${agentId}`;
 /** 传入的 agentId 须先去掉设备段，否则换一次会话就认不出自己的记忆 */
 export const loadMemory = async (agentId: string): Promise<Episode[]> => (await kvGet<Episode[]>(keyOf(agentId))) ?? [];
 export const saveMemory = (agentId: string, episodes: Episode[]) => kvSet(keyOf(agentId), episodes);
 export const loadSocialLedger = async (agentId: string): Promise<SocialLedger> => (await kvGet<SocialLedger>(socialKeyOf(agentId))) ?? {};
 export const saveSocialLedger = (agentId: string, ledger: SocialLedger) => kvSet(socialKeyOf(agentId), ledger);
+export const loadWorkingState = async (agentId: string): Promise<WorkingStateSnapshot | null> => {
+  const raw = await kvGet<WorkingStateSnapshot>(workingKeyOf(agentId));
+  return raw && typeof raw === 'object' ? trimWorkingState(raw) : null;
+};
+export const saveWorkingState = (agentId: string, snapshot: WorkingStateSnapshot) =>
+  kvSet(workingKeyOf(agentId), trimWorkingState(snapshot));

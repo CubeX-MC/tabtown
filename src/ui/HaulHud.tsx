@@ -2,7 +2,7 @@ import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics
 import { artifactTitle } from '../app/artifactCopy';
 import { useTown } from '../app/context';
 import { t } from '../i18n';
-import { patchTown, useTownStore } from '../state/useTownStore';
+import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
 import { StationModal } from './StationModal';
 
@@ -13,15 +13,16 @@ export const StationHost = () => {
   if (!artifact) return null;
   const physics = resolveArtifactPhysics(artifact);
   const mine = artifact.creatorPeerId === town.peerId || artifact.holderPeerId === town.peerId;
+  const run = (err: string | null) => { if (err) showToast(err); };
   return (
     <section className="card actor-card inspector" aria-label={artifactTitle(artifact)}>
       <button type="button" className="link" onClick={() => patchTown({ stationModalId: null })}>{t('收起')}</button>
       <p className="hint">{t('质量 {0} kg', Math.round(physics.massKg))} · {t('耐久 {0} / {1}', Math.round(physics.durability), Math.round(physics.maxDurability))}</p>
       <div className="artifact-actions">
-        <button type="button" onClick={() => town.startHaul(artifact.artifactId)}>{t('搬运 / 推动')}</button>
-        <button type="button" onClick={() => town.damageArtifact(artifact.artifactId)}>{t('敲击 / 破坏')}</button>
-        {physics.durability < physics.maxDurability && <button type="button" onClick={() => town.repairArtifact(artifact.artifactId, 'timber')}>{t('修复')}</button>}
-        {mine && <button type="button" onClick={() => town.removeArtifact(artifact.artifactId)}>{t('拆除')}</button>}
+        <button type="button" onClick={() => run(town.startHaul(artifact.artifactId))}>{t('搬运 / 推动')}</button>
+        <button type="button" onClick={() => run(town.damageArtifact(artifact.artifactId))}>{t('敲击 / 破坏')}</button>
+        {physics.durability < physics.maxDurability && <button type="button" onClick={() => run(town.repairArtifact(artifact.artifactId, 'timber'))}>{t('修复')}</button>}
+        {mine && <button type="button" onClick={() => run(town.removeArtifact(artifact.artifactId))}>{t('拆除')}</button>}
       </div>
       <StationBody artifact={artifact} />
     </section>

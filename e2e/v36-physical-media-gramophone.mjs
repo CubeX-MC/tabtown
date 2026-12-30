@@ -1,5 +1,5 @@
 import { signaling } from './local-signaling.mjs';
-// v3.6 Unified Physical Media: non-stackable disc/book items, Gramophone synchronized playback, Lectern, Bookshelf & loose artifact pickup.
+// v3.6 / v3.7.1 Unified Physical Media: real-world Format 1 Running-Status MIDI, direct Minecraft-style [E] Gramophone interaction (zero modal), Lectern, Bookshelf & loose artifact pickup.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -49,11 +49,52 @@ const mcpPost = async (port, method, params = {}) => {
 
 const readResource = async (port, uri) => JSON.parse((await mcpPost(port, 'resources/read', { uri })).contents[0].text);
 
-const report = createReport(`v3.6 unified physical media & gramophone E2E (room=${ROOM_ID})`);
+const buildFormat1RunningStatusMidiBytes = () => {
+  const u16 = (v) => [(v >>> 8) & 0xff, v & 0xff];
+  const u32 = (v) => [(v >>> 24) & 0xff, (v >>> 16) & 0xff, (v >>> 8) & 0xff, v & 0xff];
+  const vlq = (v) => {
+    let n = v;
+    const out = [n & 0x7f];
+    n >>>= 7;
+    while (n > 0) { out.push((n & 0x7f) | 0x80); n >>>= 7; }
+    return out.reverse();
+  };
+  const trk = (e) => [0x4d, 0x54, 0x72, 0x6b, ...u32(e.length), ...e];
+  const t0 = [
+    ...vlq(0), 0xff, 0x51, 0x03, 0x07, 0xa1, 0x20, // 120 BPM
+    ...vlq(960), 0xff, 0x51, 0x03, 0x0b, 0x71, 0xb0, // 80 BPM mid-song
+    ...vlq(0), 0xff, 0x2f, 0x00,
+  ];
+  // Running status + Note On vel=0 as Note Off
+  const t1 = [
+    ...vlq(0), 0xc0, 0x04,
+    ...vlq(0), 0x90, 64, 96,
+    ...vlq(480), 64, 0,
+    ...vlq(0), 67, 94,
+    ...vlq(480), 67, 0,
+    ...vlq(0), 72, 98,
+    ...vlq(480), 72, 0,
+    ...vlq(0), 71, 90,
+    ...vlq(480), 71, 0,
+    ...vlq(0), 0xff, 0x2f, 0x00,
+  ];
+  const t2 = [
+    ...vlq(0), 0xff, 0x05, 0x02, 0x68, 0x69,
+    ...vlq(0), 0xf0, 0x03, 0x7e, 0x7f, 0xf7,
+    ...vlq(0), 0x91, 48, 70,
+    ...vlq(960), 0x81, 48, 0,
+    ...vlq(0), 0x91, 55, 70,
+    ...vlq(960), 0x81, 55, 0,
+    ...vlq(0), 0xff, 0x2f, 0x00,
+  ];
+  return [0x4d, 0x54, 0x68, 0x64, ...u32(6), ...u16(1), ...u16(3), ...u16(480), ...trk(t0), ...trk(t1), ...trk(t2)];
+};
+
+const report = createReport(`v3.6/v3.7.1 physical media & direct gramophone E2E (room=${ROOM_ID})`);
 const tmpDir = mkdtempSync(join(tmpdir(), 'tabtown-e2e-v36-'));
 const archiveDir = join(tmpDir, 'archive');
 const identityPath = join(tmpDir, 'citizen.key.json');
-writeFileSync(identityPath, JSON.stringify({ displayName: 'DjArchivist', bio: 'v3.6 Gramophone E2E peer' }));
+writeFileSync(identityPath, JSON.stringify({ displayName: 'DjArchivist', bio: 'v3.6/v3.7.1 Gramophone E2E peer' }));
 
 const discovery = await signaling(true);
 let server;
@@ -80,13 +121,18 @@ try {
   );
   report.check('browser and daemon connected over WebRTC', true);
 
-  // 1. Mint a non-stackable Vinyl Disc (.mid) and Book (.md) into backpack
-  const minted = await w.page.evaluate(async () => {
-    const starterMid = window.__town.debug().state.relics.find((r) => r.kind === 'midi');
-    const midBytes = starterMid?.cid ? await window.__town.fetchRelicBytes(starterMid.cid) : null;
-    const e1 = midBytes
-      ? await window.__town.mintRelic({ title: 'Plaza Groove', kind: 'midi', form: 'disc', ext: '.mid', bytes: midBytes, intoBackpack: true })
-      : 'no_mid';
+  // 1. Mint a real Format 1 multi-track Running-Status .mid disc + book into backpack
+  const midiArr = buildFormat1RunningStatusMidiBytes();
+  const minted = await w.page.evaluate(async (arr) => {
+    const midBytes = new Uint8Array(arr);
+    const e1 = await window.__town.mintRelic({
+      title: 'Format1 Groove',
+      kind: 'midi',
+      form: 'disc',
+      ext: '.mid',
+      bytes: midBytes,
+      intoBackpack: true,
+    });
     const e2 = await window.__town.mintRelic({
       title: 'Archive Handbook',
       kind: 'text',
@@ -96,36 +142,96 @@ try {
       intoBackpack: true,
     });
     const inv = window.__town.debug().state.inventory.slots;
-    const discIdx = inv.findIndex((s) => s?.kind === 'item' && s.itemId === 'disc_relic' && s.relic?.title === 'Plaza Groove');
+    const discIdx = inv.findIndex((s) => s?.kind === 'item' && s.itemId === 'disc_relic' && s.relic?.title === 'Format1 Groove');
     const bookIdx = inv.findIndex((s) => s?.kind === 'item' && s.itemId === 'book_relic' && s.relic?.title === 'Archive Handbook');
     return {
       e1, e2, discIdx, bookIdx,
       discQty: discIdx >= 0 ? inv[discIdx].qty : 0,
       bookQty: bookIdx >= 0 ? inv[bookIdx].qty : 0,
     };
-  });
-  report.check('minted non-stackable disc_relic & book_relic into backpack (qty=1)', !minted.e1 && !minted.e2 && minted.discQty === 1 && minted.bookQty === 1, JSON.stringify(minted));
+  }, midiArr);
+  report.check('minted Format 1 Running-Status disc_relic & book_relic into backpack (qty=1)', !minted.e1 && !minted.e2 && minted.discQty === 1 && minted.bookQty === 1, JSON.stringify(minted));
 
-  // 2. Eject starter disc from Gramophone, insert new disc -> synchronized playing state
-  const gramRes = await w.page.evaluate(async (discIdx) => {
-    const ej = window.__town.gramophoneEject('sv_0_0_gramophone');
-    // Re-find our minted disc index
-    const inv = window.__town.debug().state.inventory.slots;
-    const idx = inv.findIndex((s) => s?.kind === 'item' && s.itemId === 'disc_relic' && s.relic?.title === 'Plaza Groove');
-    const ins = await window.__town.gramophoneInsert('sv_0_0_gramophone', idx);
+  // 2. Walk to Gramophone, eject starter disc with direct [E], select new disc & press [E] -> plays immediately with ZERO modal!
+  const moveNear = await w.page.evaluate(() => {
     const gram = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_gramophone');
-    return { ej, ins, playing: gram?.station?.gramophone?.playing, title: gram?.station?.gramophone?.disc?.title };
-  }, minted.discIdx);
-  report.check('inserted disc into Gramophone and started pure-timestamp playback', !gramRes.ej && !gramRes.ins && gramRes.playing === true && gramRes.title === 'Plaza Groove', JSON.stringify(gramRes));
+    window.__town.self.pos.x = gram.pos.x;
+    window.__town.self.pos.z = gram.pos.z + 1.4;
+    return { x: gram.pos.x, z: gram.pos.z };
+  });
+  await waitFor(
+    async () => (await w.page.evaluate(() => window.__town.debug().state.nearbyId)) === 'sv_0_0_gramophone',
+    'nearby gramophone prompt',
+    8_000,
+    150,
+  );
+  // First switch to an empty slot so [E] tests Case C (Eject starter disc), not Case B (Swap)
+  const emptyBefore = await w.page.evaluate(() => window.__town.debug().state.inventory.slots.findIndex((s) => s === null));
+  await w.page.evaluate((idx) => { window.__town.equipSlot(idx >= 0 ? idx : 7); }, emptyBefore);
+  await sleep(150);
+  await w.page.keyboard.press('KeyE');
+  const afterStarterEject = await waitFor(async () => {
+    const snap = await w.page.evaluate(() => {
+      const g = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_gramophone');
+      return { disc: g?.station?.gramophone?.disc?.title ?? null, modal: window.__town.debug().state.mediaStationId };
+    });
+    return snap.disc === null ? snap : null;
+  }, 'starter disc ejected via [E]', 5_000, 100);
+  report.check('direct [E] ejected starter disc with zero modal', afterStarterEject.modal === null, JSON.stringify(afterStarterEject));
 
-  // 3. Place book onto Lectern (after taking starter) & test loose artifact place + pickup
+  // Case A: Equip the newly minted Format 1 disc and press [E]
+  await w.page.evaluate((idx) => { window.__town.equipSlot(idx); }, minted.discIdx);
+  await sleep(150);
+  await w.page.keyboard.press('KeyE');
+  const inserted = await waitFor(async () => {
+    const snap = await w.page.evaluate(() => {
+      const g = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_gramophone');
+      const st = window.__town.debug().state;
+      const gs = window.__town.debug().gramophoneStatus();
+      return {
+        playing: g?.station?.gramophone?.playing ?? false,
+        title: g?.station?.gramophone?.disc?.title ?? null,
+        durationSec: g?.station?.gramophone?.durationSec ?? 0,
+        mediaStationId: st.mediaStationId,
+        noteCount: gs.noteCount,
+        gsPlaying: gs.playing,
+        lastError: gs.lastError,
+        modalCount: document.querySelectorAll('.media-station-modal').length,
+      };
+    });
+    return snap.title === 'Format1 Groove' && snap.noteCount >= 6 ? snap : null;
+  }, 'Format 1 disc inserted & playing via [E]', 8_000, 150);
+  report.check(
+    'direct [E] inserted Format 1 MIDI, computed real duration (>0s), parsed real notes, zero modal',
+    inserted.playing === true && inserted.durationSec > 2 && inserted.noteCount === 6 && inserted.mediaStationId === null && inserted.modalCount === 0 && !inserted.lastError,
+    JSON.stringify({ ...inserted, moveNear }),
+  );
+
+  // Case C: Switch to an empty slot and press [E] again -> ejects Format 1 disc cleanly back to backpack
+  const emptyIdx = await w.page.evaluate(() => window.__town.debug().state.inventory.slots.findIndex((s) => s === null));
+  await w.page.evaluate((idx) => { window.__town.equipSlot(idx >= 0 ? idx : 7); }, emptyIdx);
+  await sleep(150);
+  await w.page.keyboard.press('KeyE');
+  const ejected = await waitFor(async () => {
+    const snap = await w.page.evaluate(() => {
+      const g = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_gramophone');
+      const inv = window.__town.debug().state.inventory.slots;
+      return {
+        disc: g?.station?.gramophone?.disc ?? null,
+        backInPack: inv.some((s) => s?.kind === 'item' && s.itemId === 'disc_relic' && s.relic?.title === 'Format1 Groove'),
+        modalCount: document.querySelectorAll('.media-station-modal').length,
+      };
+    });
+    return snap.disc === null && snap.backInPack ? snap : null;
+  }, 'Format 1 disc ejected back to backpack via [E]', 5_000, 100);
+  report.check('second [E] ejected Format 1 disc cleanly back to backpack with zero modal', ejected.modalCount === 0, JSON.stringify(ejected));
+
+  // 3. Place book onto Lectern & Bookshelf
   const shelfRes = await w.page.evaluate(() => {
     const takeStarter = window.__town.shelfTake('sv_0_0_lectern', 0);
     const inv1 = window.__town.debug().state.inventory.slots;
     const bookIdx = inv1.findIndex((s) => s?.kind === 'item' && s.itemId === 'book_relic' && s.relic?.title === 'Archive Handbook');
     const putLectern = window.__town.shelfInsert('sv_0_0_lectern', bookIdx, 0);
-
-    // Put starter book into Bookshelf
     const inv2 = window.__town.debug().state.inventory.slots;
     const starterIdx = inv2.findIndex((s) => s?.kind === 'item' && s.itemId === 'book_relic');
     const putShelf = window.__town.shelfInsert('sv_0_0_bookshelf', starterIdx);
@@ -135,23 +241,24 @@ try {
   });
   report.check('stocked Lectern and Bookshelf cleanly', !shelfRes.takeStarter && !shelfRes.putLectern && !shelfRes.putShelf && shelfRes.shelfCount === 1, JSON.stringify(shelfRes));
 
-  // 4. Eject disc -> place on ground as loose SemanticArtifact -> pick back up
+  // 4. Place disc on ground as loose SemanticArtifact -> pick back up
   const looseRes = await w.page.evaluate(() => {
-    const ej = window.__town.gramophoneEject('sv_0_0_gramophone');
     const inv = window.__town.debug().state.inventory.slots;
-    const idx = inv.findIndex((s) => s?.kind === 'item' && s.itemId === 'disc_relic' && s.relic?.title === 'Plaza Groove');
+    const idx = inv.findIndex((s) => s?.kind === 'item' && s.itemId === 'disc_relic' && s.relic?.title === 'Format1 Groove');
     const placed = window.__town.placeRelicArtifact(idx, -9.0, -9.0);
-    const loose = window.__town.debug().state.artifacts.find((a) => a.relic?.title === 'Plaza Groove');
+    const loose = window.__town.debug().state.artifacts.find((a) => a.relic?.title === 'Format1 Groove');
     const picked = loose ? window.__town.pickupRelicArtifact(loose.artifactId) : 'missing_loose';
     const invAfter = window.__town.debug().state.inventory.slots;
-    const backInPack = invAfter.some((s) => s?.kind === 'item' && s.itemId === 'disc_relic' && s.relic?.title === 'Plaza Groove');
-    return { ej, placed, foundLoose: !!loose, picked, backInPack };
+    const backInPack = invAfter.some((s) => s?.kind === 'item' && s.itemId === 'disc_relic' && s.relic?.title === 'Format1 Groove');
+    return { placed, foundLoose: !!loose, picked, backInPack };
   });
-  report.check('ejected disc, placed as loose SemanticArtifact, and picked back up', !looseRes.ej && !looseRes.placed && looseRes.foundLoose && !looseRes.picked && looseRes.backInPack, JSON.stringify(looseRes));
+  report.check('placed disc as loose SemanticArtifact and picked back up', !looseRes.placed && looseRes.foundLoose && !looseRes.picked && looseRes.backInPack, JSON.stringify(looseRes));
 
   const rej = (await debug(w)).state.network?.rejected ?? {};
   const totalRej = Object.values(rej).reduce((a, b) => a + Number(b), 0);
   report.check('zero protocol violations', totalRej === 0, JSON.stringify(rej));
+  const badLogs = w.logs.filter((line) => /pageerror|THREE.WebGL|Error/i.test(line) && !/Download the React DevTools/i.test(line));
+  report.check('zero console or WebGL errors', badLogs.length === 0, badLogs.slice(0, 4).join(' | '));
 } finally {
   try { daemon?.kill(); } catch { /* ignore */ }
   try { await browser?.close(); } catch { /* ignore */ }

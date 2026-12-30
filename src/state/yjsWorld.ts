@@ -144,7 +144,12 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       voxelTags: readRecords(entries('voxelTags'), isVoxelTagRecord, (r) => r.authorPeerId, verifier),
       disputes: readRecords(entries('disputes'), isDisputeRecord, (d) => d.complainantPeerId, verifier).sort(byNewest).slice(0, MAX_DISPUTES),
       artifacts: (() => {
-        const props = composeProps(enforceBuildLimits(readRecords(entries('props'), isPlacedProp, (p) => p.creatorPeerId, verifier)), { witness, activations, poses });
+        const composedProps = composeProps(enforceBuildLimits(readRecords(entries('props'), isPlacedProp, (p) => p.creatorPeerId, verifier)), { witness, activations, poses });
+        const legacySeeds = composedProps.map((prop) => migrateLegacyProp(prop, chunk));
+        const seeds = [...seedBuildingArtifacts(chunk, new Set()), ...generateSeedSmallvilleArtifacts(chunk, new Set()), ...generateSeedWorldArtifacts(chunk)];
+        const seen = new Set(seeds.map((seed) => seed.artifactId));
+        for (const seed of generateSeedTownArtifacts(chunk)) if (!seen.has(seed.artifactId)) { seeds.push(seed); seen.add(seed.artifactId); }
+        for (const seed of legacySeeds) if (!seen.has(seed.artifactId)) { seeds.push(seed); seen.add(seed.artifactId); }
         const composed = composeArtifacts(
           readRecords(
             entries('artifacts'),
@@ -153,17 +158,10 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
             verifier,
           ),
           readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier),
-          (() => {
-            const seeds = [...seedBuildingArtifacts(chunk, new Set()), ...generateSeedSmallvilleArtifacts(chunk, new Set()), ...generateSeedWorldArtifacts(chunk)];
-            const seen = new Set(seeds.map((seed) => seed.artifactId));
-            for (const seed of generateSeedTownArtifacts(chunk)) if (!seen.has(seed.artifactId)) seeds.push(seed);
-            return seeds;
-          })(),
+          seeds,
         ).map(withResolvedPhysics);
         const ids = new Set(composed.map((a) => a.artifactId));
-        const migrated = props
-          .map((prop) => migrateLegacyProp(prop, chunk))
-          .filter((artifact) => !ids.has(artifact.artifactId));
+        const migrated = legacySeeds.filter((artifact) => !ids.has(artifact.artifactId));
         return [...composed, ...migrated];
       })(),
       groundItems: readRecords(entries('groundItems'), isGroundItemRecord, (g) => g.droppedByPeerId, verifier),

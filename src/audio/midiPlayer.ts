@@ -1,11 +1,17 @@
 /**
- * Zero-dependency Cozy Web Audio MIDI Synth with live fade degradation.
- * - Plays Standard MIDI Files parsed by `parseSmfMidi`.
+ * Zero-dependency Cozy Web Audio MIDI Synth with rolling lookahead scheduling,
+ * polyphony cap, warm DynamicsCompressor mastering, Channel 10 percussion clicks,
+ * synchronous gesture unlock, and live fade degradation.
  * - fade01 = 0: crisp, clear music-box / soft Rhodes playback.
  * - fade01 > 0.35: warm low-pass rolloff (14000 -> 1400 Hz), gentle tape wow/flutter LFO,
  *   and ultra-soft analog hiss. Calling `setFade(0)` clears it up in real time!
  */
 import { parseSmfMidi, type ParsedMidi } from '../../packages/core/src/protocol/midiParser';
+
+export const MAX_VOICES = 20;
+export const LOOKAHEAD_WINDOW_SEC = 0.25;
+export const SCHEDULER_INTERVAL_MS = 100;
+const MASTER_BASE_GAIN = 0.36;
 
 export interface MidiPlayerState {
   playing: boolean;
@@ -14,6 +20,15 @@ export interface MidiPlayerState {
   fade01: number;
   clarityPct: number;
   activeNotes: number[];
+  activeVoices: number;
+  noteCount: number;
+  cursorIdx: number;
+  audioState: AudioContextState | 'unavailable';
+}
+
+export interface MidiPlayerOptions {
+  audioContext?: AudioContext | null;
+  volume?: number;
 }
 
 export interface MidiPlayer {
@@ -22,54 +37,127 @@ export interface MidiPlayer {
   stop: () => void;
   seek: (sec: number) => void;
   setFade: (fade01: number) => void;
+  setVolume: (volume01: number) => void;
   getState: () => MidiPlayerState;
   dispose: () => void;
 }
+
+const getAudioCtor = (): (typeof AudioContext) | undefined =>
+  globalThis.AudioContext ?? (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+
+let sharedCtx: AudioContext | null = null;
+
+/**
+ * Synchronously create/resume the shared Web AudioContext inside a user gesture
+ * (pointerdown / keydown / [E] interaction) so browser autoplay policies never mute playback.
+ */
+export const unlockGramophoneAudio = (): AudioContext | null => {
+  const AC = getAudioCtor();
+  if (!AC) return null;
+  if (!sharedCtx || sharedCtx.state === 'closed') {
+    try {
+      sharedCtx = new AC();
+    } catch {
+      return null;
+    }
+  }
+  if (sharedCtx.state === 'suspended') {
+    try { void sharedCtx.resume(); } catch { /* ignore */ }
+  }
+  return sharedCtx;
+};
+
+export const getSharedAudioContext = (): AudioContext | null =>
+  sharedCtx && sharedCtx.state !== 'closed' ? sharedCtx : null;
 
 const midiNoteToFreq = (note: number): number => 440 * Math.pow(2, (note - 69) / 12);
 
 const lowpassFreqForFade = (fade01: number): number => {
   const f = Math.min(1, Math.max(0, fade01));
   if (f <= 0.1) return 14_000;
-  // Smooth exponential rolloff from 14000 Hz down to 1400 Hz
   return Math.round(14_000 * Math.pow(1_400 / 14_000, f));
 };
+
+const firstNoteIndexAt = (notes: ParsedMidi['notes'], sec: number): number => {
+  let lo = 0;
+  let hi = notes.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (notes[mid]!.startSec < sec) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+};
+
+interface ActiveVoice {
+  endTime: number;
+  stop: () => void;
+}
 
 export const createMidiPlayer = (
   midiBytesOrParsed: Uint8Array | ParsedMidi,
   initialFade01 = 0,
   onStateChange?: (state: MidiPlayerState) => void,
+  opts: MidiPlayerOptions = {},
 ): MidiPlayer => {
   const parsed: ParsedMidi =
     midiBytesOrParsed instanceof Uint8Array ? parseSmfMidi(midiBytesOrParsed) : midiBytesOrParsed;
 
   let ctx: AudioContext | null = null;
+  let ownsCtx = false;
   let masterGain: GainNode | null = null;
+  let compressor: DynamicsCompressorNode | null = null;
   let lowpass: BiquadFilterNode | null = null;
   let hissGain: GainNode | null = null;
   let hissSource: AudioBufferSourceNode | null = null;
-  let activeVoices: Array<{ stop: () => void; detune?: AudioParam }> = [];
+  let percBuffer: AudioBuffer | null = null;
+  let activeVoices: ActiveVoice[] = [];
   let timerId: ReturnType<typeof setInterval> | null = null;
 
   let playing = false;
   let fade01 = Math.min(1, Math.max(0, initialFade01));
+  let volume01 = Math.min(1, Math.max(0, opts.volume ?? 1));
   let offsetSec = 0;
   let startedAtCtxTime = 0;
-  let scheduledUpTo = 0;
+  let startedWallMs = 0;
+  let cursorIdx = 0;
 
-  const ensureAudio = () => {
-    if (ctx) return ctx;
-    const AC = globalThis.AudioContext ?? (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!AC) return null;
-    ctx = new AC();
+  const ensureAudio = (): AudioContext | null => {
+    if (ctx && ctx.state !== 'closed') return ctx;
+    if (opts.audioContext && opts.audioContext.state !== 'closed') {
+      ctx = opts.audioContext;
+      ownsCtx = false;
+    } else if (sharedCtx && sharedCtx.state !== 'closed') {
+      ctx = sharedCtx;
+      ownsCtx = false;
+    } else {
+      const AC = getAudioCtor();
+      if (!AC) return null;
+      try {
+        ctx = new AC();
+        ownsCtx = true;
+      } catch {
+        return null;
+      }
+    }
+
     lowpass = ctx.createBiquadFilter();
     lowpass.type = 'lowpass';
     lowpass.frequency.value = lowpassFreqForFade(fade01);
     lowpass.Q.value = 0.7;
 
+    compressor = ctx.createDynamicsCompressor();
+    compressor.threshold.value = -18;
+    compressor.knee.value = 18;
+    compressor.ratio.value = 4;
+    compressor.attack.value = 0.01;
+    compressor.release.value = 0.15;
+
     masterGain = ctx.createGain();
-    masterGain.gain.value = 0.34;
-    lowpass.connect(masterGain);
+    masterGain.gain.value = MASTER_BASE_GAIN * volume01;
+
+    lowpass.connect(compressor);
+    compressor.connect(masterGain);
     masterGain.connect(ctx.destination);
 
     // Ultra-soft tape hiss buffer (only audible when fade01 > 0.35)
@@ -91,6 +179,15 @@ export const createMidiPlayer = (
     hissSource.loop = true;
     hissSource.connect(hissGain);
     hissSource.start();
+
+    // Short white-noise buffer for soft Channel 10 percussion clicks
+    const percLen = Math.max(128, Math.floor(sampleRate * 0.05));
+    percBuffer = ctx.createBuffer(1, percLen, sampleRate);
+    const pd = percBuffer.getChannelData(0);
+    for (let i = 0; i < percLen; i += 1) {
+      pd[i] = (Math.random() * 2 - 1) * (1 - i / percLen);
+    }
+
     updateTapeEffects();
     return ctx;
   };
@@ -99,18 +196,23 @@ export const createMidiPlayer = (
     if (!ctx || !lowpass || !hissGain) return;
     const now = ctx.currentTime;
     lowpass.frequency.setTargetAtTime(lowpassFreqForFade(fade01), now, 0.08);
-    const hissLevel = fade01 > 0.35 ? (fade01 - 0.35) * 0.045 : 0;
+    const hissLevel = fade01 > 0.35 ? (fade01 - 0.35) * 0.045 * volume01 : 0;
     hissGain.gain.setTargetAtTime(hissLevel, now, 0.08);
   };
 
   const currentSec = (): number => {
-    if (!playing || !ctx) return offsetSec;
-    return Math.min(parsed.totalDurationSec, Math.max(0, offsetSec + (ctx.currentTime - startedAtCtxTime)));
+    if (!playing) return offsetSec;
+    const elapsed = ctx && ctx.state === 'running'
+      ? Math.max(0, ctx.currentTime - startedAtCtxTime)
+      : Math.max(0, (Date.now() - startedWallMs) / 1000);
+    return Math.min(parsed.totalDurationSec, Math.max(0, offsetSec + elapsed));
   };
 
   const activeNotesAt = (sec: number): number[] => {
     const out: number[] = [];
-    for (const n of parsed.notes) {
+    for (let i = Math.max(0, cursorIdx - 64); i < parsed.notes.length; i += 1) {
+      const n = parsed.notes[i]!;
+      if (n.startSec > sec) break;
       if (n.startSec <= sec && n.startSec + n.durationSec >= sec) out.push(n.note);
       if (out.length >= 8) break;
     }
@@ -126,10 +228,22 @@ export const createMidiPlayer = (
       fade01,
       clarityPct: Math.round((1 - fade01) * 100),
       activeNotes: playing ? activeNotesAt(sec) : [],
+      activeVoices: activeVoices.length,
+      noteCount: parsed.notes.length,
+      cursorIdx,
+      audioState: ctx?.state ?? 'unavailable',
     };
   };
 
   const emit = () => onStateChange?.(getState());
+
+  const pruneAndCapVoices = (nowCtx: number) => {
+    activeVoices = activeVoices.filter((v) => v.endTime > nowCtx);
+    while (activeVoices.length >= MAX_VOICES) {
+      const oldest = activeVoices.shift();
+      try { oldest?.stop(); } catch { /* ignore already stopped */ }
+    }
+  };
 
   const stopVoices = () => {
     for (const v of activeVoices) {
@@ -138,76 +252,138 @@ export const createMidiPlayer = (
     activeVoices = [];
   };
 
-  const scheduleWindow = () => {
-    if (!playing || !ctx || !lowpass) return;
-    const nowSec = currentSec();
-    const horizon = nowSec + 0.4;
-    const baseCtx = startedAtCtxTime - offsetSec;
-
-    for (const n of parsed.notes) {
-      if (n.startSec < scheduledUpTo) continue;
-      if (n.startSec > horizon) break;
-      const startTime = Math.max(ctx.currentTime + 0.01, baseCtx + n.startSec);
-      const endTime = startTime + n.durationSec;
-
-      const osc = ctx.createOscillator();
-      const sub = ctx.createOscillator();
-      const env = ctx.createGain();
-
-      // Warm Rhodes / music-box blend
-      osc.type = n.channel === 1 ? 'sine' : 'triangle';
-      sub.type = 'sine';
-      const freq = midiNoteToFreq(n.note);
-      osc.frequency.setValueAtTime(freq, startTime);
-      sub.frequency.setValueAtTime(freq * 2, startTime);
-
-      // Analog tape wow/flutter when fade01 > 0.35
-      if (fade01 > 0.35) {
-        const lfo = ctx.createOscillator();
-        const lfoDepth = ctx.createGain();
-        lfo.frequency.value = 1.6 + fade01 * 2.1;
-        lfoDepth.gain.value = (fade01 - 0.35) * 28; // subtle cents wobble
-        lfo.connect(lfoDepth);
-        lfoDepth.connect(osc.detune);
-        lfoDepth.connect(sub.detune);
-        lfo.start(startTime);
-        lfo.stop(endTime + 0.25);
-      }
-
-      const peak = (n.velocity / 127) * (n.channel === 1 ? 0.16 : 0.24);
-      const subGain = ctx.createGain();
-      subGain.gain.value = n.channel === 1 ? 0.08 : 0.22;
-
+  const schedulePercussion = (audio: AudioContext, dest: AudioNode, note: number, velocity: number, startTime: number) => {
+    const peak = Math.min(0.14, (velocity / 127) * 0.12);
+    if (note <= 38) {
+      // Soft kick thump
+      const osc = audio.createOscillator();
+      const env = audio.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(115, startTime);
+      osc.frequency.exponentialRampToValueAtTime(42, startTime + 0.09);
       env.gain.setValueAtTime(0.0001, startTime);
-      env.gain.linearRampToValueAtTime(peak, startTime + 0.018);
-      env.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak * 0.42), startTime + Math.min(0.18, n.durationSec * 0.5));
-      env.gain.exponentialRampToValueAtTime(0.0001, endTime + 0.2);
-
+      env.gain.linearRampToValueAtTime(peak * 1.1, startTime + 0.005);
+      env.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.1);
       osc.connect(env);
-      sub.connect(subGain);
-      subGain.connect(env);
-      env.connect(lowpass);
-
+      env.connect(dest);
+      const endTime = startTime + 0.11;
       osc.start(startTime);
-      sub.start(startTime);
-      osc.stop(endTime + 0.24);
-      sub.stop(endTime + 0.24);
-      activeVoices.push({
-        stop: () => {
-          osc.stop();
-          sub.stop();
-        },
-      });
+      osc.stop(endTime);
+      activeVoices.push({ endTime, stop: () => osc.stop() });
+      return;
     }
-    scheduledUpTo = horizon;
-    if (activeVoices.length > 64) {
-      activeVoices = activeVoices.slice(-32);
+    if (!percBuffer) return;
+    const src = audio.createBufferSource();
+    src.buffer = percBuffer;
+    const filter = audio.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.value = note >= 42 ? 2800 : 1200;
+    const env = audio.createGain();
+    env.gain.setValueAtTime(peak * 0.65, startTime);
+    env.gain.exponentialRampToValueAtTime(0.0001, startTime + 0.045);
+    src.connect(filter);
+    filter.connect(env);
+    env.connect(dest);
+    const endTime = startTime + 0.055;
+    src.start(startTime);
+    src.stop(endTime);
+    activeVoices.push({ endTime, stop: () => src.stop() });
+  };
+
+  const scheduleWindow = () => {
+    if (!playing) return;
+    if (parsed.notes.length === 0 || parsed.totalDurationSec <= 0) {
+      playing = false;
+      if (timerId) { clearInterval(timerId); timerId = null; }
+      emit();
+      return;
+    }
+    const nowSec = currentSec();
+    const horizon = nowSec + LOOKAHEAD_WINDOW_SEC;
+    if (ctx && lowpass && ctx.state === 'running') {
+      const nowCtx = ctx.currentTime;
+      const baseCtx = startedAtCtxTime - offsetSec;
+
+      while (cursorIdx < parsed.notes.length) {
+        const n = parsed.notes[cursorIdx]!;
+        if (n.startSec > horizon) break;
+        cursorIdx += 1;
+        // Skip notes already well in the past (e.g. after tab sleep)
+        if (n.startSec + n.durationSec < nowSec - 0.05) continue;
+
+        pruneAndCapVoices(nowCtx);
+        const startTime = Math.max(nowCtx + 0.008, baseCtx + n.startSec);
+
+        if (n.channel === 9) {
+          schedulePercussion(ctx, lowpass, n.note, n.velocity, startTime);
+          continue;
+        }
+
+        const dur = Math.max(0.05, Math.min(6, n.durationSec));
+        const endTime = startTime + dur;
+
+        const osc = ctx.createOscillator();
+        const sub = ctx.createOscillator();
+        const env = ctx.createGain();
+
+        osc.type = n.channel === 1 ? 'sine' : 'triangle';
+        sub.type = 'sine';
+        const freq = midiNoteToFreq(n.note);
+        osc.frequency.setValueAtTime(freq, startTime);
+        sub.frequency.setValueAtTime(freq * 2, startTime);
+
+        let lfo: OscillatorNode | null = null;
+        if (fade01 > 0.35) {
+          lfo = ctx.createOscillator();
+          const lfoDepth = ctx.createGain();
+          lfo.frequency.value = 1.6 + fade01 * 2.1;
+          lfoDepth.gain.value = (fade01 - 0.35) * 28;
+          lfo.connect(lfoDepth);
+          lfoDepth.connect(osc.detune);
+          lfoDepth.connect(sub.detune);
+          lfo.start(startTime);
+          lfo.stop(endTime + 0.22);
+        }
+
+        const peak = (Math.max(12, n.velocity) / 127) * (n.channel === 1 ? 0.14 : 0.2);
+        const subGain = ctx.createGain();
+        subGain.gain.value = n.channel === 1 ? 0.06 : 0.18;
+
+        env.gain.setValueAtTime(0.0001, startTime);
+        env.gain.linearRampToValueAtTime(peak, startTime + 0.015);
+        env.gain.exponentialRampToValueAtTime(Math.max(0.0001, peak * 0.42), startTime + Math.min(0.18, dur * 0.5));
+        env.gain.exponentialRampToValueAtTime(0.0001, endTime + 0.18);
+
+        osc.connect(env);
+        sub.connect(subGain);
+        subGain.connect(env);
+        env.connect(lowpass);
+
+        const voiceEnd = endTime + 0.22;
+        osc.start(startTime);
+        sub.start(startTime);
+        osc.stop(voiceEnd);
+        sub.stop(voiceEnd);
+        activeVoices.push({
+          endTime: voiceEnd,
+          stop: () => {
+            osc.stop();
+            sub.stop();
+            lfo?.stop();
+          },
+        });
+      }
+    } else {
+      // Headless / suspended fallback: keep cursor advancing silently so state/seek stay exact.
+      while (cursorIdx < parsed.notes.length && parsed.notes[cursorIdx]!.startSec <= horizon) {
+        cursorIdx += 1;
+      }
     }
 
     if (nowSec >= parsed.totalDurationSec - 0.02) {
       playing = false;
       offsetSec = 0;
-      scheduledUpTo = 0;
+      cursorIdx = 0;
       if (timerId) {
         clearInterval(timerId);
         timerId = null;
@@ -218,18 +394,23 @@ export const createMidiPlayer = (
   };
 
   const play = () => {
+    if (parsed.notes.length === 0 || parsed.totalDurationSec <= 0) {
+      emit();
+      return;
+    }
     const c = ensureAudio();
     if (c && c.state === 'suspended') {
-      void c.resume();
+      try { void c.resume(); } catch { /* ignore */ }
     }
     if (playing) return;
     if (offsetSec >= parsed.totalDurationSec - 0.05) offsetSec = 0;
     playing = true;
-    scheduledUpTo = offsetSec;
+    cursorIdx = firstNoteIndexAt(parsed.notes, offsetSec);
     startedAtCtxTime = c ? c.currentTime : 0;
+    startedWallMs = Date.now();
     scheduleWindow();
     if (!timerId) {
-      timerId = setInterval(scheduleWindow, 120);
+      timerId = setInterval(scheduleWindow, SCHEDULER_INTERVAL_MS);
     }
     emit();
   };
@@ -249,7 +430,7 @@ export const createMidiPlayer = (
   const stop = () => {
     pause();
     offsetSec = 0;
-    scheduledUpTo = 0;
+    cursorIdx = 0;
     emit();
   };
 
@@ -258,7 +439,7 @@ export const createMidiPlayer = (
     const wasPlaying = playing;
     if (wasPlaying) pause();
     offsetSec = clamped;
-    scheduledUpTo = clamped;
+    cursorIdx = firstNoteIndexAt(parsed.notes, clamped);
     if (wasPlaying) play();
     else emit();
   };
@@ -269,20 +450,36 @@ export const createMidiPlayer = (
     emit();
   };
 
+  const setVolume = (nextVolume01: number) => {
+    volume01 = Math.min(1, Math.max(0, nextVolume01));
+    if (ctx && masterGain) {
+      masterGain.gain.setTargetAtTime(MASTER_BASE_GAIN * volume01, ctx.currentTime, 0.06);
+    }
+    updateTapeEffects();
+  };
+
   const dispose = () => {
     stop();
     if (hissSource) {
       try { hissSource.stop(); } catch { /* ignore */ }
+      try { hissSource.disconnect(); } catch { /* ignore */ }
       hissSource = null;
     }
-    if (ctx) {
+    try { hissGain?.disconnect(); } catch { /* ignore */ }
+    try { lowpass?.disconnect(); } catch { /* ignore */ }
+    try { compressor?.disconnect(); } catch { /* ignore */ }
+    try { masterGain?.disconnect(); } catch { /* ignore */ }
+    if (ctx && ownsCtx) {
       void ctx.close();
-      ctx = null;
     }
+    ctx = null;
+    ownsCtx = false;
     masterGain = null;
+    compressor = null;
     lowpass = null;
     hissGain = null;
+    percBuffer = null;
   };
 
-  return { play, pause, stop, seek, setFade, getState, dispose };
+  return { play, pause, stop, seek, setFade, setVolume, getState, dispose };
 };
