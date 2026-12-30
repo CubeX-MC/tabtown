@@ -6,6 +6,7 @@ import { actors, type ActorRuntime } from '../state/actors';
 import { stageOf } from '../state/decay';
 import { useTownStore } from '../state/useTownStore';
 import type { ChunkKey, PeerId } from '../types/protocol';
+import { isPortalArtifact } from '../world/directActions';
 import { LANDMARKS, portalPosition } from '../world/layout';
 import type { MemoryKeeper } from './memoryKeeper';
 import { gateNear } from './portals';
@@ -42,7 +43,10 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
   if (ruin) return { nearby: 'ruin', nearbyId: ruin.id };
   const livePos = (kind: string, fallback: { x: number; z: number }) =>
     artifacts.find((a) => a.propKind === kind && a.parentKind === 'chunk_ground' && !a.dismantled && a.pos)?.pos ?? fallback;
-  if (near(livePos('portal_arch', portalPosition(chunk)))) return { nearby: 'portal', nearbyId: null };
+  const nearPortalArt = artifacts.some(
+    (a) => isPortalArtifact(a) && a.parentKind === 'chunk_ground' && !a.dismantled && a.pos && near(a.pos, 4.4),
+  );
+  if (nearPortalArt || near(portalPosition(chunk), 4.4)) return { nearby: 'portal', nearbyId: null };
   const gate = gateNear(portals, self.pos);
   if (gate) return { nearby: 'gate', nearbyId: gate.anchor.id };
   if (near(livePos('board', LANDMARKS.board))) return { nearby: 'bulletin', nearbyId: null };

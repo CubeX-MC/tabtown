@@ -142,6 +142,10 @@ export const executeMcRmb = (
       release();
       patchTown({ isArchiveMintOpen: true, inspectedArtifactId: null, mediaStationId: null, stationModalId: null });
       return;
+    case 'open_portal':
+      release();
+      patchTown({ panel: 'portal', inspectedArtifactId: null, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });
+      return;
     case 'open_media_station':
       release();
       patchTown({ mediaStationId: action.artifactId, inspectedArtifactId: null, stationModalId: null });

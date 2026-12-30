@@ -13,7 +13,7 @@ import { rayInPlot } from '../plotPick';
 import { pointer } from '../pointer';
 import { heightAt } from '../relief';
 import { VOXEL_PALETTE } from '../voxel';
-import { isCustomInspectableArtifact } from '../directActions';
+import { isCustomInspectableArtifact, isPortalArtifact } from '../directActions';
 import { clampPitch, type Rig } from './cameraRig';
 import { executeMcRmb, type LockedMouse } from './lockedMouse';
 import { beginReply } from '../../app/reply';
@@ -193,6 +193,9 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
         const hitObj = picker.interactable();
         if (hitObj?.kind === 'artifact') {
           const art = useTownStore.getState().artifacts.find((a) => a.artifactId === hitObj.id);
+          if (art && isPortalArtifact(art)) {
+            return patchTown({ panel: 'portal', inspectedArtifactId: null, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });
+          }
           if (art && !isCustomInspectableArtifact(art)) {
             patchTown({ nearby: 'artifact', nearbyId: art.artifactId });
             return interact(town);
