@@ -1,5 +1,5 @@
 import { useFrame } from '@react-three/fiber';
-import { useEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { resourceNodesForChunk } from '../../packages/core/src/protocol/items';
 import { useTownStore } from '../state/useTownStore';
@@ -63,7 +63,6 @@ const GroundDropMesh = ({ item }: { item: GroundItemRecord }) => {
             emissiveIntensity={spec?.emissive ? 0.75 : 0}
           />
         </mesh>
-        {spec?.emissive && <pointLight color={spec.glow ?? color} intensity={1.1} distance={4.5} decay={2} />}
       </group>
     </group>
   );
@@ -96,12 +95,110 @@ const ContainerMesh = ({ box }: { box: PhysicalContainer }) => {
   );
 };
 
+type ResourceNode = ReturnType<typeof resourceNodesForChunk>[number];
+
+// 资源点共用几何体与材质缓存；171 个点合并为「每物品类型 1 个实例化网格 + 1 个阴影 + 1 个光环」
+const RESOURCE_GEOMETRIES: Record<'crystal' | 'timber' | 'lump', THREE.BufferGeometry> = {
+  crystal: new THREE.OctahedronGeometry(0.32, 0),
+  timber: new THREE.CylinderGeometry(0.2, 0.22, 0.65, 7),
+  lump: new THREE.DodecahedronGeometry(0.32, 0),
+};
+const resourceMaterialCache = new Map<string, THREE.MeshStandardMaterial>();
+const resourceMaterialOf = (spec: { id: string; primary: string; emissive?: boolean; glow?: string }): THREE.MeshStandardMaterial => {
+  let material = resourceMaterialCache.get(spec.id);
+  if (!material) {
+    material = new THREE.MeshStandardMaterial({
+      color: spec.primary,
+      roughness: spec.emissive ? 0.35 : 0.9,
+      metalness: 0.04,
+      emissive: spec.emissive ? (spec.glow ?? spec.primary) : '#000000',
+      emissiveIntensity: spec.emissive ? 0.5 : 0,
+    });
+    resourceMaterialCache.set(spec.id, material);
+  }
+  return material;
+};
+const NODE_SHADOW_GEO = new THREE.PlaneGeometry(1.1, 1.1);
+const NODE_SHADOW_MAT = new THREE.MeshBasicMaterial({ transparent: true, depthWrite: false });
+let nodeShadowTexSet = false;
+const NODE_RING_GEO = new THREE.RingGeometry(0.24, 0.31, 16);
+const NODE_RING_MAT = new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.75, depthWrite: false });
+
+const ResourceNodesBatch = memo(({ nodes }: { nodes: ResourceNode[] }) => {
+  const meshes = useMemo(() => {
+    const built: THREE.InstancedMesh[] = [];
+    if (!nodes.length) return built;
+    const byItem = new Map<string, ResourceNode[]>();
+    for (const node of nodes) {
+      let list = byItem.get(node.itemId);
+      if (!list) { list = []; byItem.set(node.itemId, list); }
+      list.push(node);
+    }
+    const dummy = new THREE.Object3D();
+    const color = new THREE.Color();
+    for (const [itemId, list] of byItem) {
+      const spec = ITEM_VISUALS[itemId as keyof typeof ITEM_VISUALS];
+      if (!spec) continue;
+      const geometry = itemId === 'prism_shard' ? RESOURCE_GEOMETRIES.crystal : itemId === 'timber' ? RESOURCE_GEOMETRIES.timber : RESOURCE_GEOMETRIES.lump;
+      const mesh = new THREE.InstancedMesh(geometry, resourceMaterialOf(spec), list.length);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      list.forEach((node, i) => {
+        dummy.position.set(node.pos.x, heightAt(node.pos.x, node.pos.z) + 0.26, node.pos.z);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.setScalar(1);
+        dummy.updateMatrix();
+        mesh.setMatrixAt(i, dummy.matrix);
+      });
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+      built.push(mesh);
+    }
+    const tex = shadowTex();
+    if (tex && !nodeShadowTexSet) {
+      NODE_SHADOW_MAT.map = tex;
+      NODE_SHADOW_MAT.needsUpdate = true;
+      nodeShadowTexSet = true;
+    }
+    if (tex) {
+      const shadowMesh = new THREE.InstancedMesh(NODE_SHADOW_GEO, NODE_SHADOW_MAT, nodes.length);
+      nodes.forEach((node, i) => {
+        dummy.position.set(node.pos.x, heightAt(node.pos.x, node.pos.z) + 0.03, node.pos.z);
+        dummy.rotation.set(-Math.PI / 2, 0, 0);
+        dummy.updateMatrix();
+        shadowMesh.setMatrixAt(i, dummy.matrix);
+      });
+      shadowMesh.instanceMatrix.needsUpdate = true;
+      shadowMesh.renderOrder = 0;
+      shadowMesh.computeBoundingSphere();
+      built.push(shadowMesh);
+    }
+    const ringMesh = new THREE.InstancedMesh(NODE_RING_GEO, NODE_RING_MAT, nodes.length);
+    nodes.forEach((node, i) => {
+      dummy.position.set(node.pos.x, heightAt(node.pos.x, node.pos.z) + 0.04, node.pos.z);
+      dummy.rotation.set(-Math.PI / 2, 0, 0);
+      dummy.updateMatrix();
+      ringMesh.setMatrixAt(i, dummy.matrix);
+      color.set(ITEM_VISUALS[node.itemId as keyof typeof ITEM_VISUALS]?.ringColor ?? '#86d1cc');
+      ringMesh.setColorAt(i, color);
+    });
+    ringMesh.instanceMatrix.needsUpdate = true;
+    if (ringMesh.instanceColor) ringMesh.instanceColor.needsUpdate = true;
+    ringMesh.renderOrder = 1;
+    ringMesh.computeBoundingSphere();
+    built.push(ringMesh);
+    return built;
+  }, [nodes]);
+  useEffect(() => () => { for (const mesh of meshes) mesh.dispose(); }, [meshes]);
+  return <>{meshes.map((mesh, i) => <primitive key={i} object={mesh} />)}</>;
+});
+ResourceNodesBatch.displayName = 'ResourceNodesBatch';
+
 /** 3D/2.5D tangible layer: resource nodes, ground drops, and physical containers grounded on cozy terrain. */
 export const WorldItemsLayer = () => {
   const windowChunks = useTownStore((s) => s.window);
   const groundItems = useTownStore((s) => s.groundItems);
   const containers = useTownStore((s) => s.containers);
-  const tex = useMemo(shadowTex, []);
 
   const nodes = useMemo(
     () => windowChunks.flatMap((c) => resourceNodesForChunk(c)),
@@ -110,36 +207,7 @@ export const WorldItemsLayer = () => {
 
   return (
     <group name="world-items-layer">
-      {nodes.map((node) => {
-        const spec = ITEM_VISUALS[node.itemId];
-        const y0 = heightAt(node.pos.x, node.pos.z);
-        return (
-          <group key={node.nodeId} position={[node.pos.x, y0, node.pos.z]}>
-            {tex && (
-              <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
-                <planeGeometry args={[1.1, 1.1]} />
-                <meshBasicMaterial map={tex} transparent depthWrite={false} />
-              </mesh>
-            )}
-            <mesh position={[0, 0.26, 0]} castShadow receiveShadow>
-              {node.itemId === 'prism_shard' ? (
-                <octahedronGeometry args={[0.32, 0]} />
-              ) : node.itemId === 'timber' ? (
-                <cylinderGeometry args={[0.2, 0.22, 0.65, 7]} />
-              ) : (
-                <dodecahedronGeometry args={[0.32, 0]} />
-              )}
-              <meshStandardMaterial
-                color={spec.primary}
-                roughness={spec.emissive ? 0.35 : 0.9}
-                metalness={0.04}
-                emissive={spec.emissive ? (spec.glow ?? spec.primary) : '#000000'}
-                emissiveIntensity={spec.emissive ? 0.5 : 0}
-              />
-            </mesh>
-          </group>
-        );
-      })}
+      <ResourceNodesBatch nodes={nodes} />
       {groundItems.map((item) => (
         <GroundDropMesh key={item.id} item={item} />
       ))}

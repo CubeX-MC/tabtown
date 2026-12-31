@@ -6,8 +6,8 @@ import { air, sunlight } from './atmosphere';
 import { grainTexture } from './noiseTexture';
 import { BLEND_FRAGMENT, DOWN_FRAGMENT, FINAL_FRAGMENT, NOOK_FRAGMENT, SCREEN_VERTEX, SHAFT_FRAGMENT, UP_FRAGMENT } from './postShaders';
 
-const BLOOM_LEVELS = 6;
-const SAMPLES = 4;
+const BLOOM_LEVELS = 4;
+const SAMPLES = 2;
 const BLOOM_KEEP = 0.88;
 const BLOOM_POWER = 0.2;
 /** 光束的浓度：太阳越低越明显 */

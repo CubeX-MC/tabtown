@@ -42,6 +42,8 @@ export const SkyAndLight = ({ shadow }: { shadow: number }) => {
   const town = useTown();
   const scene = useThree((s) => s.scene);
   const camera = useThree((s) => s.camera);
+  const gl = useThree((s) => s.gl);
+  const shadowCache = useRef({ snapX: NaN, snapZ: NaN, at: -Infinity });
   const sun = useRef<THREE.DirectionalLight>(null);
   const hemi = useRef<THREE.HemisphereLight>(null);
   const dome = useRef<THREE.Mesh>(null);
@@ -69,6 +71,18 @@ export const SkyAndLight = ({ shadow }: { shadow: number }) => {
       starGeo.dispose();
     };
   }, [scene, fog, drops, starGeo]);
+
+  // 静态阴影缓存：手动标记 needsUpdate，避免每帧把整个静态世界重绘进阴影贴图。
+  useEffect(() => {
+    if (shadow <= 0) return;
+    const previous = gl.shadowMap.autoUpdate;
+    gl.shadowMap.autoUpdate = false;
+    gl.shadowMap.needsUpdate = true;
+    return () => {
+      gl.shadowMap.autoUpdate = previous;
+      gl.shadowMap.needsUpdate = true;
+    };
+  }, [gl, shadow]);
 
   useFrame(({ clock }, dt) => {
     const seconds = town.clock.seconds();
@@ -124,11 +138,24 @@ export const SkyAndLight = ({ shadow }: { shadow: number }) => {
       aim.up.crossVectors(aim.dir, aim.right);
       const texel = (SHADOW_RANGE * 2) / (shadow || 1024);
       const snap = (axis: THREE.Vector3) => Math.round((x * axis.x + z * axis.z) / texel) * texel;
+      const snapRight = snap(aim.right);
+      const snapUp = snap(aim.up);
       const depth = x * aim.dir.x + z * aim.dir.z;
-      aim.at.set(0, 0, 0).addScaledVector(aim.right, snap(aim.right)).addScaledVector(aim.up, snap(aim.up)).addScaledVector(aim.dir, depth);
+      aim.at.set(0, 0, 0).addScaledVector(aim.right, snapRight).addScaledVector(aim.up, snapUp).addScaledVector(aim.dir, depth);
       sun.current.target.position.copy(aim.at);
       sun.current.position.copy(aim.at).addScaledVector(aim.dir, LIGHT_DISTANCE);
       sun.current.target.updateMatrixWorld();
+      if (shadow > 0) {
+        const cache = shadowCache.current;
+        const nowMs = performance.now();
+        const hauling = useTownStore.getState().activeHauls.length > 0;
+        const movedSnap = Math.abs(cache.snapX - snapRight) > 1e-3 || Math.abs(cache.snapZ - snapUp) > 1e-3;
+        const intervalMs = hauling ? 80 : 1000;
+        if (movedSnap || nowMs - cache.at >= intervalMs) {
+          gl.shadowMap.needsUpdate = true;
+          cache.snapX = snapRight; cache.snapZ = snapUp; cache.at = nowMs;
+        }
+      }
     }
     if (rain.current) {
       rain.current.visible = isRaining;

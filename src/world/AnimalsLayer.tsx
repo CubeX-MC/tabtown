@@ -203,14 +203,14 @@ const AnimalMesh = memo(({ animal, lib }: { animal: AnimalRecord; lib: AnimalMod
   return (
     <group ref={rootRef} name={`animal:${animal.species}:${animal.id}`}>
       <group ref={bodyRef} scale={bodyScale}>
-        <mesh geometry={model.body} material={SHARED_MAT} castShadow receiveShadow dispose={null} />
+        <mesh geometry={model.body} material={SHARED_MAT} receiveShadow dispose={null} />
       </group>
       <group
         ref={headRef}
         scale={headScale}
         position={[anchors.headPos[0] * bodyScale, anchors.headPos[1] * bodyScale, anchors.headPos[2] * bodyScale]}
       >
-        <mesh geometry={model.head} material={SHARED_MAT} castShadow receiveShadow dispose={null} />
+        <mesh geometry={model.head} material={SHARED_MAT} receiveShadow dispose={null} />
         {anchors.hasEarPivots && model.earL && model.earR && anchors.earPositions && (
           <>
             <group ref={earLRef} position={[anchors.earPositions[0][0], anchors.earPositions[0][1], anchors.earPositions[0][2]]}>
@@ -238,7 +238,7 @@ const AnimalMesh = memo(({ animal, lib }: { animal: AnimalRecord; lib: AnimalMod
             scale={legScale}
             position={[lp[0] * bodyScale, lp[1] * bodyScale, lp[2] * bodyScale]}
           >
-            <mesh geometry={legGeo} material={SHARED_MAT} castShadow receiveShadow dispose={null} />
+            <mesh geometry={legGeo} material={SHARED_MAT} receiveShadow dispose={null} />
           </group>
         );
       })}
