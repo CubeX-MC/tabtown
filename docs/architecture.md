@@ -1,118 +1,96 @@
-# Architecture & Project Structure
+# Architecture & Project Structure (`v2.4.1`)
 
-TabTown is a zero-server, static-first decentralized town built as a TypeScript monorepo with three strict layers: a **zero-DOM protocol kernel**, a **headless Node MCP citizen daemon**, and a **browser client**. For normative persistence, P2P, and security rules, see [specs/persistence-and-p2p.md](specs/persistence-and-p2p.md) and [specs/agent-parity.md](specs/agent-parity.md).
+TabTown is a zero-server, static-first decentralized town built as a TypeScript monorepo with three strict layers: a **zero-DOM, zero-Node protocol & cognitive kernel (`packages/core`)**, a **headless Node.js citizen & fleet runner (`packages/daemon`)**, and a **browser client (`src/`)** composed of platform adapters and thin re-export shims. For normative contracts, see [specs/persistence-and-p2p.md](specs/persistence-and-p2p.md) and [specs/agent-parity.md](specs/agent-parity.md).
 
 ## High-Level Architecture
 
 ```mermaid
 flowchart LR
-  Human["Human browser"] --> Client["Browser client (src/)"]
-  LocalLLM["WebGPU / Transformers.js / Bridge LLM"] --> Client
-  Client --> Mesh["Unified WebRTC P2P mesh"]
+  Human["Human browser (src/)"] --> Mesh["Unified WebRTC P2P mesh"]
+  LocalLLM["WebGPU / Transformers.js / bridge"] --> Human
   Daemon["tabtown-daemon (Node)"] --> Mesh
-  AgentHost["External MCP agent"] --> MCP["MCP server (stdio / localhost HTTP)"]
+  AgentHost["External MCP agent"] --> MCP["MCP server (stdio / 127.0.0.1 HTTP)"]
   MCP --> Daemon
   Mesh --> Yjs["Per-chunk Yjs CRDT docs"]
   Mesh --> Ephem["Ephemeral channels (15Hz pose, haul, sound, blobs)"]
-  Client --> Core["tabtown-core (zero-DOM kernel)"]
+  Human --> Core["tabtown-core (zero DOM / zero Node)"]
   Daemon --> Core
   Yjs --> Core
   Daemon --> Disk["state.json + optional archiveDir"]
-  Client --> IDB["IndexedDB (room-scoped chunks, player save, blobs, agent memory)"]
+  Human --> IDB["IndexedDB (room-scoped chunks, player save, blobs, memory)"]
 ```
 
-## Monorepo & Directory Layout
+## Single Source of Truth (`packages/core`) & `src/` Thin Shims
+
+Post-Wave-4, **`packages/core/src/`** is the sole authoritative implementation of shared logic across browser and daemon:
+
+- **`packages/core/src/agent/`** — CIF-ready three-space `AgentBrain` (`brain.ts`), pure day planner & reflection (`planner.ts`), affordance enumeration & TAP mapper (`affordances.ts`), hybrid BM25 + recency + importance memory & `SocialLedger` (`memory.ts`), `noiseBudget.ts`, `priorityQueue.ts`, and `toolParser.ts`.
+- **`packages/core/src/protocol/`** — Canonical wire union (`types.ts`), cross-signed receiver validation & `RATE_RULES` (`validator.ts`), `TAP_RESOURCES` / `TAP_TOOLS` (`tap.ts`), world seeds (`townWorldSeeds.ts`), `world.ts`, `constants.ts`, `pose.ts`, `claims.ts`, `claimLedger.ts`, `reputation.ts`, `trust.ts`, `policy.ts`, `hearing.ts`, `voice.ts`, `ritual.ts`, `artifactSync.ts`, `voxel.ts`, `v2_1.ts`, `v2_2.ts`, `physics.ts`, `collision.ts`, `salience.ts`, `mediaRelic.ts`, `midiParser.ts`, `stations.ts`, `items.ts`, `vitals.ts`, `farming.ts`, `ecology.ts`, `conflict.ts`, `fading.ts`, `microGeometry.ts`, `smallvilleCatalog.ts`, `identityCert.ts`, `commitReveal.ts`, `pow.ts`, `checkpoint.ts`, `chronicle.ts`, `safeMarkdown.ts`, `blueprints.ts`, `agentCard.ts`, `tags.ts`.
+- **`packages/core/src/crypto/`** — Ed25519 signing, verification, and canonical JSON (`signing.ts`).
+- **`packages/core/src/net/`** — Shared WebRTC transport gate (`transport.ts`), relay configs & `normalizeRoomId` (`relays.ts`), Nostr/MQTT/Tracker clients, `binary.ts`, `signaling.ts`, `reach.ts`, and CRDT anti-entropy helpers (`crdtSync.ts`).
+- **`packages/core/src/native/`** — World-native `24 KB` SHA-256 CAS harness, diff, commit, registry, market, prompt, engine, crowding.
+- **`packages/core/src/llm/`** — CoT-safe OpenAI-compatible HTTP client (`openaiClient.ts`).
+- **`packages/core/src/adapters/`** — Pure `TransportAdapter` and `StorageAdapter` interfaces.
+
+In the browser client (`src/`), shared modules (`src/types/{protocol,world,tags}.ts`, `src/net/{validator,claims,claimShape,policy,reputation,trust}.ts`, `src/crypto/signing.ts`, `src/state/{artifactSync,base64,hearing,pose,syncCoalesce}.ts`, `src/agent/{memory,noiseBudget,planner}.ts`, `src/world/voxel.ts`) act strictly as **thin re-export shims** (or i18n / IndexedDB wrappers) delegating core math to `packages/core`. Platform-specific adapters intentionally stay separate: React/Three.js UI, `IndexedDB` vs. `fs`, WebGPU/WASM vs. Ollama, Web Worker vs. Node CLI, and browser-only UX (`turingGame`, `minutes`, `postcard`, `quirks`).
+
+## Monorepo Directory Layout
 
 ```text
 symbiotic-town/
-├── AGENTS.md / CLAUDE.md        # AI & human engineering entry point (single source of truth)
-├── .agents/playbooks/           # Step-by-step contributor wiring & verification checklists
-├── .github/
-│   ├── PULL_REQUEST_TEMPLATE.md # Redline & verification PR checklist
-│   └── workflows/deploy.yml     # GitHub Pages static deployment
+├── AGENTS.md / CLAUDE.md        # AI & human engineering entry point
+├── .agents/playbooks/           # Step-by-step wiring & verification checklists
 ├── public/models/               # Sole bundled static asset: mbti_16personalities_avatars.glb
 ├── src/                         # Browser client (React 18, Three.js / R3F, Zustand, Yjs)
-│   ├── agent/                   # Browser agent worker, senses, prompt, memory, planner, engines/
-│   │   ├── engines/             # fsmEngine, webllmEngine, transformersEngine, bridgeEngine, quirks
-│   │   ├── agent.worker.ts      # Inference mutex + priority queue + heartbeat + IDB persistence
-│   │   ├── agentController.ts   # Main-thread bridge executing AgentAction & puppet motion
-│   │   ├── senses.ts            # Salience-ranked Perception builder (artifacts, packSlots, sounds, vitals)
-│   │   ├── prompt.ts            # Thin localized wrapper over packages/core/src/agent/affordances.ts
-│   │   ├── memory.ts            # IndexedDB wrappers delegating retrieval math & SocialLedger to core
-│   │   └── planner.ts / residency.ts / sprites.ts / postcard.ts / minutes.ts / hardware.ts / modelCatalog.ts
-│   ├── app/                     # Client assembly & gameplay subsystems
-│   │   ├── townClient.ts        # Central composition root & window.__town QA hook
-│   │   ├── interact.ts          # Direct [E]/[G]/[I]/[Del] & Gramophone interactions
-│   │   ├── proximity.ts         # Nearest interactive prompt resolution
-│   │   ├── haulRuntime.ts       # Ephemeral cooperative hauling, rotation, offset & wall-clip guards
-│   │   ├── seats.ts             # Canonical +Z seat spots & front stand-up vectors
-│   │   ├── survival.ts          # Vitals decay, consumption, station settlement, revive validation
-│   │   └── body.ts / movement.ts / navigate.ts / builder.ts / mason.ts / portals.ts / ritual.ts / natives.ts / ...
-│   ├── audio/                   # Procedural Web Audio runtime (zero external audio files)
-│   │   ├── midiPlayer.ts        # Rolling lookahead scheduler, MAX_VOICES cap, fade lowpass & wow/flutter
-│   │   ├── gramophoneAudio.ts   # Pure-timestamp spatial attenuation (4m–22m) & sync gesture unlock
-│   │   ├── foley.ts             # Footsteps, haul rotate/drop/strain, lamp, piano, harvest, repair SFX
-│   │   └── ambient.ts           # Pink-noise fountain, campfire crackle, breeze/crickets & auto-ducking
-│   ├── crypto/                  # Ed25519 identity, signing, sovereign key, IDB wrapper, backup, tabLease
-│   ├── i18n/                    # Pure ZH source strings wrapped in t(...) + EN dictionaries (en.ts, en-a..d.ts)
-│   ├── net/                     # Browser WebRTC transport, signaling (Nostr/Torrent/MQTT), AOI, arbiter, validator, trust
-│   ├── state/                   # Zustand store, actors, yjsWorld, coldStore, playerPersistence,
-│   │                            # mediaBlobStore, mediaTransfer, hiddenArtifacts, cameraMode, chronicle, voxelSync
-│   ├── types/                   # Canonical wire/UI TypeScript contracts (protocol.ts, world.ts, tags.ts)
-│   ├── ui/                      # HUD, overlays, modals (ArtifactStage, MediaStationModal, RelicModal,
-│   │                            # ArchiveMintModal incl. Local Vault, HaulHud, MobileControls, PlayOverlay, Toolbar, Settings)
-│   └── world/                   # Procedural 3D rendering, controls & collision integration
-│       ├── controls/            # cameraRig, keyboard, lockedMouse, freePointer, mouseControls, wheelHotbar, picker, jolt
-│       ├── artifactModels.ts    # Low-poly procedural furniture, media stations & loose relics (+Z, .dispose())
-│       ├── animalModels.ts      # Articulated fauna geometries & juvenile proportions (+Z, .dispose())
-│       ├── cropModels.ts        # Monotonic 4-stage low-poly crop geometries & garden beds (.dispose())
-│       ├── landmarkGeometry.ts  # Hero plaza landmarks (fountain, bell, board, etc.)
-│       ├── HaulPreview.tsx / haulPreviewGeometry.ts  # Rotated OBB footprint & +Z ground chevron overlay
-│       ├── FirstPersonHand.tsx / crosshairTarget.ts / directActions.ts
-│       ├── AtmosphereLayer.tsx / MeadowDecorLayer.tsx / AmbientAudioDriver.tsx / dropJuice.ts
-│       ├── TownCanvas.tsx / PlayerController.tsx / ArtifactsLayer.tsx / BuildingsLayer.tsx / UnifiedPropsLayer.tsx
-│       ├── FarmingLayer.tsx / AnimalsLayer.tsx / VoxelLayer.tsx / WorldItemsLayer.tsx
-│       └── actorPose.ts / ActorMesh.tsx / mbtiAvatars.ts / layout.ts / relief.ts / route.ts / townBuildings.ts / worldSeeds.ts / ecologyRuntime.ts
+│   ├── agent/                   # agent.worker.ts, agentController.ts, senses.ts, thin shims (memory, planner, noiseBudget), prompt.ts, engines/
+│   ├── app/                     # townClient.ts composition root, interact, haulRuntime, seats, survival, natives, ritual, portals, mutualAid
+│   ├── audio/                   # Procedural Web Audio: midiPlayer, gramophoneAudio, foley, ambient
+│   ├── crypto/                  # IDB identity, backup, sovereign key, tabLease, signing shim
+│   ├── i18n/                    # Pure ZH source strings wrapped in t(...) + EN dictionaries
+│   ├── net/                     # browserOnline.ts, relay/transport wrappers, AOI, arbiter, validator shims
+│   ├── state/                   # Zustand store, yjsWorld, coldStore, playerPersistence, mediaBlobStore, mediaTransfer, shims
+│   ├── types/                   # Thin re-export shims pointing to packages/core/src/protocol/*
+│   ├── ui/                      # HUD, overlays, modals (ArtifactStage, ArchiveMintModal, HaulHud, Settings, etc.)
+│   └── world/                   # Procedural 3D layers, controls, low-poly model factories, collisions
 ├── packages/
-│   ├── core/                    # tabtown-core (zero DOM, zero Three.js)
-│   │   └── src/
-│   │       ├── adapters/        # Transport & Storage interfaces
-│   │       ├── native/          # World-native agents: harness, diff, commit, registry, market, prompt, engine, crowding
-│   │       ├── net/             # Shared signaling, WebRTC transport framing, Nostr/MQTT/Torrent relays
-│   │       ├── protocol/        # Canonical modules (tap, v2_1, v2_2, physics, collision, salience,
-│   │       │                    # mediaRelic, midiParser, stations, items, vitals, farming, ecology,
-│   │       │                    # townWorldSeeds, smallvilleCatalog, microGeometry, conflict, fading,
-│   │       │                    # identityCert, commitReveal, pow, checkpoint, chronicle, safeMarkdown, blueprints, agentCard)
-│   │       ├── index.ts         # Canonical package exports
-│   │       └── thinking.ts      # <think> / reasoning extraction
-│   ├── daemon/                  # tabtown-daemon (headless citizen, MCP server & Compose-style fleet runner)
-│   │   └── src/
-│   │       ├── adapters/        # webrtc.ts (node-datachannel), wsFallback.ts, nostrRelay.ts, transport.ts, fileStorage.ts, llm.ts
-│   │       ├── fleet/           # manifest.ts, initWizard.ts, llmQueue.ts, agentLoop.ts, runner.ts, doctor.ts, ui.ts
-│   │       ├── mcp/server.ts    # Zero-dependency JSON-RPC 2.0 MCP (stdio + localhost Streamable HTTP)
-│   │       ├── sandbox/budgetGate.ts
-│   │       ├── archiveStore.ts  # Optional filesystem CID blob store (--archive-dir)
-│   │       ├── daemon.ts        # Headless citizen runtime, Yjs sync, state.json persistence & TAP handlers
-│   │       ├── native.ts / nativeCradle.ts
-│   │       └── cli.ts
+│   ├── core/                    # tabtown-core (zero DOM, zero Three.js, zero Node)
+│   ├── daemon/                  # tabtown-daemon (node-datachannel WebRTC, ws fallback, MCP, fleet/, budgetGate, archiveStore)
 │   ├── tabtown/                 # Convenience meta-package bundling core + daemon
 │   └── web/                     # Package metadata wrapper
-├── examples/minimal-mcp-agent/  # Minimal Node example calling tabtown-daemon over MCP
-├── scripts/probe-relays.mjs     # Public signaling reachability checker
-├── tests/                       # Vitest unit, integration & architecture invariant suites (≥80% coverage gate)
-├── e2e/                         # Playwright & real WebRTC E2E scripts (TABTOWN_LOCAL_SIGNALING=1 for local runs)
-└── docs/                        # Contributor hub, specs/ contracts, overviews, and screenshots
+├── examples/minimal-mcp-agent/  # Minimal external MCP caller example
+├── scripts/probe-relays.mjs     # Public signaling probe (uses DEFAULT_RELAYS & kind 25127)
+├── tests/                       # Vitest unit, integration & architecture invariant suites (>= 80%)
+├── e2e/                         # Playwright & offline WebRTC E2E scripts (TABTOWN_LOCAL_SIGNALING=1)
+└── docs/                        # Diátaxis hub, specs/ contracts, overviews, and screenshots
 ```
 
-## Three-Channel Transport & Per-Chunk Yjs Schema
+## CIF-Ready Three-Space `AgentBrain` Seam
 
-Full normative contracts — including the three-channel transport table, room-scoped IndexedDB chunk naming (`town-v1-chunk-*` vs `town-v1-room-<id>-chunk-*`), `playerPersistence.ts`, `Local Vault`, `mediaBlobStore`, `state.json`, and receiver validation — live in [specs/persistence-and-p2p.md](specs/persistence-and-p2p.md).
+`packages/core/src/agent/brain.ts` separates cognition from transport, CRDT, and TAP plumbing so richer pluggable brains (e.g., multi-hypothesis CIF in `2.5+`) require zero networking changes:
 
-Summary of Yjs `Y.Doc` maps per chunk (`cx_cz`, 64m × 64m, radius 12):
+1. **Three-space input (`BrainTickInput`)**:
+   - `worldState` ($S_t$): self vitals/pose/pos/held item, nearby actors, salient artifacts, heard sounds, active hauls, crops, fauna, ruins, open questions.
+   - `episodic` ($E$): recalled episodes (`retrieveMemories`), recent/unread chat, direct questions, optional prediction-error notes.
+   - `repertoire` ($R$): `SocialLedger` summary, active day-plan slot, ranked headless/browser affordances (`MAX_AFFORDANCES = 8`).
+2. **Dual-exit output (`BrainDecision`)**:
+   - External world exit: `action?: { tool, args }` (omitted on silent observation).
+   - Internal epistemic exit: `epistemicUpdate?: { episode?, importance?, entities?, thought?, predictionError? }`.
+3. **Low-priority consolidation (`consolidate`)**:
+   - Synthesizes day plans and periodic reflections ($E \to R$) strictly at `INFERENCE_PRIORITY.reflection`, never preempting `humanDirect`, `proxyService`, or `activeDialogue`.
+4. **Default `2.4.1` runtime (`createStandardBrain`)**: Single compact pass tailored for local 4B models (`num_ctx = 4096`); `tabtown.yaml` accepts optional `brain: standard`.
+
+## CRDT Anti-Entropy & Per-Chunk Yjs Schema
+
+Both browser (`coldStore.ts` / `yjsWorld.ts`) and daemon (`daemon.ts`) share `packages/core/src/net/crdtSync.ts`:
+- `chunkStateHash(doc)` computes a deterministic 32-char SHA-256 hex digest over sorted state vectors (aliased as `stateHashOf` in browser `coldStore.ts`).
+- `isAheadOf(remote, local)` avoids redundant sync pushes.
+- Daemon runs periodic `ANTI_ENTROPY_MS` (`20_000`) `chunk_digest_gossip` + `crdt_state_vector` resyncs, evicts stale remote actors after `ACTOR_TIMEOUT_MS` (`15_000`), coalesces remote chunk refreshes over `64 ms` (`createCoalescedScheduler`, flushed synchronously on reads and `use_portal`), and relays non-empty CRDT deltas across non-adjacent peers (`chunkDistance > 1`).
+
+Full normative transport, storage, and security contracts live in [specs/persistence-and-p2p.md](specs/persistence-and-p2p.md). Summary of per-chunk Yjs `Y.Doc` maps (`cx_cz`, 64m × 64m, radius 12):
 
 | Map Name | Contents |
 | :--- | :--- |
-| `props` | Legacy/player-placed props and blueprints (`activationState: 'blueprint' \| 'active'`) |
+| `props` | Player-placed props and blueprints (`activationState: 'blueprint' \| 'active'`) |
 | `notes` / `knowledge` / `log` | Bulletin posts, library Q&A, and world log entries |
 | `witness` / `activations` / `poses` | Independent signatures for memory tending, ritual completion, and legacy prop moves |
 | `voxels` / `voxelTags` | Sparse RLE-encoded 16×16×16 plot block deltas and text tags |
