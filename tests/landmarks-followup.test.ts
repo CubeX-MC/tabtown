@@ -89,7 +89,7 @@ describe('natural wonder landmark discovery & concurrent naming across reloads',
     expect(world.allLandmarks().some((l) => l.id === expectedId)).toBe(true);
   });
 
-  test('merges concurrent client naming by earliest timestamp + peerId, preserves aliases, and survives reload', async () => {
+  test('merges concurrent client naming by latest timestamp (LWW), preserves aliases, and survives reload', async () => {
     const chunk = findWonderChunk();
     const lm = naturalWonderLandmarks(chunk)[0]!;
     const signerA = signerWith();
@@ -113,7 +113,7 @@ describe('natural wonder landmark discovery & concurrent naming across reloads',
     worldA.flushView(); worldB.flushView();
     await sleep(20);
     worldA.flushView(); worldB.flushView();
-    const expected = { canonical_name: '月影古树', named_by: 'bob', aliases: { alice: '风铃古树' } };
+    const expected = { canonical_name: '风铃古树', named_by: 'alice', aliases: { bob: '月影古树' } };
     expect(worldA.view(chunk).landmarks.find((l) => l.id === lm.id)).toMatchObject(expected);
     expect(worldB.view(chunk).landmarks.find((l) => l.id === lm.id)).toMatchObject(expected);
     // A fresh client loading persisted updates sees the same winner, alias, and Y.Map records.

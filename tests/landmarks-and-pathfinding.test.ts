@@ -103,7 +103,7 @@ describe('SemanticLandmark CRDT merge, deterministic natural IDs & salience gate
     // Same timestamp: peerId lexicographical order ('a...' < 'b...') picks PEER_A's name as canonical.
     proposeLandmarkNameInDoc(docA, { landmarkId: id, name: '星语古树', namedBy: 'alice', peerId: PEER_B, namedAt: 2000 });
     proposeLandmarkNameInDoc(docB, { landmarkId: id, name: '风铃巨木', namedBy: 'bob', peerId: PEER_A, namedAt: 2000 });
-    // Earlier timestamp always wins regardless of peerId.
+    // Ownerless natural naming uses latest-name-wins (LWW) with deterministic peerId ties.
     const earlierId = naturalLandmarkId(20260101, 30, 30, 'oasis');
     syncLandmarkToDoc(docA, { ...base, id: earlierId, landmarkId: earlierId, kind: 'oasis', pos: { x: 30, y: 0, z: 30 } });
     syncLandmarkToDoc(docB, { ...base, id: earlierId, landmarkId: earlierId, kind: 'oasis', pos: { x: 30, y: 0, z: 30 } });
@@ -124,9 +124,9 @@ describe('SemanticLandmark CRDT merge, deterministic natural IDs & salience gate
     expect(tree.aliases).toEqual({ alice: '星语古树' });
 
     const oasis = mergedA.find((l) => l.id === earlierId)!;
-    expect(oasis.canonical_name).toBe('月泉');
-    expect(oasis.named_by).toBe('alice');
-    expect(oasis.aliases).toEqual({ bob: '绿洲' });
+    expect(oasis.canonical_name).toBe('绿洲');
+    expect(oasis.named_by).toBe('bob');
+    expect(oasis.aliases).toEqual({ alice: '月泉' });
 
     // Destruction tombstone is monotonic and never resurrected by stale active base write.
     destroyLandmarkInDoc(docA, { landmarkId: id, destroyedBy: PEER_A, destroyedAt: 3000, ruinPos: { x: 18, y: 0, z: 22 } });
@@ -305,13 +305,13 @@ describe('Local cognitive landmark view & daemon goto/build/destroy integration'
       expect(built.ok).toBe(true);
       const lmId = (built.data as { artifactId: string }).artifactId;
 
-      // Propose an alias via name_landmark (earlier built name remains canonical).
+      // The owner renaming its own landmark updates canonical_name (LWW) and preserves the old name as an alias.
       const aliased = await citizen.callTool('name_landmark', { landmarkId: lmId, name: '茶歇亭' });
       expect(aliased.ok).toBe(true);
-      expect((aliased.data as SemanticLandmark).canonical_name).toBe('微风亭');
-      expect(Object.values((aliased.data as SemanticLandmark).aliases)).toContain('茶歇亭');
+      expect((aliased.data as SemanticLandmark).canonical_name).toBe('茶歇亭');
+      expect(Object.values((aliased.data as SemanticLandmark).aliases)).toContain('微风亭');
 
-      // Navigate via alias using 2.5D pathfinding (interpolated traversal; step deterministically to arrival).
+      // Navigate via the semantic name using 2.5D pathfinding (interpolated traversal; step deterministically to arrival).
       const go = await citizen.callTool('goto', { target: '茶歇亭' });
       expect(go.ok).toBe(true);
       expect((go.data as { status: string; targetId: string; walking?: boolean }).status).toBe('ok');

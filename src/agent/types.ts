@@ -186,10 +186,10 @@ export interface Perception {
 }
 
 export type AgentAction =
-  | { type: 'goto'; x: number; z: number; isSlow?: boolean }
+  | { type: 'goto'; x?: number; z?: number; target?: string; targetId?: string; isSlow?: boolean }
   | { type: 'halt' }
   /** replyTo：正在回答真人的哪一句；没有即为自主发言 */
-  | { type: 'say'; text: string; toId?: string; topic?: string; replyTo?: string }
+  | { type: 'say'; text: string; toId?: string; topic?: string; replyTo?: string; sayId?: string }
   | { type: 'gesture'; anim: Gesture; ms: number }
   | { type: 'emote'; symbol: Emote }
   | { type: 'wave' }
@@ -312,7 +312,8 @@ export type ToWorker =
   /** 首次看见未命名的自然奇观：请该居民用低优先级推理起个名字 */
   | { type: 'name_landmark'; agentId: string; landmark: NaturalWonderBrief }
   /** 世界原住民的无状态推理，与其他生成共用同一把互斥锁 */
-  | { type: 'generate'; id: string; messages: ChatMessage[]; maxTokens: number };
+  | { type: 'generate'; id: string; messages: ChatMessage[]; maxTokens: number }
+  | { type: 'say_ack'; agentId: string; sayId: string; ok: boolean; reason?: string };
 
 export type FromWorker =
   | { type: 'beat' }
@@ -322,6 +323,7 @@ export type FromWorker =
   | { type: 'proxy_reply'; agentId: string; request: ProxyRequest; text: string }
   /** 模型没有给出回答 */
   | { type: 'proxy_failed'; agentId: string; request: ProxyRequest }
+  | { type: 'busy'; agentId: string; toId?: string; reason: 'busy' }
   /** 高显著性事件刚刚发生，可以拍照 */
   | { type: 'snapshot'; agentId: string; highlight: EpisodicHighlight }
   | { type: 'postcard'; agentId: string; postcard: EpisodicPostcard; friends: string[]; lines: string[] }

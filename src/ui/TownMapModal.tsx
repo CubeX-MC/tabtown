@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { useTown } from '../app/context';
 import { buildLandmarkDirectory } from '../state/landmarkDirectory';
 import { useTownStore } from '../state/useTownStore';
@@ -9,6 +10,7 @@ export const TownMapModal = () => {
   const town = useTown();
   const landmarks = useTownStore((s) => s.landmarks);
   const rows = buildLandmarkDirectory(landmarks);
+  const [error, setError] = useState<string | null>(null);
   return (
     <Modal title={t('地标地图')}>
       <p className="hint">{t('小镇地标与自然奇观，包含别名与已毁遗迹。')}</p>
@@ -23,10 +25,21 @@ export const TownMapModal = () => {
               {row.isDestroyed && row.ruinX !== undefined && row.ruinZ !== undefined && (
                 <p className="hint">{t('遗迹位于 ({0}, {1})', row.ruinX, row.ruinZ)}</p>
               )}
+              {!row.isDestroyed && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const result = town.gotoLandmark(row.id);
+                    if (result.status === 'ok') closePanel();
+                    else setError(t('无法前往该地标'));
+                  }}
+                >{t('前往')}</button>
+              )}
             </li>
           ))}
         </ul>
       )}
+      {error && <p className="hint" role="alert">{error}</p>}
       <div className="row wrap">
         <button type="button" onClick={closePanel}>{t('关闭')}</button>
       </div>

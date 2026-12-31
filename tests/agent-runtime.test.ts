@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import type { AgentDeps } from '../src/agent/agentController';
-import type { FromWorker, ToWorker } from '../src/agent/types';
+import type { AgentAction, FromWorker, ToWorker } from '../src/agent/types';
 import type { EpisodicPostcard, PlacedProp } from '../src/types/protocol';
 import { DRAFT_TAG } from '../src/types/tags';
 import { actorIdFor } from '../src/net/validator';
@@ -64,6 +64,74 @@ describe('智能体 Worker', () => {
     send({ type: 'perceive', perceptions: [me({ pos: { x: 7.2, y: 0, z: -6.4 } })] }); await wait(20);
     send({ type: 'summarize', agentId: 'w7', since: 0 }); await vi.waitFor(() => expect(out.find((m) => m.type === 'postcard')).toMatchObject({ lines: [expect.stringContaining('周末市集')] }));
     expect(said('w7')).toHaveLength(0); send({ type: 'retire', agentId: 'w7' });
+  });
+  test('普通 say 只有主线程 say_ack ok:true 后才写入 said 记忆', async () => {
+    const reply = (c: string) => new Response(JSON.stringify({ choices: [{ message: { content: c } }] }));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response('{}')).mockImplementation(async () => reply('模型说的')));
+    send({ type: 'engine', config: { tier: 3, backend: 'bridge', baseUrl: 'http://localhost:1/v1', model: 'm' } });
+    await vi.waitFor(() => expect(engines().at(-1)).toMatchObject({ tier: 3, state: 'ready' }));
+    const sayAction = (agentId: string, index = 0) =>
+      acts(agentId).filter((a): a is Extract<AgentAction, { type: 'say' }> => a.type === 'say')[index]!;
+    const postcardLines = async (agentId: string): Promise<string> => {
+      const before = out.filter((m) => m.type === 'postcard' && m.agentId === agentId).length;
+      send({ type: 'summarize', agentId, since: 0 });
+      await vi.waitFor(() => {
+        expect(out.filter((m) => m.type === 'postcard' && m.agentId === agentId).length).toBeGreaterThan(before);
+      });
+      const card = [...out].reverse().find((m): m is Extract<FromWorker, { type: 'postcard' }> => m.type === 'postcard' && m.agentId === agentId)!;
+      return card.lines.join(' ');
+    };
+
+    const nearSpeaker = [{ id: 'p', name: '甲', kind: 'human' as const, dist: 1, pos: { x: 1, y: 0, z: 6 } }];
+    send({ type: 'perceive', perceptions: [perception({ agentId: 'w-say-ok', nearby: nearSpeaker, heard: [{ ...heard[0]!, id: 'say-ok' }] })] });
+    await vi.waitFor(() => expect(sayAction('w-say-ok')).toMatchObject({ type: 'say', text: '模型说的' }));
+    expect(sayAction('w-say-ok').sayId).toBeTruthy();
+    expect(await postcardLines('w-say-ok')).not.toContain('聊了 2 句');
+    send({ type: 'say_ack', agentId: 'w-say-ok', sayId: sayAction('w-say-ok').sayId!, ok: true });
+    await vi.waitFor(async () => expect(await postcardLines('w-say-ok')).toContain('聊了 2 句'));
+
+    send({ type: 'perceive', perceptions: [perception({ agentId: 'w-say-no', nearby: nearSpeaker, heard: [{ ...heard[0]!, id: 'say-no' }] })] });
+    await vi.waitFor(() => expect(sayAction('w-say-no')).toMatchObject({ type: 'say', text: '模型说的' }));
+    send({ type: 'say_ack', agentId: 'w-say-no', sayId: sayAction('w-say-no').sayId!, ok: false });
+    expect(await postcardLines('w-say-no')).not.toContain('聊了 2 句');
+    send({ type: 'retire', agentId: 'w-say-ok' });
+    send({ type: 'retire', agentId: 'w-say-no' });
+    send({ type: 'engine', config: { tier: 0 } });
+    await vi.waitFor(() => expect(engines().at(-1)).toMatchObject({ tier: 0 }));
+  });
+  test('多个人类并发发话进入短 FIFO 队列，超过上限回复 busy', async () => {
+    const replies = ['回0', '回1', '回2', '回3'];
+    let replyIndex = 0;
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('{}'))
+      .mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 15));
+        const content = replies[replyIndex++] ?? 'extra';
+        return new Response(JSON.stringify({ choices: [{ message: { content } }] }));
+      });
+    vi.stubGlobal('fetch', fetchMock);
+    send({ type: 'engine', config: { tier: 3, backend: 'bridge', baseUrl: 'http://localhost:1/v1', model: 'm' } });
+    await vi.waitFor(() => expect(engines().at(-1)).toMatchObject({ tier: 3, state: 'ready' }));
+    const nearby = Array.from({ length: 5 }, (_, i) => ({
+      id: `u${i}`, name: `人${i}`, kind: 'human' as const, dist: 1, pos: { x: i, y: 0, z: 6 },
+    }));
+    for (let i = 0; i < 5; i += 1) {
+      send({
+        type: 'perceive',
+        perceptions: [perception({
+          agentId: 'w-fifo', nearby,
+          heard: [{ id: `fifo-${i}`, fromId: `u${i}`, fromName: `人${i}`, fromKind: 'human', text: `消息${i}`, isAddressed: true }],
+        })],
+      });
+    }
+    await vi.waitFor(() => expect(said('w-fifo')).toHaveLength(4), { timeout: 4000 });
+    expect(said('w-fifo').map((a) => (a.type === 'say' ? [a.toId, a.text] : []))).toEqual([
+      ['u0', '回0'], ['u1', '回1'], ['u2', '回2'], ['u3', '回3'],
+    ]);
+    expect(out.filter((m) => m.type === 'busy')).toContainEqual({ type: 'busy', agentId: 'w-fifo', toId: 'u4', reason: 'busy' });
+    send({ type: 'retire', agentId: 'w-fifo' });
+    send({ type: 'engine', config: { tier: 0 } });
+    await vi.waitFor(() => expect(engines().at(-1)).toMatchObject({ tier: 0 }));
   });
   test('加载失败降级到 Tier 0，中文原因原样展示', async () => {
     vi.stubGlobal('navigator', {}); send({ type: 'engine', config: { tier: 1, backend: 'webllm', modelId: 'm' } }); await vi.waitFor(() => expect(engines().at(-1)).toMatchObject({ tier: 0, state: 'error', message: expect.stringContaining('WebGPU') }));
@@ -173,6 +241,19 @@ describe('智能体控制器', () => {
   test('听到的话随下一次感知送出，区分是否点名', async () => {
     const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); const r = x.resident()!; x.c.hear(chat(x.self.id, `${r.name}你好`), 'e1'); x.c.hear({ ...chat(x.self.id, '远'), pos: { x: 500, y: 0, z: 0 } }, 'e2'); vi.advanceTimersByTime(1000);
     const seen = x.worker.posted.filter((m) => m.type === 'perceive').flatMap((m) => m.perceptions).flatMap((p) => p.heard); expect(seen).toHaveLength(1); expect(seen[0]).toMatchObject({ id: 'e1', isAddressed: true, fromName: '甲' }); x.c.close();
+  });
+  test('say 仅在主线程实际广播成功后返回 say_ack ok:true', async () => {
+    const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); const r = x.resident()!;
+    x.worker.posted.length = 0;
+    x.act(r.id, { type: 'say', text: '你好', toId: x.self.id, sayId: 'say-ok' });
+    expect(x.deps.speakAs).toHaveBeenCalled();
+    expect(x.worker.posted.filter((m) => m.type === 'say_ack')).toContainEqual({ type: 'say_ack', agentId: r.id, sayId: 'say-ok', ok: true });
+    x.deps.speakAs.mockReturnValueOnce(false);
+    x.act(r.id, { type: 'say', text: '你好', toId: x.self.id, sayId: 'say-blocked' });
+    expect(x.worker.posted.filter((m) => m.type === 'say_ack' && m.sayId === 'say-blocked')).toContainEqual({
+      type: 'say_ack', agentId: r.id, sayId: 'say-blocked', ok: false, reason: 'blocked',
+    });
+    x.c.close();
   });
   test('执行各类动作', async () => {
     const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); const r = x.resident()!; const friend = createActor({ id: 'f', ownerPeerId: B, kind: 'hybrid_afk', name: '乙', avatarSeed: 1, pos: { x: 3, y: 0, z: 8 } }, false); actors.set('f', friend);

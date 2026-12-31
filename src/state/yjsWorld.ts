@@ -13,7 +13,9 @@ import { resolveArtifactPhysics, withResolvedPhysics } from '../../packages/core
 import { composeCropPlots, isCropPlotRecord, type CropPlotRecord } from '../../packages/core/src/protocol/farming';
 import {
   LANDMARKS_MAP_NAME,
+  artifactToLandmarkBase,
   destroyLandmarkInDoc,
+  isLandmarkEligible,
   proposeLandmarkNameInDoc,
   readLandmarksFromDoc,
   seedLandmarksFromArtifacts,
@@ -128,7 +130,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
   const restoring = new Map<string, { link: AuthedLink; chunk: ChunkKey; ids: Set<string>; isCarrier: boolean }>();
   const asked = new Set<string>(); // 主动向“见闻”持有者索取过的 区块|节点
 
-  const readView = (doc: Y.Doc, chunk: ChunkKey): ChunkView => {
+  const readView = (doc: Y.Doc, chunk: ChunkKey, allOpenArtifacts?: readonly SemanticArtifact[]): ChunkView => {
     const entries = (name: Collection) => doc.getMap<unknown>(name).entries();
     const notesOf = (name: NoteCollection) =>
       readRecords(entries(name), isBulletinNote, (n) => n.authorPeerId, verifier).sort(byNewest).slice(0, CORE_SOFT_CAPS.notes);
@@ -215,18 +217,64 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       relics: readRecords(entries('relics'), isMediaRelicMeta, (r) => r.authorId, verifier),
       landmarks: (() => {
         const seedArts = cachedSeedArtifacts(chunk);
-        return readLandmarksFromDoc(doc, {
+        const stored = readLandmarksFromDoc(doc, {
           seeds: [...seedLandmarksFromArtifacts(seedArts, chunk), ...naturalWonderLandmarks(chunk)],
+          // Every open chunk contributes its latest composed artifacts so a landmark whose
+          // linked artifact moved across a 64m boundary (or was dismantled elsewhere) still
+          // resolves its single live position/status.
+          artifacts: allOpenArtifacts ?? composedArtifacts,
           verifyEnv: (env) => verifier.check(env) === true,
         });
+        // Older peers may not have persisted a base landmark with an artifact. Project any
+        // eligible durable artifact on demand so remote artifact_create still enters the landmark index.
+        const known = new Set(stored.map((l) => l.id));
+        const projected: SemanticLandmark[] = [];
+        for (const artifact of composedArtifacts) {
+          if (!artifact.pos || known.has(artifact.artifactId) || !isLandmarkEligible(artifact)) continue;
+          const base = artifactToLandmarkBase(artifact, chunk, { source: 'built' });
+          if (!base) continue;
+          projected.push({
+            id: base.id,
+            kind: base.kind,
+            chunk: base.chunk,
+            pos: { ...artifact.pos },
+            ...(base.ownerId ? { ownerId: base.ownerId } : {}),
+            source: base.source,
+            canonical_name: base.initialName ?? null,
+            aliases: {},
+            named_by: base.initialName ? (base.namedBy ?? null) : null,
+            named_at: base.initialName ? (base.namedAt ?? null) : null,
+            status: artifact.dismantled ? 'destroyed' : 'active',
+            ...(artifact.dismantled ? { destroyed_at: artifact.lastMutatedAt, ruin_pos: { ...artifact.pos } } : {}),
+            updated_at: artifact.lastMutatedAt || artifact.createdAt,
+            projected: true,
+          });
+        }
+        return [...stored, ...projected];
       })(),
     };
   };
 
   const rebuildViews = (onlyDirty = true) => {
+    const targets = [...chunks.entries()].filter(([key]) => !onlyDirty || dirtyChunks.has(key));
+    if (!targets.length) {
+      dirtyChunks.clear();
+      return;
+    }
+    // First pass composes artifacts per dirty chunk; then merge all open chunks and
+    // re-read dirty views with the full open-artifact set for landmark single-source coordinates.
+    const preliminary = new Map<ChunkKey, ChunkView>();
+    for (const [key, entry] of targets) preliminary.set(key, readView(entry.doc, key));
+    const mergedArtifacts = new Map<string, SemanticArtifact>();
     for (const [key, entry] of chunks) {
-      if (onlyDirty && !dirtyChunks.has(key)) continue;
-      const view = readView(entry.doc, key);
+      for (const artifact of (preliminary.get(key) ?? entry.view).artifacts) {
+        const prev = mergedArtifacts.get(artifact.artifactId);
+        if (!prev || artifact.lastMutatedAt >= prev.lastMutatedAt) mergedArtifacts.set(artifact.artifactId, artifact);
+      }
+    }
+    const allOpenArtifacts = [...mergedArtifacts.values()];
+    for (const [key, entry] of targets) {
+      const view = readView(entry.doc, key, allOpenArtifacts);
       // 摆件必须存放在其坐标所属的区块，防止借道别的区块绕过上限
       entry.view = { ...view, props: view.props.filter((p) => chunkAt(p.pos) === key), portals: view.portals.filter((a) => a.sourceChunk === key || a.targetChunk === key) };
     }
@@ -410,6 +458,17 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     }));
   };
 
+  const collectAllArtifacts = (): SemanticArtifact[] => {
+    const merged = new Map<string, SemanticArtifact>();
+    for (const c of chunks.values()) {
+      for (const a of c.view.artifacts) {
+        const prev = merged.get(a.artifactId);
+        if (!prev || a.lastMutatedAt >= prev.lastMutatedAt) merged.set(a.artifactId, a);
+      }
+    }
+    return [...merged.values()];
+  };
+
   return {
     setWindow: (window: readonly ChunkKey[]) => {
       [...chunks.keys()].filter((k) => !window.includes(k)).forEach(close);
@@ -456,16 +515,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     /** 已打开区块的共享文档，世界原住民的工作区存在其中 */
     docOf: (chunk: ChunkKey): Y.Doc | undefined => chunks.get(chunk)?.doc,
     allProps: (): PlacedProp[] => [...chunks.values()].flatMap((c) => c.view.props),
-    allArtifacts: (): SemanticArtifact[] => {
-      const merged = new Map<string, SemanticArtifact>();
-      for (const c of chunks.values()) {
-        for (const a of c.view.artifacts) {
-          const prev = merged.get(a.artifactId);
-          if (!prev || a.lastMutatedAt >= prev.lastMutatedAt) merged.set(a.artifactId, a);
-        }
-      }
-      return [...merged.values()];
-    },
+    allArtifacts: collectAllArtifacts,
     allGroundItems: (): GroundItemRecord[] => [...chunks.values()].flatMap((c) => c.view.groundItems),
     allContainers: (): PhysicalContainer[] => {
       const merged = new Map<string, PhysicalContainer>();
@@ -495,23 +545,49 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       for (const c of chunks.values()) {
         for (const lm of c.view.landmarks) {
           const prev = merged.get(lm.id);
-          if (!prev || lm.status === 'destroyed' || (prev.status !== 'destroyed' && lm.updated_at >= prev.updated_at)) {
-            merged.set(lm.id, lm);
-          }
+          if (!prev) { merged.set(lm.id, lm); continue; }
+          if (lm.status === 'destroyed' && prev.status !== 'destroyed') { merged.set(lm.id, lm); continue; }
+          if (prev.status === 'destroyed' && lm.status !== 'destroyed') continue;
+          // A persisted base/canonical-name view always outranks a synthesized projection.
+          if (prev.projected && !lm.projected) { merged.set(lm.id, lm); continue; }
+          if (lm.projected && !prev.projected) continue;
+          if (lm.updated_at >= prev.updated_at) merged.set(lm.id, lm);
         }
       }
-      return [...merged.values()];
+      const liveById = new Map(collectAllArtifacts().map((a) => [a.artifactId, a]));
+      return [...merged.values()].map((lm) => {
+        const live = liveById.get(lm.id);
+        if (!live) return lm;
+        const livePos = live.pos ? { x: live.pos.x, y: live.pos.y ?? 0, z: live.pos.z } : lm.pos;
+        const destroyed = lm.status === 'destroyed' || live.dismantled === true;
+        const destroyedAt = destroyed
+          ? Math.min(
+            lm.destroyed_at ?? Number.POSITIVE_INFINITY,
+            live.dismantled ? (live.lastMutatedAt || live.createdAt || 0) : Number.POSITIVE_INFINITY,
+          )
+          : undefined;
+        return {
+          ...lm,
+          chunk: live.pos ? chunkAt(live.pos) : lm.chunk,
+          pos: livePos,
+          ...(destroyed ? {
+            status: 'destroyed' as const,
+            destroyed_at: Number.isFinite(destroyedAt) ? destroyedAt : lm.updated_at,
+            ruin_pos: lm.ruin_pos ?? livePos,
+          } : {}),
+          updated_at: Math.max(lm.updated_at, live.lastMutatedAt || live.createdAt || 0),
+        };
+      });
     },
     putLandmark: (chunk: ChunkKey, entry: LandmarkBaseEntry, as: EnvelopeSigner = signer): boolean => {
       const target = chunks.get(chunk);
       if (!target) return false;
       if (target.doc.getMap(LANDMARKS_MAP_NAME).has(entry.id)) return true;
-      syncLandmarkToDoc(target.doc, entry, (payload) => {
+      return syncLandmarkToDoc(target.doc, entry, (payload) => {
         const env = as.sign(payload);
         verifier.trust(env);
         return env;
       });
-      return true;
     },
     proposeLandmarkName: (
       chunk: ChunkKey,

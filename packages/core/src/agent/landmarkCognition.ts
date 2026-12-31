@@ -33,6 +33,8 @@ export interface KnownLandmarkBrief {
 
 export const DEFAULT_LANDMARK_SIGHT_M = 28;
 export const MAX_PROMPT_LANDMARKS = 12;
+export const MAX_KNOWN_LANDMARKS = 128;
+export const DESTROYED_LANDMARK_TTL_MS = 30 * 60_000;
 
 export const createKnownLandmarkStore = (initial: readonly KnownLandmarkEntry[] = []) => {
   const entries = new Map<string, KnownLandmarkEntry>();
@@ -51,6 +53,37 @@ export const createKnownLandmarkStore = (initial: readonly KnownLandmarkEntry[] 
     if (heardName && !cur.heardName) cur.heardName = heardName;
   };
 
+  /** Bounded local memory: expire long-destroyed landmarks and evict oldest knowledge beyond capacity. */
+  const prune = (
+    worldLandmarks: readonly SemanticLandmark[] = [],
+    opts: { now?: number; maxEntries?: number; destroyedTtlMs?: number } = {},
+  ): number => {
+    const now = opts.now ?? Date.now();
+    const maxEntries = Math.max(1, opts.maxEntries ?? MAX_KNOWN_LANDMARKS);
+    const destroyedTtlMs = Math.max(0, opts.destroyedTtlMs ?? DESTROYED_LANDMARK_TTL_MS);
+    const byId = new Map(worldLandmarks.map((l) => [l.id, l]));
+    let removed = 0;
+    for (const entry of [...entries.values()]) {
+      const lm = byId.get(entry.id);
+      if (lm?.status !== 'destroyed') continue;
+      const destroyedAt = lm.destroyed_at ?? lm.updated_at;
+      if (now - destroyedAt > destroyedTtlMs) {
+        entries.delete(entry.id);
+        removed += 1;
+      }
+    }
+    if (entries.size > maxEntries) {
+      const oldest = [...entries.values()]
+        .sort((a, b) => a.lastSeenAt - b.lastSeenAt || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+        .slice(0, entries.size - maxEntries);
+      for (const entry of oldest) {
+        entries.delete(entry.id);
+        removed += 1;
+      }
+    }
+    return removed;
+  };
+
   return {
     noteVisible: (landmarks: readonly SemanticLandmark[], pos: Pick<Vec3, 'x' | 'z'>, sightRangeM = DEFAULT_LANDMARK_SIGHT_M, now = Date.now()) => {
       for (const lm of landmarks) {
@@ -59,6 +92,7 @@ export const createKnownLandmarkStore = (initial: readonly KnownLandmarkEntry[] 
           record(lm.id, 'seen', now);
         }
       }
+      prune(landmarks, { now });
     },
     noteVisited: (landmarkId: string, now = Date.now()) => record(landmarkId, 'visited', now),
     noteBuilt: (landmarkId: string, now = Date.now()) => record(landmarkId, 'built', now),
@@ -83,6 +117,9 @@ export const createKnownLandmarkStore = (initial: readonly KnownLandmarkEntry[] 
     },
     has: (landmarkId: string) => entries.has(landmarkId),
     knownIds: () => [...entries.keys()],
+    size: () => entries.size,
+    prune,
+    clear: () => { entries.clear(); },
     serialize: (): KnownLandmarkEntry[] => [...entries.values()].map((e) => ({ ...e, sources: [...e.sources] })),
     visibleForPrompt: (
       worldLandmarks: readonly SemanticLandmark[],

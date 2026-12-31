@@ -109,7 +109,7 @@ describe('P0.2 collection quotas and per-author pruning', () => {
     expect(namesForOwner).toHaveLength(1);
     const storedClaim = (doc.getMap('landmarks').get(namesForOwner[0]![0]) as { payload: { name: string } }).payload;
     expect(storedClaim.name).toBe('暮色馆');
-    expect(readLandmarksFromDoc(doc).find((lm) => lm.id === 'p0-lm')?.canonical_name).toBe('晨光馆');
+    expect(readLandmarksFromDoc(doc).find((lm) => lm.id === 'p0-lm')?.canonical_name).toBe('暮色馆');
     expect(MAX_LANDMARKS_PER_AUTHOR).toBeGreaterThan(1);
     doc.destroy();
   });

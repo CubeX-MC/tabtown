@@ -9,7 +9,7 @@ import {
   type CoreAffordanceOption,
 } from '../../../packages/core/src/agent/affordances';
 import { resolveInteractionRadius } from '../../../packages/core/src/protocol/traits';
-import { FACE_TO_FACE_M, MAX_DYADIC_TURNS, PAIR_COOLDOWN_MS } from '../../../packages/core/src/agent/conversation';
+import { ConversationManager, FACE_TO_FACE_M, MAX_DYADIC_TURNS, PAIR_COOLDOWN_MS } from '../../../packages/core/src/agent/conversation';
 import { getSmallvilleTemplate } from '../../../packages/core/src/protocol/smallvilleCatalog';
 import { ANIMAL_SPECS, isAnimalSpecies } from '../../../packages/core/src/protocol/ecology';
 import { t } from '../../i18n';
@@ -26,7 +26,6 @@ import { browserArtifactAffordanceLabels, browserArtifactCopy } from '../artifac
 const GREET_RADIUS = FACE_TO_FACE_M;
 const GREET_COOLDOWN_MS = PAIR_COOLDOWN_MS;
 const SPEAK_GAP_MS = 2_500;
-const TURN_WINDOW_MS = PAIR_COOLDOWN_MS;
 export const MAX_TURNS_WITH_AGENT = MAX_DYADIC_TURNS;
 /** 对人即时回应；智能体之间保持自然流畅节奏 */
 const AGENT_REPLY_GAP_MS = 2_200;
@@ -42,22 +41,11 @@ const BOARD = { x: 7.2, z: -6.4 };
 const LIBRARY = { x: -17, z: -10 };
 const FAREWELL_RE = /(再见|拜拜|先走了|回头聊|下次聊|bye|goodbye|see you|later)/i;
 
-interface Talk {
-  name: string;
-  turns: number;
-  at: number;
-  topic: string;
-  lastText?: string;
-  lastEventId?: string;
-  ended?: boolean;
-}
-
 export interface Mind {
   bornAt: number;
   restUntil: number;
   spokeAt: number;
   greeted: Record<string, number>;
-  talks: Record<string, Talk>;
   readIds: string[];
   answeredIds: string[];
   restoredIds?: string[];
@@ -74,7 +62,6 @@ export const createMind = (now: number): Mind => ({
   restUntil: now + 1_500,
   spokeAt: 0,
   greeted: {},
-  talks: {},
   readIds: [],
   answeredIds: [],
   restoredIds: [],
@@ -146,35 +133,31 @@ export const isConversationConverged = (prevText: string | undefined, nextText: 
 /** 旁听内容永不进入对话队列。 */
 export const shouldAttend = (line: HeardLine, _rng?: Rng): boolean => line.isAddressed;
 
-const activeTalk = (mind: Mind, id: string, now: number): Talk | null => {
-  const talk = mind.talks[id];
-  return talk && now - talk.at < TURN_WINDOW_MS ? talk : null;
-};
-
 const pickSmallvilleArtifact = (me: Perception): ArtifactBrief | undefined =>
   pickCoreSmallvilleArtifact(me) as ArtifactBrief | undefined;
 
-const decideReply = (me: Perception, mind: Mind, now: number): Decision | null => {
-  const unheard = me.heard.filter(h => !h.id || mind.talks[h.fromId]?.lastEventId !== h.id);
+const decideReply = (me: Perception, mind: Mind, now: number, conversation?: ConversationManager): Decision | null => {
+  const unheard = me.heard;
   const line = unheard.findLast(h => h.fromKind === 'human' && h.isAddressed) ?? unheard.findLast((h) => {
-    const talk = activeTalk(mind, h.fromId, now);
-    const turns = talk?.turns ?? 0;
     if (h.fromKind === 'human') return h.isAddressed;
     if (!h.isAddressed) return false;
-    if (talk?.ended || isConversationConverged(talk?.lastText, h.text)) return false;
-    return turns < MAX_TURNS_WITH_AGENT && now - mind.spokeAt >= AGENT_REPLY_GAP_MS;
+    if (now - mind.spokeAt < AGENT_REPLY_GAP_MS) return false;
+    if (!conversation) return true;
+    const state = conversation.getState(now);
+    if (state === 'COOLDOWN' || state === 'INVITING') return false;
+    const active = conversation.activePartnerId(now);
+    if (active && active !== h.fromId) return false;
+    const session = conversation.current(now);
+    return !session || session.turns < MAX_TURNS_WITH_AGENT;
   });
   if (!line) return null;
-  const talk = activeTalk(mind, line.fromId, now);
-  const topic = talk?.topic ?? line.text.slice(0, 16);
-  const ended = FAREWELL_RE.test(line.text) && (talk?.turns ?? 0) >= 1;
+  const topic = line.text.slice(0, 16);
   return {
     mind: {
       ...mind,
       spokeAt: now,
       restUntil: now + 4_000,
       greeted: { ...mind.greeted, [line.fromId]: now },
-      talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic, lastEventId: line.id, lastText: line.text, ended } },
     },
     actions: [{ type: 'say', text: '', toId: line.fromId, topic, ...(line.id && { replyTo: line.id }) }],
     speech: { kind: 'reply', toName: line.fromName, toId: line.fromId, prompt: line.text, actionIndex: 0 },
@@ -370,8 +353,8 @@ const ecology = (me: Perception, mind: Mind): Decision | null => {
   return null;
 };
 
-export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): Decision => {
-  const direct = decideReply(me, mind, now);
+export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random, conversation?: ConversationManager): Decision => {
+  const direct = decideReply(me, mind, now, conversation);
   if (direct && (me.heard.some(h => h.fromKind === 'human' && h.isAddressed) || !mind.errand)) return direct;
   const care = survival(me, mind);
   if (care) return care;
@@ -471,6 +454,7 @@ export const applyAffordance = (
   speechText: string,
   now: number,
   rng: Rng = Math.random,
+  conversation?: ConversationManager,
 ): { mind: Mind; actions: AgentAction[] } => {
   const clean = speechText.trim();
   switch (option.kind) {
@@ -516,16 +500,21 @@ export const applyAffordance = (
     case 'reply': {
       const line = option.line;
       if (!line) return { mind, actions: [] };
-      const talk = activeTalk(mind, line.fromId, now);
+      if (conversation) {
+        const active = conversation.activePartnerId(now);
+        if ((active && active !== line.fromId) || conversation.getState(now) === 'COOLDOWN') {
+          return { mind, actions: [] };
+        }
+      }
+      const topic = line.text.slice(0, 16);
       const nextMind: Mind = {
         ...mind,
         spokeAt: now,
         restUntil: now + 4_000,
-        talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic: talk?.topic ?? line.text.slice(0, 16), lastEventId: line.id, lastText: line.text } },
       };
       return {
         mind: nextMind,
-        actions: clean ? [{ type: 'say', text: clean, toId: line.fromId, topic: talk?.topic ?? line.text.slice(0, 16), ...(line.id && { replyTo: line.id }) }] : [{ type: 'emote', symbol: '？' }],
+        actions: clean ? [{ type: 'say', text: clean, toId: line.fromId, topic, ...(line.id && { replyTo: line.id }) }] : [{ type: 'emote', symbol: '？' }],
       };
     }
     case 'echo_chat': {

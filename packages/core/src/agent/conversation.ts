@@ -3,7 +3,8 @@ import { CHAT_PROXIMITY_RADIUS_M } from '../protocol/salience.js';
 export const FACE_TO_FACE_M = 6;
 export const PAIR_COOLDOWN_MS = 120_000;
 export const MAX_DYADIC_TURNS = 3;
-const SESSION_IDLE_MS = 45_000;
+export const SESSION_IDLE_MS = 45_000;
+export const MAX_CONVERSATION_DISTANCE_M = 8;
 const goodbye = /再见|拜拜|先走了|回头聊|下次聊|\b(?:bye|goodbye|see you)\b/i;
 
 export interface Citizen {
@@ -70,45 +71,327 @@ export const filterInboxForCitizen = <T extends ChatTurn>(
   };
 };
 
-interface Session {
+export type ConversationState = 'IDLE' | 'INVITING' | 'ACTIVE' | 'COOLDOWN';
+export const CONVERSATION_STATES: readonly ConversationState[] = ['IDLE', 'INVITING', 'ACTIVE', 'COOLDOWN'];
+
+export interface ConversationSession {
+  sessionId: string;
   partnerId: string;
-  received: number;
-  sent: number;
-  lastAt: number;
+  partnerKind: string;
+  turns: number;
+  startedAt: number;
+  lastActivityAt: number;
+  state: ConversationState;
 }
 
-/** Per citizen, in memory only. Callers supply the clock and the actual acting position. */
-export class ConversationManager {
-  private session?: Session;
-  private readonly cooldown = new Map<string, number>();
+export interface ConversationSignalDescriptor {
+  signal: 'invite' | 'accept' | 'busy' | 'bye';
+  sessionId: string;
+  partnerId: string;
+  reason?: string;
+}
 
-  constructor(private readonly maxTurns = MAX_DYADIC_TURNS, private readonly cooldownMs = PAIR_COOLDOWN_MS) {}
+export interface ConversationManagerOptions {
+  /** Idle gap after which an active/inviting session times out (default 45s). */
+  idleTimeoutMs?: number;
+  /** Real clock used by the timer callback; callers still pass explicit now values to methods. */
+  now?: () => number;
+  setTimeout?: (fn: () => void, ms: number) => unknown;
+  clearTimeout?: (handle: unknown) => void;
+  onTimeout?: (session: ConversationSession, reason: 'idle_timeout') => void;
+  /** Alias for onTimeout for callers that prefer the descriptive name. */
+  onIdleTimeout?: (session: ConversationSession, reason: 'idle_timeout') => void;
+}
+
+interface InternalSession extends ConversationSession {
+  received: number;
+  sent: number;
+  cooldownUntil?: number;
+}
+
+/**
+ * The single 1v1 dialogue state machine shared by browser and daemon.
+ * Per citizen, in memory only. Callers supply timestamps and positions; an injected/real
+ * timer drives idle-timeout callbacks so no caller needs a lazy clock sweep.
+ */
+export class ConversationManager {
+  private session?: InternalSession;
+  private readonly cooldown = new Map<string, number>();
+  private readonly idleTimeoutMs: number;
+  private readonly nowFn: () => number;
+  private readonly setTimer: (fn: () => void, ms: number) => unknown;
+  private readonly clearTimer: (handle: unknown) => void;
+  private timeoutHandler?: (session: ConversationSession, reason: 'idle_timeout') => void;
+  private timer: unknown;
+  private timerToken = 0;
+  private sessionSeq = 0;
+  private disposed = false;
+
+  constructor(
+    private readonly maxTurns = MAX_DYADIC_TURNS,
+    private readonly cooldownMs = PAIR_COOLDOWN_MS,
+    opts: ConversationManagerOptions = {},
+  ) {
+    this.idleTimeoutMs = Math.max(1, opts.idleTimeoutMs ?? SESSION_IDLE_MS);
+    this.nowFn = opts.now ?? (() => Date.now());
+    this.setTimer = opts.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
+    this.clearTimer = opts.clearTimeout ?? ((handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
+    this.timeoutHandler = opts.onTimeout ?? opts.onIdleTimeout;
+  }
+
+  private snapshot(session: InternalSession): ConversationSession {
+    return {
+      sessionId: session.sessionId,
+      partnerId: session.partnerId,
+      partnerKind: session.partnerKind,
+      turns: session.turns,
+      startedAt: session.startedAt,
+      lastActivityAt: session.lastActivityAt,
+      state: session.state,
+    };
+  }
+
+  private refreshTurns(session: InternalSession) {
+    // `turns` counts completed exchanges (paired inbound + outbound lines); the
+    // independent per-direction caps still gate how many receive/sent lines may run.
+    session.turns = Math.min(session.received, session.sent);
+  }
+
+  private createSession(partnerId: string, partnerKind: string, now: number, state: ConversationState, sessionId?: string): InternalSession {
+    const id = sessionId ?? `conv_${now.toString(36)}_${++this.sessionSeq}`;
+    return {
+      sessionId: id,
+      partnerId,
+      partnerKind: partnerKind || 'agent',
+      turns: 0,
+      startedAt: now,
+      lastActivityAt: now,
+      state,
+      received: 0,
+      sent: 0,
+    };
+  }
+
+  private clearIdleTimer() {
+    this.timerToken += 1;
+    if (this.timer !== undefined) {
+      this.clearTimer(this.timer);
+      this.timer = undefined;
+    }
+  }
+
+  private armIdleTimer(now: number) {
+    this.clearIdleTimer();
+    const session = this.session;
+    if (this.disposed || !session || (session.state !== 'ACTIVE' && session.state !== 'INVITING')) return;
+    const remaining = Math.max(0, this.idleTimeoutMs - Math.max(0, now - session.lastActivityAt));
+    const token = this.timerToken;
+    const sessionId = session.sessionId;
+    this.timer = this.setTimer(() => {
+      if (token !== this.timerToken) return;
+      this.timer = undefined;
+      const current = this.session;
+      if (!current || current.sessionId !== sessionId || (current.state !== 'ACTIVE' && current.state !== 'INVITING')) return;
+      const realNow = this.nowFn();
+      const deadline = current.lastActivityAt + this.idleTimeoutMs;
+      if (realNow < deadline) {
+        this.armIdleTimer(realNow);
+        return;
+      }
+      this.expireIdle(Math.max(realNow, deadline));
+    }, remaining);
+    const handle = this.timer as { unref?: () => void } | number | undefined;
+    if (handle && typeof handle === 'object' && typeof handle.unref === 'function') handle.unref();
+  }
+
+  private expireIdle(now: number) {
+    const session = this.session;
+    if (!session || (session.state !== 'ACTIVE' && session.state !== 'INVITING')) return;
+    this.end(now);
+    this.timeoutHandler?.(this.snapshot(session), 'idle_timeout');
+  }
+
+  private ensureFresh(now: number) {
+    for (const [key, until] of this.cooldown) if (now >= until) this.cooldown.delete(key);
+    const session = this.session;
+    if (!session) return;
+    if ((session.state === 'ACTIVE' || session.state === 'INVITING') && now - session.lastActivityAt >= this.idleTimeoutMs) {
+      this.expireIdle(now);
+      return;
+    }
+    if (session.state === 'COOLDOWN' && session.cooldownUntil !== undefined && now >= session.cooldownUntil) {
+      this.session = undefined;
+    }
+  }
+
+  /** Register/replace the real-timer timeout callback. */
+  setOnTimeout(handler: ((session: ConversationSession, reason: 'idle_timeout') => void) | undefined) {
+    this.timeoutHandler = handler;
+  }
+
+  /** Release timer resources. Call when the owning puppet/agent is destroyed. */
+  dispose() {
+    this.disposed = true;
+    this.clearIdleTimer();
+  }
+
+  /** Current state; expires idle/cooldown sessions before returning. */
+  getState(now: number): ConversationState {
+    this.ensureFresh(now);
+    return this.session?.state ?? 'IDLE';
+  }
+
+  /** Snapshot of the current/cooldown session (undefined when cleanly IDLE). */
+  current(now: number): ConversationSession | undefined {
+    this.ensureFresh(now);
+    return this.session ? this.snapshot(this.session) : undefined;
+  }
 
   end(now: number) {
-    if (this.session) this.cooldown.set(this.session.partnerId, now + Math.max(PAIR_COOLDOWN_MS, this.cooldownMs));
+    const session = this.session;
+    if (!session || session.state === 'COOLDOWN') return;
+    session.state = 'COOLDOWN';
+    session.lastActivityAt = now;
+    session.cooldownUntil = now + Math.max(PAIR_COOLDOWN_MS, this.cooldownMs);
+    this.cooldown.set(session.partnerId, session.cooldownUntil);
+    this.clearIdleTimer();
+  }
+
+  /** End a session without a pair cooldown (human/direct interruption contract). */
+  private clearSession() {
+    this.clearIdleTimer();
     this.session = undefined;
   }
 
   activePartnerId(now: number) {
-    if (this.session && now - this.session.lastAt >= SESSION_IDLE_MS) this.end(this.session.lastAt);
-    return this.session?.partnerId;
+    const state = this.getState(now);
+    if (!this.session || (state !== 'ACTIVE' && state !== 'INVITING')) return undefined;
+    return this.session.partnerId;
   }
 
   shouldInitiate(id: string, dist: number, now: number) {
+    this.ensureFresh(now);
     if (this.activePartnerId(now) || !(dist <= FACE_TO_FACE_M) || this.maxTurns <= 0) return false;
-    for (const [key, until] of this.cooldown) if (now >= until) this.cooldown.delete(key);
     return !this.cooldown.has(id);
+  }
+
+  /** Begin a 1v1 handshake in INVITING state. Returns null when busy or cooling down. */
+  invite(partnerId: string, partnerKind = 'agent', now = Date.now(), sessionId?: string): ConversationSession | null {
+    this.ensureFresh(now);
+    if (this.activePartnerId(now) || this.cooldown.has(partnerId) || this.maxTurns <= 0) return null;
+    if (this.session?.state === 'COOLDOWN') this.clearSession();
+    const session = this.createSession(partnerId, partnerKind, now, 'INVITING', sessionId);
+    this.session = session;
+    this.armIdleTimer(now);
+    return this.snapshot(session);
+  }
+
+  accept(sessionId: string, now = Date.now()): ConversationSession | null {
+    this.ensureFresh(now);
+    const session = this.session;
+    if (!session || session.sessionId !== sessionId) return null;
+    if (session.state === 'INVITING') {
+      session.state = 'ACTIVE';
+      session.lastActivityAt = now;
+      this.armIdleTimer(now);
+      return this.snapshot(session);
+    }
+    return session.state === 'ACTIVE' ? this.snapshot(session) : null;
+  }
+
+  busy(sessionId: string, now = Date.now()): boolean {
+    this.ensureFresh(now);
+    const session = this.session;
+    if (!session || session.sessionId !== sessionId || (session.state !== 'INVITING' && session.state !== 'ACTIVE')) return false;
+    this.end(now);
+    return true;
+  }
+
+  bye(sessionId: string, now = Date.now(), _reason?: string): ConversationSession | null {
+    this.ensureFresh(now);
+    const session = this.session;
+    if (!session || (session.sessionId !== sessionId && session.state === 'IDLE')) return null;
+    if (session.sessionId !== sessionId) return null;
+    if (session.state === 'COOLDOWN') return this.snapshot(session);
+    this.end(now);
+    return this.snapshot(session);
+  }
+
+  /** Process an inbound lightweight conv_signal; returns an optional reply signal. */
+  handleSignal(
+    input: { signal: 'invite' | 'accept' | 'busy' | 'bye'; sessionId: string; partnerId: string; reason?: string },
+    now: number,
+    selfId: string,
+  ): { changed: boolean; reply?: ConversationSignalDescriptor } {
+    this.ensureFresh(now);
+    if (input.partnerId === selfId) return { changed: false };
+    if (input.signal === 'invite') {
+      if (this.activePartnerId(now) || this.cooldown.has(input.partnerId)) {
+        return { changed: false, reply: { signal: 'busy', sessionId: input.sessionId, partnerId: input.partnerId, reason: 'busy' } };
+      }
+      if (this.session?.state === 'COOLDOWN') this.clearSession();
+      const session = this.createSession(input.partnerId, 'agent', now, 'ACTIVE', input.sessionId);
+      this.session = session;
+      this.armIdleTimer(now);
+      return { changed: true, reply: { signal: 'accept', sessionId: input.sessionId, partnerId: input.partnerId } };
+    }
+    if (input.signal === 'accept') {
+      const accepted = this.accept(input.sessionId, now);
+      return { changed: Boolean(accepted) };
+    }
+    if (input.signal === 'busy') {
+      return { changed: this.busy(input.sessionId, now) };
+    }
+    const session = this.session;
+    if (!session || (session.sessionId !== input.sessionId && session.partnerId !== input.partnerId)) return { changed: false };
+    if (session.state === 'COOLDOWN') return { changed: false };
+    this.end(now);
+    return { changed: true };
+  }
+
+  /**
+   * Main-simulation tick hook: emits bye for sessions whose partners drifted beyond 8m,
+   * and also catches idle expiry for deterministic clocks.
+   */
+  tick(
+    now: number,
+    selfPos?: Pick<Citizen, 'pos'>['pos'],
+    partnerPos?: Pick<Citizen, 'pos'>['pos'],
+  ): ConversationSignalDescriptor | null {
+    const before = this.session;
+    if (before && (before.state === 'ACTIVE' || before.state === 'INVITING') && now - before.lastActivityAt >= this.idleTimeoutMs) {
+      const sessionId = before.sessionId;
+      const partnerId = before.partnerId;
+      this.expireIdle(now);
+      return { signal: 'bye', sessionId, partnerId, reason: 'idle_timeout' };
+    }
+    this.ensureFresh(now);
+    const session = this.session;
+    if (!session || (session.state !== 'ACTIVE' && session.state !== 'INVITING')) return null;
+    if (selfPos && partnerPos) {
+      const dist = distance(selfPos, partnerPos);
+      if (dist > MAX_CONVERSATION_DISTANCE_M) {
+        const descriptor: ConversationSignalDescriptor = {
+          signal: 'bye', sessionId: session.sessionId, partnerId: session.partnerId, reason: 'out_of_range',
+        };
+        this.end(now);
+        return descriptor;
+      }
+    }
+    return null;
   }
 
   /** Reserve exactly one partner on acceptance. Unaddressed legacy AI speech goes to the closest listener. */
   receive(self: Citizen, line: ChatTurn, peers: readonly Citizen[], now: number, working = false): boolean {
+    this.ensureFresh(now);
     const id = line.actorId;
     const to = addressedTo(self, line, peers);
     if (self.id === id || to === 'other') return false;
     const dist = distance(self.pos, line.pos);
     if (line.isDirectQuestion || line.kind === 'human') {
       if (!line.isDirectQuestion && !(dist <= CHAT_PROXIMITY_RADIUS_M)) return false;
-      this.session = undefined;
+      // Human/direct interaction interrupts work without imposing a pair cooldown.
+      this.clearSession();
       return true;
     }
     if (working || !(dist <= FACE_TO_FACE_M)) return false;
@@ -125,21 +408,33 @@ export class ConversationManager {
         const otherDist = distance(p.pos, line.pos);
         return otherDist < dist || (otherDist === dist && p.id < self.id);
       }))) return false;
-      this.session = { partnerId: id, received: 0, sent: 0, lastAt: now };
+      this.session = this.createSession(id, line.kind ?? 'agent', now, 'ACTIVE');
     }
     const session = this.session!;
+    if (session.state === 'INVITING' && session.partnerId === id) session.state = 'ACTIVE';
     if (session.received >= Math.min(this.maxTurns, MAX_DYADIC_TURNS)) return false;
-    session.received++;
-    session.lastAt = now;
+    session.received += 1;
+    session.lastActivityAt = now;
+    this.refreshTurns(session);
+    this.armIdleTimer(now);
     return true;
   }
 
   /** Count actual outgoing turns, including the opening greeting. Three exchanges = at most six lines. */
-  sent(id: string, text: string, now: number) {
+  sent(id: string, text: string, now: number, partnerKind = 'agent') {
+    this.ensureFresh(now);
     if (this.activePartnerId(now) && this.session?.partnerId !== id) return;
-    const session = this.session ??= { partnerId: id, received: 0, sent: 0, lastAt: now };
-    session.sent++;
-    session.lastAt = now;
+    if (this.session && this.session.state === 'COOLDOWN') {
+      if (this.session.partnerId === id) return;
+      this.clearSession();
+    }
+    const session = this.session ?? (this.session = this.createSession(id, partnerKind, now, 'ACTIVE'));
+    if (session.partnerId !== id) return;
+    if (session.state === 'INVITING') session.state = 'ACTIVE';
+    session.sent += 1;
+    session.lastActivityAt = now;
+    this.refreshTurns(session);
     if (goodbye.test(text) || session.sent >= Math.min(this.maxTurns, MAX_DYADIC_TURNS)) this.end(now);
+    else this.armIdleTimer(now);
   }
 }

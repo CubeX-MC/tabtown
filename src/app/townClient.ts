@@ -1,4 +1,5 @@
 import { addressedTo, FACE_TO_FACE_M } from '../../packages/core/src/agent/conversation';
+import { checkActiveNavigationTarget, resolveGotoTarget, type GotoResolution } from '../../packages/core/src/agent/pathfinding';
 import { artifactToLandmarkBase, isLandmarkEligible } from '../../packages/core/src/protocol/landmarks';
 import {
   formatSmallvilleObjectLine,
@@ -380,6 +381,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     isMuted: social.isMuted,
     isHosting: () => useTownStore.getState().isHosting,
     roomId: stored.roomId,
+    onProxyTimeout: (requestId) => {
+      exchange.onServed(requestId, false);
+      showToast(t('对方没有回应，请稍后再试'));
+    },
   });
   const backpack = createBackpack({
     world: () => world,
@@ -582,7 +587,17 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     patchIfChanged('crops', nextCrops);
     patchIfChanged('animals', nextAnimals);
     patchIfChanged('relics', [...mergedRelics.values()]);
-    patchIfChanged('landmarks', world.allLandmarks().filter((lm) => !lm.ownerId || !social.isHidden(lm.ownerId)));
+    {
+      // Haul preview positions are ephemeral state overlays: the landmark index must
+      // follow the same live artifact coordinates the renderer sees.
+      const artifactById = new Map(nextArtifacts.map((a) => [a.artifactId, a]));
+      patchIfChanged('landmarks', world.allLandmarks()
+        .map((lm) => {
+          const live = artifactById.get(lm.id);
+          return live?.pos ? { ...lm, pos: { ...live.pos } } : lm;
+        })
+        .filter((lm) => !lm.ownerId || !social.isHidden(lm.ownerId)));
+    }
     mason.sync();
     natives.sync();
     if (aoi.window().includes(TOWN_CHUNK)) exchange.onDisputes(town.disputes);
@@ -1862,6 +1877,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (payload.providerPeerId === peerId) materials.earn('thanks');
         return aid.onVouch(env);
       case 'proxy_chat_request': return aid.onRequest(payload, link);
+      case 'conv_signal': return agents.onConvSignal(payload);
       case 'chunk_digest_gossip': return backpack.hear(payload, link);
       case 'restore_memory': {
         const prop = payload.targetKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === payload.targetId) : undefined;
@@ -2812,11 +2828,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       return null;
     },
     createArtifactAs: (actor, draft) => {
+      const targetChunk = chunkAt(actor.pos);
       const created = validateAndCreateArtifact({
         artifactId: crypto.randomUUID(),
         name: draft.name,
         parentKind: 'chunk_ground',
-        parentId: aoi.current(),
+        parentId: targetChunk,
         pos: { ...actor.pos },
         creatorPeerId: actor.ownerPeerId,
         stateText: draft.stateText,
@@ -2828,10 +2845,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         now: Date.now(),
       }, useTownStore.getState().artifacts);
       if (!created.ok) return created.error;
-      world.putArtifact(aoi.current(), created.artifact, signerFor(actor.ownerPeerId));
+      world.putArtifact(targetChunk, created.artifact, signerFor(actor.ownerPeerId));
       if (isLandmarkEligible(created.artifact)) {
-        const base = artifactToLandmarkBase(created.artifact, aoi.current(), { source: 'built' });
-        if (base) world.putLandmark(aoi.current(), base, signerFor(actor.ownerPeerId));
+        const base = artifactToLandmarkBase(created.artifact, targetChunk, { source: 'built' });
+        if (base) world.putLandmark(targetChunk, base, signerFor(actor.ownerPeerId));
       }
       patchTown((s) => ({ artifacts: [...s.artifacts, created.artifact] }));
       const { recentWitnesses: _rw, historyTail: _ht, ...wire } = created.artifact;
@@ -3659,6 +3676,26 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       autopilot.touch();
       body.moveTo(next);
     },
+    /** Human UI semantic navigation: id / canonical name / alias / fuzzy, with live target destruction tracking. */
+    gotoLandmark: (target: string | { x: number; z: number }): GotoResolution => {
+      autopilot.touch();
+      const resolved = resolveGotoTarget(target, world.allLandmarks(), self.pos);
+      if (resolved.status !== 'ok') return resolved;
+      const targetId = resolved.targetId;
+      body.moveTo(
+        { x: resolved.targetPos.x, z: resolved.targetPos.z },
+        targetId ? {
+          targetId,
+          isTargetDestroyed: () => {
+            if (checkActiveNavigationTarget(targetId, world.allLandmarks())) return true;
+            const artifact = useTownStore.getState().artifacts.find((a) => a.artifactId === targetId);
+            return Boolean(artifact && (artifact.dismantled || (resolveArtifactPhysics(artifact).durability <= 0)));
+          },
+          onTargetDestroyed: () => showToast(t('目标已毁，停止前往')),
+        } : undefined,
+      );
+      return resolved;
+    },
     setAfk: (isAfk: boolean) => {
       if (!isAfk && autopilot.isPiloting()) return autopilot.touch();
       autopilot.touch();
@@ -3739,6 +3776,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (!verdict.ok || !verdict.created) return verdict.code ?? verdict.reason ?? 'create_rejected';
       const created = { ok: true as const, artifact: verdict.created };
       world.putArtifact(aoi.current(), created.artifact);
+      if (isLandmarkEligible(created.artifact)) {
+        const lmChunk = chunkAt(created.artifact.pos ?? self.pos);
+        const base = artifactToLandmarkBase(created.artifact, lmChunk, { source: 'built' });
+        if (base) world.putLandmark(lmChunk, base);
+      }
       patchTown((s) => ({ artifacts: [...s.artifacts, created.artifact], inspectedArtifactId: created.artifact.artifactId }));
       resolveAntiTrapSelf();
       const { recentWitnesses: _rw, historyTail: _ht, ...wire } = created.artifact;
@@ -4068,6 +4110,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       timers.forEach(clearInterval);
       clearTimeout(settleTimer);
       agents.close();
+      aid.dispose();
       voice.close();
       recital.close();
       mason.close();

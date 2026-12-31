@@ -136,7 +136,7 @@ export type TownEventPayloadV1_2 =
 
 export type TownEventPayloadV1_3 =
   | { type: 'trust_list'; name: string; entries: TrustListEntry[] }
-  | { type: 'proxy_decline'; requestId: string; reason?: 'failed' }
+  | { type: 'proxy_decline'; requestId: string; reason?: 'failed' | 'busy' }
   | { type: 'melody_play'; actorId: string; code: string }
   | { type: 'claim_transfer'; claim: SignedClaim }
   | { type: 'claim_redeem_request'; claim: SignedClaim; requestId: string; promptText?: string }
@@ -145,6 +145,16 @@ export type TownEventPayloadV1_3 =
 export type TownEventPayloadV2_0 =
   | { type: 'agent_card'; card: AgentCard }
   | ThoughtTracePayload;
+
+export type ConversationSignal = 'invite' | 'accept' | 'busy' | 'bye';
+export interface ConvSignalPayload {
+  type: 'conv_signal';
+  signal: ConversationSignal;
+  sessionId: string;
+  fromActorId: string;
+  toActorId: string;
+  reason?: string;
+}
 
 export type TownEventPayloadV2_5 =
   | { type: 'consume_item'; actorId: string; itemId: ItemId }
@@ -159,7 +169,8 @@ export type TownEventPayloadV2_5 =
   | { type: 'feed_animal'; actorId: string; animalId: string; itemId: ItemId; chunk: ChunkKey }
   | { type: 'collect_animal'; actorId: string; animalId: string; chunk: ChunkKey }
   | { type: 'hunt_animal'; actorId: string; animalId: string; chunk: ChunkKey }
-  | { type: 'animal_waypoints'; chunk: ChunkKey; ts: number; shepherdPeerId: PeerId; points: Array<{ id: string; x: number; z: number }> };
+  | { type: 'animal_waypoints'; chunk: ChunkKey; ts: number; shepherdPeerId: PeerId; points: Array<{ id: string; x: number; z: number }> }
+  | ConvSignalPayload;
 
 export type TownEventPayloadV2_1 =
   | { type: 'artifact_create'; artifact: Omit<SemanticArtifact, 'recentWitnesses' | 'historyTail'>; chunk: ChunkKey }
