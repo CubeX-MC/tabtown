@@ -36,6 +36,8 @@ export interface MutualAidDeps {
   priorityOf: (id: PeerId, hasClaim?: boolean) => number | null;
   /** Room namespace for locally persisted reputation (defaults to the public town). */
   roomId?: string;
+  /** Local fail-safe receipt when a proxy request never receives a reply/decline within 60s. */
+  onProxyTimeout?: (requestId: string, provider: PeerId) => void;
 }
 
 type ProxyChat = Extract<LinkPayload, { type: 'proxy_chat_request' }>;
@@ -53,7 +55,7 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
     },
     initial,
   );
-  const pending = new Map<string, { provider: PeerId; at: number }>();
+  const pending = new Map<string, { provider: PeerId; at: number; timer: ReturnType<typeof setTimeout> }>();
   const seedThanks = new Map<string, number>();
   let saveTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -73,8 +75,22 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
 
   const expect = (requestId: string, provider: PeerId) => {
     const now = Date.now();
-    for (const [id, p] of pending) if (now - p.at > REQUEST_TTL_MS) pending.delete(id);
-    pending.set(requestId, { provider, at: now });
+    for (const [id, p] of pending) {
+      if (now - p.at > REQUEST_TTL_MS) {
+        clearTimeout(p.timer);
+        pending.delete(id);
+      }
+    }
+    const previous = pending.get(requestId);
+    if (previous) clearTimeout(previous.timer);
+    const timer = setTimeout(() => {
+      const current = pending.get(requestId);
+      if (!current || current.timer !== timer) return;
+      pending.delete(requestId);
+      deps.onProxyTimeout?.(requestId, current.provider);
+    }, REQUEST_TTL_MS);
+    (timer as { unref?: () => void }).unref?.();
+    pending.set(requestId, { provider, at: now, timer });
   };
 
   const ask = (targetActorId: string, promptText: string, requestId: string): boolean => {
@@ -92,6 +108,16 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
     expect(requestId, link.peerId);
     transport().send(link, { type: 'proxy_chat_request', targetAgentActorId: targetActorId, promptText, requestId });
     return true;
+  };
+
+  /** Clear every real-timer fail-safe and pending reputation save on room teardown. */
+  const dispose = () => {
+    for (const request of pending.values()) clearTimeout(request.timer);
+    pending.clear();
+    if (saveTimer !== undefined) {
+      clearTimeout(saveTimer);
+      saveTimer = undefined;
+    }
   };
 
   return {
@@ -121,14 +147,21 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
     },
     onRequest: (payload: ProxyChat, link: AuthedLink) => {
       const askerId = actorIdFor(link.peerId, 'self', link.device);
-      if (!deps.isHosting() && !agents().hosts(deps.selfActorId)) return;
-      if (payload.promptText === SUMMON_PROMPT) return agents().summon(payload.targetAgentActorId, askerId);
+      const decline = (reason?: 'failed' | 'busy') => transport().send(link, {
+        type: 'proxy_decline', requestId: payload.requestId, ...(reason ? { reason } : {}),
+      });
+      if (!deps.isHosting() && !agents().hosts(deps.selfActorId)) return void decline();
+      if (payload.promptText === SUMMON_PROMPT) {
+        if (!agents().summon(payload.targetAgentActorId, askerId)) decline();
+        return;
+      }
       const priority = deps.priorityOf(link.peerId);
-      if (priority === null) return transport().send(link, { type: 'proxy_decline', requestId: payload.requestId });
-      agents().serve(payload.targetAgentActorId, {
+      if (priority === null) return void decline();
+      const served = agents().serve(payload.targetAgentActorId, {
         requestId: payload.requestId, fromId: askerId, fromName: actors.get(askerId)?.name ?? t('远处的人'), prompt: payload.promptText,
         isSwarm: payload.requestId.startsWith(SWARM_PREFIX), priority,
       });
+      if (!served) decline();
     },
     expect,
     /** 凭函而来的推理：由本机此刻在场的居民作答，没有就临时请一位 */
@@ -162,17 +195,25 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
       if (!replyTo || !request) return false;
       const host = transport().linkOf(request.provider);
       if (request.provider !== sender && !host?.sovereignGates?.has(sender)) return false;
+      clearTimeout(request.timer);
       pending.delete(replyTo);
       vouch(request.provider, replyTo.startsWith(SWARM_PREFIX) ? 'swarm_query' : 'proxy_inference');
       return true;
     },
     /** 对方按自己的策略谢绝；返回是否确实是我发出的请求 */
-    onDecline: (sender: PeerId, requestId: string): boolean => pending.get(requestId)?.provider === sender && pending.delete(requestId),
+    onDecline: (sender: PeerId, requestId: string): boolean => {
+      const request = pending.get(requestId);
+      if (!request || request.provider !== sender) return false;
+      clearTimeout(request.timer);
+      pending.delete(requestId);
+      return true;
+    },
     onVouch: (env: SignedEnvelope<LinkPayload>) => {
       const { payload, senderPeerId, seq, timestamp } = env;
       if (payload.type !== 'service_vouch') return;
       if (reputation.record({ voucher: senderPeerId, provider: payload.providerPeerId, kind: payload.serviceKind, seq, at: timestamp })) save();
     },
+    dispose,
   };
 };
 

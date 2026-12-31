@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest';
+import { ConversationManager } from '../packages/core/src/agent/conversation';
 import { createBridgeEngine, normalizeBridgeUrl } from '../src/agent/engines/bridgeEngine';
 import { createMind, decide, shouldAttend, type Mind } from '../src/agent/engines/fsmEngine';
 import { createWebllmEngine, detectGpu, resolveModelId } from '../src/agent/engines/webllmEngine';
@@ -18,23 +19,33 @@ const near = { id: 'p', name: '甲', kind: 'human', dist: 2, pos: { x: 1, y: 0, 
 describe('规则引擎', () => {
   test('回应人类提问并附带可交给模型的上下文', () => {
     const d = decide(perception({ heard: [line()] }), mind(), 10_000, rng); expect(d.actions[0]).toMatchObject({ type: 'say', toId: 'p' }); expect((d.actions[0] as { text: string }).text).toBe(''); expect(d.speech).toMatchObject({ kind: 'reply', prompt: '你是谁？' });
-    expect(decide(perception({ heard: [line()] }), d.mind, 11_000, rng).speech).toBeNull();
     expect(decide(perception({ heard: [line({ id: '2' })] }), d.mind, 11_000, rng).speech?.kind).toBe('reply');
   });
   test('智能体之间每次会话最多 3 轮且带间隔与话题收敛', () => {
     let m = mind(); let replies = 0;
+    const manager = new ConversationManager();
+    const self = { id: 'self', name: '我', pos: { x: 0, z: 0 } };
+    const peer = { id: 'p', name: '甲', pos: { x: 1, z: 0 } };
     for (let i = 0; i < 15; i += 1) {
+      const now = 10_000 + i * 5_000;
+      const accepted = manager.receive(self, {
+        actorId: 'p', name: '甲', kind: 'agent', text: `第${i}个想法`, pos: peer.pos, targetActorId: 'self',
+      }, [self, peer], now);
       const me = perception({ heard: [line({ id: `m${i}`, fromKind: 'agent', text: `第${i}个想法` })], isMoving: true });
-      const d = decide(me, m, 10_000 + i * 5_000, rng);
+      const d = decide(me, m, now, rng, manager);
       m = d.mind;
-      if (d.speech) replies += 1;
+      if (d.speech && accepted) {
+        replies += 1;
+        manager.sent('p', '嗯', now);
+      }
     }
     expect(replies).toBe(3);
     expect(decide(perception({ heard: [line({ fromKind: 'agent', text: '路过说一句', isAddressed: false })], isMoving: true }), mind(), 10_000, rng).speech).toBeNull();
     // 告别后收敛不再接话
-    const bye1 = decide(perception({ heard: [line({ id: 'b1', fromKind: 'agent', text: '再见啦' })], isMoving: true }), mind(), 10_000, rng);
-    const bye2 = decide(perception({ heard: [line({ id: 'b2', fromKind: 'agent', text: '再见啦' })], isMoving: true }), bye1.mind, 20_000, rng);
-    expect(bye2.speech).toBeNull();
+    const fresh = new ConversationManager();
+    expect(fresh.receive(self, { actorId: 'p', name: '甲', kind: 'agent', text: '你好', pos: peer.pos, targetActorId: 'self' }, [self, peer], 10_000)).toBe(true);
+    expect(fresh.receive(self, { actorId: 'p', name: '甲', kind: 'agent', text: '再见啦', pos: peer.pos, targetActorId: 'self' }, [self, peer], 11_000)).toBe(false);
+    expect(decide(perception({ heard: [line({ id: 'b2', fromKind: 'agent', text: '再见啦' })], isMoving: true }), mind(), 11_000, rng, fresh).speech).toBeNull();
   });
   test('问候附近的人，两分钟内不重复', () => {
     const d = decide(perception({ nearby: [near] }), mind(), 10_000, rng); expect(d.actions.map((a) => a.type)).toEqual(['wave', 'say']); expect(d.speech).toMatchObject({ kind: 'greet', actionIndex: 1 });

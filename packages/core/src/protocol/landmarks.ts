@@ -6,6 +6,7 @@ import { isPeerId } from './agentCard.js';
 import { escapeUntrustedWorldText, type SemanticArtifact } from './v2_1.js';
 import { MAX_LANDMARKS_PER_CHUNK } from './limits.js';
 import { writeCollectionEntry } from './crdtQuota.js';
+import { chunkAt } from './world.js';
 
 export { MAX_LANDMARKS_PER_CHUNK };
 
@@ -35,6 +36,8 @@ export interface SemanticLandmark {
   destroyed_at?: number | null;
   ruin_pos?: Vec3;
   updated_at: number;
+  /** View-only marker for a landmark synthesized from an artifact without a persisted base record. */
+  projected?: boolean;
 }
 
 export interface LandmarkBaseEntry {
@@ -205,6 +208,7 @@ export const artifactToLandmarkBase = (
   const initialName = opts.initialName !== undefined ? cleanLandmarkName(opts.initialName) : cleanLandmarkName(artifact.name);
   const isSeed = artifact.creatorPeerId === '0'.repeat(64);
   const source: LandmarkSource = opts.source ?? (isSeed ? 'seed' : 'built');
+  if (source === 'built' && !isPeerId(artifact.creatorPeerId)) return null;
   return {
     entryKind: 'base',
     id: artifact.artifactId,
@@ -223,13 +227,16 @@ export const artifactToLandmarkBase = (
 
 /**
  * Deterministic CRDT composer for SemanticLandmarks:
- * - Concurrent names resolve by `(named_at ASC, peerId ASC, id ASC)`.
- * - All non-winning names are preserved inside `aliases[named_by]`, never silently dropped.
+ * - A linked live Artifact position is the single source of truth for the landmark coordinates.
+ * - Owner/creator names resolve by LWW `(named_at DESC, peerId ASC, id ASC)`; non-owner
+ *   names never overwrite `canonical_name` and are preserved in `aliases[named_by]`.
+ * - Ownerless natural landmarks apply the same deterministic LWW ordering to all claims.
  * - Destruction tombstones are monotonic: once destroyed, stale active base writes never resurrect it.
  */
 export const composeLandmarks = (
   entries: readonly LandmarkCrdtEntry[],
   seeds: readonly SemanticLandmark[] = [],
+  artifacts: readonly SemanticArtifact[] = [],
 ): SemanticLandmark[] => {
   const byId = new Map<string, {
     base?: LandmarkBaseEntry;
@@ -248,10 +255,15 @@ export const composeLandmarks = (
   };
 
   for (const seed of seeds) slot(seed.id).seed = seed;
+  const liveArtifact = new Map<string, SemanticArtifact>();
+  for (const artifact of artifacts) {
+    liveArtifact.set(artifact.artifactId, artifact);
+  }
 
   for (const entry of entries) {
     const s = slot(entry.landmarkId);
     if (entry.entryKind === 'base') {
+      if (entry.ownerId !== undefined && !isPeerId(entry.ownerId)) continue;
       // Deterministic earliest base wins for immutable fields (id, pos, kind, source).
       if (
         !s.base ||
@@ -286,7 +298,7 @@ export const composeLandmarks = (
     if (!base && !seed) continue;
 
     const claims = [...s.claims];
-    if (seed?.canonical_name && !claims.length) {
+    if (seed?.canonical_name && (!claims.length || (seed.ownerId && !claims.some((c) => c.peerId === seed.ownerId)))) {
       claims.push({
         entryKind: 'name',
         id: `seed:${id}`,
@@ -297,39 +309,57 @@ export const composeLandmarks = (
         named_at: seed.named_at ?? seed.updated_at,
       });
     }
-    // Order strictly by named_at ASC, peerId lexicographical ASC, then claim id ASC.
-    claims.sort((a, b) =>
-      a.named_at - b.named_at ||
-      (a.peerId < b.peerId ? -1 : a.peerId > b.peerId ? 1 : 0) ||
-      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
-    );
-
-    const winner = claims[0];
-    const aliases: Record<string, string> = { ...(seed?.aliases ?? {}) };
-    for (let i = 1; i < claims.length; i += 1) {
-      const c = claims[i]!;
-      if (c.name !== winner?.name || c.named_by !== winner?.named_by) {
-        aliases[c.named_by] = c.name;
-      }
-    }
-
+    const linked = liveArtifact.get(id);
+    const linkedPos = linked?.pos ? { x: linked.pos.x, y: linked.pos.y ?? 0, z: linked.pos.z } : undefined;
+    const linkedDestroyed = linked?.dismantled === true;
+    const linkedDestroyedAt = linkedDestroyed
+      ? Math.max(0, Number.isFinite(linked?.lastMutatedAt) ? linked!.lastMutatedAt : (linked?.createdAt ?? 0))
+      : undefined;
     const earliestTombstone = s.tombstones.length
       ? [...s.tombstones].sort((a, b) => a.destroyed_at - b.destroyed_at || (a.destroyed_by < b.destroyed_by ? -1 : 1))[0]!
       : undefined;
+    const destroyed = Boolean(earliestTombstone) || seed?.status === 'destroyed' || linkedDestroyed;
+    const destroyedTimes = [
+      earliestTombstone?.destroyed_at,
+      seed?.status === 'destroyed' ? (seed.destroyed_at ?? seed.updated_at) : undefined,
+      linkedDestroyedAt,
+    ].filter((t): t is number => typeof t === 'number' && Number.isFinite(t));
+    const destroyedAt = destroyedTimes.length ? Math.min(...destroyedTimes) : null;
+    // Once destroyed a landmark cannot accept later renames. Earlier names remain visible.
+    const acceptedClaims = destroyed && destroyedAt !== null
+      ? claims.filter((c) => c.named_at <= destroyedAt)
+      : claims;
+    const orderClaims = (list: LandmarkNameClaim[]) => [...list].sort((a, b) =>
+      b.named_at - a.named_at ||
+      (a.peerId < b.peerId ? -1 : a.peerId > b.peerId ? 1 : 0) ||
+      (a.id < b.id ? -1 : a.id > b.id ? 1 : 0),
+    );
+    const ordered = orderClaims(acceptedClaims);
+    const ownerId = base?.ownerId ?? seed?.ownerId;
+    // Only the owner/creator can change the canonical name. Ownerless natural
+    // landmarks allow all naming claims to compete under the same LWW order.
+    const canonicalOrder = orderClaims(ownerId ? acceptedClaims.filter((c) => c.peerId === ownerId) : acceptedClaims);
+    const winner = canonicalOrder[0];
+    const aliases: Record<string, string> = { ...(seed?.aliases ?? {}) };
+    for (const c of ordered) {
+      if (c === winner) continue;
+      if (c.name === winner?.name && c.named_by === winner?.named_by) continue;
+      if (!(c.named_by in aliases)) aliases[c.named_by] = c.name;
+    }
 
-    const pos = base?.pos ?? seed!.pos;
-    const destroyed = Boolean(earliestTombstone) || seed?.status === 'destroyed';
+    const pos = linkedPos ?? base?.pos ?? seed!.pos;
     const updatedAt = Math.max(
       base?.createdAt ?? 0,
       seed?.updated_at ?? 0,
-      claims.at(-1)?.named_at ?? 0,
+      ...acceptedClaims.map((c) => c.named_at),
       earliestTombstone?.destroyed_at ?? 0,
+      linked?.lastMutatedAt ?? linked?.createdAt ?? 0,
     );
 
     out.push({
       id,
       kind: base?.kind ?? seed!.kind,
-      chunk: base?.chunk ?? seed!.chunk,
+      chunk: linkedPos ? chunkAt(linkedPos) : (base?.chunk ?? seed!.chunk),
       pos: { x: pos.x, y: pos.y ?? 0, z: pos.z },
       ...(base?.ownerId ?? seed?.ownerId ? { ownerId: (base?.ownerId ?? seed?.ownerId)! } : {}),
       source: base?.source ?? seed!.source,
@@ -339,7 +369,7 @@ export const composeLandmarks = (
       named_at: winner ? winner.named_at : null,
       status: destroyed ? 'destroyed' : 'active',
       ...(destroyed ? {
-        destroyed_at: earliestTombstone?.destroyed_at ?? seed?.destroyed_at ?? updatedAt,
+        destroyed_at: destroyedAt ?? updatedAt,
         ruin_pos: earliestTombstone?.ruin_pos ?? seed?.ruin_pos ?? { x: pos.x, y: pos.y ?? 0, z: pos.z },
       } : {}),
       updated_at: updatedAt,
@@ -383,10 +413,17 @@ export const syncLandmarkToDoc = (
   doc: Y.Doc,
   entry: LandmarkBaseEntry,
   sign?: (payload: LandmarkCrdtEntry) => SignedEnvelope<LandmarkCrdtEntry>,
-): void => {
+): boolean => {
   const map = doc.getMap<unknown>(LANDMARKS_MAP_NAME);
-  if (map.has(entry.id)) return;
-  writeCollectionEntry(doc, 'landmarks', entry.id, sign ? sign(entry) : entry);
+  if (map.has(entry.id)) return true;
+  if (!isLandmarkCrdtEntry(entry) || entry.entryKind !== 'base') return false;
+  if (entry.source === 'built' && (!entry.ownerId || !isPeerId(entry.ownerId))) return false;
+  const value = sign ? sign(entry) : entry;
+  if (sign && entry.ownerId) {
+    const env = value as Partial<SignedEnvelope<unknown>> | null;
+    if (!env || env.senderPeerId !== entry.ownerId) return false;
+  }
+  return writeCollectionEntry(doc, 'landmarks', entry.id, value);
 };
 
 /** Appends a naming proposal into the shared Y.Map (`landmarks`) without clobbering concurrent proposals. */
@@ -407,6 +444,15 @@ export const proposeLandmarkNameInDoc = (
       return null;
     }
   }
+  // Tombstones are monotonic: a destroyed landmark never accepts another rename.
+  for (const raw of doc.getMap<unknown>(LANDMARKS_MAP_NAME).values()) {
+    const value = raw && typeof raw === 'object' && 'payload' in raw
+      ? (raw as { payload?: unknown }).payload
+      : raw;
+    if (value && typeof value === 'object'
+      && (value as Partial<LandmarkTombstone>).entryKind === 'tombstone'
+      && (value as Partial<LandmarkTombstone>).landmarkId === input.landmarkId) return null;
+  }
   const claim: LandmarkNameClaim = {
     entryKind: 'name',
     id,
@@ -416,7 +462,12 @@ export const proposeLandmarkNameInDoc = (
     peerId: input.peerId,
     named_at: input.namedAt,
   };
-  const written = writeCollectionEntry(doc, 'landmarks', id, sign ? sign(claim) : claim);
+  const value = sign ? sign(claim) : claim;
+  if (sign) {
+    const env = value as Partial<SignedEnvelope<unknown>> | null;
+    if (!env || env.senderPeerId !== input.peerId) return null;
+  }
+  const written = writeCollectionEntry(doc, 'landmarks', id, value);
   if (!written) return null;
   return claim;
 };
@@ -448,6 +499,7 @@ export const readLandmarksFromDoc = (
   doc: Y.Doc,
   opts: {
     seeds?: readonly SemanticLandmark[];
+    artifacts?: readonly SemanticArtifact[];
     verifyEnv?: (env: SignedEnvelope<unknown>) => boolean;
   } = {},
 ): SemanticLandmark[] => {
@@ -460,6 +512,10 @@ export const readLandmarksFromDoc = (
       if (opts.verifyEnv && !opts.verifyEnv(raw as SignedEnvelope<unknown>)) continue;
       const payload = maybeEnv.payload;
       if (!isLandmarkCrdtEntry(payload) || payload.id !== key) continue;
+      if (payload.entryKind === 'base') {
+        if (payload.source === 'built' && !payload.ownerId) continue;
+        if (payload.ownerId && payload.ownerId !== maybeEnv.senderPeerId) continue;
+      }
       if (payload.entryKind === 'name' && payload.peerId !== maybeEnv.senderPeerId) continue;
       if (payload.entryKind === 'tombstone' && payload.destroyed_by !== maybeEnv.senderPeerId) continue;
       entries.push(payload);
@@ -467,5 +523,5 @@ export const readLandmarksFromDoc = (
       entries.push(raw);
     }
   }
-  return composeLandmarks(entries, opts.seeds);
+  return composeLandmarks(entries, opts.seeds, opts.artifacts);
 };

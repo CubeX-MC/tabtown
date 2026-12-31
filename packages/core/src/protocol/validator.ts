@@ -260,6 +260,10 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   service_vouch: (p, s) =>
     isPeerId(p.providerPeerId) && p.providerPeerId !== s && SERVICE_KINDS.includes(p.serviceKind as string) && isChunkKey(p.chunk),
   proxy_chat_request: (p) => isId(p.targetAgentActorId) && isStr(p.promptText, MAX_PROMPT, 1) && isId(p.requestId),
+  conv_signal: (p, s) =>
+    (p.signal === 'invite' || p.signal === 'accept' || p.signal === 'busy' || p.signal === 'bye') &&
+    isStr(p.sessionId, 64, 1) && isActorOf(p.fromActorId, s) && isId(p.toActorId) &&
+    (p.reason === undefined || isStr(p.reason, 64)),
   chunk_digest_gossip: (p) =>
     isChunkKey(p.chunk) && Number.isInteger(p.propCount) && (p.propCount as number) >= 0 && (p.propCount as number) <= 300 &&
     typeof p.stateHash === 'string' && /^[0-9a-f]{32}$/.test(p.stateHash) && isNum(p.updatedAt) &&
@@ -281,7 +285,7 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
     isStr(p.chunkB64, MAX_SYNC_FRAME_B64_CHARS, 1),
   self_sync: (p) => isStr(p.iv, 32, 16) && isStr(p.data, MAX_CRDT_B64, 1),
   trust_list: (p, s) => isStr(p.name, MAX_NAME_LENGTH, 1) && Array.isArray(p.entries) && p.entries.length <= MAX_TRUST_ENTRIES && p.entries.every((e) => isTrustEntry(e, s)),
-  proxy_decline: (p) => isId(p.requestId) && (p.reason === undefined || p.reason === 'failed'),
+  proxy_decline: (p) => isId(p.requestId) && (p.reason === undefined || p.reason === 'failed' || p.reason === 'busy'),
   melody_play: (p, s) => isActorOf(p.actorId, s) && typeof p.code === 'string' && MELODY_CODE.test(p.code),
   claim_transfer: (p) => isSignedClaim(p.claim),
   claim_redeem_request: (p) => isSignedClaim(p.claim) && isId(p.requestId) &&

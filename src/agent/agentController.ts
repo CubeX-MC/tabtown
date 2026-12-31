@@ -2,7 +2,7 @@ import { ConversationManager, FACE_TO_FACE_M, filterInboxForCitizen } from '../.
 import { createErrandTracker, reachFor } from '../../packages/core/src/agent/errand';
 import { activityForTool, matchGreetingToClock, townTimeLabel } from '../../packages/core/src/agent/grounding';
 import { createKnownLandmarkStore, type KnownLandmarkStore } from '../../packages/core/src/agent/landmarkCognition';
-import { checkActiveNavigationTarget } from '../../packages/core/src/agent/pathfinding';
+import { checkActiveNavigationTarget, resolveGotoTarget } from '../../packages/core/src/agent/pathfinding';
 import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import type { SemanticLandmark } from '../../packages/core/src/protocol/landmarks';
 import { cleanAgentSpeech } from '../../packages/core/src/agent/toolParser';
@@ -168,17 +168,30 @@ export const createAgentController = (deps: AgentDeps) => {
   let hasActed = false;
   let resting: (Walker & { seat: Seat; isSeated: boolean }) | null = null;
   let knownPortals = new Set<string>();
+  const isNavigationTargetDestroyed = (targetId: string): boolean => {
+    if (deps.landmarks && checkActiveNavigationTarget(targetId, deps.landmarks())) return true;
+    const artifact = useTownStore.getState().artifacts.find((a) => a.artifactId === targetId);
+    return Boolean(artifact && (artifact.dismantled || (artifact.physics?.durability ?? 1) <= 0));
+  };
 
   const addPuppet = (actor: ActorRuntime, persona: string, citizenKind: CitizenKind = 'sovereign_citizen') => {
     const { x, z } = chunkCenter(deps.chunk());
+    const conversation = new ConversationManager();
+    conversation.setOnTimeout((session) => {
+      deps.broadcast({
+        type: 'conv_signal', signal: 'bye', sessionId: session.sessionId,
+        fromActorId: actor.id, toActorId: session.partnerId, reason: 'idle_timeout',
+      });
+    });
     puppets.set(actor.id, {
       actor, citizenKind, persona, home: { x, z }, target: null, route: [], isSlow: false, heard: [],
-      conversation: new ConversationManager(), errands: createErrandTracker(), knownLandmarks: createKnownLandmarkStore(), wonderNamingAttempted: new Set(),
+      conversation, errands: createErrandTracker(), knownLandmarks: createKnownLandmarkStore(), wonderNamingAttempted: new Set(),
       proxyPending: 0, waveUntil: 0, thinkUntil: 0,
       gesture: null, assist: null, activity: { text: '', until: 0 },
     });
   };
   const dropPuppet = (id: string) => {
+    puppets.get(id)?.conversation.dispose();
     puppets.delete(id);
     send({ type: 'retire', agentId: id });
   };
@@ -244,10 +257,18 @@ export const createAgentController = (deps: AgentDeps) => {
       const { actor, conversation } = puppet;
       if (actor.id === chat.actorId || distance(chat.pos, actor.pos) > PROXIMITY_RADIUS) continue;
       const peers = [...actors.values()].filter(p => p.kind !== 'sprite' && distance(actor.pos, p.pos) <= PROXIMITY_RADIUS);
+      const beforeState = conversation.getState(now);
       const accepted = conversation.receive(actor, line, peers, now, !!puppet.errands.current() || puppet.proxyPending > 0);
       const inbox = filterInboxForCitizen(actor, [line], peers, conversation.activePartnerId(now));
       if (inbox.ambient) puppet.ambient = inbox.ambient;
       if (!accepted || !inbox.messages.length) continue;
+      const acceptedSession = conversation.current(now);
+      if (acceptedSession && acceptedSession.state === 'ACTIVE' && acceptedSession.partnerId === chat.actorId && beforeState !== 'ACTIVE') {
+        deps.broadcast({
+          type: 'conv_signal', signal: 'accept', sessionId: acceptedSession.sessionId,
+          fromActorId: actor.id, toActorId: chat.actorId,
+        });
+      }
       if (deps.landmarks) puppet.knownLandmarks.noteMentionedInText(chat.text, deps.landmarks(), 'heard', now);
       puppet.heard.push({
         id: eventId, fromId: chat.actorId, ...(senderPeerId && { fromPeerId: senderPeerId }), ...(seq !== undefined && { seq }),
@@ -302,9 +323,41 @@ export const createAgentController = (deps: AgentDeps) => {
     // 正在法阵里帮忙：可以说话，但不离开
     if (puppet.assist && action.type !== 'say' && action.type !== 'think') return;
     switch (action.type) {
-      case 'goto':
-        Object.assign(puppet, { target: { x: action.x, z: action.z }, isSlow: !!action.isSlow, gesture: null });
+      case 'goto': {
+        let destination = action.x !== undefined && action.z !== undefined ? { x: action.x, z: action.z } : null;
+        let targetId = action.targetId;
+        if (action.target) {
+          const resolved = resolveGotoTarget(action.target, deps.landmarks?.() ?? [], actor.pos);
+          if (resolved.status !== 'ok') {
+            puppet.lastActionResult = `FAILED: ${resolved.status} ${action.target}`;
+            return resolved.status;
+          }
+          destination = { x: resolved.targetPos.x, z: resolved.targetPos.z };
+          targetId = resolved.targetId;
+        } else if (targetId && deps.landmarks) {
+          const landmark = deps.landmarks().find((l) => l.id === targetId);
+          if (landmark?.status === 'destroyed') {
+            puppet.lastActionResult = `FAILED: target_destroyed ${targetId}`;
+            return 'target_destroyed';
+          }
+          if (landmark?.pos) destination = { x: landmark.pos.x, z: landmark.pos.z };
+        }
+        if (!destination) {
+          puppet.lastActionResult = 'FAILED: goto target missing';
+          return 'invalid_target';
+        }
+        Object.assign(puppet, {
+          target: destination,
+          route: [],
+          routeRetries: 0,
+          replanCooldown: 0,
+          navTargetKey: undefined,
+          activeNavTargetId: targetId,
+          isSlow: !!action.isSlow,
+          gesture: null,
+        });
         return;
+      }
       case 'halt':
         puppet.target = null;
         return;
@@ -314,16 +367,32 @@ export const createAgentController = (deps: AgentDeps) => {
         const spoken = listener && action.topic === t('问候') && !action.text.includes(listener.name)
           ? `@${listener.name} ${action.text}`
           : action.text;
+        const reject = (reason: string): ActionOutcome => {
+          if (action.sayId) send({ type: 'say_ack', agentId: actor.id, sayId: action.sayId, ok: false, reason });
+          return 'say_blocked';
+        };
         if (listener && listener.kind !== 'human') {
           const dist = distance(actor.pos, listener.pos);
-          if (dist > FACE_TO_FACE_M || puppet.errands.current()) return;
+          if (dist > FACE_TO_FACE_M || puppet.errands.current()) return reject(dist > FACE_TO_FACE_M ? 'too_far' : 'busy');
           if (action.replyTo ? puppet.conversation.activePartnerId(now) !== listener.id :
-            !puppet.conversation.shouldInitiate(listener.id, dist, now)) return;
+            !puppet.conversation.shouldInitiate(listener.id, dist, now)) return reject('busy');
         }
-        if (!speak(actor, spoken, action.replyTo, action.toId)) return;
-        if (listener && listener.kind !== 'human') puppet.conversation.sent(listener.id, spoken, now);
+        if (!speak(actor, spoken, action.replyTo, action.toId)) return reject('blocked');
+        if (listener && listener.kind !== 'human') {
+          if (puppet.conversation.getState(now) === 'IDLE') {
+            const invited = puppet.conversation.invite(listener.id, listener.kind, now);
+            if (invited) {
+              deps.broadcast({
+                type: 'conv_signal', signal: 'invite', sessionId: invited.sessionId,
+                fromActorId: actor.id, toActorId: listener.id,
+              });
+            }
+          }
+          puppet.conversation.sent(listener.id, spoken, now, listener.kind);
+        }
         if (listener) face(actor, listener.pos);
         connectThought(actor, action.toId, action.topic);
+        if (action.sayId) send({ type: 'say_ack', agentId: actor.id, sayId: action.sayId, ok: true });
         return null;
       }
       case 'wave':
@@ -452,14 +521,13 @@ export const createAgentController = (deps: AgentDeps) => {
   const advanceErrand = (p: Puppet) => {
     const active = p.errands.current();
     if (active && deps.landmarks) {
-      const dead = checkActiveNavigationTarget(active.targetId, deps.landmarks());
-      if (dead) {
+      if (isNavigationTargetDestroyed(active.targetId)) {
         p.target = null;
         p.route = [];
         p.deferred = undefined;
         p.activeNavTargetId = undefined;
         while (p.errands.current()) p.errands.advance({ x: -1e9, z: -1e9 });
-        p.lastActionResult = `FAILED: target_destroyed ${dead.targetId}`;
+        p.lastActionResult = `FAILED: target_destroyed ${active.targetId}`;
         return;
       }
     }
@@ -482,6 +550,10 @@ export const createAgentController = (deps: AgentDeps) => {
   const dispatch = (p: Puppet, actions: AgentAction[]) => {
     const walk = actions.find(a => a.type === 'goto');
     const tool = actions.find(a => a.type !== 'finish_haul' && actionTarget(a));
+    if (walk?.type === 'goto' && !walk.targetId && tool) {
+      const toolTargetId = actionTarget(tool);
+      if (toolTargetId) walk.targetId = toolTargetId;
+    }
     const destination = tool && 'x' in tool && 'z' in tool && tool.x !== undefined ? tool : walk;
     // Object actions must walk within the artifact's own interaction radius (2.8m default, up to 6m custom).
     const reach = tool
@@ -675,6 +747,14 @@ export const createAgentController = (deps: AgentDeps) => {
         return;
       }
       case 'proxy_failed': return failProxy(data.request, puppets.get(data.agentId));
+      case 'busy': {
+        const puppet = puppets.get(data.agentId);
+        if (puppet) {
+          puppet.lastActionResult = 'FAILED: busy';
+          showEmote(puppet.actor, '！');
+        }
+        return;
+      }
       case 'landmark_named': {
         const puppet = puppets.get(data.agentId);
         if (puppet && data.name) deps.namePlaceAs?.(puppet.actor, data.landmarkId, data.name);
@@ -726,6 +806,26 @@ export const createAgentController = (deps: AgentDeps) => {
   return {
     generate,
     hear,
+    /** Route a reliable conv_signal to the matching hosted actor and return busy/accept replies. */
+    onConvSignal: (signal: Extract<LinkPayload, { type: 'conv_signal' }>) => {
+      const now = Date.now();
+      for (const puppet of puppets.values()) {
+        if (puppet.actor.id !== signal.toActorId) continue;
+        const result = puppet.conversation.handleSignal({
+          signal: signal.signal,
+          sessionId: signal.sessionId,
+          partnerId: signal.fromActorId,
+          ...(signal.reason ? { reason: signal.reason } : {}),
+        }, now, puppet.actor.id);
+        if (result.reply) {
+          deps.broadcast({
+            type: 'conv_signal', signal: result.reply.signal, sessionId: result.reply.sessionId,
+            fromActorId: puppet.actor.id, toActorId: signal.fromActorId,
+            ...(result.reply.reason ? { reason: result.reply.reason } : {}),
+          });
+        }
+      }
+    },
     onBeckon,
     celebrate,
     /** 切换为独立主权身份时立即更新，不依赖重启 */
@@ -752,18 +852,32 @@ export const createAgentController = (deps: AgentDeps) => {
     summon: (actorId: string, toId: string) => {
       const puppet = puppets.get(actorId);
       const to = actors.get(toId);
-      if (puppet && to) Object.assign(puppet, { target: { x: to.pos.x + 1.4, z: to.pos.z + 0.6 }, isSlow: false });
+      if (!puppet || !to) return false;
+      Object.assign(puppet, { target: { x: to.pos.x + 1.4, z: to.pos.z + 0.6 }, isSlow: false });
+      return true;
     },
     step: (dt: number, now: number) => {
       sprites.step(dt, now);
       stepRest(dt);
       for (const puppet of puppets.values()) {
+        const session = puppet.conversation.current(now);
+        const partner = session && (session.state === 'ACTIVE' || session.state === 'INVITING')
+          ? actors.get(session.partnerId)
+          : undefined;
+        const bye = puppet.conversation.tick(now, puppet.actor.pos, partner?.pos);
+        if (bye && bye.reason !== 'idle_timeout') {
+          deps.broadcast({
+            type: 'conv_signal', signal: 'bye', sessionId: bye.sessionId,
+            fromActorId: puppet.actor.id, toActorId: bye.partnerId,
+            ...(bye.reason ? { reason: bye.reason } : {}),
+          });
+        }
         const speed = AGENT_SPEED * (puppet.isSlow ? SLOW_RATIO : 1);
         const targetId = puppet.activeNavTargetId ?? puppet.errands.current()?.targetId;
         const isMoving = puppet.target !== null && advance(puppet, puppet.target, speed, dt, targetId && deps.landmarks ? {
           targetId,
           route: { actorPeerId: puppet.actor.ownerPeerId },
-          isTargetDestroyed: () => Boolean(checkActiveNavigationTarget(targetId, deps.landmarks!())),
+          isTargetDestroyed: () => isNavigationTargetDestroyed(targetId),
           onTargetDestroyed: () => {
             puppet.target = null;
             puppet.deferred = undefined;
@@ -815,6 +929,8 @@ export const createAgentController = (deps: AgentDeps) => {
     close: () => {
       timers.forEach(clearInterval);
       clearTimeout(firstSpawn);
+      for (const puppet of puppets.values()) puppet.conversation.dispose();
+      puppets.clear();
       worker.terminate();
     },
   };

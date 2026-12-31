@@ -1,4 +1,5 @@
 import { createArrivalTracker, silentWorkFallback } from '../../packages/core/src/agent/affordances';
+import { ConversationManager } from '../../packages/core/src/agent/conversation';
 import { bindPlanAnchors } from '../../packages/core/src/agent/planner';
 import { matchGreetingToClock } from '../../packages/core/src/agent/grounding';
 import { createBridgeEngine } from './engines/bridgeEngine';
@@ -49,16 +50,21 @@ const MIN_NARRATIVE_CHARS = 20;
 const CHAT_HIGHLIGHT_GAP_MS = 60_000;
 const MAX_DIALOGUE_HISTORY = 6;
 const AFFORDANCE_MIN_GAP_MS = 12_000;
+const MAX_PENDING_HUMANS = 3;
+/** If the main thread never replies (worker suspended / room torn down), drop the pending say. */
+export const SAY_ACK_TIMEOUT_MS = 10_000;
 
 export { INFERENCE_PRIORITY };
 
 interface Agent {
   mind: Mind;
+  conversation: ConversationManager;
   memory: Episode[];
   social: SocialLedger;
   dialogues: Map<string, DialogueTurn[]>;
   isBusy: boolean;
-  pendingHuman?: Perception;
+  pendingHumans: Perception[];
+  pendingSays: Map<string, PendingSay>;
   inbox: { line: HeardLine; at: number }[];
   minutesAt: number;
   lastAffordanceAt: number;
@@ -69,6 +75,12 @@ interface Agent {
   highlights: EpisodicHighlight[];
   lastSeen: Perception | null;
   saveTimer?: ReturnType<typeof setTimeout>;
+}
+
+interface PendingSay {
+  me: Perception;
+  action: Extract<AgentAction, { type: 'say' }>;
+  timer: ReturnType<typeof setTimeout>;
 }
 
 const agents = new Map<string, Agent>();
@@ -185,10 +197,13 @@ const agentOf = (id: string): Agent => {
   if (existing) return existing;
   const agent: Agent = {
     mind: createMind(Date.now()),
+    conversation: new ConversationManager(),
     memory: [],
     social: {},
     dialogues: new Map(),
     isBusy: false,
+    pendingHumans: [],
+    pendingSays: new Map(),
     inbox: [],
     minutesAt: 0,
     lastAffordanceAt: 0,
@@ -260,6 +275,50 @@ const record = (id: string, agent: Agent, episode: Omit<Episode, 'at'>) => {
 const pushDialogue = (agent: Agent, partnerKey: string, turn: DialogueTurn) => {
   const prev = agent.dialogues.get(partnerKey) ?? [];
   agent.dialogues.set(partnerKey, [...prev, turn].slice(-MAX_DIALOGUE_HISTORY));
+};
+
+let saySeq = 0;
+/** Attach a correlation id and hold the proposed speech until the main thread confirms broadcast. */
+const stampSays = (agent: Agent, me: Perception, actions: AgentAction[]) => {
+  for (const action of actions) {
+    if (action.type !== 'say') continue;
+    const sayId = action.sayId ?? `say_${Date.now().toString(36)}_${++saySeq}`;
+    action.sayId = sayId;
+    const previous = agent.pendingSays.get(sayId);
+    if (previous) clearTimeout(previous.timer);
+    const timer = setTimeout(() => {
+      const current = agent.pendingSays.get(sayId);
+      if (current?.timer === timer) agent.pendingSays.delete(sayId);
+    }, SAY_ACK_TIMEOUT_MS);
+    agent.pendingSays.set(sayId, { me, action: { ...action, sayId }, timer });
+  }
+};
+
+const settleSayAck = (agentId: string, agent: Agent, sayId: string, ok: boolean) => {
+  const pending = agent.pendingSays.get(sayId);
+  if (!pending) return;
+  clearTimeout(pending.timer);
+  agent.pendingSays.delete(sayId);
+  if (!ok) return;
+  const episode = speechEpisode(pending.action, pending.me);
+  if (episode) {
+    record(agentId, agent, episode);
+    addHighlight(agentId, agent, {
+      kind: 'encounter', chunk: pending.me.chunk, pos: { ...pending.me.pos },
+      ...(episode.who && { otherActorName: episode.who }), rawSummary: episode.text,
+    });
+  }
+  if (pending.action.toId) {
+    pushDialogue(agent, pending.action.toId, { role: 'self', name: pending.me.name, text: pending.action.text });
+    const target = pending.me.nearby.find((n) => n.id === pending.action.toId);
+    agent.conversation.sent(pending.action.toId, pending.action.text, Date.now(), target?.kind ?? 'agent');
+  }
+  scheduleSave(agentId, agent);
+};
+
+const clearPendingSays = (agent: Agent) => {
+  for (const pending of agent.pendingSays.values()) clearTimeout(pending.timer);
+  agent.pendingSays.clear();
 };
 
 const addHighlight = (id: string, agent: Agent, event: HighlightEvent) => {
@@ -383,7 +442,7 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
     );
     if (!agents.has(me.agentId)) return true;
     const picked = parseAffordanceOutput(result.answer, options.length - 1);
-    if (agent.pendingHuman) return true;
+    if (agent.pendingHumans.length) return true;
     let option = picked ? options[picked.choiceIndex] : silentWorkFallback(options);
     if (option?.available === false) {
       // Keep the causal missing-prerequisite as memory even though execution falls back.
@@ -399,7 +458,7 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
     if (!option) return true;
     const words = picked?.speech ?? '';
     const speech = option.kind === 'greet' ? matchGreetingToClock(words, me.timeLabel) : words;
-    const applied = applyAffordance(me, agent.mind, option, speech, now);
+    const applied = applyAffordance(me, agent.mind, option, speech, now, Math.random, agent.conversation);
     // A menu choice is a proposal. Only a directed greeting may produce public speech.
     applied.actions = applied.actions.filter(a => a.type !== 'say' || (option.kind === 'greet' && !!a.toId));
     agent.mind = applied.mind;
@@ -416,11 +475,9 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
         choices: options.map(formatOptionForTrace),
       },
     ];
-    actions.forEach((action) => {
-      const episode = speechEpisode(action, me);
-      if (episode) record(me.agentId, agent, episode);
-      if (action.type === 'say' && action.toId) pushDialogue(agent, action.toId, { role: 'self', name: me.name, text: action.text });
-    });
+    // Proposed say actions stay pending until the main thread validates and broadcasts
+    // them (say_ack ok:true); only then do memory/dialogues record the utterance.
+    stampSays(agent, me, actions);
     scheduleSave(me.agentId, agent);
     post({ type: 'actions', agentId: me.agentId, actions });
     return true;
@@ -448,16 +505,26 @@ const consumeHandledInbox = (agent: Agent, decision: Decision, heardList: readon
 // During a slow generation a human can arrive even while ordinary perception ticks are paused.
 const releaseAgent = (agent: Agent) => {
   agent.isBusy = false;
-  const pending = agent.pendingHuman;
+  const pending = agent.pendingHumans.shift();
   if (!pending) return;
-  agent.pendingHuman = undefined;
-  if (agents.get(pending.agentId) === agent) void think({ ...pending, heard: [] });
+  if (agents.get(pending.agentId) === agent) void think(pending);
 };
 
 const think = async (seen: Perception) => {
   let me = { ...seen, heard: seen.heard.filter(line => line.fromKind === 'human' || shouldAttend(line)) };
   const agent = agentOf(me.agentId);
   agent.lastSeen = me;
+  // A human message arriving during a slow generation waits in a short FIFO queue
+  // (max 3 besides the active generation); over-limit speakers receive "busy".
+  if (agent.isBusy && me.heard.some((h) => h.fromKind === 'human' && h.isAddressed)) {
+    if (agent.pendingHumans.length >= MAX_PENDING_HUMANS) {
+      const latest = me.heard.filter((h) => h.fromKind === 'human' && h.isAddressed).at(-1);
+      post({ type: 'busy', agentId: me.agentId, ...(latest?.fromId ? { toId: latest.fromId } : {}), reason: 'busy' });
+    } else {
+      agent.pendingHumans.push(me);
+    }
+    return;
+  }
   noticeChats(me, agent);
   const now = Date.now();
   const ttl = inboxTtl();
@@ -474,7 +541,6 @@ const think = async (seen: Perception) => {
     ...me.heard.filter((line) => shouldAttend(line)).map((line) => ({ line, at: now })),
   ];
   if (agent.isBusy) {
-    if (me.heard.some(h => h.fromKind === 'human' && h.isAddressed)) agent.pendingHuman = me;
     return;
   }
   if (plannerEnabled) {
@@ -502,7 +568,7 @@ const think = async (seen: Perception) => {
     if (handled) return;
   }
   const errand = agent.mind.errand;
-  const decision = decide({ ...me, heard: currentHeard }, agent.mind, now);
+  const decision = decide({ ...me, heard: currentHeard }, agent.mind, now, Math.random, agent.conversation);
   agent.mind = decision.mind;
   const readTitle = justRead(errand, decision.mind);
   if (readTitle) noteReading(me, agent, readTitle);
@@ -516,16 +582,6 @@ const think = async (seen: Perception) => {
   try {
     const { actions, thought } = await writeSpeech({ ...me, heard: currentHeard }, agent, decision);
     if (!agents.has(me.agentId)) return;
-    actions.forEach((action) => {
-      const episode = speechEpisode(action, me);
-      if (episode) record(me.agentId, agent, episode);
-      if (action.type === 'say' && action.toId) {
-        pushDialogue(agent, action.toId, { role: 'self', name: me.name, text: action.text });
-      }
-      if (episode?.kind === 'said') {
-        addHighlight(me.agentId, agent, { kind: 'encounter', chunk: me.chunk, pos: { ...me.pos }, ...(episode.who && { otherActorName: episode.who }), rawSummary: episode.text });
-      }
-    });
     if (decision.speech && engine && (thought || actions.some((a) => a.type === 'say' || a.type === 'answer'))) {
       actions.push({
         type: 'thought_trace',
@@ -533,6 +589,7 @@ const think = async (seen: Perception) => {
         activeGoal: (me.activity || `${decision.speech.kind}: ${decision.speech.toName}`).slice(0, 140),
       });
     }
+    stampSays(agent, me, actions);
     post({ type: 'actions', agentId: me.agentId, actions });
   } finally {
     releaseAgent(agent);
@@ -719,7 +776,21 @@ self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
     case 'proxy': return void answerProxy(data.request, data.perception);
     case 'retire':
       computeBudget.forget(data.agentId);
+      {
+        const agent = agents.get(data.agentId);
+        if (agent) {
+          clearTimeout(agent.saveTimer);
+          agent.pendingHumans.length = 0;
+          clearPendingSays(agent);
+          agent.conversation.dispose();
+        }
+      }
       return void agents.delete(data.agentId);
+    case 'say_ack': {
+      const agent = agents.get(data.agentId);
+      if (agent) settleSayAck(data.agentId, agent, data.sayId, data.ok);
+      return;
+    }
     case 'highlight': return addHighlight(data.agentId, agentOf(data.agentId), data.event);
     case 'budget':
       thoughtsPerMinute = Math.max(1, Math.min(12, Math.round(data.thoughtsPerMinute)));

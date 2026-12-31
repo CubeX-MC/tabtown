@@ -34,6 +34,11 @@ export interface SeatSpot {
   rotY: number;
   artifactId?: string;
 }
+export interface MoveToOptions {
+  targetId?: string;
+  isTargetDestroyed?: () => boolean;
+  onTargetDestroyed?: () => void;
+}
 /** 键盘、触屏按钮每帧写入；不触发渲染 */
 export interface BodyControls {
   isRunning: boolean;
@@ -53,6 +58,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
   const walker: Walker = { actor: self, route: [] };
   const knock = { x: 0, z: 0 };
   let target: MoveTarget | null = null;
+  let targetOpts: MoveToOptions | undefined;
   let held: Pose = 'none';
   let isSeated = false;
   let seatedArtifactId: string | null = null;
@@ -65,6 +71,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
 
   const halt = () => {
     target = null;
+    targetOpts = undefined;
     walker.route = [];
   };
   const isDown = () => now() < downUntil || readVitals().state === 'downed' || (self.vitalState === 'downed');
@@ -143,7 +150,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
       return;
     }
     Object.assign(drift, { x: 0, z: 0 });
-    if (target && !advance(walker, target, speed * drift.pace, dt)) halt();
+    if (target && !advance(walker, target, speed * drift.pace, dt, targetOpts)) halt();
   };
 
   const poseNow = (isMoving: boolean): Pose => {
@@ -164,9 +171,10 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
     isAirborne: () => isAirborne,
     /** 上一次落地有多重（米/秒），供镜头、尘土与声音取用 */
     landingSpeed: () => landedAt,
-    moveTo: (next: MoveTarget) => {
+    moveTo: (next: MoveTarget, opts?: MoveToOptions) => {
       halt();
       target = next;
+      targetOpts = opts;
     },
     /** 推进一帧，返回这一帧是否在移动 */
     step: (dt: number): boolean => {
