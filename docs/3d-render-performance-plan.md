@@ -1,10 +1,43 @@
 # TabTown 3D 渲染性能调研与优化规划（Issue #35）
 
-- 状态：调研完成，待实施
+- 状态：阶段 0–5 已实施（见下方“实施进展与最终结果”），持续回归验证
 - 基线提交：`97c2bb1`（`main`）
 - 关联 Issue：[agent较多时3D渲染卡顿 #35](https://github.com/angushushu/tabtown/issues/35)
 - 技术栈：React 18 + `@react-three/fiber` 8.18 + `three` 0.170（WebGL2）
 - 范围：浏览器渲染管线、场景层、世界视图到 React 的同步；不改变 Yjs 协议、物理与 AI 对等性。
+
+---
+
+## 0. 实施进展与最终结果
+
+阶段 0–5 已按规划落地并各自提交；每一次提交都通过了 `tsc --noEmit`、全部 Vitest 用例、生产构建与相关 E2E。
+
+| 阶段 | 提交 | 主要落地内容 |
+| --- | --- | --- |
+| 0 | `61ee22b` | `scripts/perf-agent-scaling.mjs` 基准脚本、`?perf=1` 只读性能面板、`npm run perf:check` draw-call 门禁 |
+| 1 | `3c1d20d` | 角色中心化帧循环（`ActorFrameDriver`）与搬运/落地动画驱动器（`HaulAnimator`）；气泡抬升从 O(N²) 改为空间哈希；世界视图按脏区块重建、种子缓存、artifact 身份复用、逐切片 diff、结构化 `patchIfChanged` |
+| 2 | `e5fe6fb` | 修复 GLTF 节点名 sanitize 导致 MBTI 模型从未加载的 bug；按材质合并蒙皮网格（平均 6.25→2.9 个、最差 18→8 个）；远景顶点色代理按类型 `InstancedMesh`；近景 LOD 人数/距离预算；标签图集 + 实例化单 draw call；骨架懒构建、`Skeleton.dispose()` 修复、角色不再投影 |
+| 3 | `2e31641` | 资源点/静态道具/建筑按材质或磨损档实例化或合并；特征摆件与图腾共享几何/材质；移除 4 类点光源改用加色光斑；阴影手工失效 + 按需重绘；ultra 后处理 MSAA 4→2、bloom 6→4 级；动物不投影 |
+| 4 | `5404b66` | 分级 `PerformanceGovernor`（标签→LOD→DPR→装饰，带滞回与缓慢回升，不重建 Canvas）；运行时 `perf` 阶梯写入 store；低帧率按 0.1s 切片追赶模拟；`perf:check` 门禁与 `tests/perf-runtime.test.ts` |
+| 5 | 本次提交 | 碰撞查询按「artifacts/containers 引用 + 搬运/就座状态」缓存每个区块的 live collider patch，静止世界不再每次碰撞检测全量重扫 artifact |
+
+最终基线（相同环境与方法：RTX 4070、1280×760、DPR 1、normal 档、headless Chromium D3D11、合成 agent）：
+
+| 合成 agent（总 actor） | 改造前 draw calls/帧 | 改造后 draw calls/帧 | 改造前 6× CPU 节流 FPS | 改造后 6× CPU 节流 FPS |
+| --- | ---: | ---: | ---: | ---: |
+| 0（3） | 337 | 149 | 37 | 35 |
+| 30（33） | 851 | 175 | 22 | 35 |
+| 60（63） | 1,382 | 173 | 13 | 34 |
+| 100（103） | 2,093 | 169 | 10 | 33 |
+| 150（153） | 2,984 | 176 | 9 | 32 |
+
+补充：
+
+- 每 agent 边际 draw calls 从 **17.5** 降到约 **0.18**；空场景从 337 降到约 145–150（多次运行 132–150）。
+- 75–150 个 agent 时 draw calls 基本不随人数增长（近景完整骨架 12 个封顶 + 远景按 16 种 MBTI 类型实例化 + 标签 1 次绘制）。
+- `npm run perf:check` 当前输出：0 agents ≈132–149 draws、100 agents ≈168–171 draws（预算 200 / 260）。
+- 注意：阶段 2 同时修复了 MBTI 模板从未匹配成功（GLTFLoader 将空格 sanitize 为下划线）的历史 bug，因此近景角色现在真正显示 16Personalities 模型（此前一直是程序化回退模型）。
+- 未覆盖/后续可做：真实集显/移动端矩阵、ultra 4K 实机、真实 WebLLM 推理与 WebGL 的 GPU 竞争实测、`resolveCollisions` 内部分配与空间索引、`ArtifactsLayer` 剩余逐节点微雕与 totem 的完全实例化、更多交互拾取的自动化覆盖。
 
 ---
 

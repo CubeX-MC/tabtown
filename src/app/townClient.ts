@@ -849,7 +849,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     return null;
   };
 
-  setLiveColliderProvider((chunk) => {
+  let colliderCacheArtifacts: SemanticArtifact[] | null = null;
+  let colliderCacheContainers: PhysicalContainer[] | null = null;
+  let colliderCacheKey = '';
+  let colliderCache = new Map<ChunkKey, { skipFootprints: { x: number; z: number; r: number }[]; extras: Collider[] }>();
+  const buildLiveColliderPatch = (chunk: ChunkKey) => {
     const center = chunkCenter(chunk);
     const skipFootprints: { x: number; z: number; r: number }[] = [];
     const extras: Collider[] = [];
@@ -918,6 +922,28 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       extras.push({ type: 'obb', x: cont.pos.x, z: cont.pos.z, hx: 0.46, hz: 0.42, rot: cont.rotY, id: `container_${cont.id}`, destructible: true, kind: 'container' });
     }
     return { skipFootprints, extras };
+  };
+  // 碰撞查询（玩家/动物/生态每帧多次）按「artifacts/containers 引用 + 搬运/就座状态」缓存；
+  // 静止世界里同一区块只构建一次碰撞列表，而不是每次碰撞检测都全量重算。
+  setLiveColliderProvider((chunk) => {
+    const state = useTownStore.getState();
+    let key = body.seatedArtifactId?.() ?? '';
+    if (hauls.size) {
+      key += '|';
+      for (const h of hauls.values()) key += `${h.artifactId}:${h.x.toFixed(2)}:${h.z.toFixed(2)}:${h.rot.toFixed(3)};`;
+    }
+    if (colliderCacheArtifacts !== state.artifacts || colliderCacheContainers !== state.containers || colliderCacheKey !== key) {
+      colliderCacheArtifacts = state.artifacts;
+      colliderCacheContainers = state.containers;
+      colliderCacheKey = key;
+      colliderCache = new Map();
+    }
+    let patch = colliderCache.get(chunk);
+    if (!patch) {
+      patch = buildLiveColliderPatch(chunk);
+      colliderCache.set(chunk, patch);
+    }
+    return patch;
   });
 
   const ejectRelics = (artifact: SemanticArtifact, relicsToDrop: ReturnType<typeof slottedRelicsOf>) => {
