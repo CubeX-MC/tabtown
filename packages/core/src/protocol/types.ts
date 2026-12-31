@@ -235,8 +235,19 @@ export type LinkControlPayload =
   | { type: 'actor_leave'; actorId: string }
   | { type: 'crdt_state_vector'; chunk: ChunkKey; vector: string }
   | { type: 'crdt_update'; chunk: ChunkKey; update: string }
+  | SyncFramePayload
   | { type: 'self_sync'; iv: string; data: string }
   | { type: 'citizen_hello'; from: string; to: string; hostPeerId: PeerId; chunk: ChunkKey };
+
+export interface SyncFramePayload {
+  type: 'sync_frame';
+  transferId: string;
+  seq: number;
+  total: number;
+  chunkB64: string;
+  sha256: string;
+  chunkKey: ChunkKey;
+}
 
 export type NativeLinkPayload =
   | NativeLeaseBidPayload
@@ -424,4 +435,3 @@ export interface EpisodicPostcard {
   leadPos: Vec3;
   highlights: EpisodicHighlight[];
 }
-

@@ -3,9 +3,8 @@ import * as Y from 'yjs';
 import type { EnvelopeSigner } from '../crypto/signing';
 import type { AuthedLink } from '../net/transport';
 import { isDisputeRecord } from '../net/claimShape';
-import { evictOverflowGroundItems } from '../../packages/core/src/protocol/items';
 import { isActivationRecord, isBulletinNote, isGroundItemRecord, isIncidentEvidence, isPhysicalContainer, isPlacedProp, isPortalAnchor, isPoseRecord, isSemanticArtifact, isVoxelEditRecord, isVoxelTagRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
-import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, GroundItemRecord, IncidentEvidence, LinkPayload, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PoseRecord, SemanticArtifact, SignedClaim, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
+import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, GroundItemRecord, IncidentEvidence, LinkPayload, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PoseRecord, SemanticArtifact, SignedClaim, SignedEnvelope, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
 import { chunkAt, chunkDistance } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
 import { chunkDbName, chunkDbPrefix, DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, ROOM_DB_PREFIX, writeCold } from './coldStore';
@@ -24,10 +23,12 @@ import {
 } from '../../packages/core/src/protocol/landmarks';
 import { composeAnimals, isAnimalRecord, MAX_ANIMALS_PER_CHUNK, type AnimalRecord } from '../../packages/core/src/protocol/ecology';
 import { SOFT_CAPS as CORE_SOFT_CAPS } from '../../packages/core/src/protocol/constants';
+import { verifyIncomingChunkUpdate, writeCollectionEntry, type CrdtCollectionName } from '../../packages/core/src/protocol/crdtFirewall';
+import { createSyncFrameReassembler, encodeCrdtUpdatePayloads } from '../../packages/core/src/net/syncFrame';
 import { isMediaRelicMeta, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
 import { composeArtifacts, isArtifactStateRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
 import { composeNotes, composePortals, composeProps } from './overlays';
-import { createRecordVerifier, enforceBuildLimits, isFromFuture, readRecords, readSignedRecords } from './records';
+import { createRecordVerifier, enforceBuildLimits, readRecords, readSignedRecords } from './records';
 import { supersededEdits } from './voxelSync';
 import { t } from '../i18n';
 
@@ -45,6 +46,10 @@ type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness
 /** 依附于某个摆件的记录，拆除时一并清理 */
 const ATTACHED: readonly Collection[] = ['witness', 'activations', 'poses'];
 export type NoteCollection = 'notes' | 'knowledge';
+const ALL_COLLECTIONS: readonly Collection[] = [
+  'props', 'notes', 'knowledge', 'log', 'portals', 'witness', 'activations', 'poses', 'voxels', 'voxelTags',
+  'disputes', 'artifacts', 'artifactStates', 'groundItems', 'containers', 'incidents', 'crops', 'animals', 'relics', 'landmarks',
+];
 
 export interface ChunkView {
   props: PlacedProp[];
@@ -103,25 +108,21 @@ export interface WorldDeps {
 
 const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [], groundItems: [], containers: [], incidents: [], crops: [], animals: [], relics: [], landmarks: [] };
 const MAX_DISPUTES = CORE_SOFT_CAPS.disputes;
-const SOFT_CAPS: Partial<Record<Collection, number>> = CORE_SOFT_CAPS;
 /** 编辑记录超过此数时，顺手清掉已被完全覆盖的旧记录 */
 const VOXEL_PRUNE_ABOVE = 600;
 
 const byNewest = <T extends { createdAt: number }>(a: T, b: T) => b.createdAt - a.createdAt;
-/** 裁剪顺序用；无效或未来时间按 0 计，最先被清掉 */
-const createdAtOf = (env: unknown): number => {
-  const at = Number((env as { payload?: { createdAt?: unknown } } | null)?.payload?.createdAt) || 0;
-  return isFromFuture(at) ? 0 : at;
-};
-
 /**
  * 每个区块一份 Y.Doc，经可靠通道做增量同步：
  *   状态向量 → 对方回传缺失的差异；若发现对方领先，再回以自己的状态向量索取。
  */
 export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onServed, onCold, roomId, trustedBy }: WorldDeps) => {
   const chunks = new Map<ChunkKey, ChunkDoc>();
+  /** Serializes open/close lifecycle work per chunk key. */
+  const chunkLocks = new Map<ChunkKey, Promise<void>>();
   /** 自上次重建视图以来文档发生变化的区块；只重建这些区块，其余保留旧引用 */
   const dirtyChunks = new Set<ChunkKey>();
+  const syncFrames = createSyncFrameReassembler();
   const restoring = new Map<string, { link: AuthedLink; chunk: ChunkKey; ids: Set<string>; isCarrier: boolean }>();
   const asked = new Set<string>(); // 主动向“见闻”持有者索取过的 区块|节点
 
@@ -205,10 +206,24 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     refreshScheduler.schedule();
   };
   // 验签完成是异步的：此前重建过的区块要重新标脏，否则新通过验证的记录不会出现在视图里
+  /** Invalid persisted entries discovered asynchronously are purged instead of lingering forever. */
+  const purgeInvalidEntry = (env: SignedEnvelope<unknown>) => {
+    for (const [chunk, entry] of chunks) {
+      for (const name of ALL_COLLECTIONS) {
+        const map = entry.doc.getMap<unknown>(name);
+        for (const [id, raw] of map.entries()) {
+          if (raw !== env) continue;
+          entry.doc.transact(() => map.delete(id));
+          dirtyChunks.add(chunk);
+        }
+      }
+    }
+    scheduleRefresh();
+  };
   const verifier = createRecordVerifier(() => {
     for (const key of chunks.keys()) dirtyChunks.add(key);
     scheduleRefresh();
-  });
+  }, purgeInvalidEntry);
 
   const vectorPayload = (chunk: ChunkKey, doc: Y.Doc): LinkPayload => ({
     type: 'crdt_state_vector',
@@ -222,7 +237,17 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     interested.forEach((link) => send(link, vectorPayload(chunk, entry.doc)));
   };
 
-  const open = (chunk: ChunkKey) => {
+  const runChunkExclusive = (chunk: ChunkKey, operation: () => void | Promise<void>): Promise<void> => {
+    const previous = chunkLocks.get(chunk) ?? Promise.resolve();
+    const next = previous.then(operation, operation);
+    const tracked = next.finally(() => {
+      if (chunkLocks.get(chunk) === tracked) chunkLocks.delete(chunk);
+    });
+    chunkLocks.set(chunk, tracked);
+    return tracked;
+  };
+
+  const openNow = (chunk: ChunkKey) => {
     if (chunks.has(chunk)) return;
     const doc = new Y.Doc();
     const persistence = new IndexeddbPersistence(chunkDbName(chunk, roomId), doc);
@@ -233,27 +258,58 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       scheduleRefresh();
       if (origin === persistence) return; // 落盘数据载入后由 synced 统一对账
       const from = links().find((l) => l === origin);
-      const payload: LinkPayload = { type: 'crdt_update', chunk, update: toBase64(update) };
-      links()
+      const payloads = encodeCrdtUpdatePayloads(chunk, update);
+      const targets = links()
         .filter((l) => l !== origin && l.interest.includes(chunk))
         // 转发只补上“与来源互不相连”的节点，已直连来源的节点会自己收到
-        .filter((l) => !from || chunkDistance(from.chunk, l.chunk) > 1)
-        .forEach((l) => send(l, payload));
+        .filter((l) => !from || chunkDistance(from.chunk, l.chunk) > 1);
+      for (const payload of payloads) targets.forEach((l) => send(l, payload));
     });
     persistence.once('synced', () => {
+      if (chunks.get(chunk)?.persistence !== persistence) return;
       dirtyChunks.add(chunk);
       scheduleRefresh();
       shareVector(chunk, links());
     });
   };
 
-  const close = (chunk: ChunkKey) => {
+  const open = (chunk: ChunkKey): Promise<void> => {
+    if (chunks.has(chunk)) return Promise.resolve();
+    if (!chunkLocks.has(chunk)) {
+      openNow(chunk);
+      return Promise.resolve();
+    }
+    // Reopening waits for the previous close's persistence.destroy() to finish.
+    return runChunkExclusive(chunk, () => {
+      if (!chunks.has(chunk)) openNow(chunk);
+    });
+  };
+
+  const destroyEntry = async (entry: ChunkDoc) => {
+    try {
+      await entry.persistence.destroy();
+    } catch (err) {
+      console.warn('[yjs] 关闭持久化失败', err);
+    } finally {
+      entry.doc.destroy();
+    }
+  };
+
+  const close = (chunk: ChunkKey): Promise<void> => {
+    if (chunkLocks.has(chunk)) {
+      return runChunkExclusive(chunk, async () => {
+        const entry = chunks.get(chunk);
+        if (!entry) return;
+        chunks.delete(chunk);
+        dirtyChunks.delete(chunk);
+        await destroyEntry(entry);
+      });
+    }
     const entry = chunks.get(chunk);
-    if (!entry) return;
+    if (!entry) return Promise.resolve();
     chunks.delete(chunk);
     dirtyChunks.delete(chunk);
-    entry.persistence.destroy().catch((err: unknown) => console.warn('[yjs] 关闭持久化失败', err));
-    entry.doc.destroy();
+    return runChunkExclusive(chunk, () => destroyEntry(entry));
   };
 
   /** 等验签完成后再清点真正可见的条目，伪造记录不会触发光波 */
@@ -266,11 +322,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     if (visible) onRestored?.({ link: pending.link, chunk: pending.chunk, count: visible, isCarrier: pending.isCarrier });
   };
 
-  const applyFrom = (chunk: ChunkKey, entry: ChunkDoc, update: Uint8Array, link: AuthedLink) => {
-    const metAt = Math.max(link.connectedAt, entry.openedAt);
-    const before = historyKeys(entry.doc, metAt);
-    Y.applyUpdate(entry.doc, update, link);
-    const added = [...historyKeys(entry.doc, metAt)].filter((id) => !before.has(id));
+  const trackAddedHistory = (chunk: ChunkKey, entry: ChunkDoc, added: string[], link: AuthedLink) => {
     if (!added.length) return;
     const key = `${chunk}|${link.peerId}`;
     const pending = restoring.get(key);
@@ -279,23 +331,52 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     restoring.set(key, { link, chunk, ids: new Set(added), isCarrier });
     setTimeout(() => settleRestoration(key), RESTORE_SETTLE_MS);
   };
+  const applyFrom = (chunk: ChunkKey, entry: ChunkDoc, update: Uint8Array, link: AuthedLink) => {
+    const metAt = Math.max(link.connectedAt, entry.openedAt);
+    const before = historyKeys(entry.doc, metAt);
+    Y.applyUpdate(entry.doc, update, link);
+    const added = [...historyKeys(entry.doc, metAt)].filter((id) => !before.has(id));
+    trackAddedHistory(chunk, entry, added, link);
+  };
+  const applyAcceptedEntries = (
+    chunk: ChunkKey,
+    entry: ChunkDoc,
+    accepted: Array<{ collection: CrdtCollectionName; key: string; value: unknown }>,
+    link: AuthedLink,
+  ) => {
+    const metAt = Math.max(link.connectedAt, entry.openedAt);
+    const before = historyKeys(entry.doc, metAt);
+    entry.doc.transact(() => {
+      for (const item of accepted) entry.doc.getMap(item.collection).set(item.key, item.value);
+    }, link);
+    const added = [...historyKeys(entry.doc, metAt)].filter((id) => !before.has(id));
+    trackAddedHistory(chunk, entry, added, link);
+  };
+  const acceptIncomingUpdate = (chunk: ChunkKey, entry: ChunkDoc, update: Uint8Array, link: AuthedLink) => {
+    try {
+      const verdict = verifyIncomingChunkUpdate(entry.doc, update, {
+        apply: false,
+        onAcceptedEntry: (env) => verifier.trust(env),
+      });
+      if (verdict.salvaged && verdict.accepted?.length) {
+        return applyAcceptedEntries(chunk, entry, verdict.accepted, link);
+      }
+      if (!verdict.ok) {
+        console.warn('[yjs] 拒绝入站 CRDT 更新', verdict.reason, verdict.detail);
+        return;
+      }
+      return applyFrom(chunk, entry, update, link);
+    } catch (err) {
+      console.warn('[yjs] 丢弃无法解析的同步数据', err);
+    }
+  };
 
   const write = <T extends { id: string }>(chunk: ChunkKey, name: Collection, record: T, as: EnvelopeSigner = signer): boolean => {
     const entry = chunks.get(chunk);
     if (!entry) return false;
-    const map = entry.doc.getMap<unknown>(name);
     const env = as.sign(record);
     verifier.trust(env);
-    entry.doc.transact(() => {
-      map.set(record.id, env);
-      const cap = SOFT_CAPS[name];
-      if (!cap || map.size <= cap) return;
-      [...map.entries()]
-        .sort(([, a], [, b]) => createdAtOf(a) - createdAtOf(b))
-        .slice(0, map.size - cap)
-        .forEach(([id]) => map.delete(id));
-    });
-    return true;
+    return writeCollectionEntry(entry.doc, name, record.id, env, { author: as.peerId });
   };
 
   /** 改动多个区块：已打开的实时同步，未打开的直接落盘，下次到访时随常规对账传播 */
@@ -317,17 +398,29 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     /** 新连接建立或对方移动窗口后，对共同关注的区块对账 */
     syncWith: (link: AuthedLink) => [...chunks.keys()].forEach((k) => shareVector(k, [link])),
     receive: (payload: LinkPayload, link: AuthedLink) => {
+      if (payload.type === 'sync_frame') {
+        const assembled = syncFrames.feed(payload, link.peerId);
+        if (assembled.status === 'pending') return;
+        if (assembled.status === 'rejected') {
+          console.warn('[yjs] 拒绝 sync_frame 分片', assembled.reason, assembled.transferId);
+          return;
+        }
+        const entry = chunks.get(assembled.chunkKey);
+        if (!entry) return onCold?.(assembled.payload, link);
+        return acceptIncomingUpdate(assembled.chunkKey, entry, assembled.bytes, link);
+      }
       if (payload.type !== 'crdt_state_vector' && payload.type !== 'crdt_update') return;
       const entry = chunks.get(payload.chunk);
       if (!entry) return onCold?.(payload, link);
       try {
         if (payload.type === 'crdt_update') {
-          return applyFrom(payload.chunk, entry, fromBase64(payload.update), link);
+          const update = fromBase64(payload.update);
+          return acceptIncomingUpdate(payload.chunk, entry, update, link);
         }
         const remote = fromBase64(payload.vector);
         const diff = Y.encodeStateAsUpdate(entry.doc, remote);
         if (diff.length > EMPTY_UPDATE_BYTES) {
-          send(link, { type: 'crdt_update', chunk: payload.chunk, update: toBase64(diff) });
+          for (const outgoing of encodeCrdtUpdatePayloads(payload.chunk, diff)) send(link, outgoing);
           onServed?.(link);
         }
         const local = Y.decodeStateVector(Y.encodeStateVector(entry.doc));
@@ -438,17 +531,8 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       return write(chunk, 'animals', record, as);
     },
     putGroundItem: (chunk: ChunkKey, record: GroundItemRecord, as: EnvelopeSigner = signer): boolean => {
-      const entry = chunks.get(chunk);
-      if (!entry) return false;
-      const ok = write(chunk, 'groundItems', record, as);
-      if (ok) {
-        const overflow = evictOverflowGroundItems([...entry.view.groundItems, record]);
-        if (overflow.length) {
-          const map = entry.doc.getMap('groundItems');
-          entry.doc.transact(() => overflow.forEach((id) => map.delete(id)));
-        }
-      }
-      return ok;
+      if (!chunks.has(chunk)) return false;
+      return write(chunk, 'groundItems', record, as);
     },
     removeGroundItem: (chunk: ChunkKey, id: string) => chunks.get(chunk)?.doc.getMap('groundItems').delete(id),
     putContainer: (chunk: ChunkKey, record: PhysicalContainer, as: EnvelopeSigner = signer): boolean =>
@@ -493,7 +577,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     activate: async (record: ActivationRecord, keys: readonly ChunkKey[]) => {
       const env = signer.sign(record);
       verifier.trust(env);
-      await putInto(keys, (doc) => void doc.getMap('activations').set(record.id, env));
+      await putInto(keys, (doc) => void writeCollectionEntry(doc, 'activations', record.id, env));
     },
     addNote: (chunk: ChunkKey, collection: NoteCollection, note: BulletinNote) => write(chunk, collection, note),
     removeNote: (chunk: ChunkKey, collection: NoteCollection, id: string) =>
@@ -508,7 +592,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     addPortal: async (anchor: PortalAnchor) => {
       const env = signer.sign(anchor);
       verifier.trust(env);
-      await putInto([anchor.sourceChunk, anchor.targetChunk], (doc) => void doc.getMap('portals').set(anchor.id, env));
+      await putInto([anchor.sourceChunk, anchor.targetChunk], (doc) => void writeCollectionEntry(doc, 'portals', anchor.id, env));
     },
     removePortal: (anchor: PortalAnchor) => putInto([anchor.sourceChunk, anchor.targetChunk], (doc) => doc.getMap('portals').delete(anchor.id)),
     portalsIn: async (chunk: ChunkKey): Promise<PortalAnchor[]> => {
@@ -540,7 +624,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       if (write(chunk, 'disputes', record)) return;
       const env = signer.sign(record);
       verifier.trust(env);
-      await putInto([chunk], (doc) => void doc.getMap('disputes').set(record.id, env));
+      await putInto([chunk], (doc) => void writeCollectionEntry(doc, 'disputes', record.id, env));
     },
     addLog: (chunk: ChunkKey, entry: WorldLogEntry) => write(chunk, 'log', entry),
     writeVoxelEdit: (chunk: ChunkKey, record: VoxelEditRecord): boolean => {
@@ -558,7 +642,9 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     openChunks: (): ChunkKey[] => [...chunks.keys()],
     close: () => {
       refreshScheduler.cancel();
-      [...chunks.keys()].forEach(close);
+      syncFrames.clear();
+      const keys = new Set<ChunkKey>([...chunks.keys(), ...chunkLocks.keys()]);
+      return Promise.all([...keys].map((chunk) => close(chunk))).then(() => undefined);
     },
   };
 };

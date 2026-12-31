@@ -23,6 +23,10 @@ export interface NativeHostOptions {
   pos: () => Vec3;
   /** Optional shared Y.Doc accessor so WebRTC mode syncs nativeAgents/nativeSponsors over CRDT. */
   docOf?: (chunk: ChunkKey) => Y.Doc;
+  /** Optional non-creating check used to avoid instantiating an unloaded chunk doc. */
+  hasDoc?: (chunk: ChunkKey) => boolean;
+  /** Optional list of currently loaded chunk docs to prune moved natives without caching Y.Doc refs. */
+  knownChunks?: () => Iterable<ChunkKey>;
   /** When true (unified WebRTC mesh), suppress browser-unknown legacy beacon/genesis/sponsor broadcasts. */
   isWebRtc?: boolean;
   rental?: Partial<ComputeRentalConfig>;
@@ -38,7 +42,6 @@ export interface NativeHostOptions {
 }
 
 const BEACON_MS = 60_000;
-const STORE_KEY = 'state:natives';
 const REDEEMED_KEY = 'state:nativeRedeemed';
 const REWARD_PREFIX = 'native-reward-';
 
@@ -47,19 +50,23 @@ const encode = (doc: Y.Doc): string => Buffer.from(Y.encodeStateAsUpdate(doc)).t
 export const createNativeHost = async (opts: NativeHostOptions) => {
   const { signer, now } = opts;
   const registry = createNativeRegistry(now);
-  const docs = new Map<ChunkKey, Y.Doc>();
+  const fallbackDocs = new Map<ChunkKey, Y.Doc>();
+  const borrowedChunks = new Set<ChunkKey>();
   const requested = new Map<ChunkKey, number>();
   let lastBeaconAt = 0;
 
   const docOf = (chunk: ChunkKey): Y.Doc => {
-    const existing = docs.get(chunk);
-    if (existing) return existing;
-    const doc = opts.docOf ? opts.docOf(chunk) : new Y.Doc();
-    docs.set(chunk, doc);
-    return doc;
+    borrowedChunks.add(chunk);
+    if (opts.docOf) return opts.docOf(chunk);
+    let fallback = fallbackDocs.get(chunk);
+    if (!fallback) {
+      fallback = new Y.Doc();
+      fallbackDocs.set(chunk, fallback);
+    }
+    return fallback;
   };
-  const save = () =>
-    void opts.storage.set(STORE_KEY, [...docs].map(([chunk, doc]) => [chunk, encode(doc)]));
+  const hasExistingDoc = (chunk: ChunkKey): boolean =>
+    opts.hasDoc ? opts.hasDoc(chunk) : Boolean(opts.docOf) && borrowedChunks.has(chunk) || fallbackDocs.has(chunk);
   const applyState = (chunk: ChunkKey, update: string) => {
     try {
       const doc = docOf(chunk);
@@ -68,18 +75,15 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
       // Repair our own replica if the peer's copy carried something we reject.
       pruneMoved(doc, chunk, registry);
       for (const s of registry.list(chunk)) writeNativeDoc(doc, registry, s.nativeId);
-      save();
     } catch {
       // A malformed update from a stranger is dropped; our replica is unchanged.
     }
   };
 
-  for (const [chunk, update] of (await opts.storage.get<[ChunkKey, string][]>(STORE_KEY)) ?? []) applyState(chunk, update);
-
   const persist = (record: NativeRecord) => {
     writeNativeDoc(docOf(record.state.chunk), registry, record.state.nativeId);
-    for (const [chunk, doc] of docs) pruneMoved(doc, chunk, registry);
-    save();
+    const chunks = opts.knownChunks ? [...opts.knownChunks()] : [...borrowedChunks];
+    for (const chunk of chunks) pruneMoved(docOf(chunk), chunk, registry);
   };
   const send = <T>(payload: T, to?: PeerId) => {
     const env = signer.sign(payload);
@@ -193,7 +197,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
           if (applied.ok) {
             persist(applied.record);
             sayFrom(commit);
-          } else if (commit.payload.chunk && docs.has(commit.payload.chunk)) requestChunk(commit.payload.chunk, from);
+          } else if (commit.payload.chunk && hasExistingDoc(commit.payload.chunk)) requestChunk(commit.payload.chunk, from);
           return true;
         }
         case 'native_cosign_request':
@@ -221,7 +225,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
           return true;
         }
         case 'native_doc_request': {
-          const doc = p.chunk ? docs.get(p.chunk) : undefined;
+          const doc = p.chunk && (opts.hasDoc ? opts.hasDoc(p.chunk) : hasExistingDoc(p.chunk)) ? docOf(p.chunk) : undefined;
           if (doc?.getMap(NATIVE_MAP).size) send({ type: 'native_doc_state', chunk: p.chunk, update: encode(doc) }, from);
           return true;
         }
@@ -279,17 +283,20 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
       return { ok: true as const, claimId: claim.terms.claimId, eventSeq: env.seq };
     },
     syncChunk: (chunk: ChunkKey, doc: Y.Doc): boolean => {
-      docs.set(chunk, doc);
+      borrowedChunks.add(chunk);
       const changed = readNativeDoc(doc, registry);
       pruneMoved(doc, chunk, registry);
       for (const s of registry.list(chunk)) writeNativeDoc(doc, registry, s.nativeId);
-      if (changed) save();
       return changed;
     },
     gather: cradle.gather,
     cosign: cradle.cosign,
     view: () => ({ natives: registry.list(), rental: engine.stats(), invites: cradle.invites() }),
-    chunkState: (chunk: ChunkKey): string | null => (docs.has(chunk) ? encode(docs.get(chunk)!) : null),
+    chunkState: (chunk: ChunkKey): string | null => {
+      if (!hasExistingDoc(chunk)) return null;
+      const doc = opts.docOf ? opts.docOf(chunk) : fallbackDocs.get(chunk);
+      return doc ? encode(doc) : null;
+    },
   };
 };
 

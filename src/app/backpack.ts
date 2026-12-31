@@ -1,5 +1,5 @@
 import * as Y from 'yjs';
-import { kvGet, kvSet } from '../crypto/idb';
+import { readRoomStorage, writeRoomStorage } from '../state/roomStorage';
 import type { AuthedLink, Transport } from '../net/transport';
 import { fromBase64, toBase64 } from '../state/base64';
 import { digestDoc, isAheadOf, readCold, writeCold } from '../state/coldStore';
@@ -34,16 +34,19 @@ export interface BackpackDeps {
   onServed: (receiver: PeerId) => void;
   /** 旅人带来了濒危遗迹的消息 */
   onRuins: (link: AuthedLink, digest: ChunkDigest) => void;
+  /** Room namespace for carried digests and cold chunk reads/writes. */
+  roomId?: string;
 }
 
 export const createBackpack = (deps: BackpackDeps) => {
   const { world, transport, isSeeding } = deps;
+  const roomId = deps.roomId;
   const carried = new Map<ChunkKey, Carried>(); // 我持有完整副本的荒野
   const heard = new Map<ChunkKey, Map<PeerId, ChunkDigest>>(); // 别人声称持有的
   const pulls = new Map<string, number>();
 
   const persist = () => {
-    kvSet(STORE_KEY, [...carried.values()]).catch((err: unknown) => console.warn('[backpack] 保存失败', err));
+    writeRoomStorage(STORE_KEY, roomId, [...carried.values()]).catch((err: unknown) => console.warn('[backpack] 保存失败', err));
   };
   const evict = () => {
     const [first] = carried.keys();
@@ -66,7 +69,7 @@ export const createBackpack = (deps: BackpackDeps) => {
   };
 
   const pullCold = async (chunk: ChunkKey, link: AuthedLink) => {
-    const vector = await readCold(chunk, (doc) => toBase64(Y.encodeStateVector(doc)));
+    const vector = await readCold(chunk, (doc) => toBase64(Y.encodeStateVector(doc)), roomId);
     transport().send(link, { type: 'crdt_state_vector', chunk, vector });
   };
   const pull = (chunk: ChunkKey, link: AuthedLink, digest: ChunkDigest) => {
@@ -85,7 +88,7 @@ export const createBackpack = (deps: BackpackDeps) => {
 
   const answerCold = async (payload: Extract<ColdPayload, { type: 'crdt_state_vector' }>, link: AuthedLink) => {
     if (!carried.has(payload.chunk)) return;
-    const update = await readCold(payload.chunk, (doc) => Y.encodeStateAsUpdate(doc, fromBase64(payload.vector)));
+    const update = await readCold(payload.chunk, (doc) => Y.encodeStateAsUpdate(doc, fromBase64(payload.vector)), roomId);
     if (update.length <= EMPTY_UPDATE_BYTES) return;
     deps.onServed(link.peerId);
     transport().send(link, { type: 'crdt_update', chunk: payload.chunk, update: toBase64(update) });
@@ -96,8 +99,8 @@ export const createBackpack = (deps: BackpackDeps) => {
     pulls.delete(key);
     if (!askedAt || Date.now() - askedAt > PULL_TTL_MS) return; // 只接受自己索取过的数据
     const before = carried.get(payload.chunk)?.stateHash;
-    await writeCold(payload.chunk, (doc) => Y.applyUpdate(doc, fromBase64(payload.update)));
-    const digest = await readCold(payload.chunk, (doc) => digestDoc(payload.chunk, doc));
+    await writeCold(payload.chunk, (doc) => Y.applyUpdate(doc, fromBase64(payload.update)), roomId);
+    const digest = await readCold(payload.chunk, (doc) => digestDoc(payload.chunk, doc), roomId);
     if (digest.propCount === 0 || digest.stateHash === before) return;
     carry(digest, carried.get(payload.chunk)?.isMine ?? false);
     announce(digest); // 告诉邻居：旅人离开后也能从我这里取回
@@ -106,7 +109,7 @@ export const createBackpack = (deps: BackpackDeps) => {
 
   return {
     load: async () => {
-      const stored = await kvGet<Carried[]>(STORE_KEY);
+      const stored = await readRoomStorage<Carried[]>(STORE_KEY, roomId);
       if (Array.isArray(stored)) stored.forEach((d) => carried.set(d.chunk, d));
     },
     /** 离开前调用：窗口内有我作品的荒野都记入背包 */
@@ -147,7 +150,7 @@ export const createBackpack = (deps: BackpackDeps) => {
     /** 供自己的另一台设备比对：每片荒野的状态向量 */
     vectors: async (): Promise<Record<string, string>> => {
       const vectors: Record<string, string> = {};
-      for (const chunk of carried.keys()) vectors[chunk] = await readCold(chunk, (doc) => toBase64(Y.encodeStateVector(doc)));
+      for (const chunk of carried.keys()) vectors[chunk] = await readCold(chunk, (doc) => toBase64(Y.encodeStateVector(doc)), roomId);
       return vectors;
     },
     /** 对方缺少的荒野内容 */
@@ -157,7 +160,9 @@ export const createBackpack = (deps: BackpackDeps) => {
         const vector = vectors[chunk] ? fromBase64(vectors[chunk]) : new Uint8Array([0]);
         // 差异里总会带上删除记录，只看长度会让两台设备没完没了地互发
         const update = await readCold(chunk, (doc) =>
-          isAheadOf(Y.decodeStateVector(Y.encodeStateVector(doc)), Y.decodeStateVector(vector)) ? Y.encodeStateAsUpdate(doc, vector) : null);
+          isAheadOf(Y.decodeStateVector(Y.encodeStateVector(doc)), Y.decodeStateVector(vector)) ? Y.encodeStateAsUpdate(doc, vector) : null,
+          roomId,
+        );
         if (update) updates.push({ chunk, update });
       }
       return updates;
@@ -166,7 +171,7 @@ export const createBackpack = (deps: BackpackDeps) => {
     adopt: async (chunk: ChunkKey, update: Uint8Array): Promise<void> => {
       if (chunk === '0_0') return; // 广场由在场的人直接同步
       await world().absorb(chunk, update);
-      const digest = world().digestOf(chunk) ?? (await readCold(chunk, (doc) => digestDoc(chunk, doc)));
+      const digest = world().digestOf(chunk) ?? (await readCold(chunk, (doc) => digestDoc(chunk, doc), roomId));
       if (digest.propCount === 0 || digest.stateHash === carried.get(chunk)?.stateHash) return;
       carry(digest, true);
       announce(digest);

@@ -690,12 +690,16 @@ describe('v2.3 post-audit: v2.1/v2.2 wire parity, stdio EOF, glare hardening & c
     });
     const remoteDoc = new Y.Doc();
     remoteDoc.getMap('artifacts').set('gate-1', browserSigner.sign(gateArt));
-    remoteDoc.getMap('artifactStates').set(`gate-1:${daemon.peerId.slice(0, 12)}`, createSigner(generateSecretKeyHex()).sign({
+    msgHandler!(browserSigner.sign({ type: 'crdt_update', chunk: '0_0', update: bytesToBase64(Y.encodeStateAsUpdate(remoteDoc)) }), browserSigner.peerId);
+    const seenAfterCreate = (daemon.readResource('town://artifacts') as Array<{ artifactId: string; stateText: string }>).find((a) => a.artifactId === 'gate-1');
+    expect(seenAfterCreate?.stateText).toBe('locked');
+    const forgedDoc = new Y.Doc();
+    forgedDoc.getMap('artifactStates').set(`gate-1:${daemon.peerId.slice(0, 12)}`, createSigner(generateSecretKeyHex()).sign({
       id: `gate-1:${daemon.peerId.slice(0, 12)}`, artifactId: 'gate-1', actorPeerId: daemon.peerId,
       createdAt: Date.now() + 100, stateText: 'forged', holderPeerId: browserSigner.peerId,
       parentKind: 'chunk_ground', parentId: '0_0', pos: { x: 0, y: 0, z: 8 }, historyTail: [],
     }));
-    msgHandler!(browserSigner.sign({ type: 'crdt_update', chunk: '0_0', update: bytesToBase64(Y.encodeStateAsUpdate(remoteDoc)) }), browserSigner.peerId);
+    msgHandler!(browserSigner.sign({ type: 'crdt_update', chunk: '0_0', update: bytesToBase64(Y.encodeStateAsUpdate(forgedDoc)) }), browserSigner.peerId);
     const seenAfterReject = (daemon.readResource('town://artifacts') as Array<{ artifactId: string; stateText: string }>).find((a) => a.artifactId === 'gate-1');
     expect(seenAfterReject?.stateText).toBe('locked');
     expect(isSignedClaim(keyClaim)).toBe(true);

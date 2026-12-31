@@ -450,7 +450,7 @@ describe('Wave 2 P0 architecture consolidation', () => {
     wsAdapter.onMessage((env) => receivedWs.push(env));
     await wsAdapter.start();
     const goodEnv = otherPeer.sign({ type: 'actor_leave', actorId: 'a' });
-    lastWs!.onmessage?.({ data: 'x'.repeat(65_000) });
+    lastWs!.onmessage?.({ data: 'x'.repeat(130_000) });
     lastWs!.onmessage?.({ data: JSON.stringify({ channel: 'wrong-topic', envelope: goodEnv }) });
     lastWs!.onmessage?.({ data: JSON.stringify({ to: otherPeer.peerId, envelope: goodEnv }) });
     lastWs!.onmessage?.({ data: JSON.stringify({ envelope: goodEnv }) });

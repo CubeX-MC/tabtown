@@ -90,7 +90,7 @@ export const App = () => {
       const normRoom = normalizeRoomId(new URLSearchParams(window.location.search).get('room') ?? undefined);
       const roomId = normRoom === DEFAULT_ROOM_ID ? undefined : normRoom;
       const [relays, mutes, reputation, isSeeding, delegation, devices, materials, claims, sovereign, sovereignKeyPeerId, playerState] = await Promise.all([
-        loadRelayConfig(), loadMutes(), loadReputation(), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(), loadMaterials(), loadExchange(), loadSovereignIdentity(), readStoredSovereignPeerId(), loadPlayerState(roomId, identity.peerId),
+        loadRelayConfig(), loadMutes(), loadReputation(roomId), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(), loadMaterials(roomId), loadExchange(roomId), loadSovereignIdentity(), readStoredSovereignPeerId(), loadPlayerState(roomId, identity.peerId),
       ]);
       let customIce: ReturnType<typeof parseCustomIceJson> = { stun: [], turn: [] };
       try {

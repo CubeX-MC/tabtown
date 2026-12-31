@@ -84,7 +84,10 @@ import {
   chunkStateHash,
   CRDT_REFRESH_COALESCE_MS,
   createCoalescedScheduler,
+  createSyncFrameReassembler,
+  encodeCrdtUpdatePayloads,
   isAheadOf,
+  normalizeRoomId,
   retrieveMemories,
   touchSocialLedger,
   type CoalescedScheduler,
@@ -150,6 +153,8 @@ import {
   toStateRecord,
   TRANSFORM_HZ,
   verifyPow,
+  verifyIncomingChunkUpdate,
+  writeCollectionEntry,
   type ReputationState,
   type Subscription,
   WEAK_HP,
@@ -346,6 +351,7 @@ import {
   type MediaRelicMeta,
 } from 'tabtown-core';
 import { createDaemonArchiveStore } from './archiveStore.js';
+import { createChunkStore, createMemoryChunkStore, type ChunkStore } from './adapters/chunkStore.js';
 import type { ExtendedTransportAdapter } from './adapters/webrtc.js';
 import { createNativeHost } from './native.js';
 import { createBudgetGate, type BudgetConfig, type BudgetGate, type BudgetUsage } from './sandbox/budgetGate.js';
@@ -415,6 +421,14 @@ export interface DaemonOptions {
   now?: () => number;
   /** Optional filesystem directory for persistent Lost Media Archivist Mode */
   archiveDir?: string;
+  /** Optional root directory for chunk `.ydoc` snapshots (defaults to file storage dirname). */
+  dataDir?: string;
+  /** Optional explicit chunk-store root directory overriding `dataDir`. */
+  chunkStoreDir?: string;
+  /** Room namespace for chunk snapshots; defaults to the transport's roomId or `town`. */
+  roomId?: string;
+  /** Debounce for chunk snapshot writes (defaults to 4000ms). */
+  chunkFlushDebounceMs?: number;
 }
 
 interface ChatRecord extends Pick<ChatPayload, 'targetActorId' | 'targetName'> {
@@ -464,6 +478,7 @@ const MAX_NAME_LEN = MAX_NAME_LENGTH;
 const MAX_VOXEL_CELLS_PER_EDIT = 64;
 const MAX_UNTRACKED_CHUNK_DOCS = 16;
 const MAX_MEDIA_SLICE_B64 = Math.ceil((MEDIA_CHUNK_SLICE_BYTES * 4) / 3) + 8;
+const memoryChunkStores = new WeakMap<object, Map<string, { store: ChunkStore; snapshots: Map<ChunkKey, Uint8Array> }>>();
 
 const isBoundedChunkKey = (value: unknown): value is ChunkKey => {
   if (typeof value !== 'string' || !/^-?\d{1,3}_-?\d{1,3}$/.test(value)) return false;
@@ -597,6 +612,30 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     remoteActors.get(`${p.slice(0, 24)}:self`) ?? [...remoteActors.values()].find((a) => a.ownerPeerId === p);
   const chunkDocs = new Map<ChunkKey, Y.Doc>();
   const chunkRefreshers = new Map<ChunkKey, CoalescedScheduler>();
+  const configuredChunkRoot = opts.chunkStoreDir ?? opts.dataDir ?? (opts.storage as { dataDir?: string }).dataDir;
+  const transportRoomId = (opts.transport as unknown as { roomId?: string }).roomId;
+  const chunkRoomId = normalizeRoomId(opts.roomId ?? transportRoomId);
+  let chunkStore: ChunkStore;
+  if (typeof configuredChunkRoot === 'string' && configuredChunkRoot.length > 0) {
+    chunkStore = createChunkStore({
+      rootDir: configuredChunkRoot,
+      roomId: chunkRoomId,
+      ...(opts.chunkFlushDebounceMs !== undefined ? { debounceMs: opts.chunkFlushDebounceMs } : {}),
+    });
+  } else {
+    let byRoom = memoryChunkStores.get(opts.storage as object);
+    if (!byRoom) {
+      byRoom = new Map();
+      memoryChunkStores.set(opts.storage as object, byRoom);
+    }
+    let entry = byRoom.get(chunkRoomId);
+    if (!entry) {
+      const snapshots = new Map<ChunkKey, Uint8Array>();
+      entry = { store: createMemoryChunkStore(chunkRoomId, snapshots), snapshots };
+      byRoom.set(chunkRoomId, entry);
+    }
+    chunkStore = entry.store;
+  }
   const flushPendingChunkViews = () => {
     for (const r of chunkRefreshers.values()) {
       if (r.isPending()) r.flush();
@@ -676,6 +715,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const starterMediaArtifacts: SemanticArtifact[] = [];
   const incomingGate = createEnvelopeGate(now);
   const incomingLimiter = createRateLimiter(now);
+  const incomingSyncFrames = createSyncFrameReassembler({ now });
   const legacySeenSeq = new Map<PeerId, number[]>();
   const daemonHauls = new Map<string, { artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; canMove: boolean; speedMultiplier: number; totalForce: number; loadRatio: number }>();
   let lastArtifactDamageAt = 0;
@@ -870,23 +910,15 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       reason,
       createdAt: now(),
     };
-    groundItems.set(rec.id, rec);
     if (isWebRtc) {
       const doc = ensureChunkDoc(chunk);
-      const map = doc.getMap('groundItems');
       const env = signer.sign(rec);
-      doc.transact(() => {
-        map.set(rec.id, env);
-        const chunkItems = [...groundItems.values()].filter((g) => g.chunk === chunk);
-        for (const oldId of evictOverflowGroundItems(chunkItems)) {
-          map.delete(oldId);
-          groundItems.delete(oldId);
-        }
-      });
+      if (!writeCollectionEntry(doc, 'groundItems', rec.id, env, { author: peerId })) return rec;
     } else {
-      const chunkItems = [...groundItems.values()].filter((g) => g.chunk === chunk);
+      const chunkItems = [...groundItems.values(), rec].filter((g) => g.chunk === chunk);
       for (const oldId of evictOverflowGroundItems(chunkItems)) groundItems.delete(oldId);
     }
+    groundItems.set(rec.id, rec);
     return rec;
   };
   const deleteGroundItem = (id: string, chunk: ChunkKey) => {
@@ -1522,25 +1554,40 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const oldest = untracked.shift()!;
         chunkRefreshers.get(oldest)?.cancel();
         chunkRefreshers.delete(oldest);
-        chunkDocs.get(oldest)?.destroy();
+        const oldDoc = chunkDocs.get(oldest);
+        if (oldDoc) {
+          chunkStore.evict(oldest, oldDoc);
+          oldDoc.destroy();
+        }
         chunkDocs.delete(oldest);
       }
     }
     const doc = new Y.Doc();
+    const persisted = chunkStore.loadSync(chunk);
+    if (persisted && persisted.length > 0) {
+      try {
+        Y.applyUpdate(doc, persisted, 'disk');
+      } catch (err) {
+        console.warn('[chunkStore] 无法恢复区块快照', chunk, err);
+      }
+    }
     const refresher = createCoalescedScheduler(CRDT_REFRESH_COALESCE_MS, () => {
       if (chunkDocs.get(chunk) === doc) refreshChunkDocView(chunk, doc);
     });
     chunkRefreshers.set(chunk, refresher);
     doc.on('update', (update: Uint8Array, origin: unknown) => {
+      chunkStore.markDirty(chunk, doc);
       if (typeof origin === 'string' && origin.startsWith('remote:')) {
         refresher.schedule();
         return;
       }
       refresher.flush();
       if (!isWebRtc) return;
-      const env = signer.sign({ type: 'crdt_update', chunk, update: bytesToBase64(update) });
-      for (const peer of peersInterestedIn(chunk)) {
-        opts.transport.send(peer, env);
+      const payloads = encodeCrdtUpdatePayloads(chunk, update);
+      const peers = peersInterestedIn(chunk);
+      for (const payload of payloads) {
+        const env = signer.sign(payload as LinkPayload);
+        for (const peer of peers) opts.transport.send(peer, env);
       }
     });
     chunkDocs.set(chunk, doc);
@@ -1557,10 +1604,38 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const writeChunkRecord = <T extends { id: string }>(chunk: ChunkKey, mapName: string, record: T) => {
     const doc = ensureChunkDoc(chunk);
     const env = signer.sign(record);
-    doc.transact(() => {
-      doc.getMap(mapName).set(record.id, env);
-    });
+    writeCollectionEntry(doc, mapName as Parameters<typeof writeCollectionEntry>[1], record.id, env);
     return env;
+  };
+
+  const applyIncomingCrdtBytes = (chunk: ChunkKey, updateBytes: Uint8Array, fromPeerId: PeerId) => {
+    const doc = ensureChunkDoc(chunk);
+    try {
+      const beforeSv = Y.encodeStateVector(doc);
+      const verdict = verifyIncomingChunkUpdate(doc, updateBytes, { now, origin: `remote:${fromPeerId}` });
+      if (!verdict.ok) {
+        console.warn('[daemon] 拒绝入站 CRDT 更新', verdict.reason, verdict.detail);
+        if (!verdict.changed) return;
+      }
+      // Flush relic metadata synchronously for callers reading right after applyUpdate; view refresh is coalesced.
+      syncRelicsFromDoc(doc);
+      const delta = Y.encodeStateAsUpdate(doc, beforeSv);
+      if (delta.length > EMPTY_UPDATE_BYTES) {
+        const fromPos = actorPos.get(fromPeerId);
+        const fromChunk = fromPos ? chunkAtPos(fromPos) : undefined;
+        const payloads = encodeCrdtUpdatePayloads(chunk, delta).map((payload) => signer.sign(payload as LinkPayload));
+        for (const peer of peersInterestedIn(chunk)) {
+          if (peer === fromPeerId) continue;
+          const targetPos = actorPos.get(peer);
+          const targetChunk = targetPos ? chunkAtPos(targetPos) : undefined;
+          if (!fromChunk || !targetChunk || chunkDistance(fromChunk, targetChunk) > 1) {
+            for (const relayEnv of payloads) opts.transport.send(peer, relayEnv);
+          }
+        }
+      }
+    } catch {
+      /* drop malformed CRDT update */
+    }
   };
 
   const myCard = (): AgentCard => ({
@@ -1954,7 +2029,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const remoteVec = base64ToBytes(vector);
           const diff = Y.encodeStateAsUpdate(doc, remoteVec);
           if (diff.length > EMPTY_UPDATE_BYTES) {
-            emit({ type: 'crdt_update', chunk, update: bytesToBase64(diff) }, fromPeerId);
+            for (const outgoing of encodeCrdtUpdatePayloads(chunk, diff)) {
+              opts.transport.send(fromPeerId, signer.sign(outgoing as LinkPayload));
+            }
           }
           const localMap = Y.decodeStateVector(Y.encodeStateVector(doc));
           if (isAheadOf(Y.decodeStateVector(remoteVec), localMap)) {
@@ -1977,27 +2054,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const chunk = payload.chunk;
         const update = payload.update;
         if (!isBoundedChunkKey(chunk) || typeof update !== 'string' || update.length > MAX_CRDT_UPDATE_B64) return;
-        const doc = ensureChunkDoc(chunk);
-        try {
-          const beforeSv = Y.encodeStateVector(doc);
-          Y.applyUpdate(doc, base64ToBytes(update), `remote:${fromPeerId}`);
-          // Flush relic metadata synchronously for callers reading right after applyUpdate; view refresh is coalesced.
-          syncRelicsFromDoc(doc);
-          const delta = Y.encodeStateAsUpdate(doc, beforeSv);
-          if (delta.length > EMPTY_UPDATE_BYTES) {
-            const fromPos = actorPos.get(fromPeerId);
-            const fromChunk = fromPos ? chunkAtPos(fromPos) : undefined;
-            const relayEnv = signer.sign({ type: 'crdt_update', chunk, update: bytesToBase64(delta) });
-            for (const peer of peersInterestedIn(chunk)) {
-              if (peer === fromPeerId) continue;
-              const targetPos = actorPos.get(peer);
-              const targetChunk = targetPos ? chunkAtPos(targetPos) : undefined;
-              if (!fromChunk || !targetChunk || chunkDistance(fromChunk, targetChunk) > 1) {
-                opts.transport.send(peer, relayEnv);
-              }
-            }
-          }
-        } catch { /* drop malformed CRDT update */ }
+        applyIncomingCrdtBytes(chunk, base64ToBytes(update), fromPeerId);
+        return;
+      }
+      case 'sync_frame': {
+        const assembled = incomingSyncFrames.feed(payload as unknown as Parameters<typeof incomingSyncFrames.feed>[0], fromPeerId);
+        if (assembled.status === 'pending') return;
+        if (assembled.status === 'rejected') {
+          console.warn('[daemon] 拒绝 sync_frame 分片', assembled.reason, assembled.transferId);
+          return;
+        }
+        if (!isBoundedChunkKey(assembled.chunkKey)) return;
+        applyIncomingCrdtBytes(assembled.chunkKey, assembled.bytes, fromPeerId);
         return;
       }
       case 'media_probe': {
@@ -2702,6 +2770,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     transport: opts.transport,
     storage: opts.storage,
     docOf: ensureChunkDoc,
+    hasDoc: (chunk) => chunkDocs.has(chunk),
+    knownChunks: () => chunkDocs.keys(),
     isWebRtc,
     chunk: () => currentChunk,
     pos: () => pos,
@@ -3671,10 +3741,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             };
             const env = signer.sign(propRecord);
             doc.transact(() => {
-              doc.getMap('props').set(propRecord.id, env);
-              if (lmEntry) {
-                const lmMap = doc.getMap(LANDMARKS_MAP_NAME);
-                if (!lmMap.has(lmEntry.id)) lmMap.set(lmEntry.id, signer.sign(lmEntry));
+              writeCollectionEntry(doc, 'props', propRecord.id, env, { author: peerId });
+              if (lmEntry && !doc.getMap(LANDMARKS_MAP_NAME).has(lmEntry.id)) {
+                writeCollectionEntry(doc, 'landmarks', lmEntry.id, signer.sign(lmEntry), { author: peerId });
               }
             });
             return { ok: true, eventSeq: env.seq, data: { propId: id, cellCount: 0, materials, activationState: prop.activationState } };
@@ -3691,10 +3760,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           };
           const env = signer.sign(voxRecord);
           doc.transact(() => {
-            doc.getMap('voxels').set(voxRecord.id, env);
-            if (lmEntry) {
-              const lmMap = doc.getMap(LANDMARKS_MAP_NAME);
-              if (!lmMap.has(lmEntry.id)) lmMap.set(lmEntry.id, signer.sign(lmEntry));
+            writeCollectionEntry(doc, 'voxels', voxRecord.id, env, { author: peerId });
+            if (lmEntry && !doc.getMap(LANDMARKS_MAP_NAME).has(lmEntry.id)) {
+              writeCollectionEntry(doc, 'landmarks', lmEntry.id, signer.sign(lmEntry), { author: peerId });
             }
           });
           return { ok: true, eventSeq: env.seq, data: { propId: id, cellCount: voxelEntries.length, materials, activationState: prop.activationState } };
@@ -4111,7 +4179,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (added.remainder > 0 && item.slot.kind === 'item') {
           const updated: GroundItemRecord = { ...item, slot: { ...item.slot, qty: added.remainder } };
           groundItems.set(id, updated);
-          if (isWebRtc) ensureChunkDoc(item.chunk).getMap('groundItems').set(id, signer.sign(updated));
+          if (isWebRtc) {
+            const env = signer.sign(updated);
+            writeCollectionEntry(ensureChunkDoc(item.chunk), 'groundItems', id, env, { author: peerId });
+          }
         } else {
           deleteGroundItem(id, item.chunk);
         }
@@ -5439,6 +5510,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (stepTimer) clearInterval(stepTimer);
       if (shepherdTimer) clearInterval(shepherdTimer);
       if (antiEntropyTimer) clearInterval(antiEntropyTimer);
+      incomingSyncFrames.clear();
       for (const r of chunkRefreshers.values()) r.cancel();
       chunkRefreshers.clear();
       await flushCitizenState().catch(() => {});
@@ -5456,6 +5528,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       offLinkUp?.();
       offInterest?.();
       offLinkDown?.();
+      await chunkStore.dispose().catch((err: unknown) => console.warn('[chunkStore] 关闭前落盘失败', err));
       for (const doc of chunkDocs.values()) doc.destroy();
       chunkDocs.clear();
       await opts.transport.stop();

@@ -5,6 +5,7 @@ import { actors, applyTransform, createActor, interpolateRemotes, toPacket } fro
 import { ARC_LIFETIME_MS, pushArc, thoughtArcs } from '../src/state/arcs';
 import { fromBase64, toBase64 } from '../src/state/base64';
 import { createRecordVerifier, enforceBuildLimits, readRecords } from '../src/state/records';
+import { COLLECTION_LIMITS } from '../packages/core/src/index';
 import { patchIfChanged, pushChat, showToast, useTownStore } from '../src/state/useTownStore';
 import { createYjsWorld, wipeLocalWorld, type YjsWorld } from '../src/state/yjsWorld';
 import type { ChunkKey, LinkPayload } from '../src/types/protocol';
@@ -51,7 +52,10 @@ describe('Yjs 世界', () => {
   test('公告超过上限时裁掉最旧的', async () => {
     const { signers, worlds: [a] } = cluster(1); a!.setWindow(['0_0']); await wait(50);
     for (let i = 0; i < 103; i += 1) a!.addNote('0_0', 'notes', makeNote(signers[0]!.peerId, { id: `n${i}`, createdAt: 1000 + i }));
-    await vi.waitFor(() => expect(a!.view('0_0').notes).toHaveLength(100)); expect(a!.view('0_0').notes.at(-1)!.id).toBe('n3'); a!.close();
+    const perAuthor = COLLECTION_LIMITS.notes.maxPerAuthor;
+    await vi.waitFor(() => expect(a!.view('0_0').notes).toHaveLength(perAuthor));
+    expect(a!.view('0_0').notes.at(-1)!.id).toBe(`n${103 - perAuthor}`);
+    a!.close();
   });
 });
 
