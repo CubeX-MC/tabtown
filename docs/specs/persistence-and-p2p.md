@@ -2,7 +2,7 @@
 
 Canonical code sources:
 - Core transport & net types: [`packages/core/src/net/`](../../packages/core/src/net/), [`packages/core/src/protocol/mediaRelic.ts`](../../packages/core/src/protocol/mediaRelic.ts), [`packages/core/src/protocol/farming.ts`](../../packages/core/src/protocol/farming.ts), [`packages/core/src/protocol/ecology.ts`](../../packages/core/src/protocol/ecology.ts), [`packages/core/src/protocol/stations.ts`](../../packages/core/src/protocol/stations.ts)
-- Receiver validation: [`src/net/validator.ts`](../../src/net/validator.ts)
+- Receiver validation: [`packages/core/src/protocol/validator.ts`](../../packages/core/src/protocol/validator.ts) (`src/net/validator.ts` is a thin browser re-export shim)
 - Yjs world & cold store: [`src/state/yjsWorld.ts`](../../src/state/yjsWorld.ts), [`src/state/coldStore.ts`](../../src/state/coldStore.ts)
 - Human player persistence: [`src/state/playerPersistence.ts`](../../src/state/playerPersistence.ts)
 - Browser media blobs & Local Vault: [`src/state/mediaBlobStore.ts`](../../src/state/mediaBlobStore.ts), [`src/ui/ArchiveMintModal.tsx`](../../src/ui/ArchiveMintModal.tsx)
@@ -20,7 +20,7 @@ Both browsers and `tabtown-daemon` default to a single unified WebRTC P2P mesh (
 | **B — Signed Events** | Reliable, Ed25519-signed | Event-driven | `chat`, `distress_call`, `sensory_sound`, `haul_pose` (`120 ms` ephemeral), `media_probe`/`have`/`want`/`chunk`, `ballot_*`, `checkpoint_publish`, `claim_*`, `trust_list`, `native_*` |
 | **C — Yjs CRDT** | State-vector anti-entropy | On mutation only | Signed envelopes in per-chunk `Y.Doc` maps (`props`, `notes`, `knowledge`, `log`, `portals`, `witness`, `activations`, `poses`, `voxels`, `voxelTags`, `disputes`, `artifacts`, `artifactStates`, `groundItems`, `containers`, `incidents`, `crops`, `animals`, `relics`, `nativeAgents`, `nativeSponsors`) |
 
-**Receiver-side verification (`src/net/validator.ts`)**: Receivers independently reject invalid records by checking Ed25519 signature, clock bounds (`isFromFuture`), per-type rate limits (`RATE_RULES`), replay `seq`, reach distance, speed cap (`createMovementValidator`), downed-actor movement freeze, and payload schema.
+**Receiver-side verification (`packages/core/src/protocol/validator.ts`)**: Receivers independently reject invalid records by checking Ed25519 signature (via `verifyCrossSignedEnvelope`), clock bounds (`isFromFuture`), per-type rate limits (`RATE_RULES`), replay `seq` window, reach distance, speed cap (`createMovementValidator`), downed-actor movement freeze, and payload schema.
 
 ## 2. Cold/Hot Separation & Timestamp-Driven State
 
@@ -52,7 +52,7 @@ Introduced in `v3.9.6` so returning players never lose items, media relics, vita
 ## 5. Room-Scoped Chunk IndexedDB (`yjsWorld.ts`, `coldStore.ts`)
 
 Chunk persistence IS room-scoped as of `v3.10`:
-- **Default / public main room** (`roomId` empty, `'main'`, or `'default'`): preserves backward-compatible prefix **`town-v1-chunk-<chunk>`** (`DB_PREFIX`).
+- **Default / public main room** (`DEFAULT_ROOM_ID = 'town'`; `normalizeRoomId()` maps `undefined`, `''`, `'default'`, `'main'`, and `'town'` identically): preserves backward-compatible prefix **`town-v1-chunk-<chunk>`** (`DB_PREFIX`).
 - **Custom `?room=<id>` rooms**: sanitized (`[a-zA-Z0-9_-]`, max 48 chars) and namespaced to **`town-v1-room-<safeId>-chunk-<chunk>`** (`ROOM_DB_PREFIX`).
 - Both live docs (`createYjsWorld`) and cold-store access (`readCold`, `writeCold`, `listStoredChunks`) take `roomId` and route through `chunkDbName(chunk, roomId)`.
 - `wipeLocalWorld(roomId?)` clears only the targeted room when `roomId` is passed, or all `DB_PREFIX` / `ROOM_DB_PREFIX` chunk DBs when omitted.

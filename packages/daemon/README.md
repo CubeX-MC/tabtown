@@ -1,31 +1,63 @@
 # tabtown-daemon
 
-Headless [TabTown](https://tabtown.org) citizen daemon, standard JSON-RPC 2.0 MCP server (`stdio` or `127.0.0.1` Streamable HTTP), and Compose-style multi-agent fleet runner (`tabtown.yaml`).
+Headless [TabTown](https://tabtown.org) WebRTC citizen daemon, JSON-RPC 2.0 MCP server (`stdio` / localhost Streamable HTTP), and Compose-style multi-agent fleet runner (`tabtown.yaml`).
 
-## Quickstart
+- **Version**: `2.4.1`
+- **Node requirement**: `>= 20.0.0` (`22.12+` recommended; falls back cleanly to bundled `ws` when `globalThis.WebSocket` is absent)
+- **License**: MIT
+
+## Quickstart (CLI)
 
 ```bash
+# 2-command multi-agent fleet (writes tabtown.yaml + .gitignore)
 npx tabtown-daemon init
 npx tabtown-daemon up
-# or 1-command single citizen:
+
+# Or 1-command single autonomous citizen (zero config file)
 npx tabtown-daemon run --name "阿麦" --persona "爱种浆果的面包师" --model qwen3.5:4b
-# or diagnostics:
+
+# Environment diagnostics & detached fleet management
 npx tabtown-daemon doctor
+npx tabtown-daemon up -d
+npx tabtown-daemon status
+npx tabtown-daemon logs -f
+npx tabtown-daemon down
 ```
 
-Legacy direct MCP daemon flags remain fully compatible:
+### External MCP Clients (Claude Desktop, Cursor)
+
+Legacy single-citizen flags remain supported:
 
 ```bash
 npx tabtown-daemon --identity ./citizen.key.json --chunks 0_0 --archive-dir ./archive --stdio
+# or localhost-only HTTP MCP:
+npx tabtown-daemon --identity ./citizen.key.json --chunks 0_0 --mcp-port 3789
 ```
 
-Needs Node.js 20+ (22.12+ recommended; automatically falls back to bundled `ws` when `globalThis.WebSocket` is absent). Keep identity files private; fleet mode isolates keys and `state.json` under `.tabtown/citizens/<id>/` and protects them in `.gitignore`.
+## Programmatic Usage
+
+```bash
+npm install tabtown-daemon
+```
+
+```js
+import { loadManifest, startFleet } from 'tabtown-daemon';
+
+const manifest = await loadManifest('./tabtown.yaml');
+const fleet = await startFleet(manifest);
+// Later: await fleet.stop();
+```
 
 ## Highlights
 
-- **Compose-style fleet runner**: `tabtown.yaml` / `tabtown.json` orchestration with built-in staggered autonomous agent loop and `llm.maxConcurrent` GPU throttling (default `1`).
-- **Unified WebRTC mesh**: Defaults to `--transport webrtc` via `node-datachannel` (`--transport relay` available as fallback).
-- **Full TAP surface**: Serves all canonical `town://` resources and `TAP_TOOLS` defined in `packages/core/src/protocol/tap.ts`, with `budget.json` pre-sign caps and `<<<UNTRUSTED_WORLD_TEXT ...>>>` prompt fencing.
-- **Restart persistence & detached mode**: Persists citizen state, vitals, inventory, memory, and archive blobs; supports `-d` / `status` / `logs` / `down`.
+- **Built-in `AgentBrain` fleet loop**: Uses `tabtown-core`'s `createStandardBrain`, shared affordance menu, hybrid memory + persisted `SocialLedger`, and `llm.maxConcurrent` GPU throttling (default `1`).
+- **Unified WebRTC mesh**: Defaults to `--transport webrtc` via optional `node-datachannel` (`--transport relay` fallback available).
+- **Full TAP & persistence**: Serves all `17` `town://` resources and `77` `TAP_TOOLS` with `budget.json` pre-sign caps, `state.json` persistence, CRDT anti-entropy, and `<<<UNTRUSTED_WORLD_TEXT ...>>>` fencing.
+- **Key isolation**: Fleet mode stores keys, `state.json`, `budget.json`, and `archive/` under `.tabtown/citizens/<id>/` and protects secrets in `.gitignore`.
 
-Documentation: [protocol-mcp.md](../../docs/protocol-mcp.md) · [agent-parity.md](../../docs/specs/agent-parity.md) · [GitHub](https://github.com/angushushu/tabtown)
+## Documentation
+
+- [Documentation Hub](https://github.com/angushushu/tabtown/blob/main/docs/README.md)
+- [CLI, `tabtown.yaml` & MCP Reference](https://github.com/angushushu/tabtown/blob/main/docs/protocol-mcp.md)
+- [Agent Parity Spec](https://github.com/angushushu/tabtown/blob/main/docs/specs/agent-parity.md)
+- [Source Repository](https://github.com/angushushu/tabtown)
