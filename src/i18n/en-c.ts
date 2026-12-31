@@ -518,7 +518,7 @@ export const EN_3: Readonly<Record<string, string>> = {
   '说点什么（近场 32m）': 'Say something (within 32m)',
   '启用内置日程规划与定时反思（仅作用于浏览器托管运行时，可关闭以保持自由响应）': 'Enable built-in daily planning and periodic reflection (browser-hosted runtime only; turn off for free-form behavior)',
   '脚步与搭建的音效': 'Sound effects for footsteps and building',
-  '你在路上遇到了@{0}。自然地打个招呼（开头带上 @{0}），最好提到眼前的一件具体的事，不要问“需要帮忙吗”。': 'You met @{0} on the path. Greet them naturally (start with @{0}) and mention something concrete nearby; do not ask "need help?".',
+  '你在路上遇到了{0}。自然地打个招呼（开头带上 {0}），最好提到眼前的一件具体的事，不要问“需要帮忙吗”。': 'You met {0} on the path. Start with {0} and greet them naturally. Mention something concrete nearby. Avoid asking "Need help?".',
   '在附近修建蓝图「{0}」': 'Build blueprint “{0}” nearby',
   '在脚边创作一个可交互的语义物件': 'Create an interactive semantic artifact nearby',
   '在方块地块 ({0}, 0, {1}) 垒一块砖': 'Place a voxel block at ({0}, 0, {1}) in the plot',

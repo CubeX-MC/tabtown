@@ -58,6 +58,16 @@ export const extractFirstBalancedJson = (text: string): string | null =>
 export const extractFirstBalancedJsonArray = (text: string): string | null =>
   extractFirstBalancedSpan(text, '[', ']');
 
+/** Public speech can be prose or a parsed text field, never a partial tool envelope. */
+export const cleanAgentSpeech = (raw: string, limit = 200): string => {
+  const text = stripThinking(raw).replace(/```[\s\S]*?```/g, ' ').trim();
+  if (/^[{\[]|[{}\[\]]\s*["“”]?(?:tool|args|text|speech)|["“”]?(?:tool|args|text|speech|choiceIndex)["“”]\s*[:：]/i.test(text)) return '';
+  // Retain ordinary balanced punctuation ("ok {fine}") inside a valid text field.
+  const prose = text.replace(/["”]\s*[}\]][\s"”}\],]*$/g, '').replace(/^[\s"“「『]+|[\s"”」』]+$/g, '').replace(/\s+/g, ' ').trim();
+  const unmatched = prose.replace(/\{[^{}]*\}|\[[^\[\]]*\]/g, '');
+  return /[{}\[\]\x60]/.test(unmatched) ? '' : prose.slice(0, limit);
+};
+
 /**
  * Tolerant JSON / tool-call extractor shared across browser and daemon agent loops.
  * Distinguishes valid allowlisted tool calls, plain conversational prose fallbacks (when enabled),
@@ -83,6 +93,10 @@ export const parseAgentToolCall = (
           const args = obj.args && typeof obj.args === 'object' && !Array.isArray(obj.args)
             ? (obj.args as Record<string, unknown>)
             : {};
+          if (obj.tool === 'say' && typeof args.text === 'string') {
+            args.text = cleanAgentSpeech(args.text);
+            if (!args.text) return { kind: 'empty', reason: 'unparseable' };
+          }
           return { kind: 'tool', tool: obj.tool, args };
         }
       }
@@ -92,16 +106,8 @@ export const parseAgentToolCall = (
   }
 
   if (opts.allowPlainTextFallback) {
-    const prose = cleaned
-      .replace(/```[\s\S]*?```/g, ' ')
-      .replace(/^[\s"“「『]+|[\s"”」』]+$/g, '')
-      .replace(/\s+/g, ' ')
-      .trim();
-    const looksLikeBrokenJson = prose.startsWith('{') || prose.startsWith('[') || /"tool"\s*:/.test(prose);
-    if (prose && !looksLikeBrokenJson) {
-      const maxLen = Math.max(1, opts.maxFallbackChars ?? 200);
-      return { kind: 'fallback_say', text: prose.slice(0, maxLen) };
-    }
+    const prose = cleanAgentSpeech(cleaned, Math.max(1, opts.maxFallbackChars ?? 200));
+    if (prose) return { kind: 'fallback_say', text: prose };
   }
 
   return { kind: 'empty', reason: 'unparseable' };

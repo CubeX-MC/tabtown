@@ -70,6 +70,7 @@ export interface BlueprintBrief {
 
 /** 附近的可变语义物件（文本字段在 prompt.ts 中强制包裹不可信引用边界） */
 export interface ArtifactBrief {
+  occupied?: boolean;
   artifactId: string;
   name: string;
   catalogId?: string;
@@ -122,6 +123,11 @@ export interface ActiveHaulBrief {
 }
 
 export interface Perception {
+  lastActionResult?: string;
+  ambient?: string;
+  greetingIds?: string[];
+  anchor?: import('../../packages/core/src/agent/planner').PlanAnchor;
+  resources?: import('../../packages/core/src/agent/affordances').AffordancePerception['resources'];
   agentId: string;
   ownerPeerId?: string;
   citizenKind?: CitizenKind;

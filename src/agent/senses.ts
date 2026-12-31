@@ -5,7 +5,7 @@ import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics
 import { evaluateCropStage } from '../../packages/core/src/protocol/farming';
 import { isAnimalAdult, yieldReady } from '../../packages/core/src/protocol/ecology';
 import { computeFadeForProfile } from '../../packages/core/src/protocol/fading';
-import type { ActorInventory } from '../../packages/core/src/protocol/items';
+import { resourceNodesForChunk, type ActorInventory } from '../../packages/core/src/protocol/items';
 import {
   collectHeardSounds,
   CROUCH_STEALTH_RANGE_M,
@@ -45,6 +45,7 @@ export interface Sensed {
 }
 
 export interface SensesDeps {
+  nodeReadyAt?: ReadonlyMap<string, number>;
   peerId: PeerId;
   zone: Zone;
   chunk: () => ChunkKey;
@@ -67,7 +68,7 @@ export interface Surroundings {
 }
 
 /** 把世界状态整理成可结构化克隆的感知数据 */
-export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventoryOf }: SensesDeps) => {
+export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventoryOf, nodeReadyAt }: SensesDeps) => {
   const brief = (n: BulletinNote): NoteBrief => ({
     id: n.id, title: n.title, body: n.body, author: n.authorName, isMine: n.authorPeerId === peerId,
   });
@@ -148,6 +149,8 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
         massKg: physics.massKg,
         hardness: physics.hardness,
         durabilityRatio: r.durabilityRatio,
+        ...(a.propKind === 'bench' && a.pos && { occupied: [...actors.values()].some(other =>
+          (other.anim === 'sit' || other.pose === 'sit') && Math.hypot(other.pos.x - a.pos!.x, other.pos.z - a.pos!.z) < 1.5) }),
         ...(r.lit !== undefined && { lit: r.lit }),
         ...(r.isPlaying && { isPlaying: true }),
         ...(r.isBurning && { isBurning: true }),
@@ -284,6 +287,9 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
       vitalsLine: vitalsParts.join(' '),
       pack: packSlots.map((s) => s.itemId),
       packSlots,
+      resources: resourceNodesForChunk(chunkAt(actor.pos)).map(n => ({
+        ...n, ready: (nodeReadyAt?.get(n.nodeId) ?? 0) <= nowMs, dist: Math.hypot(n.pos.x - actor.pos.x, n.pos.z - actor.pos.z),
+      })).filter(n => n.dist <= 14).sort((a, b) => a.dist - b.dist),
       crops: state.crops
         .map((c) => {
           const view = evaluateCropStage(c, nowMs);

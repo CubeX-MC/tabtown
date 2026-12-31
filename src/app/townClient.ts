@@ -1,3 +1,4 @@
+import { addressedTo, FACE_TO_FACE_M } from '../../packages/core/src/agent/conversation';
 import {
   formatSmallvilleObjectLine,
   gardenStateAt,
@@ -485,10 +486,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         mergedMap.set(sv.artifactId, sv);
         existingIds.add(sv.artifactId);
       }
-      for (const seeded of generateSeedWorldArtifacts(chunkKey, existingIds)) {
-        mergedMap.set(seeded.artifactId, seeded);
-        existingIds.add(seeded.artifactId);
-      }
+      // Loaded archive stations carry the starter disc/book. Prefer them over empty world seeds,
+      // while signed state (including an ejected disc or dismantled station) always wins.
       if (chunkKey === '0_0') {
         for (const sm of starterMediaArtifacts) {
           if (!existingIds.has(sm.artifactId)) {
@@ -496,6 +495,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
             existingIds.add(sm.artifactId);
           }
         }
+      }
+      for (const seeded of generateSeedWorldArtifacts(chunkKey, existingIds)) {
+        mergedMap.set(seeded.artifactId, seeded);
+        existingIds.add(seeded.artifactId);
       }
     }
     const nextGround = world.allGroundItems();
@@ -1541,7 +1544,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   const hearNatives = (chat: ChatPayload, speaker: PeerId, kind: string) => {
     for (const native of natives.visible()) {
       if (chat.actorId === native.nativeId) continue;
-      const isNamed = chat.text.includes(native.genesisCore.name);
+      const route = addressedTo({ id: native.nativeId, name: native.genesisCore.name },
+        { ...chat, kind, name: actors.get(chat.actorId)?.name ?? '' }, [...actors.values()]);
+      if (route === 'other') continue;
+      const isNamed = route === 'self' && (kind === 'human' || Math.hypot(chat.pos.x - native.pos.x, chat.pos.z - native.pos.z) <= FACE_TO_FACE_M);
       const isClose = kind === 'human' && Math.hypot(chat.pos.x - native.pos.x, chat.pos.z - native.pos.z) <= NATIVE_EARSHOT_M;
       if (isNamed || isClose) natives.address(native.nativeId, speaker, actors.get(chat.actorId)?.name ?? t('有人'), chat.text);
     }
@@ -1638,7 +1644,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     pushChat({ ...entry, text: garble(chat.text, clarity) });
   };
 
-  const speakAs = (actor: ActorRuntime, rawText: string, channel: ChatPayload['channel'] = 'proximity', replyToEventId?: string) => {
+  const speakAs = (actor: ActorRuntime, rawText: string, channel: ChatPayload['channel'] = 'proximity', replyToEventId?: string, targetActorId?: string) => {
     const text = rawText.trim().slice(0, MAX_CHAT_LENGTH);
     if (!text) return;
     // v2.0：每个 actorId 独立限频桶，托管 AI 与人类主人互不挤占额度
@@ -1646,7 +1652,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (actor !== self && !replyToEventId && !chatLimiter.allow(`idle:${bucket}`, IDLE_TALK_RULE)) return;
     // 同区智能体的寒暄和互相应答共用这一段额度；回答真人提问不受影响
     const chatReply = !!replyToEventId && /^[0-9a-f]{8}-\d+$/i.test(replyToEventId);
-    if (actor.kind !== 'human' && (!replyToEventId || chatReply)) {
+    if (actor.kind !== 'human' && (!replyToEventId || chatReply) && (!targetActorId || actors.get(targetActorId)?.kind !== 'human')) {
       const now = Date.now();
       const recent = useTownStore.getState().chat.filter((line) => line.kind !== 'human' && now - line.at < 60_000);
       if (recent.length >= 12 || recent.filter((line) => now - line.at < 15_000).length >= 4) return;
@@ -1658,9 +1664,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const onMic = isNearActiveMic(actor.pos, useTownStore.getState().artifacts);
     const finalChannel: ChatPayload['channel'] = onMic ? 'chunk' : channel;
     const finalText = onMic && !text.startsWith('🎙') ? `🎙 ${text}`.slice(0, MAX_CHAT_LENGTH) : text;
-    const payload: ChatPayload = { type: 'chat', actorId: actor.id, channel: finalChannel, text: finalText, pos: { ...actor.pos }, ...(replyToEventId && { replyToEventId }), ...(useTownStore.getState().isQuizzable && { isQuizzable: true as const }) };
+    const targetName = targetActorId && actors.get(targetActorId)?.name;
+    const payload: ChatPayload = { type: 'chat', actorId: actor.id, ...(targetActorId && { targetActorId }), ...(targetName && { targetName }), channel: finalChannel, text: finalText, pos: { ...actor.pos }, ...(replyToEventId && { replyToEventId }), ...(useTownStore.getState().isQuizzable && { isQuizzable: true as const }) };
     receiveChat(payload, publish(payload));
     say(actor, finalText);
+    return true;
   };
 
   /** 向智能体提问只点对点发送，自己的聊天栏里留一行记录 */
@@ -1676,10 +1684,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (!text || !everyone.length) return;
     // 原住民没有自己的节点：当面说出口，由当值宿主应答
     const native = everyone.find((a) => natives.has(a.id));
-    if (native) return speakAs(self, `@${native.name} ${text}`);
+    if (native) return speakAs(self, `@${native.name} ${text}`, 'proximity', undefined, native.id);
     const targets = everyone.filter((t) => actors.get(t.id)?.kind !== 'human' && !natives.has(t.id));
     // 对方是真人时就当面说；迷雾模式下两种情形看起来一样
-    if (!targets.length) return speakAs(self, everyone.length > 1 ? text : `${everyone[0]!.name}，${text}`);
+    if (!targets.length) return speakAs(self, everyone.length > 1 ? text : `${everyone[0]!.name}，${text}`, 'proximity', undefined, everyone.length === 1 ? everyone[0]!.id : undefined);
     if (!chatLimiter.allow('ask', RATE_RULES.chat)) return showToast(t('问得太快了，歇一会儿再发'));
     const isSwarm = targets.length > 1;
     const sent = isSwarm ? aid.askSwarm(targets.map((t) => t.id), text) : Number(aid.askAgent(targets[0]!.id, text));
@@ -2386,7 +2394,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     builder,
     chunk: () => aoi.current(),
     persona: () => identity.persona,
-    speakAs: (actor, text, replyTo) => speakAs(actor, text, 'proximity', replyTo),
+    nodeReadyAt,
+    speakAs: (actor, text, replyTo, targetId) => !!speakAs(actor, text, 'proximity', replyTo, targetId),
+    onActivity: (actor, code) => {
+      const activity = { code, updatedAt: Date.now() };
+      const card = { ...buildLocalCard(actor), activity };
+      patchTown(s => ({ agentCards: { ...s.agentCards, [actor.id]: card } }));
+      transport.broadcast({ type: 'agent_card', card }, undefined, signerFor(actor.ownerPeerId));
+    },
     echoAs: (_actor, targetPeerId, targetSeq) => {
       const target = useTownStore.getState().chat.find((c) => c.peerId === targetPeerId && c.seq === targetSeq);
       if (target) voice.echo(target);
@@ -2406,6 +2421,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           transport.broadcast({ type: 'agent_card', card: buildLocalCard(actor) }, undefined, sovereignSigner);
         }
       }
+      return null;
     },
     mutateArtifactAs: (actor, artifactId, actionVerb, newStateText) => {
       const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
@@ -2415,7 +2431,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const res = mutateArtifactIfAllowed(existing, {
         actorPeerId: actor.ownerPeerId, actorName: actor.name, actionVerb, newStateText, distanceM: distM, now: Date.now(),
       });
-      if (!res.ok) return;
+      if (!res.ok) return res.error;
       world.putArtifact(aoi.current(), res.artifact, signerFor(actor.ownerPeerId));
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? res.artifact : a)) }));
       if (res.witnessed) recordWitnessLink(actor.ownerPeerId, res.artifact.creatorPeerId, spot);
@@ -2423,6 +2439,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (existing.catalogId === 'upright_piano' || actionVerb === 'play') {
         emitSound('piano', existing.artifactId, spot ?? actor.pos, PIANO_HEAR_RANGE_M, newStateText.slice(0, 48));
       }
+      return null;
     },
     createArtifactAs: (actor, draft) => {
       const created = validateAndCreateArtifact({
@@ -2438,66 +2455,68 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         portable: Boolean(draft.portable),
         now: Date.now(),
       }, useTownStore.getState().artifacts);
-      if (!created.ok) return;
+      if (!created.ok) return created.error;
       world.putArtifact(aoi.current(), created.artifact, signerFor(actor.ownerPeerId));
       patchTown((s) => ({ artifacts: [...s.artifacts, created.artifact] }));
       const { recentWitnesses: _rw, historyTail: _ht, ...wire } = created.artifact;
       transport.broadcast({ type: 'artifact_create', artifact: wire, chunk: aoi.current() }, undefined, signerFor(actor.ownerPeerId));
+      return null;
     },
     buildBlueprintAs: (actor, draft) => {
       const spec = BLUEPRINT_SPECS[draft.blueprintId];
       if (!spec) return;
       if (spec.kind === 'prefab') {
         const prefabId = draft.blueprintId === 'lighthouse' || draft.blueprintId === 'portal_gate' || draft.blueprintId === 'signpost' ? draft.blueprintId : 'signpost';
-        builder.place(actor, { prefabId, colorHex: spec.defaultColor, rotY: 0, ...(draft.label ? { label: draft.label } : {}) }, draft.x, draft.z);
-        return;
+        return builder.place(actor, { prefabId, colorHex: spec.defaultColor, rotY: 0, ...(draft.label ? { label: draft.label } : {}) }, draft.x, draft.z);
       }
       const cells = blueprintCells(draft.blueprintId, draft.palette);
       for (const c of cells.slice(0, 12)) {
         const gx = Math.max(0, Math.min(15, 6 + c.dx));
         const gy = Math.max(0, Math.min(15, c.dy));
         const gz = Math.max(0, Math.min(15, 6 + c.dz));
-        mason.placeVoxelAt(aoi.current(), gx, gy, gz, c.material);
+        const error = mason.placeVoxelAt(aoi.current(), gx, gy, gz, c.material);
+        if (error) return error;
       }
+      return null;
     },
     placeVoxelAs: (_actor, x, y, z, material) => {
-      mason.placeVoxelAt(aoi.current(), x, y, z, material);
+      return mason.placeVoxelAt(aoi.current(), x, y, z, material);
     },
     inventoryOf: inventoryOfActor,
     physicsAs: (actor, action) => {
       if (action.type === 'assist_haul') {
-        assistHaul(action.artifactId, actor);
-        return;
+        return assistHaul(action.artifactId, actor);
       }
       if (action.type === 'repair_artifact') {
         if (actor.id === self.id) {
-          repairArtifact(action.artifactId, action.itemId);
-          return;
+          return repairArtifact(action.artifactId, action.itemId);
         }
         const art = artifactOf(action.artifactId);
         if (!art?.pos) return;
         const physics = resolveArtifactPhysics(art);
         if (Math.hypot(actor.pos.x - art.pos.x, actor.pos.z - art.pos.z) > physics.footprintRadiusM + 2.4) return;
         const repaired = applyArtifactRepair(withResolvedPhysics(art), action.itemId, Date.now());
-        if (!repaired.ok) return;
+        if (!repaired.ok) return repaired.error;
         const nextInv = consumeItemCount(inventoryOfActor(actor), action.itemId as never, 1);
-        if (!nextInv) return;
+        if (!nextInv) return 'missing_item';
         setInventoryOfActor(actor, nextInv);
         world.putArtifact(chunkOfArtifact(art), repaired.artifact, signerFor(actor.ownerPeerId));
         broadcast({ type: 'repair_artifact', artifactId: action.artifactId, itemId: action.itemId, chunk: chunkOfArtifact(art) });
         syncWorldView();
-        return;
+        return null;
       }
       if (actor.id === self.id) {
-        if (action.type === 'start_haul') startHaul(action.artifactId);
-        else if (action.type === 'finish_haul' || action.type === 'leave_haul') finishHaul(action.artifactId);
-        else if (action.type === 'damage_artifact') damageArtifact(action.artifactId);
-        else if (action.type === 'remove_artifact') removeArtifactClean(action.artifactId);
+        if (action.type === 'start_haul') return startHaul(action.artifactId);
+        else if (action.type === 'finish_haul' || action.type === 'leave_haul') return finishHaul(action.artifactId);
+        else if (action.type === 'damage_artifact') return damageArtifact(action.artifactId);
+        else if (action.type === 'remove_artifact') return removeArtifactClean(action.artifactId);
       }
     },
     artifactActionAs: (actor, action) => {
       const api = liveClient;
       if (!api) return;
+      const target = artifactOf(action.artifactId);
+      if (!target?.pos || Math.hypot(actor.pos.x - target.pos.x, actor.pos.z - target.pos.z) > (action.type === 'wish_fountain' ? 4.2 : 2.8)) return 'too_far';
       if (action.type === 'toggle_lamp') {
         const art = artifactOf(action.artifactId);
         if (!art || art.propKind !== 'lamp') return;
@@ -2506,7 +2525,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         world.putArtifact(chunkOfArtifact(art), updated, signerFor(actor.ownerPeerId));
         patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === action.artifactId ? updated : a)) }));
         broadcast({ type: 'artifact_mutate', artifactId: action.artifactId, actionVerb: updated.lastActionVerb!, newStateText: updated.stateText, activityKind: updated.activityKind, lastActorName: actor.name, chunk: chunkOfArtifact(art) });
-        return;
+        return null;
       }
       if (action.type === 'wish_fountain') {
         const art = artifactOf(action.artifactId);
@@ -2515,7 +2534,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         world.putArtifact(chunkOfArtifact(art), updated, signerFor(actor.ownerPeerId));
         patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === action.artifactId ? updated : a)) }));
         broadcast({ type: 'artifact_mutate', artifactId: action.artifactId, actionVerb: 'wish', newStateText: updated.stateText, lastActorName: actor.name, chunk: chunkOfArtifact(art) });
-        return;
+        return null;
       }
       if (action.type === 'play_piano') {
         const art = artifactOf(action.artifactId);
@@ -2527,33 +2546,51 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === action.artifactId ? updated : a)) }));
         broadcast({ type: 'artifact_mutate', artifactId: action.artifactId, actionVerb: 'play', newStateText: updated.stateText, activityKind: 'music', lastActorName: actor.name, chunk: chunkOfArtifact(art) });
         emitSound('piano', art.artifactId, spot, PIANO_HEAR_RANGE_M, phrase.slice(0, 48));
-        return;
+        return null;
       }
-      if (action.type === 'sit_artifact' && actor.id === self.id) {
-        api.sit();
-        return;
+      if (action.type === 'sit_artifact') {
+        const seat = seatNear(actor);
+        if (!seat || seat.artifactId !== action.artifactId) return 'seat_unavailable';
+        if (actor === self) body.sitOn(seat);
+        else Object.assign(actor, { pos: { x: seat.x, y: actor.pos.y, z: seat.z }, rotY: seat.rotY, anim: 'sit' });
+        return null;
       }
       if (actor.id !== self.id) return;
-      if (action.type === 'gramophone_insert') void api.gramophoneInsert(action.artifactId, action.slotIndex);
-      else if (action.type === 'gramophone_eject') api.gramophoneEject(action.artifactId);
-      else if (action.type === 'gramophone_toggle') api.gramophoneToggle(action.artifactId);
-      else if (action.type === 'shelf_insert') api.shelfInsert(action.artifactId, action.backpackSlotIndex, action.targetSlotIndex);
-      else if (action.type === 'shelf_take') api.shelfTake(action.artifactId, action.sourceSlotIndex);
+      if (action.type === 'gramophone_insert') return api.gramophoneInsert(action.artifactId, action.slotIndex);
+      else if (action.type === 'gramophone_eject') return api.gramophoneEject(action.artifactId);
+      else if (action.type === 'gramophone_toggle') return api.gramophoneToggle(action.artifactId);
+      else if (action.type === 'shelf_insert') return api.shelfInsert(action.artifactId, action.backpackSlotIndex, action.targetSlotIndex);
+      else if (action.type === 'shelf_take') return api.shelfTake(action.artifactId, action.sourceSlotIndex);
     },
     survivalAs: (actor, action) => {
       const api = liveClient;
       if (!api) return;
       // Restore relic works for any local actor (self or resident)
       if (action.type === 'restore_relic') {
-        api.restoreRelic(action.relicId, false);
-        return;
+        return api.restoreRelic(action.relicId, false);
+      }
+      if (action.type === 'gather_node') {
+        const chunk = chunkAt(actor.pos);
+        const node = resourceNodesForChunk(chunk).find(n => n.nodeId === action.nodeId);
+        if (!node || (nodeReadyAt.get(node.nodeId) ?? 0) > Date.now()) return 'node_unavailable';
+        if (Math.hypot(actor.pos.x - node.pos.x, actor.pos.z - node.pos.z) > GATHER_RANGE_M) return 'too_far';
+        const added = addStack(inventoryOfActor(actor), { kind: 'item', itemId: node.itemId, qty: node.yieldQty });
+        if (added.slotIndex < 0) return 'backpack_full';
+        nodeReadyAt.set(node.nodeId, Date.now() + RESOURCE_RESPAWN_MS);
+        setInventoryOfActor(actor, added.inventory);
+        if (added.remainder) dropToGround({ kind: 'item', itemId: node.itemId, qty: added.remainder }, node.pos, 'harvest', chunk);
+        return null;
       }
       // Shared world actions that work for both self and local resident actors using the acting actor's own inventory/vitals
       if (actor.id !== self.id) {
         const inv = inventoryOfActor(actor);
+        if ('artifactId' in action) {
+          const station = artifactOf(action.artifactId);
+          if (!station?.pos || Math.hypot(actor.pos.x - station.pos.x, actor.pos.z - station.pos.z) > 2.8) return 'too_far';
+        }
         if (action.type === 'consume_item') {
           const used = consumeFromPack(inv, vitalsOf(actor), action.itemId, Date.now());
-          if (!used.ok) return;
+          if (!used.ok) return used.error;
           setInventoryOfActor(actor, used.inventory);
           actor.hp = used.vitals.hp;
           actor.hunger = used.vitals.hunger;
@@ -2572,9 +2609,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
             { id: target.id, vitals: vitalsOf(target), pos: target.pos },
             action.itemId,
           );
-          if (!ok.ok) return;
+          if (!ok.ok) return ok.error;
           const nextInv = consumeItemCount(inv, action.itemId as never, 1);
-          if (!nextInv) return;
+          if (!nextInv) return 'missing_item';
           setInventoryOfActor(actor, nextInv);
           broadcast({ type: 'revive_actor', actorId: actor.id, targetActorId: target.id, itemId: action.itemId as never, pos: { ...actor.pos }, chunk: aoi.current() });
         } else if (action.type === 'water_crop') {
@@ -2588,11 +2625,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           const plot = useTownStore.getState().crops.find((c) => c.id === action.plotId);
           if (!plot || Math.hypot(actor.pos.x - plot.x, actor.pos.z - plot.z) > CROP_REACH_M) return;
           const now = Date.now();
-          if (!canHarvestPlot(plot, now).ok) return;
+          const ready = canHarvestPlot(plot, now);
+          if (!ready.ok) return ready.error;
           let nextInv = inv;
           for (const y of harvestYieldsOf(plot)) {
             const added = addStack(nextInv, { kind: 'item', itemId: y.itemId, qty: y.qty });
-            if (added.slotIndex < 0) return;
+            if (added.slotIndex < 0 || added.remainder > 0) return 'backpack_full';
             nextInv = added.inventory;
           }
           setInventoryOfActor(actor, nextInv);
@@ -2603,7 +2641,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           if (Math.hypot(actor.pos.x - action.x, actor.pos.z - action.z) > PLANT_RANGE_M) return;
           const seedItem = seedItemForCrop(action.cropType);
           const nextInv = consumeItemCount(inv, seedItem, 1);
-          if (!nextInv) return;
+          if (!nextInv) return 'missing_item';
           const now = Date.now();
           const chunk = aoi.current();
           const plot: CropPlotRecord = { id: makeCropPlotId(chunk, action.cropType, actor.ownerPeerId, now, action.x, action.z), chunkKey: chunk, x: action.x, z: action.z, cropType: action.cropType, plantedAt: now, plantedBy: actor.ownerPeerId, createdAt: now, authorPeerId: actor.ownerPeerId };
@@ -2615,9 +2653,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           const animal = useTownStore.getState().animals.find((a) => a.id === action.animalId);
           if (!animal) return;
           const fed = applyFeedAnimal(animal, action.itemId, Date.now(), actor.ownerPeerId);
-          if (!fed.ok) return;
+          if (!fed.ok) return fed.error;
           const nextInv = consumeItemCount(inv, action.itemId as never, 1);
-          if (!nextInv) return;
+          if (!nextInv) return 'missing_item';
           setInventoryOfActor(actor, nextInv);
           world.putAnimal(animal.chunkKey, fed.animal, signerFor(actor.ownerPeerId));
           broadcast({ type: 'feed_animal', actorId: actor.id, animalId: animal.id, itemId: action.itemId as never, chunk: animal.chunkKey });
@@ -2626,9 +2664,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           const animal = useTownStore.getState().animals.find((a) => a.id === action.animalId);
           if (!animal) return;
           const got = applyCollectAnimal(animal, Date.now(), actor.ownerPeerId);
-          if (!got.ok) return;
+          if (!got.ok) return got.error;
           const added = addStack(inv, { kind: 'item', itemId: got.itemId, qty: got.qty });
-          if (added.slotIndex < 0) return;
+          if (added.slotIndex < 0 || added.remainder > 0) return 'backpack_full';
           setInventoryOfActor(actor, added.inventory);
           world.putAnimal(animal.chunkKey, got.animal, signerFor(actor.ownerPeerId));
           broadcast({ type: 'collect_animal', actorId: actor.id, animalId: animal.id, chunk: animal.chunkKey });
@@ -2639,9 +2677,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           const settled = stationOf(art, Date.now());
           if (settled.station?.kind !== 'smelter') return;
           const put = insertSmelterSlot(settled.station.smelter, action.slot, action.itemId, action.qty, Date.now());
-          if (!put.ok) return;
+          if (!put.ok) return put.error;
           const nextInv = consumeItemCount(inv, action.itemId as never, action.qty);
-          if (!nextInv) return;
+          if (!nextInv) return 'missing_item';
           setInventoryOfActor(actor, nextInv);
           world.putArtifact(aoi.current(), { ...settled, station: { kind: 'smelter', smelter: put.state }, lastMutatedAt: Date.now() }, signerFor(actor.ownerPeerId));
           broadcast({ type: 'station_insert', actorId: actor.id, artifactId: action.artifactId, slot: action.slot, itemId: action.itemId as never, qty: action.qty, chunk: aoi.current() });
@@ -2652,7 +2690,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           const settled = stationOf(art, Date.now());
           if (settled.station?.kind !== 'smelter') return;
           const took = takeSmelterSlot(settled.station.smelter, action.slot, Date.now());
-          if (!took.ok) return;
+          if (!took.ok) return took.error;
           const added = addStack(inv, { kind: 'item', itemId: took.stack.itemId, qty: took.stack.qty });
           if (added.remainder > 0) return;
           setInventoryOfActor(actor, added.inventory);
@@ -2661,25 +2699,24 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           syncWorldView();
         } else if (action.type === 'craft_recipe') {
           const made = craftWorkbenchRecipe(inv, action.recipeId, action.count);
-          if (!made.ok) return;
+          if (!made.ok) return made.error;
           setInventoryOfActor(actor, made.inventory);
           broadcast({ type: 'craft_recipe', actorId: actor.id, artifactId: action.artifactId, recipeId: action.recipeId, count: action.count, chunk: aoi.current() });
-        }
-        return;
+        } else return 'unsupported_action';
+        return null;
       }
-      if (action.type === 'consume_item') api.consumeItem(action.itemId);
-      else if (action.type === 'revive_actor') api.reviveNearest();
-      else if (action.type === 'distress_call') api.distressCall();
-      else if (action.type === 'station_insert') api.stationInsert(action.artifactId, action.slot, action.itemId, action.qty);
-      else if (action.type === 'station_take') api.stationTake(action.artifactId, action.slot);
-      else if (action.type === 'craft_recipe') api.craftRecipe(action.artifactId, action.recipeId, action.count);
-      else if (action.type === 'gather_node') api.gatherNearest();
-      else if (action.type === 'plant_crop') api.plantCrop(action.x, action.z, action.cropType);
-      else if (action.type === 'water_crop') api.waterCrop(action.plotId);
-      else if (action.type === 'harvest_crop') api.harvestCrop(action.plotId);
-      else if (action.type === 'feed_animal') api.feedAnimal(action.animalId, action.itemId);
-      else if (action.type === 'collect_animal') api.collectAnimal(action.animalId);
-      else if (action.type === 'hunt_animal') api.huntAnimal(action.animalId);
+      if (action.type === 'consume_item') return api.consumeItem(action.itemId);
+      else if (action.type === 'revive_actor') return api.reviveNearest();
+      else if (action.type === 'distress_call') return api.distressCall();
+      else if (action.type === 'station_insert') return api.stationInsert(action.artifactId, action.slot, action.itemId, action.qty);
+      else if (action.type === 'station_take') return api.stationTake(action.artifactId, action.slot);
+      else if (action.type === 'craft_recipe') return api.craftRecipe(action.artifactId, action.recipeId, action.count);
+      else if (action.type === 'plant_crop') return api.plantCrop(action.x, action.z, action.cropType);
+      else if (action.type === 'water_crop') return api.waterCrop(action.plotId);
+      else if (action.type === 'harvest_crop') return api.harvestCrop(action.plotId);
+      else if (action.type === 'feed_animal') return api.feedAnimal(action.animalId, action.itemId);
+      else if (action.type === 'collect_animal') return api.collectAnimal(action.animalId);
+      else if (action.type === 'hunt_animal') return api.huntAnimal(action.animalId);
     },
     onThoughtTrace: (actor, trace) => {
       const summary = stripThinking(trace.summary).trim().slice(0, 280);

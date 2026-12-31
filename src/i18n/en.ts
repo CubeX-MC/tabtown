@@ -380,4 +380,9 @@ const EN_V35: Readonly<Record<string, string>> = {
   'ICE JSON 格式无效，请填写包含 urls 的数组或 { iceServers: [...] }': 'Invalid ICE JSON — provide an array of server objects with urls, or { iceServers: [...] }',
 };
 
-export const EN: Readonly<Record<string, string>> = { ...EN_1, ...EN_2, ...EN_3, ...EN_4, ...EN_V35 };
+export const EN: Readonly<Record<string, string>> = {
+  ...EN_1, ...EN_2, ...EN_3, ...EN_4, ...EN_V35,
+  '赶路中': 'Walking', '照料农田': 'Farming', '浇水中': 'Watering', '采集材料': 'Gathering',
+  '料理中': 'Cooking', '制作中': 'Crafting', '整理书架': 'At the shelves', '小憩中': 'Resting',
+  '交谈中': 'Chatting', '演奏中': 'Playing music', '修缮中': 'Repairing', '搬运中': 'Hauling', '忙碌中': 'Working',
+};

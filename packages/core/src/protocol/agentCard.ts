@@ -24,7 +24,19 @@ export const TRANSPARENCY_MODES: readonly TransparencyMode[] = ['fog', 'public_p
 /** 名片简介上限，与本机人设长度一致 */
 export const MAX_BIO_LENGTH = 200;
 
+export interface CitizenActivity {
+  code: string;
+  updatedAt: number;
+}
+
+export const isCitizenActivity = (value: unknown): value is CitizenActivity => {
+  const a = value as Partial<CitizenActivity> | null;
+  return !!a && typeof a.code === 'string' && /^[a-z_]{1,24}$/.test(a.code) &&
+    typeof a.updatedAt === 'number' && Number.isFinite(a.updatedAt) && a.updatedAt >= 0;
+};
+
 export interface AgentCard {
+  activity?: CitizenActivity;
   peerId: PeerId;
   actorId: string;
   displayName: string;
@@ -58,6 +70,7 @@ export const isAgentCard = (v: unknown): v is AgentCard => {
   const c = v as Partial<AgentCard> | null;
   return (
     !!c &&
+    (c.activity === undefined || isCitizenActivity(c.activity)) &&
     isPeerId(c.peerId) &&
     isStr(c.actorId, 64, 1) &&
     c.actorId.startsWith(`${c.peerId.slice(0, 24)}:`) &&

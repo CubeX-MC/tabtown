@@ -1,7 +1,13 @@
+import { createCitizenMind, noteOutcome, readAgentResource } from './fleet/agentLoop.js';
 import { randomUUID } from 'node:crypto';
 import * as Y from 'yjs';
 import {
   addSlotToInventory,
+  addressedTo,
+  cleanAgentSpeech,
+  matchGreetingToClock,
+  townTimeLabel,
+  type ChatPayload,
   applyConsume,
   applyDamage,
   canReviveItem,
@@ -325,7 +331,7 @@ type DaemonEventPayload = LinkPayload | LoopbackLegacyPayload;
 const LOOPBACK_LEGACY_TYPES = new Set(['move', 'blueprint_placed', 'place_voxel']);
 const LEGACY_NATIVE_TYPES = new Set(['native_genesis', 'native_sponsor', 'native_lease_beacon']);
 
-export interface DaemonChatEvent {
+export interface DaemonChatEvent extends Pick<ChatPayload, 'targetActorId' | 'targetName'> {
   peerId: PeerId;
   actorId: string;
   name: string;
@@ -382,7 +388,7 @@ export interface DaemonOptions {
   archiveDir?: string;
 }
 
-interface ChatRecord {
+interface ChatRecord extends Pick<ChatPayload, 'targetActorId' | 'targetName'> {
   peerId: PeerId;
   actorId: string;
   name: string;
@@ -573,6 +579,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     return evicted;
   };
+  const mind = createCitizenMind(opts.bio ?? '', now);
   const chat: ChatRecord[] = [];
   const chatListeners = new Set<(event: DaemonChatEvent) => void>();
   if (opts.onChat) chatListeners.add(opts.onChat);
@@ -582,10 +589,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
   };
   const NATIVE_EARSHOT_M = 14;
-  const emitReplyChat = (rawText: string, replyToEventId: string, channel: 'proximity' | 'chunk' = 'proximity') => {
-    const clean = stripThinking(rawText).trim().slice(0, MAX_CHAT_LENGTH);
+  const emitReplyChat = (rawText: string, replyToEventId: string, targetActorId: string) => {
+    const channel = 'proximity';
+    const clean = matchGreetingToClock(cleanAgentSpeech(rawText, MAX_CHAT_LENGTH), townTimeLabel(now() / 1000));
     if (!clean) return null;
-    const env = emit({ type: 'chat', actorId, channel, text: clean, pos, replyToEventId });
+    const env = emit({ type: 'chat', actorId, channel, text: clean, pos, replyToEventId, targetActorId });
+    noteOutcome(mind, 'say', {}, { ok: true });
+    announceSelf();
     chat.push({
       peerId,
       actorId,
@@ -598,7 +608,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       echoCount: 0,
       echoedBy: new Set(),
       pos: { ...pos },
-      replyToEventId,
+      replyToEventId, targetActorId,
     });
     if (chat.length > 100) chat.shift();
     return env;
@@ -637,6 +647,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const groundItems = new Map<string, GroundItemRecord>();
   const containers = new Map<string, PhysicalContainer>();
   const crops = new Map<string, CropPlotRecord>();
+  // Loopback has no Y.Doc refresh to compose the community garden.
+  if (!isWebRtc) for (const plot of composeCropPlots([], '0_0', now())) crops.set(plot.id, plot);
   const animals = new Map<string, AnimalRecord>();
   const archiveStore = createDaemonArchiveStore(opts.archiveDir ?? null);
   const relics = new Map<string, MediaRelicMeta>();
@@ -1153,7 +1165,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const existing = artifacts.get(id);
       if (!existing || orig.lastMutatedAt >= existing.lastMutatedAt) artifacts.set(id, orig);
     }
-    const seedSv = [...generateSeedSmallvilleArtifacts(chunk), ...generateSeedTownArtifacts(chunk)];
+    // Signed state for starter stations must overlay the same seeds that perception exposes.
+    const seedSv = seedArtifacts(chunk);
     const legacySeeds: SemanticArtifact[] = [];
     for (const p of props.values()) {
       if (p.chunk !== chunk) continue;
@@ -1359,6 +1372,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     displayName,
     citizenKind: 'sovereign_citizen',
     runtime: 'headless_mcp',
+    ...(mind.activity ? { activity: mind.activity } : {}),
     modelLabel: opts.modelLabel ?? 'External-MCP',
     bio: (opts.bio ?? 'Sovereign AI citizen connected via TAP/MCP').slice(0, MAX_BIO_LENGTH),
     capabilities,
@@ -1448,8 +1462,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return;
       case 'chat': {
         if (typeof payload.text !== 'string') return;
-        const card = cardOfPeer(fromPeerId);
-        const actor = actorOfPeer(fromPeerId);
+        const speakerId = String(payload.actorId ?? '');
+        const card = cards.get(speakerId) ?? cardOfPeer(fromPeerId);
+        const actor = remoteActors.get(speakerId) ?? actorOfPeer(fromPeerId);
         const speakerName = card?.displayName ?? actor?.displayName ?? fromPeerId.slice(0, 8);
         const speakerKind = actor?.kind ?? (card?.citizenKind === 'human' ? 'human' : 'agent');
         const msgPos = (payload.pos && typeof payload.pos === 'object' ? payload.pos : actorPos.get(fromPeerId)) as Vec3 | undefined;
@@ -1482,6 +1497,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           name: speakerName,
           kind: speakerKind,
           text: heardText,
+          ...(typeof payload.targetActorId === 'string' ? { targetActorId: payload.targetActorId } : {}),
+          ...(typeof payload.targetName === 'string' ? { targetName: payload.targetName } : {}),
           channel,
           seq: env.seq,
           ts: env.timestamp,
@@ -1493,16 +1510,23 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         chat.push(rec);
         if (chat.length > 100) chat.shift();
         if (rec.pos) echoLedger.record(fromPeerId, env.seq, { entry: rec, pos: rec.pos, at: env.timestamp || now() });
-        touchPeerSocial(fromPeerId, { note: heardText.slice(0, 60) });
+        // Overheard dialogue must not re-enter the next prompt through a social note.
+        const peers = [...remoteActors.values()].map(a => ({ id: a.actorId, name: a.displayName, pos: a.pos }));
+        const recipient = addressedTo({ id: actorId, name: displayName }, rec, peers);
+        if (recipient === 'self' || (speakerKind === 'human' && recipient !== 'other')) {
+          touchPeerSocial(fromPeerId, { note: heardText.slice(0, 60) });
+        }
 
         // Mirror browser hearNatives(): wake hosted Mode 4 natives when addressed or spoken to closely by a human.
         if (nativeHostRef) {
           for (const native of nativeHostRef.registry.list(currentChunk)) {
             if (rec.actorId === native.nativeId) continue;
-            const isNamed = heardText.includes(native.genesisCore.name);
+            const route = addressedTo({ id: native.nativeId, name: native.genesisCore.name }, rec, [...peers, { id: actorId, name: displayName }]);
+            if (route === 'other') continue;
+            const isNamed = route === 'self';
             const dist = rec.pos ? Math.hypot(rec.pos.x - native.pos.x, rec.pos.z - native.pos.z) : Infinity;
             const isClose = speakerKind === 'human' && dist <= NATIVE_EARSHOT_M;
-            if (isNamed || isClose) {
+            if ((isNamed && (speakerKind === 'human' || dist <= 6)) || isClose) {
               nativeHostRef.engine.address(native.nativeId, {
                 actorId: fromPeerId,
                 name: speakerName,
@@ -1519,6 +1543,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           name: rec.name,
           kind: speakerKind,
           text: rec.text,
+          targetActorId: rec.targetActorId,
+          targetName: rec.targetName,
           channel: rec.channel,
           seq: rec.seq,
           ts: rec.ts,
@@ -1536,8 +1562,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const fromName = card?.displayName ?? actor?.displayName ?? fromPeerId.slice(0, 8);
         const fromKind = actor?.kind ?? (card?.citizenKind === 'human' ? 'human' : 'agent');
         const fromPos = actor?.pos ?? actorPos.get(fromPeerId);
-        const targetActorId = typeof payload.targetAgentActorId === 'string' ? payload.targetAgentActorId : actorId;
-
+        // Older clients used "self" for the recipient's primary actor.
+        const targetActorId = payload.targetAgentActorId === 'self' ? actorId : payload.targetAgentActorId ?? actorId;
+        if (targetActorId !== actorId) return;
         // Handle /summon sentinel gracefully by steering smoothly via sendTransformNow() instead of teleporting.
         if (promptText === '/summon') {
           if (fromPos && isFiniteCoord(fromPos.x) && isFiniteCoord(fromPos.z)) {
@@ -1583,6 +1610,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           ...(fromPos ? { pos: { ...fromPos } } : {}),
           replyToEventId: requestId,
           isDirectQuestion: true,
+          targetActorId,
         };
         chat.push(qRec);
         if (chat.length > 100) chat.shift();
@@ -1601,6 +1629,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           ...(fromPos ? { pos: { ...fromPos } } : {}),
           replyToEventId: requestId,
           isDirectQuestion: true,
+          targetActorId,
           requestId,
         });
 
@@ -1612,6 +1641,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           return;
         }
 
+        mind.proxyPending++;
         try {
           const answer = opts.onProxyRequest
             ? await opts.onProxyRequest({ requestId, fromPeerId, fromName, promptText, isSwarm, targetActorId })
@@ -1620,15 +1650,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             emit({ type: 'proxy_decline', requestId }, fromPeerId);
             return;
           }
-          const clean = stripThinking(answer).trim().slice(0, MAX_CHAT_LENGTH);
+          const clean = cleanAgentSpeech(answer, MAX_CHAT_LENGTH);
           if (!clean) {
             emit({ type: 'proxy_decline', requestId, reason: 'failed' }, fromPeerId);
             return;
           }
           reputation.noteServed(fromPeerId);
-          emitReplyChat(clean, requestId, 'proximity');
+          emitReplyChat(clean, requestId, qRec.actorId);
         } catch {
           emit({ type: 'proxy_decline', requestId, reason: 'failed' }, fromPeerId);
+        } finally {
+          mind.proxyPending--;
         }
         return;
       }
@@ -1985,7 +2017,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         touchPeerSocial(fromPeerId, { fulfilledDelta: 1 });
         recordPeerWitness(peerId, fromPeerId, 'claim_redeem');
         recordPeerWitness(fromPeerId, peerId, 'claim_redeem');
-        if (answer && requestId) emitReplyChat(answer, requestId, 'proximity');
+        if (answer && requestId) emitReplyChat(answer, requestId, actorOfPeer(fromPeerId)?.actorId ?? fromPeerId);
         emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: true, ...(answer && { responseText: answer }) }, fromPeerId);
         return;
       }
@@ -2584,6 +2616,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     flushPendingChunkViews();
     const clean = uri.split('?')[0];
     switch (clean) {
+      case 'town://perception':
+      case 'town://affordances':
+        return readAgentResource({ peerId, actorId, displayName, readResource, mind }, clean);
       case 'town://self': {
         regenVitals();
         const myHaul = [...daemonHauls.values()].find((h) => h.leaderId === peerId || h.helperIds.includes(peerId));
@@ -2598,6 +2633,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           })
           : null;
         return {
+          timeLabel: townTimeLabel(now() / 1000),
+          ...(isWebRtc && anim === 'walk' ? { walkingPos: { ...visualPos } } : {}),
           peerId, actorId, displayName, chunk: currentChunk, pos, materials, schedulerMode, isLighthouse: isLighthouseNow(), isQuizzable: isQuizzableNow,
           budget: budget.remaining(), metabolism: metabolismOf(peerId),
           inventory, heldItemId: heldItemIdOf(inventory) ?? null, poise: Math.round(poise), stamina: Math.round(stamina), isStaggered: isStaggered(),
@@ -2745,6 +2782,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             physics: resolveArtifactPhysics(a),
             salienceTier: r.tier,
             salienceScore: r.score,
+            durabilityRatio: r.durabilityRatio,
+            massKg: resolveArtifactPhysics(a).massKg,
+            isBurning: r.isBurning,
+            isPlaying: r.isPlaying,
+            ...(a.relic && { relic: a.relic }),
+            ...(a.propKind === 'bench' && a.pos && { occupied: [...remoteActors.values(), { pos, pose }].some(p =>
+              p.pose === 'sit' && Math.hypot(p.pos.x - a.pos!.x, p.pos.z - a.pos!.z) < 1.5) }),
             ...(r.lit !== undefined && { lit: r.lit }),
             ...(r.fade01 !== undefined && { fade01: r.fade01 }),
             ...(r.availableLocally !== undefined && { availableLocally: r.availableLocally }),
@@ -2895,7 +2939,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
 
   // ---------- MCP Tools ----------
-  const callTool = async (name: string, args: Record<string, unknown> = {}): Promise<TapToolResult> => {
+  const executeTool = async (name: string, args: Record<string, unknown> = {}): Promise<TapToolResult> => {
     const approval = budget.checkApproval(name, JSON.stringify(args).slice(0, 120));
     if (!approval.ok) return { ok: false, error: approval.reason };
 
@@ -2950,7 +2994,15 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, eventSeq: env.seq, data: { chunk: currentChunk, pos } };
       }
       case 'say': {
-        const text = typeof args.text === 'string' ? stripThinking(args.text).trim().slice(0, MAX_CHAT_LENGTH) : '';
+        const text = typeof args.text === 'string' ? matchGreetingToClock(cleanAgentSpeech(args.text, MAX_CHAT_LENGTH), townTimeLabel(now() / 1000)) : '';
+        const target = {
+          ...(typeof args.targetActorId === 'string' && { targetActorId: args.targetActorId.trim() }),
+          ...(typeof args.targetName === 'string' && { targetName: args.targetName.trim() }),
+        };
+        if ((args.targetActorId !== undefined && (!target.targetActorId || target.targetActorId.length > MAX_REQUEST_ID_LENGTH)) ||
+            (args.targetName !== undefined && (!target.targetName || target.targetName.length > MAX_NAME_LENGTH))) {
+          return { ok: false, error: 'invalid_chat_target' };
+        }
         if (!text) return { ok: false, error: 'empty_text' };
         const onMic = isNearActiveMic(pos, visibleArtifacts());
         if (args.channel === 'chunk' && !onMic) {
@@ -2966,6 +3018,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           actorId,
           channel,
           text: finalText,
+          ...target,
           pos,
           ...(replyToEventId ? { replyToEventId } : {}),
           ...(isQuizzableNow ? { isQuizzable: true as const } : {}),
@@ -2976,6 +3029,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           name: displayName,
           kind: 'agent',
           text: finalText,
+          ...target,
           channel,
           seq: env.seq,
           ts: env.timestamp,
@@ -4046,7 +4100,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         settleVitals();
         if (vitals.state === 'downed') return { ok: false, error: 'downed' };
         const plotId = String(args.plotId ?? '');
-        const plot = crops.get(plotId) ?? composeCropPlots([], currentChunk).find((c) => c.id === plotId);
+        const plot = crops.get(plotId);
         if (!plot || plot.cleared) return { ok: false, error: 'plot_not_found' };
         if (Math.hypot(pos.x - plot.x, pos.z - plot.z) > CROP_REACH_M) return { ok: false, error: 'too_far' };
         const tnow = now();
@@ -4060,7 +4114,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         settleVitals();
         if (vitals.state === 'downed') return { ok: false, error: 'downed' };
         const plotId = String(args.plotId ?? '');
-        const plot = crops.get(plotId) ?? composeCropPlots([], currentChunk).find((c) => c.id === plotId);
+        const plot = crops.get(plotId);
         if (!plot) return { ok: false, error: 'plot_not_found' };
         if (Math.hypot(pos.x - plot.x, pos.z - plot.z) > CROP_REACH_M) return { ok: false, error: 'too_far' };
         const tnow = now();
@@ -4717,10 +4771,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
   };
 
+  const callTool = async (name: string, args: Record<string, unknown> = {}): Promise<TapToolResult> => {
+    const result = await executeTool(name, args);
+    const previous = mind.activity;
+    noteOutcome(mind, name, args, result);
+    if (mind.activity !== previous) announceSelf();
+    return result;
+  };
+
   return {
     peerId,
     actorId,
     displayName,
+    mind,
     card: myCard,
     budget,
     start: async () => {

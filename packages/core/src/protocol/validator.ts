@@ -13,7 +13,7 @@ import { isWireMicroGeometry } from './microGeometry.js';
 import { MAX_POSE_CODE } from './pose.js';
 import { ACTIVITY_KINDS, SMALLVILLE_ARENAS } from './smallvilleCatalog.js';
 import { isArtifactStation, recipeById } from './stations.js';
-import { MAX_BIO_LENGTH } from './agentCard.js';
+import { isCitizenActivity, MAX_BIO_LENGTH } from './agentCard.js';
 import type {
   ActivationRecord,
   ActorAnim,
@@ -134,7 +134,7 @@ const isTrustEntry = (v: unknown, sender: PeerId): boolean => {
 
 const isAgentCard = (v: unknown, sender: PeerId): boolean => {
   const c = v as Record<string, unknown> | null;
-  return !!c && c.peerId === sender && isActorOf(c.actorId, sender) && isStr(c.displayName, MAX_NAME_LENGTH, 1) &&
+  return !!c && (c.activity === undefined || isCitizenActivity(c.activity)) && c.peerId === sender && isActorOf(c.actorId, sender) && isStr(c.displayName, MAX_NAME_LENGTH, 1) &&
     CITIZEN_KINDS.includes(c.citizenKind as string) && AGENT_RUNTIMES.includes(c.runtime as string) &&
     (c.modelLabel === undefined || isStr(c.modelLabel, 64)) && isStr(c.bio, MAX_BIO_LENGTH) &&
     Array.isArray(c.capabilities) && c.capabilities.length <= AGENT_CAPS.length && c.capabilities.every((x) => AGENT_CAPS.includes(x as string)) &&
@@ -196,6 +196,8 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   chat: (p, s) =>
     isActorOf(p.actorId, s) && (p.channel === 'proximity' || p.channel === 'chunk') &&
     isStr(p.text, MAX_CHAT_LENGTH, 1) && isVec3(p.pos) &&
+    (p.targetActorId === undefined || (isId(p.targetActorId) && p.targetActorId.trim().length > 0)) &&
+    (p.targetName === undefined || (isStr(p.targetName, MAX_NAME_LENGTH, 1) && p.targetName.trim().length > 0)) &&
     (p.replyToEventId === undefined || isId(p.replyToEventId)) && (p.isQuizzable === undefined || p.isQuizzable === true),
   agent_thought_arc: (p, s) => isActorOf(p.fromActorId, s) && isId(p.toActorId) && isStr(p.topic, 80),
   mute_signal: (p, s) => isPeerId(p.targetPeerId) && p.targetPeerId !== s && typeof p.muted === 'boolean' &&

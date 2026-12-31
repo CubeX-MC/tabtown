@@ -421,6 +421,10 @@ describe('TabTown v3.8 unified agent perception, action & memory loop', () => {
       packSlots: [
         { slotIndex: 0, itemId: 'disc_relic', qty: 1, relicId: 'd1', relicTitle: 'Disk', cid: '5'.repeat(64), kind: 'midi', form: 'disc', fade01: 0.4, availableLocally: false },
         { slotIndex: 1, itemId: 'book_relic', qty: 1, relicId: 'b1', relicTitle: 'Book', cid: '6'.repeat(64), kind: 'text', form: 'book', fade01: 0.7 },
+        { slotIndex: 2, itemId: 'herb', qty: 3 },
+        { slotIndex: 3, itemId: 'wheat', qty: 1 },
+        { slotIndex: 4, itemId: 'raw_meat', qty: 1 },
+        { slotIndex: 5, itemId: 'wheat_seed', qty: 1 },
       ],
       crops: [
         { id: 'c_ripe', cropType: 'wheat', x: 3, z: 0, dist: 3, ripe: true, dry: false, progress01: 1 },
@@ -520,6 +524,7 @@ describe('TabTown v3.8 unified agent perception, action & memory loop', () => {
     } as unknown as AgentDeps);
     vi.advanceTimersByTime(6_500);
     const r = [...actors.values()].find((a) => a.kind === 'agent' && a.isLocal)!;
+    r.pos = { x: 1, y: 0, z: 1 };
     FakeWorker.last.onmessage!({
       data: {
         type: 'actions',

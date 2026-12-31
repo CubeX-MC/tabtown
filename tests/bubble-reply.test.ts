@@ -1,8 +1,31 @@
 import { describe, expect, test } from 'vitest';
 import { actors, createActor } from '../src/state/actors';
-import { bubbleAnchor, bubbleLift } from '../src/world/bubblePick';
+import { useTownStore } from '../src/state/useTownStore';
+import { activityLabel, bubbleAnchor, bubbleLift } from '../src/world/bubblePick';
 
 describe('speech bubble reply targets', () => {
+  test('the reply target follows the activity pill and drops back when it expires', () => {
+    const actor = createActor({ id: 'reader', ownerPeerId: 'a', kind: 'agent', name: 'Ada', avatarSeed: 1, pos: { x: 0, y: 0, z: 0 } }, false);
+    const now = 100_000;
+    Object.assign(actor, { bubble: 'hello', bubbleUntil: now + 30_000 });
+    const { agentCards } = useTownStore.getState();
+    const baseline = bubbleAnchor(actor, now)!.y;
+    try {
+      useTownStore.setState({ agentCards: { reader: {
+        peerId: 'a', actorId: actor.id, displayName: actor.name, citizenKind: 'sovereign_citizen', runtime: 'headless_mcp',
+        bio: '', capabilities: [], schedulerMode: 'fifo', transparency: 'public_profile', updatedAt: now,
+        activity: { code: 'reading', updatedAt: now },
+      } } });
+      expect(activityLabel(actor.id, now)).toContain('📖');
+      expect(bubbleAnchor(actor, now)!.y - baseline).toBeCloseTo(bubbleLift(actor, now));
+      expect(bubbleLift(actor, now)).toBeGreaterThan(0);
+      expect(activityLabel(actor.id, now + 20_000)).toBeUndefined();
+      expect(bubbleAnchor(actor, now + 20_000)!.y).toBe(baseline);
+    } finally {
+      useTownStore.setState({ agentCards });
+    }
+  });
+
   test('nearby speakers lift the later bubble, and a silent actor has no reply target', () => {
     actors.clear();
     const now = 1_000;

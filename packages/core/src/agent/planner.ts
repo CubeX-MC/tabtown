@@ -1,3 +1,5 @@
+import { SMALLVILLE_0_0_SPOTS } from '../protocol/smallvilleCatalog.js';
+import { CHUNK_SIZE } from '../protocol/world.js';
 import type { PromptMessage } from '../native/prompt.js';
 import { fenceWorldText } from '../protocol/v2_1.js';
 import { stripThinking } from '../thinking.js';
@@ -24,6 +26,7 @@ export interface DailyPlanBlock {
   goal: string;
   preferredKind: PlanActivityKind;
   targetName?: string;
+  anchor?: PlanAnchor;
 }
 
 export interface PlannerPerception {
@@ -31,10 +34,13 @@ export interface PlannerPerception {
   persona?: string;
   timeLabel: string;
   citizenKind?: string;
+  chunk?: string;
+  crops?: readonly { id: string; x: number; z: number }[];
+  nearby?: readonly { pos: { x: number; z: number } }[];
   ruins: readonly { name: string }[];
   blueprints?: readonly { name: string }[];
   questions: readonly { title: string }[];
-  artifacts?: readonly { name: string; accessRule?: string }[];
+  artifacts?: readonly { name: string; accessRule?: string; artifactId?: string; catalogId?: string; propKind?: string; x?: number; z?: number }[];
 }
 
 export interface DayPlanLabels {
@@ -124,6 +130,55 @@ export const activePlanBlock = (plan: readonly DailyPlanBlock[], timeLabel: stri
   return plan.find((b) => hour >= b.startHour && hour < b.endHour) ?? plan[0] ?? null;
 };
 
+export interface PlanAnchor {
+  id: string;
+  kind: string;
+  x: number;
+  z: number;
+}
+
+export const crowdPenalty = (point: { x: number; z: number }, peers: PlannerPerception['nearby']) =>
+  (peers ?? []).filter(p => Math.hypot(p.pos.x - point.x, p.pos.z - point.z) <= 5).length >= 3 ? 2 : 0;
+
+const roles: Array<[RegExp, string[]]> = [
+  [/烘|面包|厨|咖啡|bak|chef|cook|barista/i, ['cooking_stove', 'cafe_counter', 'market_display']],
+  [/农|园|花|farm|garden|florist/i, ['crop', 'garden_bed', 'market_display']],
+  [/书|馆长|档案|archiv|librar|writer/i, ['bookshelf', 'library_bookshelf', 'journal_desk']],
+  [/工匠|木工|铁匠|carpent|craft|smith/i, ['craft_workbench', 'bench', 'market_display']],
+  [/音乐|钢琴|music|pian/i, ['upright_piano', 'campfire_hearth', 'fountain']],
+];
+
+/** Bind model-written goals to real positions locally. Never accept coordinates from generated prose. */
+export const bindPlanAnchors = (blocks: readonly DailyPlanBlock[], me: PlannerPerception): DailyPlanBlock[] => {
+  const candidates: PlanAnchor[] = (me.crops ?? []).map(c => ({ id: c.id, kind: 'crop', x: c.x, z: c.z }));
+  for (const a of me.artifacts ?? []) {
+    const kind = a.catalogId ?? a.propKind;
+    if (!kind || a.x === undefined || a.z === undefined || a.accessRule !== 'public') continue;
+    candidates.push({ id: a.artifactId ?? kind, kind, x: a.x, z: a.z });
+  }
+  const [cx = 0, cz = 0] = (me.chunk ?? '0_0').split('_').map(Number);
+  for (const spot of SMALLVILLE_0_0_SPOTS) {
+    if (candidates.some(c => c.kind === spot.catalogId)) continue;
+    // Outside the seeded square these are only walking waypoints, never phantom interactables.
+    candidates.push({ id: spot.catalogId, kind: spot.catalogId, x: spot.x + cx * CHUNK_SIZE, z: spot.z + cz * CHUNK_SIZE });
+  }
+  const preferences = roles.find(([pattern]) => pattern.test(me.name + ' ' + me.persona))?.[1] ?? [];
+  const seed = [...me.name].reduce((n, ch) => (n * 31 + ch.charCodeAt(0)) >>> 0, 0);
+  const used: PlanAnchor[] = [];
+  return blocks.map((block, slot) => {
+    const score = (a: PlanAnchor, index: number) => {
+      const role = preferences.indexOf(a.kind);
+      const jitter = ((index + seed + slot * 7) % candidates.length) / candidates.length;
+      const visited = used.some(p => Math.hypot(a.x - p.x, a.z - p.z) < 4);
+      return (role < 0 ? 5 : role) + jitter + crowdPenalty(a, me.nearby) + (visited ? 10 : 0);
+    };
+    const ranked = candidates.map((a, i) => ({ a, score: score(a, i) })).sort((a, b) => a.score - b.score);
+    const anchor = ranked[0]!.a;
+    used.push(anchor);
+    return { ...block, anchor };
+  });
+};
+
 /** Zero-inference baseline day plan built from ruins, blueprints, public artifacts, library questions, and SocialLedger. */
 export const buildDeterministicDayPlan = (
   me: PlannerPerception,
@@ -173,7 +228,7 @@ export const buildDeterministicDayPlan = (
     goal: me.citizenKind === 'sovereign_citizen' ? labels.nightExploreGoal : labels.nightReviewGoal,
     preferredKind: me.citizenKind === 'sovereign_citizen' ? 'travel_chunk' : 'stroll',
   });
-  return blocks;
+  return bindPlanAnchors(blocks, me);
 };
 
 export const buildDayPlanPrompt = (
