@@ -438,9 +438,40 @@ export const useTownStore = create<TownState>(() => ({
 
 export const patchTown = useTownStore.setState;
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+/** 结构化比较：同一引用立即返回，避免周期性轮询用 JSON.stringify 重建大字符串 */
+const sameValue = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) if (!sameValue(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  if (a instanceof Set && b instanceof Set) {
+    if (a.size !== b.size) return false;
+    for (const value of a) if (!b.has(value)) return false;
+    return true;
+  }
+  if (isPlainRecord(a) && isPlainRecord(b)) {
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(b, key) || !sameValue(a[key], b[key])) return false;
+    }
+    return true;
+  }
+  return false;
+};
+
 /** 内容未变时跳过更新，避免周期性轮询触发无意义重渲染 */
 export const patchIfChanged = <K extends keyof TownState>(key: K, value: TownState[K]): void => {
-  if (JSON.stringify(useTownStore.getState()[key]) !== JSON.stringify(value)) {
+  if (!sameValue(useTownStore.getState()[key], value)) {
     patchTown({ [key]: value } as Pick<TownState, K>);
   }
 };

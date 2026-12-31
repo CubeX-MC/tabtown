@@ -23,7 +23,6 @@ import { artifactProductionView, BAKE_BREAD_RECIPE } from '../../packages/core/s
 import { resolveArtifactTraits } from '../../packages/core/src/protocol/traits';
 import { t } from '../i18n';
 import { artifactTitle, humanArtifactState } from '../app/artifactCopy';
-import { lerpAngle } from '../app/haulRuntime';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import type { ArtifactAccessRule, SemanticArtifact } from '../types/protocol';
 import {
@@ -39,7 +38,7 @@ import {
   buildVinylPlatterGeo,
   hasCatalogHeroModel,
 } from './artifactModels';
-import { computeDropSquash, enqueueDropDust } from './dropJuice';
+import { useHaulTransform } from './haulAnimator';
 import { HaulPreviewOverlay } from './HaulPreview';
 import { MicroGeometryMesh } from './MicroGeometryMesh';
 import { mountedMicroGroups } from './microTransforms';
@@ -65,44 +64,6 @@ const RING_GEO = new THREE.RingGeometry(0.42, 0.5, 28);
 const NOTE_GEO = new THREE.OctahedronGeometry(0.06, 0);
 
 const ARTIFACT_DETAIL_CULL_M = 45;
-
-/** Shared smooth live-haul transform + landing squash/stretch bounce & dust puff on drop (zero React re-render on haul ticks!). */
-const useHaulTransform = (artifact: SemanticArtifact, baseX: number, baseZ: number) => {
-  const groupRef = useRef<THREE.Group>(null);
-  const yawRef = useRef(artifact.rot ?? 0);
-  const wasHauledRef = useRef(false);
-  const dropAtRef = useRef(-1000);
-
-  useFrame((_, dt) => {
-    const g = groupRef.current;
-    if (!g) return;
-    const haul = useTownStore.getState().activeHauls.find((h) => h.artifactId === artifact.artifactId);
-    if (wasHauledRef.current && !haul) {
-      dropAtRef.current = performance.now();
-      enqueueDropDust(baseX, baseZ, artifact.physics?.footprintRadiusM ?? 0.75);
-    }
-    wasHauledRef.current = !!haul;
-    const x = haul?.x ?? baseX;
-    const z = haul?.z ?? baseZ;
-    const targetRot = haul?.rot ?? artifact.rot ?? 0;
-    const alpha = haul ? 1 - Math.exp(-Math.min(dt, 0.08) * 12) : 1;
-    yawRef.current = lerpAngle(yawRef.current, targetRot, alpha);
-    const straining = !!haul && (haul.strain01 > 0.7 || (haul.strainWobbleUntil ?? 0) > Date.now());
-    const wobble = straining ? Math.sin(performance.now() / 36) * 0.032 : 0;
-    const groundY = artifact.relic ? heightAt(x, z) + 0.02 : heightAt(x, z);
-    g.position.set(x + wobble, groundY, z);
-    g.rotation.y = yawRef.current + (straining ? wobble * 0.55 : 0);
-    const sq = computeDropSquash(performance.now() - dropAtRef.current);
-    g.scale.set(sq.sx, sq.sy, sq.sz);
-  });
-
-  return {
-    groupRef,
-    x: baseX,
-    z: baseZ,
-    rot: artifact.rot ?? 0,
-  };
-};
 
 // ---------- 3D Media Furniture Components ----------
 
@@ -441,13 +402,12 @@ const ArtifactActivityFx = ({ kind, isCampfire }: { kind: ActivityKind; isCampfi
 
 const ArtifactStatusPill = ({ text, visible }: { text: string; visible: boolean }) => {
   const sprite = useMemo(() => createTextSprite(BUBBLE_STYLE), []);
+  const isIso = useTownStore((s) => s.viewMode === 'iso25d');
   useEffect(() => () => sprite.dispose(), [sprite]);
-  useFrame(() => {
-    const isIso = useTownStore.getState().viewMode === 'iso25d';
-    sprite.setScale(isIso ? 0.42 : 0.56);
-    sprite.set(visible ? text : '');
-    sprite.sprite.visible = visible && !!text;
-  });
+  // 仅在文本/可见性或视角档变化时更新，不再每帧轮询（text 变化由 sprite.set 内部键比较拦截）
+  sprite.setScale(isIso ? 0.42 : 0.56);
+  sprite.set(visible ? text : '');
+  sprite.sprite.visible = visible && !!text;
   return <primitive object={sprite.sprite} position={[0, 1.92, 0]} renderOrder={4} />;
 };
 

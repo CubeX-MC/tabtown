@@ -9,11 +9,8 @@ import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeReco
 import { chunkAt, chunkDistance } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
 import { chunkDbName, chunkDbPrefix, DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, ROOM_DB_PREFIX, writeCold } from './coldStore';
-import { seedBuildingArtifacts } from '../world/townBuildings';
-import { generateSeedWorldArtifacts, migrateLegacyProp, naturalWonderLandmarks } from '../world/worldSeeds';
+import { migrateLegacyProp, naturalWonderLandmarks } from '../world/worldSeeds';
 import { withResolvedPhysics } from '../../packages/core/src/protocol/physics';
-import { generateSeedSmallvilleArtifacts } from '../../packages/core/src/protocol/smallvilleCatalog';
-import { generateSeedTownArtifacts } from '../../packages/core/src/protocol/townWorldSeeds';
 import { composeCropPlots, isCropPlotRecord, type CropPlotRecord } from '../../packages/core/src/protocol/farming';
 import {
   LANDMARKS_MAP_NAME,
@@ -35,6 +32,7 @@ import { supersededEdits } from './voxelSync';
 import { t } from '../i18n';
 
 import { createCoalescedScheduler } from './syncCoalesce';
+import { cachedSeedArtifacts } from '../world/seedCache';
 
 const REFRESH_DEBOUNCE_MS = 64;
 const EMPTY_UPDATE_BYTES = 2;
@@ -122,6 +120,8 @@ const createdAtOf = (env: unknown): number => {
  */
 export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onServed, onCold, roomId, trustedBy }: WorldDeps) => {
   const chunks = new Map<ChunkKey, ChunkDoc>();
+  /** 自上次重建视图以来文档发生变化的区块；只重建这些区块，其余保留旧引用 */
+  const dirtyChunks = new Set<ChunkKey>();
   const restoring = new Map<string, { link: AuthedLink; chunk: ChunkKey; ids: Set<string>; isCarrier: boolean }>();
   const asked = new Set<string>(); // 主动向“见闻”持有者索取过的 区块|节点
 
@@ -144,9 +144,8 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       artifacts: (() => {
         const composedProps = composeProps(enforceBuildLimits(readRecords(entries('props'), isPlacedProp, (p) => p.creatorPeerId, verifier)), { witness, activations, poses });
         const legacySeeds = composedProps.map((prop) => migrateLegacyProp(prop, chunk));
-        const seeds = [...seedBuildingArtifacts(chunk, new Set()), ...generateSeedSmallvilleArtifacts(chunk, new Set()), ...generateSeedWorldArtifacts(chunk)];
+        const seeds = [...cachedSeedArtifacts(chunk)];
         const seen = new Set(seeds.map((seed) => seed.artifactId));
-        for (const seed of generateSeedTownArtifacts(chunk)) if (!seen.has(seed.artifactId)) { seeds.push(seed); seen.add(seed.artifactId); }
         for (const seed of legacySeeds) if (!seen.has(seed.artifactId)) { seeds.push(seed); seen.add(seed.artifactId); }
         const composed = composeArtifacts(
           readRecords(
@@ -158,10 +157,10 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
           readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier),
           seeds,
           trustedBy,
-        ).map(withResolvedPhysics);
+        ).map((artifact) => (artifact.physics ? artifact : withResolvedPhysics(artifact)));
         const ids = new Set(composed.map((a) => a.artifactId));
         const migrated = legacySeeds.filter((artifact) => !ids.has(artifact.artifactId));
-        return [...composed, ...migrated];
+        return [...composed, ...migrated.map((artifact) => (artifact.physics ? artifact : withResolvedPhysics(artifact)))];
       })(),
       groundItems: readRecords(entries('groundItems'), isGroundItemRecord, (g) => g.droppedByPeerId, verifier),
       containers: readSignedRecords(entries('containers'), isPhysicalContainer, (c) => Math.max(c.createdAt, c.lastMutatedAt), verifier),
@@ -175,9 +174,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       animals: composeAnimals(readRecords(entries('animals'), isAnimalRecord, (a) => a.authorPeerId, verifier), chunk),
       relics: readRecords(entries('relics'), isMediaRelicMeta, (r) => r.authorId, verifier),
       landmarks: (() => {
-        const seedArts = [...seedBuildingArtifacts(chunk, new Set()), ...generateSeedSmallvilleArtifacts(chunk, new Set()), ...generateSeedWorldArtifacts(chunk)];
-        const seen = new Set(seedArts.map((s) => s.artifactId));
-        for (const seed of generateSeedTownArtifacts(chunk)) if (!seen.has(seed.artifactId)) { seedArts.push(seed); seen.add(seed.artifactId); }
+        const seedArts = cachedSeedArtifacts(chunk);
         return readLandmarksFromDoc(doc, {
           seeds: [...seedLandmarksFromArtifacts(seedArts, chunk), ...naturalWonderLandmarks(chunk)],
           verifyEnv: (env) => verifier.check(env) === true,
@@ -186,12 +183,14 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     };
   };
 
-  const rebuildViews = () => {
+  const rebuildViews = (onlyDirty = true) => {
     for (const [key, entry] of chunks) {
+      if (onlyDirty && !dirtyChunks.has(key)) continue;
       const view = readView(entry.doc, key);
       // 摆件必须存放在其坐标所属的区块，防止借道别的区块绕过上限
       entry.view = { ...view, props: view.props.filter((p) => chunkAt(p.pos) === key), portals: view.portals.filter((a) => a.sourceChunk === key || a.targetChunk === key) };
     }
+    dirtyChunks.clear();
   };
   const refreshScheduler = createCoalescedScheduler(REFRESH_DEBOUNCE_MS, () => {
     rebuildViews();
@@ -205,7 +204,11 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
   const scheduleRefresh = () => {
     refreshScheduler.schedule();
   };
-  const verifier = createRecordVerifier(scheduleRefresh);
+  // 验签完成是异步的：此前重建过的区块要重新标脏，否则新通过验证的记录不会出现在视图里
+  const verifier = createRecordVerifier(() => {
+    for (const key of chunks.keys()) dirtyChunks.add(key);
+    scheduleRefresh();
+  });
 
   const vectorPayload = (chunk: ChunkKey, doc: Y.Doc): LinkPayload => ({
     type: 'crdt_state_vector',
@@ -224,7 +227,9 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     const doc = new Y.Doc();
     const persistence = new IndexeddbPersistence(chunkDbName(chunk, roomId), doc);
     chunks.set(chunk, { doc, persistence, view: EMPTY_VIEW, openedAt: Date.now() });
+    dirtyChunks.add(chunk);
     doc.on('update', (update: Uint8Array, origin: unknown) => {
+      dirtyChunks.add(chunk);
       scheduleRefresh();
       if (origin === persistence) return; // 落盘数据载入后由 synced 统一对账
       const from = links().find((l) => l === origin);
@@ -236,6 +241,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         .forEach((l) => send(l, payload));
     });
     persistence.once('synced', () => {
+      dirtyChunks.add(chunk);
       scheduleRefresh();
       shareVector(chunk, links());
     });
@@ -245,6 +251,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     const entry = chunks.get(chunk);
     if (!entry) return;
     chunks.delete(chunk);
+    dirtyChunks.delete(chunk);
     entry.persistence.destroy().catch((err: unknown) => console.warn('[yjs] 关闭持久化失败', err));
     entry.doc.destroy();
   };

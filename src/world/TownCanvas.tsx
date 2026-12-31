@@ -18,6 +18,7 @@ import { CreaturesLayer } from './CreaturesLayer';
 import { FirstPersonHand } from './FirstPersonHand';
 import { FootDust } from './FootDust';
 import { GrassLayer } from './GrassLayer';
+import { HaulAnimator } from './haulAnimator';
 import { LampLight } from './LampLight';
 import { LeadTrail } from './LeadTrail';
 import { loadMbtiTemplates } from './mbtiAvatars';
@@ -74,6 +75,7 @@ export const TownCanvas = () => {
       {isInferring ? <FrameGovernor /> : <AdaptiveResolution onSlow={onSlow} />}
       <PlayerController />
       <FirstPersonHand />
+      <HaulAnimator />
       <SkyAndLight shadow={profile.shadow} />
       <ProceduralTerrain hasLeafCards={profile.hasLeafCards} />
       <MeadowDecorLayer />

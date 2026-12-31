@@ -2,8 +2,7 @@ import { useFrame } from '@react-three/fiber';
 import { memo, useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
-import { lerpAngle } from '../app/haulRuntime';
-import { computeDropSquash, enqueueDropDust } from './dropJuice';
+import { usePropHaulTransform } from './haulAnimator';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import type { PrefabId, SemanticArtifact } from '../types/protocol';
 import { PREFABS, RITUAL_PREFABS } from '../types/world';
@@ -95,11 +94,12 @@ const PROP_WEAR_WORN = new THREE.MeshStandardMaterial({ vertexColors: true, roug
 const PROP_WEAR_CRIT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#6a5848' });
 
 const PropMesh = memo(({ artifact }: { artifact: SemanticArtifact }) => {
-  const groupRef = useRef<THREE.Group>(null);
-  const yawRef = useRef(artifact.rot ?? 0);
-  const wasHauledRef = useRef(false);
-  const dropAtRef = useRef(-1000);
   const kind = artifact.propKind ?? '';
+  const x = artifact.pos?.x ?? 0;
+  const z = artifact.pos?.z ?? 0;
+  const rot = artifact.rot ?? 0;
+  // hooks 必须无条件调用；不可见的 prop 不挂载节点（node 为空时驱动器跳过）。
+  const groupRef = usePropHaulTransform(artifact.artifactId, x, z, rot, artifact.physics?.footprintRadiusM ?? 0.85);
 
   const { geometry, glowGeo } = useMemo(() => {
     if (kind === 'fence') return { geometry: fenceGeo(artifact.artifactId.endsWith('_21') || artifact.artifactId.endsWith('_23') ? 9.8 : 21), glowGeo: null };
@@ -127,32 +127,7 @@ const PropMesh = memo(({ artifact }: { artifact: SemanticArtifact }) => {
     glowGeo?.dispose();
   }, [geometry, glowGeo]);
 
-  useFrame((_, dt) => {
-    const g = groupRef.current;
-    if (!g || !artifact.pos) return;
-    const haul = useTownStore.getState().activeHauls.find((h) => h.artifactId === artifact.artifactId);
-    if (wasHauledRef.current && !haul) {
-      dropAtRef.current = performance.now();
-      enqueueDropDust(artifact.pos.x, artifact.pos.z, artifact.physics?.footprintRadiusM ?? 0.85);
-    }
-    wasHauledRef.current = !!haul;
-    const x = haul?.x ?? artifact.pos.x;
-    const z = haul?.z ?? artifact.pos.z;
-    const targetRot = haul?.rot ?? artifact.rot ?? 0;
-    const alpha = haul ? 1 - Math.exp(-Math.min(dt, 0.08) * 12) : 1;
-    yawRef.current = lerpAngle(yawRef.current, targetRot, alpha);
-    const straining = !!haul && (haul.strain01 > 0.7 || (haul.strainWobbleUntil ?? 0) > Date.now());
-    const wobble = straining ? Math.sin(performance.now() / 36) * 0.032 : 0;
-    g.position.set(x + wobble, heightAt(x, z), z);
-    g.rotation.y = yawRef.current + (straining ? wobble * 0.6 : 0);
-    const sq = computeDropSquash(performance.now() - dropAtRef.current);
-    g.scale.set(sq.sx, sq.sy, sq.sz);
-  });
-
   if (!artifact.pos || artifact.dismantled || resolveArtifactPhysics(artifact).durability <= 0) return null;
-  const x = artifact.pos.x;
-  const z = artifact.pos.z;
-  const rot = artifact.rot ?? 0;
   const physics = resolveArtifactPhysics(artifact);
   const wear = physics.durability / physics.maxDurability;
   const material = wear < 0.35 ? PROP_WEAR_CRIT : wear < 0.7 ? PROP_WEAR_WORN : PROP_WEAR_FULL;
