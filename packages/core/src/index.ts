@@ -48,6 +48,7 @@ export * from './native/crowding.js';
 export * from './net/index.js';
 export * from './thinking.js';
 export * from './protocol/items.js';
+export * from './protocol/landmarks.js';
 export * from './protocol/vitals.js';
 export * from './protocol/stations.js';
 export * from './protocol/farming.js';

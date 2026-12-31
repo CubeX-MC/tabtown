@@ -1,3 +1,6 @@
+import { isLandmarkKindEligible } from '../../packages/core/src/protocol/landmarks';
+import { resolveArtifactCollider } from '../../packages/core/src/protocol/collision';
+import { validatePlacementClearance } from '../../packages/core/src/agent/pathfinding';
 import { createRateLimiter } from '../net/validator';
 import type { ActorRuntime } from '../state/actors';
 import { showToast, useTownStore } from '../state/useTownStore';
@@ -18,11 +21,12 @@ const BUILD_RULE = { limit: BUILDS_PER_MINUTE, windowMs: 60_000 };
 /** 公告板与图书馆位于中心区块，其内容固定存放在 0_0 的 Y.Doc */
 export const TOWN_CHUNK: ChunkKey = '0_0';
 
-export type PlaceVerdict = 'ok' | 'far' | 'blocked' | 'overlap' | 'full' | 'quota' | 'locked' | 'center';
+export type PlaceVerdict = 'ok' | 'far' | 'blocked' | 'overlap' | 'narrow' | 'full' | 'quota' | 'locked' | 'center';
 const VERDICT_TEXT: Record<Exclude<PlaceVerdict, 'ok'>, string> = {
   far: t('太远了，走近一点再放'),
   blocked: t('这里是道路、广场或建筑，换块草地吧'),
   overlap: t('这里已经有东西了'),
+  narrow: t('与其他物体间缝隙过窄，至少需留出通行通道'),
   full: t('这个区块已经摆满了'),
   quota: t('你在这个区块的配额用完了。灯塔节点可摆放 {0} 个', LIGHTHOUSE_BUILD_QUOTA),
   locked: t('这是灯塔节点的专属建筑，多为邻居提供算力或备份即可解锁'),
@@ -63,7 +67,22 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     if (usedQuota(chunkAt({ x, z })) >= quota()) return 'quota';
     const isOnGate = effectivePortals(world.portals()).some((a) => Math.hypot(a.targetPos.x - x, a.targetPos.z - z) < PREFABS.portal_gate.radius + radius);
     const isOverlapping = isOnGate || privileges.isBuiltOver?.(x, z, radius) || props.some((p) => Math.hypot(p.pos.x - x, p.pos.z - z) < (PREFABS[p.prefabId].radius + radius) * 0.8);
-    return isOverlapping ? 'overlap' : 'ok';
+    if (isOverlapping) return 'overlap';
+    const chunkArts = world.view(chunkAt({ x, z })).artifacts ?? [];
+    if (chunkArts.length) {
+      const existing = chunkArts
+        .filter((a) => a.parentKind === 'chunk_ground' && a.pos && !a.dismantled)
+        .map((a) => ({ id: a.artifactId, x: a.pos!.x, z: a.pos!.z, collider: resolveArtifactCollider(a), destructible: true }))
+        .filter((o) => o.collider.solid);
+      const allowFlush = prefab === 'cube_block';
+      const clearance = validatePlacementClearance(
+        { id: '__pending__', x, z, collider: { solid: true, shape: 'circle', radius, height: 1.5 }, destructible: true },
+        existing,
+        { allowFlush },
+      );
+      if (!clearance.ok) return 'narrow';
+    }
+    return 'ok';
   };
 
   const log = (chunk: ChunkKey, text: string) =>
@@ -101,6 +120,24 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
         rot: spec.rotY,
       });
     if (!isPlaced) return t('区块尚未载入，请稍后再试');
+    if (isLandmarkKindEligible(spec.prefabId)) {
+      const lmId = `prop_${id}`.slice(0, 64);
+      const nowAt = Date.now();
+      world.putLandmark?.(chunkAt({ x, z }), {
+        entryKind: 'base',
+        id: lmId,
+        landmarkId: lmId,
+        kind: spec.prefabId,
+        chunk: chunkAt({ x, z }),
+        pos: { x, y: 0, z },
+        ownerId: peerId,
+        source: 'built',
+        initialName: (label || PREFABS[spec.prefabId].name).slice(0, 32),
+        namedBy: actor.id,
+        namedAt: nowAt,
+        createdAt: nowAt,
+      });
+    }
     log(chunkAt({ x, z }), `${actor.name} ${isBlueprint ? t('画下了蓝图：') : t('摆放了')}${PREFABS[spec.prefabId].name}`);
     return null;
   };

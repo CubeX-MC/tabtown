@@ -7,7 +7,9 @@ import {
   cleanAgentSpeech,
   ConversationManager,
   createErrandTracker,
+  createKnownLandmarkStore,
   destinationOf,
+  type KnownLandmarkBrief,
   filterInboxForCitizen,
   groundedObservation,
   GROUNDING_RULE,
@@ -78,6 +80,8 @@ export const createCitizenMind = (persona: string, now: () => number) => ({
   now, persona,
   conversation: new ConversationManager(),
   errands: createErrandTracker(),
+  knownLandmarks: createKnownLandmarkStore(),
+  activeNavTarget: null as { id: string; name?: string | null; pos: { x: number; z: number } } | null,
   dayPlan: [] as DailyPlanBlock[],
   lastActionResult: undefined as string | undefined,
   activity: undefined as CitizenActivity | undefined,
@@ -151,6 +155,7 @@ interface RawSnapshotParts {
   socialLedger: SocialLedger;
   socialSummary: string;
   heardLines: AffordanceHeardLine[];
+  ambient?: string;
 }
 
 const collectSnapshotParts = (
@@ -240,8 +245,6 @@ const collectSnapshotParts = (
       ...(isDirect ? { isDirect: true } : {}),
     };
   });
-
-  if (ambient) recentChat.unshift({ from: 'ambient', text: fenceWorldText('ambient', ambient, 120) });
 
   const heardLines: AffordanceHeardLine[] = chatRaw
     .slice(-4)
@@ -427,9 +430,12 @@ const collectSnapshotParts = (
     : [];
 
   const timeLabel = selfRaw.timeLabel ?? townTimeLabel(citizen.mind.now() / 1000);
+  const knownLandmarksRaw = citizen.readResource('town://landmarks');
+  const knownLandmarks: KnownLandmarkBrief[] = Array.isArray(knownLandmarksRaw) ? (knownLandmarksRaw as KnownLandmarkBrief[]) : [];
   const worldState: BrainWorldState = {
     timeLabel, period: periodOf(timeLabel),
     resources: spatialRaw.nearbyResourceNodes,
+    ...(knownLandmarks.length ? { knownLandmarks } : {}),
     self: {
       name: neutralizeLabel(myName, 24),
       chunk,
@@ -456,7 +462,7 @@ const collectSnapshotParts = (
   };
 
   const snapshot: AutonomousSnapshot = {
-    facts: groundedObservation({ ...worldState, artifacts: salientArtifacts, lastActionResult: citizen.mind.lastActionResult }),
+    facts: groundedObservation({ ...worldState, artifacts: salientArtifacts, ambient, lastActionResult: citizen.mind.lastActionResult }),
     self: {
       name: worldState.self.name,
       chunk: worldState.self.chunk,
@@ -498,7 +504,7 @@ const collectSnapshotParts = (
     ...(packDisplay.length ? { pack: packDisplay } : {}),
   };
 
-  return { snapshot, worldState, recalledEpisodes, socialLedger, socialSummary, heardLines };
+  return { snapshot, worldState, recalledEpisodes, socialLedger, socialSummary, heardLines, ...(ambient ? { ambient } : {}) };
 };
 
 const citizenView = (citizen: SnapshotSource, seenChatKeys?: ReadonlySet<string>) => {
@@ -574,8 +580,16 @@ export const readAgentResource = (citizen: SnapshotSource, uri: string) => {
     ...parts.snapshot.facts,
     self: { ...ws.self, name: fenceWorldText('name', ws.self.name, 24), actorId: citizen.actorId },
     nearbyPeers: ws.nearbyActors.map(p => ({ ...p, name: fenceWorldText('name', p.name, 24) })),
-    recentChat: parts.snapshot.recentChat.map(c => ({ ...c, from: fenceWorldText('name', c.from, 24) })),
-    activePlan: currentBlock?.anchor,
+    recentChat: parts.snapshot.recentChat.map(c => ({ ...c, from: c.from.includes(UNTRUSTED_FENCE_START) ? c.from : fenceWorldText('name', c.from, 24) })),
+    ...(ws.knownLandmarks?.length ? { knownLandmarks: ws.knownLandmarks } : {}),
+    activePlan: currentBlock ? {
+      startHour: currentBlock.startHour,
+      endHour: currentBlock.endHour,
+      goal: fenceWorldText('plan', currentBlock.goal, 80),
+      preferredKind: currentBlock.preferredKind,
+      ...(currentBlock.targetName ? { targetName: fenceWorldText('name', currentBlock.targetName, 32) } : {}),
+      ...(currentBlock.anchor ? { anchor: currentBlock.anchor } : {}),
+    } : null,
     activeErrand: errand ? { ...errand, args: Object.fromEntries(Object.entries(errand.args).map(([k, v]) =>
       [k, typeof v === 'string' && ['newStateText', 'phrase', 'actionVerb'].includes(k) ? fenceWorldText('action', v, 120) : v])) } : null,
   };
@@ -808,11 +822,23 @@ export const createAutonomousAgentLoop = (opts: AgentLoopOptions) => {
     const now = mind.now();
     try {
       if (mind.proxyPending && trigger === 'autonomous') return false;
-      if (mind.errands.current() && trigger !== 'human_direct' && trigger !== 'proxy_request') {
-        const { pos, walkingPos } = opts.citizen.readResource('town://self') as {
+      const activeErrand = mind.errands.current();
+      if (activeErrand && trigger !== 'human_direct' && trigger !== 'proxy_request') {
+        const selfInfo = opts.citizen.readResource('town://self') as {
           pos: { x: number; z: number }; walkingPos?: { x: number; z: number };
         };
-        const next = mind.errands.advance(walkingPos ?? pos, !!walkingPos);
+        const known = opts.citizen.readResource('town://landmarks');
+        if (Array.isArray(known)) {
+          const dead = (known as KnownLandmarkBrief[]).find((l) => l.id === activeErrand.targetId && l.status === 'destroyed');
+          if (dead) {
+            mind.lastActionResult = `FAILED: target_destroyed ${dead.id}`;
+            mind.activeNavTarget = null;
+            // Clear errand by advancing past maxSteps
+            while (mind.errands.current()) mind.errands.advance({ x: -1e9, z: -1e9 });
+            return false;
+          }
+        }
+        const next = mind.errands.advance(selfInfo.walkingPos ?? selfInfo.pos, !!selfInfo.walkingPos);
         if (next === 'unreachable') {
           mind.lastActionResult = 'FAILED: errand target unreachable';
           return false;
@@ -830,6 +856,7 @@ export const createAutonomousAgentLoop = (opts: AgentLoopOptions) => {
         episodic: {
           recalled: parts.recalledEpisodes,
           lastActionResult: mind.lastActionResult,
+          ...(parts.ambient ? { ambient: parts.ambient } : {}),
           recentChat: parts.snapshot.recentChat,
           directQuestions: parts.snapshot.recentChat.filter((c) => c.isDirect),
           ...(predictionErrorNotes.length ? { predictionErrorNotes } : {}),
@@ -970,7 +997,7 @@ export const createAutonomousAgentLoop = (opts: AgentLoopOptions) => {
 
   const notifyChat = (evt: DaemonChatEvent): boolean => {
     if (stopped || evt.peerId === opts.citizen.peerId) return false;
-    if (evt.isDirectQuestion && opts.handlesDirectQuestions) return false;
+    if (evt.isDirectQuestion && opts.handlesDirectQuestions !== false) return false;
     const priority = evt.isDirectQuestion ? INFERENCE_PRIORITY.proxyService :
       evt.kind === 'human' ? INFERENCE_PRIORITY.humanDirect : INFERENCE_PRIORITY.activeDialogue;
     const human = priority !== INFERENCE_PRIORITY.activeDialogue;

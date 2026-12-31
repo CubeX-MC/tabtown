@@ -1,4 +1,5 @@
 import { addressedTo, FACE_TO_FACE_M } from '../../packages/core/src/agent/conversation';
+import { artifactToLandmarkBase, isLandmarkEligible } from '../../packages/core/src/protocol/landmarks';
 import {
   formatSmallvilleObjectLine,
   gardenStateAt,
@@ -929,6 +930,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     haulYjsWrites += 1;
     broadcast({ type: 'damage_artifact', artifactId, ...(held && { toolItemId: held }), chunk: chunkOfArtifact(artifact) });
     if (result.destroyed) {
+      if (isLandmarkEligible(artifact)) {
+        world.destroyLandmark(chunkOfArtifact(artifact), { landmarkId: artifact.artifactId, destroyedAt: now, ruinPos: artifact.pos });
+      }
       ejectRelics(artifact, result.ejected);
       for (const drop of computeSalvageDrops(physics.massKg, physics.hardness)) {
         const added = addSlotToInventory(useTownStore.getState().inventory, { kind: 'item', itemId: drop.itemId, qty: drop.qty });
@@ -978,6 +982,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const physics = resolveArtifactPhysics(artifact);
     const gone = { ...withResolvedPhysics(artifact), dismantled: true, lastMutatedAt: Date.now(), physics: { ...physics, durability: 0 } };
     world.putArtifact(chunkOfArtifact(artifact), gone);
+    if (isLandmarkEligible(artifact)) {
+      world.destroyLandmark(chunkOfArtifact(artifact), { landmarkId: artifact.artifactId, destroyedAt: gone.lastMutatedAt, ruinPos: artifact.pos });
+    }
     if (artifact.artifactId.startsWith('prop_')) {
       const legacyId = artifact.artifactId.slice(5);
       const legacyProp = world.allProps().find((p) => p.id === legacyId && p.creatorPeerId === peerId);
@@ -1623,6 +1630,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       id: eventId,
       seq: env.seq,
       actorId: chat.actorId,
+      ...(chat.targetActorId ? { targetActorId: chat.targetActorId } : {}),
+      ...(chat.targetName ? { targetName: chat.targetName } : {}),
       peerId: env.senderPeerId,
       name: actor?.name ?? t('远处的人'),
       kind: actor?.kind ?? 'human',
@@ -2395,6 +2404,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     chunk: () => aoi.current(),
     persona: () => identity.persona,
     nodeReadyAt,
+    landmarks: () => world.allLandmarks(),
+    namePlaceAs: (actor, clusterId, label) => {
+      world.proposeLandmarkName(aoi.current(), { landmarkId: clusterId, name: label, namedBy: actor.id, namedAt: Date.now() }, signerFor(actor.ownerPeerId));
+    },
     speakAs: (actor, text, replyTo, targetId) => !!speakAs(actor, text, 'proximity', replyTo, targetId),
     onActivity: (actor, code) => {
       const activity = { code, updatedAt: Date.now() };
@@ -2457,6 +2470,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       }, useTownStore.getState().artifacts);
       if (!created.ok) return created.error;
       world.putArtifact(aoi.current(), created.artifact, signerFor(actor.ownerPeerId));
+      if (isLandmarkEligible(created.artifact)) {
+        const base = artifactToLandmarkBase(created.artifact, aoi.current(), { source: 'built' });
+        if (base) world.putLandmark(aoi.current(), base, signerFor(actor.ownerPeerId));
+      }
       patchTown((s) => ({ artifacts: [...s.artifacts, created.artifact] }));
       const { recentWitnesses: _rw, historyTail: _ht, ...wire } = created.artifact;
       transport.broadcast({ type: 'artifact_create', artifact: wire, chunk: aoi.current() }, undefined, signerFor(actor.ownerPeerId));
@@ -2603,7 +2620,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           emitSound('distress', actor.id, actor.pos, DISTRESS_HEAR_RANGE_M);
         } else if (action.type === 'revive_actor') {
           const target = actors.get(action.targetId);
-          if (!target) return;
+          if (!target) return 'actor_not_found';
           const ok = validateRevive(
             { id: actor.id, vitals: vitalsOf(actor), pos: actor.pos },
             { id: target.id, vitals: vitalsOf(target), pos: target.pos },
@@ -2616,14 +2633,16 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           broadcast({ type: 'revive_actor', actorId: actor.id, targetActorId: target.id, itemId: action.itemId as never, pos: { ...actor.pos }, chunk: aoi.current() });
         } else if (action.type === 'water_crop') {
           const plot = useTownStore.getState().crops.find((c) => c.id === action.plotId);
-          if (!plot || Math.hypot(actor.pos.x - plot.x, actor.pos.z - plot.z) > CROP_REACH_M) return;
+          if (!plot) return 'plot_not_found';
+          if (Math.hypot(actor.pos.x - plot.x, actor.pos.z - plot.z) > CROP_REACH_M) return 'too_far';
           const now = Date.now();
           world.putCrop(plot.chunkKey, { ...plot, wateredAt: now, createdAt: now, authorPeerId: actor.ownerPeerId }, signerFor(actor.ownerPeerId));
           broadcast({ type: 'water_crop', actorId: actor.id, plotId: plot.id, chunk: plot.chunkKey });
           syncWorldView();
         } else if (action.type === 'harvest_crop') {
           const plot = useTownStore.getState().crops.find((c) => c.id === action.plotId);
-          if (!plot || Math.hypot(actor.pos.x - plot.x, actor.pos.z - plot.z) > CROP_REACH_M) return;
+          if (!plot) return 'plot_not_found';
+          if (Math.hypot(actor.pos.x - plot.x, actor.pos.z - plot.z) > CROP_REACH_M) return 'too_far';
           const now = Date.now();
           const ready = canHarvestPlot(plot, now);
           if (!ready.ok) return ready.error;
@@ -2638,7 +2657,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           broadcast({ type: 'harvest_crop', actorId: actor.id, plotId: plot.id, chunk: plot.chunkKey });
           syncWorldView();
         } else if (action.type === 'plant_crop') {
-          if (Math.hypot(actor.pos.x - action.x, actor.pos.z - action.z) > PLANT_RANGE_M) return;
+          if (Math.hypot(actor.pos.x - action.x, actor.pos.z - action.z) > PLANT_RANGE_M) return 'too_far';
           const seedItem = seedItemForCrop(action.cropType);
           const nextInv = consumeItemCount(inv, seedItem, 1);
           if (!nextInv) return 'missing_item';
@@ -2651,7 +2670,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           syncWorldView();
         } else if (action.type === 'feed_animal') {
           const animal = useTownStore.getState().animals.find((a) => a.id === action.animalId);
-          if (!animal) return;
+          if (!animal) return 'animal_not_found';
           const fed = applyFeedAnimal(animal, action.itemId, Date.now(), actor.ownerPeerId);
           if (!fed.ok) return fed.error;
           const nextInv = consumeItemCount(inv, action.itemId as never, 1);
@@ -2662,7 +2681,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           syncWorldView();
         } else if (action.type === 'collect_animal') {
           const animal = useTownStore.getState().animals.find((a) => a.id === action.animalId);
-          if (!animal) return;
+          if (!animal) return 'animal_not_found';
           const got = applyCollectAnimal(animal, Date.now(), actor.ownerPeerId);
           if (!got.ok) return got.error;
           const added = addStack(inv, { kind: 'item', itemId: got.itemId, qty: got.qty });
@@ -2673,9 +2692,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           syncWorldView();
         } else if (action.type === 'station_insert') {
           const art = artifactOf(action.artifactId);
-          if (!art) return;
+          if (!art) return 'artifact_not_found';
           const settled = stationOf(art, Date.now());
-          if (settled.station?.kind !== 'smelter') return;
+          if (settled.station?.kind !== 'smelter') return 'invalid_station';
           const put = insertSmelterSlot(settled.station.smelter, action.slot, action.itemId, action.qty, Date.now());
           if (!put.ok) return put.error;
           const nextInv = consumeItemCount(inv, action.itemId as never, action.qty);
@@ -2686,13 +2705,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           syncWorldView();
         } else if (action.type === 'station_take') {
           const art = artifactOf(action.artifactId);
-          if (!art) return;
+          if (!art) return 'artifact_not_found';
           const settled = stationOf(art, Date.now());
-          if (settled.station?.kind !== 'smelter') return;
+          if (settled.station?.kind !== 'smelter') return 'invalid_station';
           const took = takeSmelterSlot(settled.station.smelter, action.slot, Date.now());
           if (!took.ok) return took.error;
           const added = addStack(inv, { kind: 'item', itemId: took.stack.itemId, qty: took.stack.qty });
-          if (added.remainder > 0) return;
+          if (added.remainder > 0) return 'backpack_full';
           setInventoryOfActor(actor, added.inventory);
           world.putArtifact(aoi.current(), { ...settled, station: { kind: 'smelter', smelter: took.state }, lastMutatedAt: Date.now() }, signerFor(actor.ownerPeerId));
           broadcast({ type: 'station_take', actorId: actor.id, artifactId: action.artifactId, slot: action.slot, chunk: aoi.current() });

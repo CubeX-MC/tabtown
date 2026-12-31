@@ -153,9 +153,10 @@ describe('Stanford Smallville Interactive Object System', () => {
       expect(composed.filter((a) => a.artifactId === espresso.artifactId)).toHaveLength(1);
       expect(composed[0]).toMatchObject({ stateText: 'Brewing fresh espresso', activityKind: 'brew', lastActorName: 'BaristaBot' });
 
-      // Spawn a new Smallville object via catalogId
+      // Spawn a new Smallville object via catalogId at an open spot respecting passage clearance
       const spawn = await bot.callTool('create_artifact', {
         name: 'Park Piano', stateText: '', catalogId: 'upright_piano',
+        pos: { x: -12, y: 0, z: 4 },
         parentKind: 'chunk_ground', parentId: '0_0', accessRule: 'public',
       });
       expect(spawn.ok).toBe(true);

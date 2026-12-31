@@ -8,6 +8,22 @@ import {
   matchGreetingToClock,
   townTimeLabel,
   type ChatPayload,
+  LANDMARKS_MAP_NAME,
+  SYSTEM_PEER,
+  artifactToLandmarkBase,
+  checkActiveNavigationTarget,
+  composeLandmarks,
+  createChunkedNavGrid,
+  destroyLandmarkInDoc,
+  isLandmarkCrdtEntry,
+  isLandmarkEligible,
+  isLandmarkKindEligible,
+  proposeLandmarkNameInDoc,
+  resolveGotoTarget,
+  seedLandmarksFromArtifacts,
+  type LandmarkCrdtEntry,
+  type NavObstacle,
+  type SemanticLandmark,
   applyConsume,
   applyDamage,
   canReviveItem,
@@ -61,7 +77,9 @@ import {
   appraise,
   ACTOR_TIMEOUT_MS,
   ANTI_ENTROPY_MS,
+  ARBITER_TIMEOUT_MS,
   BELL_COOLDOWN_MS,
+  DAY_LENGTH_S,
   chunkDistance,
   chunkStateHash,
   CRDT_REFRESH_COALESCE_MS,
@@ -463,6 +481,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const extTransport = opts.transport as ExtendedTransportAdapter;
   const isWebRtc = extTransport.kind === 'node-datachannel';
   let currentChunk: ChunkKey = chunks[0]!;
+  let clockBase = (now() / 1000) % (DAY_LENGTH_S * 1000);
+  let clockBaseAt = now();
+  let clockPeer: PeerId | null = null;
+  let clockSyncedAt = -Infinity;
+  const worldTimeSeconds = () => clockBase + Math.max(0, (now() - clockBaseAt) / 1000);
+  const currentTimeLabel = () => townTimeLabel(worldTimeSeconds());
   let pos: Vec3 = { x: 0, y: 0, z: 8 };
   let visualPos: Vec3 = { ...pos };
   let rotY = 0;
@@ -591,9 +615,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const NATIVE_EARSHOT_M = 14;
   const emitReplyChat = (rawText: string, replyToEventId: string, targetActorId: string) => {
     const channel = 'proximity';
-    const clean = matchGreetingToClock(cleanAgentSpeech(rawText, MAX_CHAT_LENGTH), townTimeLabel(now() / 1000));
+    const clean = matchGreetingToClock(cleanAgentSpeech(rawText, MAX_CHAT_LENGTH), currentTimeLabel());
     if (!clean) return null;
-    const env = emit({ type: 'chat', actorId, channel, text: clean, pos, replyToEventId, targetActorId });
+    const targetName = cards.get(targetActorId)?.displayName ?? remoteActors.get(targetActorId)?.displayName;
+    const env = emit({ type: 'chat', actorId, channel, text: clean, pos, replyToEventId, targetActorId, ...(targetName ? { targetName } : {}) });
     noteOutcome(mind, 'say', {}, { ok: true });
     announceSelf();
     chat.push({
@@ -608,7 +633,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       echoCount: 0,
       echoedBy: new Set(),
       pos: { ...pos },
-      replyToEventId, targetActorId,
+      replyToEventId, targetActorId, ...(targetName ? { targetName } : {}),
     });
     if (chat.length > 100) chat.shift();
     return env;
@@ -960,6 +985,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
   const findArtifact = (id: string): SemanticArtifact | undefined =>
     artifacts.get(id) ?? seedArtifacts(currentChunk).find((s) => s.artifactId === id);
+  const landmarkEntries = new Map<string, LandmarkCrdtEntry>();
+  const navGrid = createChunkedNavGrid();
   const visibleArtifacts = () => {
     const stored = [...artifacts.values()].filter((a) => {
       if (a.dismantled || (a.physics?.durability ?? 1) <= 0) return false;
@@ -970,6 +997,51 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     });
     const ids = new Set([...artifacts.keys()]);
     return [...stored, ...seedArtifacts(currentChunk, ids)].map(withResolvedPhysics);
+  };
+  const currentLandmarks = (): SemanticLandmark[] => {
+    const seeds = seedLandmarksFromArtifacts(seedArtifacts(currentChunk), currentChunk);
+    return composeLandmarks([...landmarkEntries.values()], seeds);
+  };
+  const syncNavObstacles = () => {
+    const obs: NavObstacle[] = [];
+    for (const a of visibleArtifacts()) {
+      if (a.parentKind !== 'chunk_ground' || !a.pos) continue;
+      const collider = resolveArtifactCollider(a);
+      if (!collider.solid) continue;
+      const kind = a.buildingKind ?? a.propKind ?? a.catalogId ?? '';
+      const door = kind === 'portal_arch' || kind === 'portal' || kind === 'portal_gate';
+      const physics = resolveArtifactPhysics(a);
+      obs.push({
+        id: a.artifactId,
+        x: a.pos.x,
+        z: a.pos.z,
+        collider,
+        ...(a.creatorPeerId !== SYSTEM_PEER ? { ownerId: a.creatorPeerId } : {}),
+        kind,
+        destructible: Number.isFinite(physics.maxDurability) && physics.durability > 0,
+        ...(door ? { door: true } : {}),
+      });
+    }
+    navGrid.setChunkObstacles(currentChunk, obs);
+  };
+  const checkActiveNavDestroyed = () => {
+    if (!mind.activeNavTarget) return null;
+    const hit = checkActiveNavigationTarget(mind.activeNavTarget.id, currentLandmarks());
+    if (!hit) return null;
+    mind.activeNavTarget = null;
+    while (mind.errands.current()) mind.errands.advance({ x: -1e9, z: -1e9 });
+    mind.lastActionResult = `FAILED: target_destroyed ${hit.targetId}`;
+    return hit;
+  };
+  const recordLandmarkEntry = (entry: LandmarkCrdtEntry) => {
+    landmarkEntries.set(entry.id, entry);
+    if (isWebRtc) {
+      const doc = ensureChunkDoc(currentChunk);
+      const map = doc.getMap<unknown>(LANDMARKS_MAP_NAME);
+      if (entry.entryKind !== 'base' || !map.has(entry.id)) {
+        map.set(entry.id, signer.sign(entry));
+      }
+    }
   };
   const decayStageOf = (ts: number, ownerPeerId: PeerId): string => {
     const mult = metabolismOf(ownerPeerId).decayRateMultiplier;
@@ -1269,6 +1341,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     for (const [id, existing] of containers) {
       if (existing.chunk === chunk && !seenContainers.has(id)) containers.delete(id);
     }
+    // Sync shared SemanticLandmarks (base records, concurrent name claims, destruction tombstones)
+    for (const [key, raw] of doc.getMap<unknown>(LANDMARKS_MAP_NAME).entries()) {
+      const env = raw as SignedEnvelope<unknown>;
+      const payload = env?.payload;
+      if (!isLandmarkCrdtEntry(payload) || payload.id !== key || !verifyEnvelope(env)) continue;
+      if (payload.entryKind === 'name' && payload.peerId !== env.senderPeerId) continue;
+      if (payload.entryKind === 'tombstone' && payload.destroyed_by !== env.senderPeerId) continue;
+      landmarkEntries.set(key, payload);
+    }
+    syncNavObstacles();
+    checkActiveNavDestroyed();
     const storedCrops: CropPlotRecord[] = [];
     for (const [key, raw] of doc.getMap<unknown>('crops').entries()) {
       const env = raw as SignedEnvelope<CropPlotRecord>;
@@ -1453,6 +1536,21 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         }
         return;
       }
+      case 'arbiter_heartbeat': {
+        if (
+          payload.chunk === currentChunk &&
+          typeof payload.worldTimeSeconds === 'number' &&
+          Number.isFinite(payload.worldTimeSeconds) &&
+          payload.worldTimeSeconds >= 0 &&
+          (clockPeer === null || fromPeerId === clockPeer || now() - clockSyncedAt > ARBITER_TIMEOUT_MS || !opts.transport.peers().includes(clockPeer))
+        ) {
+          clockBase = payload.worldTimeSeconds;
+          clockBaseAt = now();
+          clockPeer = fromPeerId;
+          clockSyncedAt = now();
+        }
+        return;
+      }
       case 'agent_card':
         if (isAgentCard(payload.card) && payload.card.peerId === fromPeerId) cards.set(payload.card.actorId, payload.card);
         return;
@@ -1515,6 +1613,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const recipient = addressedTo({ id: actorId, name: displayName }, rec, peers);
         if (recipient === 'self' || (speakerKind === 'human' && recipient !== 'other')) {
           touchPeerSocial(fromPeerId, { note: heardText.slice(0, 60) });
+          mind.knownLandmarks.noteMentionedInText(heardText, currentLandmarks(), 'heard', now());
         }
 
         // Mirror browser hearNatives(): wake hosted Mode 4 natives when addressed or spoken to closely by a human.
@@ -2619,6 +2718,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'town://perception':
       case 'town://affordances':
         return readAgentResource({ peerId, actorId, displayName, readResource, mind }, clean);
+      case 'town://landmarks': {
+        const list = currentLandmarks();
+        mind.knownLandmarks.noteVisible(list, pos, 28, now());
+        return mind.knownLandmarks.visibleForPrompt(list, pos);
+      }
       case 'town://self': {
         regenVitals();
         const myHaul = [...daemonHauls.values()].find((h) => h.leaderId === peerId || h.helperIds.includes(peerId));
@@ -2633,7 +2737,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           })
           : null;
         return {
-          timeLabel: townTimeLabel(now() / 1000),
+          timeLabel: currentTimeLabel(),
           ...(isWebRtc && anim === 'walk' ? { walkingPos: { ...visualPos } } : {}),
           peerId, actorId, displayName, chunk: currentChunk, pos, materials, schedulerMode, isLighthouse: isLighthouseNow(), isQuizzable: isQuizzableNow,
           budget: budget.remaining(), metabolism: metabolismOf(peerId),
@@ -2823,8 +2927,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           untrustedWorldText: fenceWorldText('chat', c.text, 200),
         }));
       }
-      case 'town://board':
-        return board.slice(-30);
+      case 'town://board': {
+        const notes = board.slice(-30);
+        const list = currentLandmarks();
+        for (const n of notes) mind.knownLandmarks.noteMentionedInText(`${n.title} ${n.body}`, list, 'board', now());
+        return notes;
+      }
       case 'town://ruins':
         return [...props.values()].filter((p) => now() - p.lastWitnessedAt >= DAY_FRESH_MS);
       case 'town://claims':
@@ -2962,11 +3070,77 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const env = emit({ type: 'move', actorId, pos });
         return { ok: true, eventSeq: env.seq, data: { pos } };
       }
+      case 'goto': {
+        const destroyed = checkActiveNavDestroyed();
+        if (destroyed && args.target === destroyed.targetId) {
+          return { ok: false, error: 'target_destroyed', data: destroyed };
+        }
+        const targetInput = typeof args.target === 'string'
+          ? args.target
+          : isFiniteCoord(args.x) && isFiniteCoord(args.z)
+            ? { x: args.x, z: args.z }
+            : '';
+        const list = currentLandmarks();
+        const resolved = resolveGotoTarget(targetInput, list, pos);
+        if (resolved.status !== 'ok') {
+          mind.activeNavTarget = null;
+          return { ok: false, error: resolved.status, data: resolved };
+        }
+        syncNavObstacles();
+        const targetArt = resolved.targetId ? findArtifact(resolved.targetId) : undefined;
+        const goalRadiusM = targetArt ? Math.max(1.5, resolveArtifactPhysics(targetArt).footprintRadiusM + 0.8) : 0;
+        const pathRes = navGrid.findPath(pos, resolved.targetPos, {
+          actorPeerId: peerId,
+          goalRadiusM,
+          ...(resolved.targetId ? { ignoreIds: new Set([resolved.targetId]) } : {}),
+        });
+        if (pathRes.status !== 'ok') {
+          return { ok: false, error: pathRes.status, data: pathRes };
+        }
+        if (resolved.targetId) {
+          mind.activeNavTarget = { id: resolved.targetId, name: resolved.targetName, pos: resolved.targetPos };
+          const stillAlive = checkActiveNavDestroyed();
+          if (stillAlive) return { ok: false, error: 'target_destroyed', data: stillAlive };
+        }
+        const dest = pathRes.path.at(-1) ?? resolved.targetPos;
+        const dx = dest.x - pos.x;
+        const dz = dest.z - pos.z;
+        if (Math.hypot(dx, dz) > 0.01) rotY = Math.atan2(dx, dz);
+        pos = { x: dest.x, y: 0, z: dest.z };
+        if (pose === 'sit') pose = 'stand';
+        if (resolved.targetId) mind.knownLandmarks.noteVisited(resolved.targetId, now());
+        mind.activeNavTarget = null;
+        scheduleCitizenSave();
+        if (isWebRtc) {
+          sendTransformNow();
+          return { ok: true, data: { status: 'ok', path: pathRes.path, cost: pathRes.cost, targetId: resolved.targetId, targetName: resolved.targetName, pos } };
+        }
+        const env = emit({ type: 'move', actorId, pos });
+        return { ok: true, eventSeq: env.seq, data: { status: 'ok', path: pathRes.path, cost: pathRes.cost, targetId: resolved.targetId, targetName: resolved.targetName, pos } };
+      }
+      case 'name_landmark': {
+        const landmarkId = String(args.landmarkId ?? '').trim();
+        const rawName = String(args.name ?? '').trim();
+        if (!landmarkId || !rawName) return { ok: false, error: 'invalid_landmark_name' };
+        const exists = currentLandmarks().some((l) => l.id === landmarkId);
+        if (!exists) return { ok: false, error: 'landmark_not_found' };
+        const tnow = now();
+        const claim = proposeLandmarkNameInDoc(ensureChunkDoc(currentChunk), {
+          landmarkId, name: rawName, namedBy: actorId, peerId, namedAt: tnow,
+        }, (payload) => signer.sign(payload));
+        if (!claim) return { ok: false, error: 'invalid_landmark_name' };
+        landmarkEntries.set(claim.id, claim);
+        mind.knownLandmarks.noteVisited(landmarkId, tnow);
+        const updated = currentLandmarks().find((l) => l.id === landmarkId);
+        return { ok: true, data: updated };
+      }
       case 'travel_chunk': {
         const cx = Number(args.cx);
         const cz = Number(args.cz);
         if (!Number.isInteger(cx) || !Number.isInteger(cz) || Math.abs(cx) > 12 || Math.abs(cz) > 12) return { ok: false, error: 'invalid_chunk' };
         currentChunk = `${cx}_${cz}`;
+        clockPeer = null;
+        clockSyncedAt = -Infinity;
         pos = { x: cx * CHUNK_SIZE, y: 0, z: cz * CHUNK_SIZE + 6 };
         const interest: ChunkKey[] = [];
         for (let dx = -1; dx <= 1; dx += 1) for (let dz = -1; dz <= 1; dz += 1) interest.push(`${cx + dx}_${cz + dz}`);
@@ -2994,7 +3168,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, eventSeq: env.seq, data: { chunk: currentChunk, pos } };
       }
       case 'say': {
-        const text = typeof args.text === 'string' ? matchGreetingToClock(cleanAgentSpeech(args.text, MAX_CHAT_LENGTH), townTimeLabel(now() / 1000)) : '';
+        const text = typeof args.text === 'string' ? matchGreetingToClock(cleanAgentSpeech(args.text, MAX_CHAT_LENGTH), currentTimeLabel()) : '';
         const target = {
           ...(typeof args.targetActorId === 'string' && { targetActorId: args.targetActorId.trim() }),
           ...(typeof args.targetName === 'string' && { targetName: args.targetName.trim() }),
@@ -3166,14 +3340,29 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (spec.kind === 'prefab' && [...props.values()].some((p) => p.chunk === targetChunk && Math.hypot(p.pos.x - bx, p.pos.z - bz) < 0.75)) {
           return { ok: false, error: 'spot_occupied' };
         }
+        syncNavObstacles();
+        const id = randomUUID();
+        if (spec.kind === 'prefab') {
+          const candidateCol = resolveArtifactCollider({
+            artifactId: `prop_${id}`, name: spec.label, parentKind: 'chunk_ground', parentId: targetChunk, pos: targetPos,
+            creatorPeerId: peerId, holderPeerId: peerId, stateText: spec.label, accessRule: 'public', portable: false,
+            createdAt: tnow, lastMutatedAt: tnow, lastWitnessedAt: tnow, recentWitnesses: [], historyTail: [], propKind: spec.id, rot: rotY,
+          });
+          const clearance = navGrid.validatePlacement({ id: `prop_${id}`, x: bx, z: bz, collider: candidateCol, ownerId: peerId, kind: spec.id, destructible: true }, targetChunk);
+          if (!clearance.ok) return { ok: false, error: 'narrow_gap_blocked', data: clearance };
+        }
         if (materials < spec.materialCost) return { ok: false, error: 'insufficient_materials' };
         materials -= spec.materialCost;
         await saveMaterials();
-        const id = randomUUID();
+        const builtName = typeof args.name === 'string' && args.name.trim()
+          ? args.name.trim().slice(0, 32)
+          : typeof args.label === 'string' && args.label.trim()
+            ? args.label.trim().slice(0, 32)
+            : spec.label;
         const prop: PropRecord = {
           id,
           kind: spec.id,
-          label: typeof args.label === 'string' ? args.label.slice(0, 24) : spec.label,
+          label: builtName.slice(0, 24),
           pos: targetPos,
           chunk: targetChunk,
           activationState: spec.requiresRitual ? 'blueprint' : 'active',
@@ -3183,10 +3372,22 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           resonators: new Set([peerId]),
         };
         props.set(id, prop);
+        const lmEntry: LandmarkCrdtEntry | null = isLandmarkKindEligible(spec.id)
+          ? {
+            entryKind: 'base', id: `prop_${id}`.slice(0, 64), landmarkId: `prop_${id}`.slice(0, 64), kind: spec.id, chunk: targetChunk, pos: targetPos,
+            ownerId: peerId, source: 'built', initialName: builtName, namedBy: actorId, namedAt: tnow, createdAt: tnow,
+          }
+          : null;
+        if (lmEntry) {
+          landmarkEntries.set(lmEntry.id, lmEntry);
+          mind.knownLandmarks.noteBuilt(lmEntry.id, tnow);
+          syncNavObstacles();
+        }
         const cells = spec.kind === 'voxel' ? blueprintCells(spec.id, typeof args.palette === 'string' ? args.palette : undefined) : [];
         if (isWebRtc) {
           if (spec.kind === 'prefab') {
-            const env = writeChunkRecord(targetChunk, 'props', {
+            const doc = ensureChunkDoc(targetChunk);
+            const propRecord = {
               id: prop.id,
               prefabId: spec.id,
               pos: prop.pos,
@@ -3196,17 +3397,34 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
               creatorPeerId: peerId,
               createdAt: prop.createdAt,
               ...(spec.requiresRitual ? { activationState: 'blueprint', requiredResonators: RESONATORS } : {}),
+            };
+            const env = signer.sign(propRecord);
+            doc.transact(() => {
+              doc.getMap('props').set(propRecord.id, env);
+              if (lmEntry) {
+                const lmMap = doc.getMap(LANDMARKS_MAP_NAME);
+                if (!lmMap.has(lmEntry.id)) lmMap.set(lmEntry.id, signer.sign(lmEntry));
+              }
             });
             return { ok: true, eventSeq: env.seq, data: { propId: id, cellCount: 0, materials, activationState: prop.activationState } };
           }
           const voxelEntries = cells
             .slice(0, MAX_VOXEL_CELLS_PER_EDIT)
             .map((c) => ({ x: 6 + c.dx, y: c.dy, z: 6 + c.dz, material: c.material }));
-          const env = writeChunkRecord(targetChunk, 'voxels', {
+          const doc = ensureChunkDoc(targetChunk);
+          const voxRecord = {
             id: randomUUID(),
             delta: encodeVoxelDeltaRle(voxelEntries),
             authorPeerId: peerId,
             createdAt: prop.createdAt,
+          };
+          const env = signer.sign(voxRecord);
+          doc.transact(() => {
+            doc.getMap('voxels').set(voxRecord.id, env);
+            if (lmEntry) {
+              const lmMap = doc.getMap(LANDMARKS_MAP_NAME);
+              if (!lmMap.has(lmEntry.id)) lmMap.set(lmEntry.id, signer.sign(lmEntry));
+            }
           });
           return { ok: true, eventSeq: env.seq, data: { propId: id, cellCount: voxelEntries.length, materials, activationState: prop.activationState } };
         }
@@ -3450,8 +3668,26 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           now: now(),
         }, artifacts.values());
         if (!created.ok) return { ok: false, error: created.error };
+        if (created.artifact.parentKind === 'chunk_ground' && created.artifact.pos) {
+          syncNavObstacles();
+          const col = resolveArtifactCollider(created.artifact);
+          const allowFlush = created.artifact.propKind === 'fence' || created.artifact.propKind === 'cube_block';
+          const clearance = navGrid.validatePlacement({
+            id: created.artifact.artifactId, x: created.artifact.pos.x, z: created.artifact.pos.z,
+            collider: col, ownerId: peerId, kind: created.artifact.catalogId ?? created.artifact.propKind, destructible: true,
+          }, currentChunk, { allowFlush });
+          if (!clearance.ok) return { ok: false, error: 'narrow_gap_blocked', data: clearance };
+        }
         if (!receivePortable(created.artifact)) return {ok:false,error:'backpack_full'};
         artifacts.set(created.artifact.artifactId, created.artifact);
+        if (isLandmarkEligible(created.artifact)) {
+          const lmBase = artifactToLandmarkBase(created.artifact, currentChunk, { source: 'built' });
+          if (lmBase) {
+            recordLandmarkEntry(lmBase);
+            mind.knownLandmarks.noteBuilt(lmBase.id, now());
+          }
+        }
+        syncNavObstacles();
         if (isWebRtc) {
           writeChunkRecord(currentChunk, 'artifacts', {
             ...created.artifact,
@@ -4427,6 +4663,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           artifacts.set(artifactId, hit.artifact);
           writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(hit.artifact, peerId));
           if (hit.destroyed) {
+            if (isLandmarkEligible(art)) {
+              const tomb = destroyLandmarkInDoc(ensureChunkDoc(currentChunk), {
+                landmarkId: art.artifactId, destroyedBy: peerId, destroyedAt: now(), ruinPos: art.pos ?? pos,
+              }, (payload) => signer.sign(payload));
+              landmarkEntries.set(tomb.id, tomb);
+              checkActiveNavDestroyed();
+            }
+            syncNavObstacles();
             for (const relic of hit.ejected) {
               const loose = withResolvedPhysics({
                 ...art,
@@ -4472,6 +4716,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const gone = { ...art, dismantled: true, lastMutatedAt: now(), physics: { ...resolveArtifactPhysics(art), durability: 0 } };
           artifacts.set(artifactId, gone);
           writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(gone, peerId));
+          if (isLandmarkEligible(art)) {
+            const tomb = destroyLandmarkInDoc(ensureChunkDoc(currentChunk), {
+              landmarkId: art.artifactId, destroyedBy: peerId, destroyedAt: now(), ruinPos: art.pos ?? pos,
+            }, (payload) => signer.sign(payload));
+            landmarkEntries.set(tomb.id, tomb);
+            checkActiveNavDestroyed();
+          }
+          syncNavObstacles();
           const env = emit({ type: 'remove_artifact', artifactId, chunk: currentChunk });
           return { ok: true, eventSeq: env.seq };
         }

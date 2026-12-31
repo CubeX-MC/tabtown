@@ -1,5 +1,6 @@
 import { MAX_ANIMALS_PER_CHUNK } from './ecology.js';
 import { MAX_GROUND_ITEMS_PER_CHUNK } from './items.js';
+import { MAX_LANDMARKS_PER_CHUNK } from './landmarks.js';
 import { MAX_RELICS_PER_CHUNK } from './mediaRelic.js';
 import { MAX_ARTIFACTS_PER_CHUNK } from './v2_1.js';
 
@@ -38,4 +39,5 @@ export const SOFT_CAPS = {
   crops: 32,
   animals: MAX_ANIMALS_PER_CHUNK,
   relics: MAX_RELICS_PER_CHUNK,
+  landmarks: MAX_LANDMARKS_PER_CHUNK,
 } as const;

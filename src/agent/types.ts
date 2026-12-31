@@ -126,6 +126,7 @@ export interface Perception {
   lastActionResult?: string;
   ambient?: string;
   greetingIds?: string[];
+  knownLandmarks?: import('../../packages/core/src/agent/landmarkCognition').KnownLandmarkBrief[];
   anchor?: import('../../packages/core/src/agent/planner').PlanAnchor;
   resources?: import('../../packages/core/src/agent/affordances').AffordancePerception['resources'];
   agentId: string;

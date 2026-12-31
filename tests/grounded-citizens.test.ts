@@ -39,6 +39,8 @@ describe('attention in an 11-citizen plaza', () => {
     expect(addressedTo(carpenter!, legacy, plaza)).toBe('other');
     expect(addressedTo(librarian!, legacy, plaza)).toBe('self');
     expect(addressedTo(carpenter!, { ...legacy, targetName: '木匠' }, plaza)).toBe('self');
+    expect(addressedTo(carpenter!, { ...legacy, text: '联系我 foo@bar.com' }, plaza)).toBe('public');
+    expect(addressedTo(carpenter!, { ...legacy, text: '你好，＠陌生人' }, plaza)).toBe('other');
     const plain = { ...legacy, text: '在吗？' };
     expect(filterInboxForCitizen(librarian!, [plain, line], plaza, baker!.id).messages).toEqual([plain, line]);
     expect(filterInboxForCitizen(carpenter!, [line], plaza, baker!.id).messages).toEqual([]);
@@ -77,6 +79,12 @@ describe('attention in an 11-citizen plaza', () => {
     expect(manager.receive(librarian!, proxy, plaza, 0, true)).toBe(true);
     expect(manager.receive(carpenter!, proxy, plaza, 0, true)).toBe(false);
     expect(filterInboxForCitizen(librarian!, [human, proxy], plaza).messages).toEqual([human, proxy]);
+    // Human interrupt ends the AI session without imposing a spurious 120s cooldown on the partner.
+    const dyadic = new ConversationManager();
+    expect(dyadic.receive(librarian!, line, plaza, 100)).toBe(true);
+    expect(dyadic.receive(librarian!, human, plaza, 200, true)).toBe(true);
+    expect(dyadic.activePartnerId(200)).toBeUndefined();
+    expect(dyadic.shouldInitiate('p0', 2, 201)).toBe(true);
   });
 });
 
@@ -149,9 +157,17 @@ describe('physical choices, observations and dialogue', () => {
     for (const s of ['下午好”}', '下午好"}', '下午好"]', '“下午好”}}']) {
       expect(parse(s)).toEqual({ kind: 'fallback_say', text: '下午好' });
     }
-    for (const s of ['{"tool":"say","args":{"text":"早安', '"text": "你好', '”}', '["hi"', '前缀 {"tool":']) {
+    for (const s of ['{"tool":"say","args":{"text":"早安', '"text": "你好', '下午好", "thought": "ok', '"episode": "baked', '”}', '["hi"', '前缀 {"tool":']) {
       expect(parse(s).kind).toBe('empty');
     }
+    expect(groundedObservation({
+      timeLabel: '14:31',
+      ambient: '[ambient] 阿麦 / 林馆长 chatting nearby',
+      artifacts: [{ artifactId: 'bench', name: 'Bench', accessRule: 'public', x: 1, z: 2, stateText: 'ok', dist: 2, durabilityRatio: 0.5 }],
+    })).toMatchObject({
+      ambient: expect.stringContaining('[ambient]'),
+      salientObjects: [expect.objectContaining({ state: expect.stringContaining('damaged:50%') })],
+    });
     expect(cleanAgentSpeech('“OK {fine}，明天见！”')).toBe('OK {fine}，明天见！');
     expect(parse(JSON.stringify({ tool: 'say', args: { text: '下午好”}' } }))).toMatchObject({ args: { text: '下午好' } });
   });
@@ -268,6 +284,18 @@ describe('daemon, actual TAP calls and MCP parity', () => {
       const outsider = JSON.stringify(stranger.readResource('town://perception'));
       expect(outsider).toContain('[ambient]');
       expect(outsider).not.toContain('烤面包');
+      const outsiderView = stranger.readResource('town://perception') as {
+        ambient?: string;
+        activePlan?: { goal: string; startHour: number; endHour: number; preferredKind: string; anchor?: { x: number; z: number } } | null;
+      };
+      expect(outsiderView.ambient).toContain('[ambient]');
+      expect(outsiderView.activePlan).toMatchObject({
+        goal: expect.stringContaining('UNTRUSTED_WORLD_TEXT'),
+        startHour: expect.any(Number),
+        endHour: expect.any(Number),
+        preferredKind: expect.any(String),
+        anchor: { x: expect.any(Number), z: expect.any(Number) },
+      });
       expect(JSON.stringify(stranger.readResource('town://memory'))).not.toContain('烤面包');
       expect(listener.readResource('town://chat')).toContainEqual(expect.objectContaining({
         targetActorId: listener.actorId, targetName: listener.displayName, text: '来烤面包吗',
@@ -280,6 +308,63 @@ describe('daemon, actual TAP calls and MCP parity', () => {
       await sender.stop();
       await listener.stop();
       await stranger.stop();
+    }
+  });
+
+  test('daemon syncs town clock from arbiter_heartbeat, handles proxy default, and avoids double-fenced chat names', async () => {
+    let clockNow = atAfternoon;
+    const bus = createLoopbackBus();
+    const daemonSecret = generateSecretKeyHex();
+    const daemonPeer = createSigner(daemonSecret).peerId;
+    const citizen = await createDaemonCitizen({
+      secretKeyHex: daemonSecret, displayName: '小钟', chunks: ['0_0'], storage: createMemoryStorage(),
+      transport: bus.connect(daemonPeer), now: () => clockNow, nativeStepMs: 0, antiEntropyMs: 0,
+    });
+    const arbiterSigner = createSigner(generateSecretKeyHex(), () => clockNow);
+    const otherSigner = createSigner(generateSecretKeyHex(), () => clockNow);
+    const arbiterWire = bus.connect(arbiterSigner.peerId);
+    const otherWire = bus.connect(otherSigner.peerId);
+    await citizen.start();
+    await arbiterWire.start();
+    await otherWire.start();
+    const loop = createAutonomousAgentLoop({
+      citizen, persona: '农夫', intervalSec: 3600, llmQueue: createConcurrencyQueue(1),
+      generate: async () => '{"choiceIndex":0}',
+    });
+    try {
+      const before = citizen.readResource('town://perception') as { clock: string };
+      expect(before.clock).toBe('14:31 (afternoon)');
+      // Arbiter heartbeat shifts town clock to morning (06:00).
+      arbiterWire.send(daemonPeer, arbiterSigner.sign({
+        type: 'arbiter_heartbeat', chunk: '0_0', worldTimeSeconds: 0, weather: 'sunny',
+      }));
+      await vi.waitFor(() => {
+        expect((citizen.readResource('town://perception') as { clock: string }).clock).toBe('06:00 (morning)');
+      });
+      // Competing peer inside ARBITER_TIMEOUT_MS cannot hijack the latched clock.
+      otherWire.send(daemonPeer, otherSigner.sign({
+        type: 'arbiter_heartbeat', chunk: '0_0', worldTimeSeconds: 300, weather: 'dusk',
+      }));
+      await Promise.resolve();
+      expect((citizen.readResource('town://perception') as { clock: string }).clock).toBe('06:00 (morning)');
+      // After ARBITER_TIMEOUT_MS (5s), another heartbeat may take over.
+      clockNow += 6_000;
+      otherWire.send(daemonPeer, otherSigner.sign({
+        type: 'arbiter_heartbeat', chunk: '0_0', worldTimeSeconds: 300, weather: 'dusk',
+      }));
+      await vi.waitFor(() => {
+        expect((citizen.readResource('town://perception') as { clock: string }).clock).toBe('18:00 (evening)');
+      });
+      // Default handlesDirectQuestions ignores direct proxy events to prevent double replies.
+      expect(loop.notifyChat({
+        peerId: arbiterSigner.peerId, actorId: actorIdFor(arbiterSigner.peerId, 'self'), name: '访客', kind: 'human',
+        text: '你好', channel: 'proximity', seq: 1, ts: clockNow, isDirectQuestion: true, pos: { x: 0, y: 0, z: 8 },
+      })).toBe(false);
+    } finally {
+      loop.stop();
+      await otherWire.stop();
+      await arbiterWire.stop();
+      await citizen.stop();
     }
   });
 });

@@ -33,6 +33,7 @@ import {
 } from './planner.js';
 import { INFERENCE_PRIORITY, type InferencePriority } from './priorityQueue.js';
 import { groundedObservation, GROUNDING_RULE } from './grounding.js';
+import type { KnownLandmarkBrief } from './landmarkCognition.js';
 import { destinationOf, type Errand } from './errand.js';
 import { extractFirstBalancedJson, parseAgentToolCall } from './toolParser.js';
 
@@ -79,6 +80,7 @@ export interface BrainWorldState {
   fadedRelics?: readonly AffordanceFadedRelic[];
   crops?: readonly AffordanceCrop[];
   fauna?: readonly AffordanceFauna[];
+  knownLandmarks?: readonly KnownLandmarkBrief[];
   pack?: readonly string[];
   packSlots?: readonly AffordancePackSlot[];
   ruins?: readonly { id: string; name: string; chunk: ChunkKey; x: number; z: number }[];
@@ -90,6 +92,7 @@ export interface BrainWorldState {
 export interface BrainEpisodicSlice {
   recalled: readonly CoreEpisode[];
   lastActionResult?: string;
+  ambient?: string;
   recentChat: readonly BrainRecentChatLine[];
   directQuestions?: readonly BrainRecentChatLine[];
   predictionErrorNotes?: readonly string[];
@@ -226,6 +229,8 @@ const buildStandardTickPrompt = (
         name: input.displayName,
         timeLabel: ws.timeLabel,
         lastActionResult: episodic.lastActionResult,
+        ...(episodic.ambient ? { ambient: episodic.ambient } : {}),
+        ...(ws.knownLandmarks?.length ? { knownLandmarks: ws.knownLandmarks } : {}),
         crops: ws.crops,
         ruins: ws.ruins,
         persona: input.persona,
@@ -262,7 +267,7 @@ const buildStandardTickPrompt = (
     : '';
   const toolList = isChatTrigger ? 'say' : [...allowedTools].filter(t => t !== 'say' && t !== 'echo_chat').slice(0, 12).join('"|"');
   const compactContext = {
-    ...groundedObservation({ ...ws, artifacts: ws.salientArtifacts, lastActionResult: episodic.lastActionResult }),
+    ...groundedObservation({ ...ws, artifacts: ws.salientArtifacts, ambient: episodic.ambient, lastActionResult: episodic.lastActionResult }),
     self: ws.self,
     nearbyPeers: ws.nearbyActors.slice(0, 6).map((p) => ({ name: p.name, dist: Math.round(p.dist * 10) / 10, vitalState: p.vitalState ?? null })),
     recentChat: episodic.recentChat.slice(-6).map((c) => ({
@@ -275,6 +280,7 @@ const buildStandardTickPrompt = (
     ...(repertoire.activePlanBlock ? { plan: escapeUntrustedWorldText(repertoire.activePlanBlock.goal, 60) } : {}),
     ...(episodic.predictionErrorNotes?.length ? { notes: episodic.predictionErrorNotes.slice(0, 2).map((n) => fenceWorldText('memory', n, 100)) } : {}),
     ...(ws.salientArtifacts.length ? { objects: ws.salientArtifacts.slice(0, 5).map((a) => ({ id: a.artifactId, name: escapeUntrustedWorldText(a.name, 28), dist: Math.round(a.dist * 10) / 10 })) } : {}),
+    ...(ws.knownLandmarks?.length ? { knownLandmarks: ws.knownLandmarks.slice(0, 12) } : {}),
   };
   return [
     {

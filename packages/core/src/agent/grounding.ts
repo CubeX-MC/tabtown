@@ -41,6 +41,7 @@ export const groundedObservation = (me: Observation) => {
         x: a.x, z: a.z,
         state: [a.lit === undefined ? '' : a.lit ? 'lit' : 'off', a.occupied ? 'occupied' : '',
           a.isBurning ? 'burning' : '', a.isPlaying ? 'playing' : '',
+          a.durabilityRatio !== undefined && a.durabilityRatio < 0.75 ? `damaged:${Math.round(a.durabilityRatio * 100)}%` : '',
           fenceWorldText('object', a.name + ' ' + (a.stationSummary || a.stateText), 96)].filter(Boolean).join(' '),
       })),
       ...(me.crops ?? []).slice(0, 8).map(c => ({ id: c.id, kind: c.cropType, x: c.x, z: c.z, state: c.ripe ? 'ripe' : c.dry ? 'needs_water' : 'growing' })),
@@ -65,6 +66,6 @@ export const activityForTool = (tool: string): string | undefined => {
     case 'restore_ruin': case 'restore_relic': case 'repair_artifact': return 'repairing';
     case 'start_haul': case 'assist_haul': case 'finish_haul': case 'leave_haul': return 'hauling';
     case 'toggle_lamp': case 'mutate_artifact': case 'wish_fountain': case 'join_ritual': case 'consume_item':
-    case 'distress_call': case 'revive_actor': case 'equip_slot': case 'drop_item': case 'pickup_item': return 'working';
+    case 'distress_call': case 'revive_actor': case 'equip_slot': case 'drop_item': case 'pickup_item': case 'name_landmark': return 'working';
   }
 };

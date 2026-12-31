@@ -1,6 +1,9 @@
 import { ConversationManager, FACE_TO_FACE_M, filterInboxForCitizen } from '../../packages/core/src/agent/conversation';
 import { createErrandTracker, reachFor } from '../../packages/core/src/agent/errand';
 import { activityForTool, matchGreetingToClock, townTimeLabel } from '../../packages/core/src/agent/grounding';
+import { createKnownLandmarkStore, type KnownLandmarkStore } from '../../packages/core/src/agent/landmarkCognition';
+import { checkActiveNavigationTarget } from '../../packages/core/src/agent/pathfinding';
+import type { SemanticLandmark } from '../../packages/core/src/protocol/landmarks';
 import { cleanAgentSpeech } from '../../packages/core/src/agent/toolParser';
 import type { Builder } from '../app/builder';
 import type { MemoryKeeper } from '../app/memoryKeeper';
@@ -61,6 +64,8 @@ interface Puppet extends Walker {
   heard: HeardLine[];
   conversation: ConversationManager;
   errands: ReturnType<typeof createErrandTracker>;
+  knownLandmarks: KnownLandmarkStore;
+  activeNavTargetId?: string;
   deferred?: AgentAction[];
   lastActionResult?: string;
   ambient?: string;
@@ -78,6 +83,7 @@ type ActionOutcome = string | null | void | Promise<string | null>;
 
 export interface AgentDeps {
   nodeReadyAt?: ReadonlyMap<string, number>;
+  landmarks?: () => readonly SemanticLandmark[];
   onActivity?: (actor: ActorRuntime, code: string) => void;
   peerId: PeerId;
   sovereignPeerId?: PeerId;
@@ -164,7 +170,7 @@ export const createAgentController = (deps: AgentDeps) => {
     const { x, z } = chunkCenter(deps.chunk());
     puppets.set(actor.id, {
       actor, citizenKind, persona, home: { x, z }, target: null, route: [], isSlow: false, heard: [],
-      conversation: new ConversationManager(), errands: createErrandTracker(), proxyPending: 0, waveUntil: 0, thinkUntil: 0,
+      conversation: new ConversationManager(), errands: createErrandTracker(), knownLandmarks: createKnownLandmarkStore(), proxyPending: 0, waveUntil: 0, thinkUntil: 0,
       gesture: null, assist: null, activity: { text: '', until: 0 },
     });
   };
@@ -207,10 +213,13 @@ export const createAgentController = (deps: AgentDeps) => {
   const perceive = (p: Puppet, around = senses.survey()) => {
     const view = senses.perceive(sensed(p), around, drainHeard(p));
     const now = Date.now();
+    const worldLandmarks = deps.landmarks?.() ?? [];
+    if (worldLandmarks.length) p.knownLandmarks.noteVisible(worldLandmarks, p.actor.pos, 28, now);
+    const knownLandmarks = worldLandmarks.length ? p.knownLandmarks.visibleForPrompt(worldLandmarks, p.actor.pos) : undefined;
     const greetingIds = view.nearby.filter(a => !p.errands.current() && p.conversation.shouldInitiate(a.id, a.dist, now)).map(a => a.id);
     const ambient = p.ambient;
     p.ambient = undefined;
-    return { ...view, ambient, greetingIds, lastActionResult: p.lastActionResult };
+    return { ...view, ambient, greetingIds, lastActionResult: p.lastActionResult, ...(knownLandmarks?.length ? { knownLandmarks } : {}) };
   };
 
   const hear = (chat: ChatPayload, eventId: string, senderPeerId?: PeerId, seq?: number) => {
@@ -227,6 +236,7 @@ export const createAgentController = (deps: AgentDeps) => {
       const inbox = filterInboxForCitizen(actor, [line], peers, conversation.activePartnerId(now));
       if (inbox.ambient) puppet.ambient = inbox.ambient;
       if (!accepted || !inbox.messages.length) continue;
+      if (deps.landmarks) puppet.knownLandmarks.noteMentionedInText(chat.text, deps.landmarks(), 'heard', now);
       puppet.heard.push({
         id: eventId, fromId: chat.actorId, ...(senderPeerId && { fromPeerId: senderPeerId }), ...(seq !== undefined && { seq }),
         fromName: line.name, fromKind: kind, text: chat.text, isAddressed: true,
@@ -427,6 +437,19 @@ export const createAgentController = (deps: AgentDeps) => {
         'relicId' in a ? a.relicId : 'blueprintPropId' in a ? a.blueprintPropId : undefined;
 
   const advanceErrand = (p: Puppet) => {
+    const active = p.errands.current();
+    if (active && deps.landmarks) {
+      const dead = checkActiveNavigationTarget(active.targetId, deps.landmarks());
+      if (dead) {
+        p.target = null;
+        p.route = [];
+        p.deferred = undefined;
+        p.activeNavTargetId = undefined;
+        while (p.errands.current()) p.errands.advance({ x: -1e9, z: -1e9 });
+        p.lastActionResult = `FAILED: target_destroyed ${dead.targetId}`;
+        return;
+      }
+    }
     const step = p.errands.advance(p.actor.pos, !!p.target);
     if (!step) return;
     if (step === 'unreachable') {
@@ -708,7 +731,21 @@ export const createAgentController = (deps: AgentDeps) => {
       stepRest(dt);
       for (const puppet of puppets.values()) {
         const speed = AGENT_SPEED * (puppet.isSlow ? SLOW_RATIO : 1);
-        const isMoving = puppet.target !== null && advance(puppet, puppet.target, speed, dt);
+        const targetId = puppet.activeNavTargetId ?? puppet.errands.current()?.targetId;
+        const isMoving = puppet.target !== null && advance(puppet, puppet.target, speed, dt, targetId && deps.landmarks ? {
+          targetId,
+          isTargetDestroyed: () => Boolean(checkActiveNavigationTarget(targetId, deps.landmarks!())),
+          onTargetDestroyed: () => {
+            puppet.target = null;
+            puppet.deferred = undefined;
+            puppet.activeNavTargetId = undefined;
+            while (puppet.errands.current()) puppet.errands.advance({ x: -1e9, z: -1e9 });
+            puppet.lastActionResult = `FAILED: target_destroyed ${targetId}`;
+          },
+          onBlocked: () => {
+            puppet.lastActionResult = `FAILED: blocked moving to (${puppet.target?.x}, ${puppet.target?.z})`;
+          },
+        } : undefined);
         if (!isMoving && puppet.target) {
           if (puppet.lastActionResult?.startsWith('Moving to')) {
             const arrived = distance(puppet.actor.pos, puppet.target) < 1;

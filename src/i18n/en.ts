@@ -385,4 +385,5 @@ export const EN: Readonly<Record<string, string>> = {
   '赶路中': 'Walking', '照料农田': 'Farming', '浇水中': 'Watering', '采集材料': 'Gathering',
   '料理中': 'Cooking', '制作中': 'Crafting', '整理书架': 'At the shelves', '小憩中': 'Resting',
   '交谈中': 'Chatting', '演奏中': 'Playing music', '修缮中': 'Repairing', '搬运中': 'Hauling', '忙碌中': 'Working',
+  '与其他物体间缝隙过窄，至少需留出通行通道': 'Gap to nearby object is too narrow; leave room for passage',
 };
