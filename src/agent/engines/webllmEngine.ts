@@ -40,6 +40,8 @@ export const createWebllmEngine = async (
   if (!support.isSupported) throw new Error(support.reason);
   onProgress(0, t('正在载入推理引擎'));
   const { CreateMLCEngine, prebuiltAppConfig } = await import('@mlc-ai/web-llm');
+  // Weight download + WebGPU shader compile happen inside CreateMLCEngine. agent.worker.ts holds the
+  // `inferring` (30fps FrameGovernor) protection across this whole call via markGpuBusy, so keep it there.
   const engine = await CreateMLCEngine(resolveModelId(modelId, support.hasF16), {
     initProgressCallback: ({ progress, text }) => onProgress(progress, text),
     appConfig: {

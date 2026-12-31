@@ -23,8 +23,22 @@ const originOf = ({ kind, ownerPeerId, restingSince }: ActorRuntime): string => 
   return kind === 'human' ? t('玩家自己的角色：本人正在操作。') : '';
 };
 
+/**
+ * Outer gate: subscribes only to the inspection ids. When nothing is inspected it returns null
+ * immediately, so the drawer's (large) slice subscriptions are never mounted while closed.
+ */
+const ActorCardGate = () => {
+  const selectedActorId = useTownStore((s) => s.inspectedId);
+  const inspectedArtifactId = useTownStore((s) => s.inspectedArtifactId);
+  if (!selectedActorId && !inspectedArtifactId) return null;
+  return <ActorCardBody />;
+};
+
 /** AI 公民透视抽屉（Citizen Inspector）：兼容图灵迷雾猜测游戏与开放观测四栏透视 */
-export const ActorCard = () => {
+export const ActorCard = ActorCardGate;
+
+/** Inner body: mounted only while the drawer is open; subscribes to the rest of the slice. */
+const ActorCardBody = () => {
   const town = useTown();
   const id = useTownStore((s) => s.inspectedId);
   const isPresent = useTownStore((s) => !!id && s.actorIds.includes(id));

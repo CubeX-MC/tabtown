@@ -1,4 +1,3 @@
-import { DEFAULT_APP_ID } from '../net/relays.js';
 import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
 import { MAX_CHAT_LENGTH, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK, MAX_PROPS_PER_CHUNK } from './constants.js';
 import { CHAT_HEARING_LIMIT_M, CHAT_PROXIMITY_RADIUS_M } from './salience.js';
@@ -7,6 +6,8 @@ import { CHAT_HEARING_LIMIT_M, CHAT_PROXIMITY_RADIUS_M } from './salience.js';
  * Canonical pure world constants, bounds, reach radii, and chunk coordinate math.
  * Strictly zero DOM, i18n, React, Three.js, or Node-only dependencies.
  */
+/** Default relay/signaling app namespace. Defined here (protocol/ is the lowest layer); `net/relays.ts` re-exports it. */
+export const DEFAULT_APP_ID = 'symbiotic-town-v2';
 export const APP_ID = DEFAULT_APP_ID;
 export const SYSTEM_PEER: PeerId = '0'.repeat(64);
 export const TOWN_SEED = 20260101;

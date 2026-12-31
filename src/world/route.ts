@@ -36,7 +36,28 @@ const CHUNK_HALF = CHUNK_SIZE / 2;
 const navGrid = createChunkedNavGrid({ actorRadius: PLAYER_RADIUS });
 export { navGrid as browserNavGrid };
 
-const chunkSignatures = new Map<ChunkKey, string>();
+/** Max chunks whose obstacle lists / cost grids stay resident in the browser nav grid (LRU). */
+export const NAV_CHUNK_CACHE_CAP = 32;
+
+/**
+ * Per-chunk monotonically increasing obstacle revision. Writers that change a chunk's colliders
+ * (live artifacts, voxel walls, layout patches) call `markChunkObstaclesDirty`; queries only rebuild
+ * a chunk whose revision differs from the one the nav grid was built with.
+ */
+const obstacleRevisions = new Map<ChunkKey, number>();
+/** Revision the navGrid currently reflects for each resident chunk. */
+const builtRevisions = new Map<ChunkKey, number>();
+/** Resident chunks in LRU order (first key = least recently used). */
+const residentChunks = new Map<ChunkKey, true>();
+
+/** Declare a chunk's colliders changed (omit `chunk` to invalidate every resident chunk). */
+export const markChunkObstaclesDirty = (chunk?: ChunkKey): void => {
+  const targets = chunk ? [chunk] : [...builtRevisions.keys()];
+  for (const key of targets) obstacleRevisions.set(key, (obstacleRevisions.get(key) ?? 0) + 1);
+};
+
+/** Resident chunk count (diagnostics / tests). */
+export const residentNavChunkCount = (): number => residentChunks.size;
 
 const toNavCollider = (c: Collider): ArtifactCollider => {
   if (c.type === 'circle') return { solid: true, shape: 'circle', radius: c.r, height: 2.4 };
@@ -84,47 +105,73 @@ const buildChunkObstacles = (chunk: ChunkKey): NavObstacle[] => {
   return obstacles;
 };
 
-const signatureOf = (obstacles: readonly NavObstacle[]): string => JSON.stringify(obstacles.map((o) => [
-  o.id, o.x, o.z, o.collider, o.ownerId ?? '', o.kind ?? '', o.destructible, o.door ?? false,
-]));
+/** Rebuild a chunk only when its obstacle revision moved; marks it most-recently used. */
+const ensureChunkBuilt = (chunk: ChunkKey): void => {
+  const revision = obstacleRevisions.get(chunk) ?? 0;
+  if (builtRevisions.get(chunk) !== revision) {
+    navGrid.setChunkObstacles(chunk, buildChunkObstacles(chunk));
+    builtRevisions.set(chunk, revision);
+  }
+  residentChunks.delete(chunk);
+  residentChunks.set(chunk, true);
+};
 
-const refreshChunk = (chunk: ChunkKey): void => {
-  const obstacles = buildChunkObstacles(chunk);
-  const signature = signatureOf(obstacles);
-  if (chunkSignatures.get(chunk) === signature) return;
-  chunkSignatures.set(chunk, signature);
-  navGrid.setChunkObstacles(chunk, obstacles);
+/**
+ * Evict least-recently-used chunks beyond the cap, releasing their obstacle lists and cost grids.
+ * Chunks in `pinned` (the working set of the current query) are never evicted.
+ */
+const trimResidentChunks = (pinned: ReadonlySet<ChunkKey>): void => {
+  if (residentChunks.size <= NAV_CHUNK_CACHE_CAP) return;
+  for (const key of [...residentChunks.keys()]) {
+    if (residentChunks.size <= NAV_CHUNK_CACHE_CAP) break;
+    if (pinned.has(key)) continue;
+    residentChunks.delete(key);
+    builtRevisions.delete(key);
+    navGrid.dropChunk(key);
+  }
+};
+
+const refreshChunks = (chunks: readonly ChunkKey[]): void => {
+  for (const chunk of chunks) ensureChunkBuilt(chunk);
+  trimResidentChunks(new Set(chunks));
 };
 
 /** Refresh the shared browser nav grid from the current world colliders (e.g. before reading navGrid directly). */
 export const syncBrowserNavGrid = (chunk?: ChunkKey): void => {
   if (chunk) {
-    refreshChunk(chunk);
+    refreshChunks([chunk]);
     return;
   }
-  for (const key of chunkSignatures.keys()) refreshChunk(key);
+  refreshChunks([...builtRevisions.keys()]);
+};
+
+const boxChunks = (minX: number, maxX: number, minZ: number, maxZ: number): ChunkKey[] => {
+  const [cx0, cz0] = parseChunkKey(chunkAt({ x: Math.min(minX, maxX), z: Math.min(minZ, maxZ) }));
+  const [cx1, cz1] = parseChunkKey(chunkAt({ x: Math.max(minX, maxX), z: Math.max(minZ, maxZ) }));
+  const out: ChunkKey[] = [];
+  for (let cx = cx0 - 1; cx <= cx1 + 1; cx += 1) {
+    for (let cz = cz0 - 1; cz <= cz1 + 1; cz += 1) out.push(`${cx}_${cz}`);
+  }
+  return out;
 };
 
 const refreshBox = (minX: number, maxX: number, minZ: number, maxZ: number): void => {
-  const [cx0, cz0] = parseChunkKey(chunkAt({ x: Math.min(minX, maxX), z: Math.min(minZ, maxZ) }));
-  const [cx1, cz1] = parseChunkKey(chunkAt({ x: Math.max(minX, maxX), z: Math.max(minZ, maxZ) }));
-  for (let cx = cx0 - 1; cx <= cx1 + 1; cx += 1) {
-    for (let cz = cz0 - 1; cz <= cz1 + 1; cz += 1) refreshChunk(`${cx}_${cz}`);
-  }
+  refreshChunks(boxChunks(minX, maxX, minZ, maxZ));
 };
 
 const refreshAround = (x: number, z: number): void => {
   const chunk = chunkAt({ x, z });
-  refreshChunk(chunk);
   const center = chunkCenter(chunk);
   const [cx, cz] = parseChunkKey(chunk);
   const lx = x - center.x;
   const lz = z - center.z;
   const nearX = CHUNK_HALF - Math.abs(lx) < NEIGHBOR_MARGIN_M;
   const nearZ = CHUNK_HALF - Math.abs(lz) < NEIGHBOR_MARGIN_M;
-  if (nearX) refreshChunk(`${cx + (lx >= 0 ? 1 : -1)}_${cz}`);
-  if (nearZ) refreshChunk(`${cx}_${cz + (lz >= 0 ? 1 : -1)}`);
-  if (nearX && nearZ) refreshChunk(`${cx + (lx >= 0 ? 1 : -1)}_${cz + (lz >= 0 ? 1 : -1)}`);
+  const list: ChunkKey[] = [chunk];
+  if (nearX) list.push(`${cx + (lx >= 0 ? 1 : -1)}_${cz}`);
+  if (nearZ) list.push(`${cx}_${cz + (lz >= 0 ? 1 : -1)}`);
+  if (nearX && nearZ) list.push(`${cx + (lx >= 0 ? 1 : -1)}_${cz + (lz >= 0 ? 1 : -1)}`);
+  refreshChunks(list);
 };
 
 const isOutOfBounds = (x: number, z: number): boolean =>

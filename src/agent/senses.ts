@@ -17,6 +17,8 @@ import {
   terrainSurfaceAt,
 } from '../../packages/core/src/protocol/salience';
 import { poseOf } from '../world/ecologyRuntime';
+import { SpatialHashGrid } from '../../packages/core/src/protocol/spatialHash';
+import type { SemanticArtifact } from '../../packages/core/src/protocol/v2_1';
 import { heightAt } from '../world/relief';
 import { TOWN_CHUNK } from '../app/builder';
 import type { Zone } from '../app/zone';
@@ -33,9 +35,64 @@ import type { ArtifactBrief, BlueprintBrief, FurnitureBrief, HeardLine, NoteBrie
 
 const MAX_BRIEFS = 12;
 const MAX_ARTIFACTS = 14;
+/** 物件候选的半径查询范围：与 rankArtifactsBySalience 的 maxDist 保持一致 */
+const ARTIFACT_QUERY_RADIUS_M = 22;
+const TAGGED_ARTIFACT_LIMIT = 8;
 const MAX_FURNITURE = 40;
 const DECAYING: readonly DecayStage[] = ['weathered', 'phantom'];
 const COLLISION_BLOCK_TTL_MS = 3_000;
+
+/**
+ * 物件空间索引：以 artifacts 数组引用为版本键，数组变化（创建/搬运/销毁/改位）时增量同步。
+ * alwaysIds 收纳不能靠半径剔除的物件（无坐标依赖父物件、随身携带、留声机），保证排序结果与全表扫描一致。
+ */
+interface ArtifactIndexCache {
+  source: readonly SemanticArtifact[] | null;
+  grid: SpatialHashGrid<string>;
+  positions: Map<string, { x: number; z: number }>;
+  byId: Map<string, SemanticArtifact>;
+  alwaysIds: string[];
+}
+const artifactIndex: ArtifactIndexCache = {
+  source: null,
+  grid: new SpatialHashGrid<string>(),
+  positions: new Map(),
+  byId: new Map(),
+  alwaysIds: [],
+};
+
+const syncArtifactIndex = (artifacts: readonly SemanticArtifact[]): ArtifactIndexCache => {
+  const c = artifactIndex;
+  if (c.source === artifacts) return c;
+  const seen = new Set<string>();
+  const byId = new Map<string, SemanticArtifact>();
+  const alwaysIds: string[] = [];
+  for (const a of artifacts) {
+    byId.set(a.artifactId, a);
+    seen.add(a.artifactId);
+    if (a.pos && !a.dismantled) {
+      const prev = c.positions.get(a.artifactId);
+      if (!prev || prev.x !== a.pos.x || prev.z !== a.pos.z) {
+        c.grid.upsert(a.artifactId, a.pos.x, a.pos.z, 0);
+        c.positions.set(a.artifactId, { x: a.pos.x, z: a.pos.z });
+      }
+    } else {
+      c.grid.remove(a.artifactId);
+      c.positions.delete(a.artifactId);
+    }
+    if (!a.dismantled && (!a.pos || a.parentKind === 'actor_inventory' || a.station?.kind === 'gramophone')) alwaysIds.push(a.artifactId);
+  }
+  const stale: string[] = [];
+  for (const id of c.positions.keys()) if (!seen.has(id)) stale.push(id);
+  for (const id of stale) {
+    c.grid.remove(id);
+    c.positions.delete(id);
+  }
+  c.source = artifacts;
+  c.byId = byId;
+  c.alwaysIds = alwaysIds;
+  return c;
+};
 
 export interface Sensed {
   actor: ActorRuntime;
@@ -117,18 +174,39 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
   const artifactBriefs = (actor: ActorRuntime, nowMs: number): ArtifactBrief[] => {
     const { artifacts, props, activeHauls, mediaSeedersByCid } = useTownStore.getState();
     const isBlobAvailable = (cid: string) => (mediaSeedersByCid[cid] ?? 0) > 0;
-    const ranked = rankArtifactsBySalience(artifacts, actor.pos, activeHauls, nowMs, {
+    // 1) 半径查询取候选，再并入不能按距离剔除的物件（搬运中、随身、留声机、无坐标）
+    const index = syncArtifactIndex(artifacts);
+    const candidates: SemanticArtifact[] = [];
+    const seen = new Set<string>();
+    const pushCandidate = (id: string) => {
+      if (seen.has(id)) return;
+      const a = index.byId.get(id);
+      if (!a) return;
+      seen.add(id);
+      candidates.push(a);
+    };
+    for (const id of index.grid.queryRadius(actor.pos.x, actor.pos.z, ARTIFACT_QUERY_RADIUS_M)) pushCandidate(id);
+    for (const id of index.alwaysIds) pushCandidate(id);
+    for (const h of activeHauls) pushCandidate(h.artifactId);
+    // 2) 对候选做 salience 排序，再仅对最终 Top-14 构造完整 brief
+    const ranked = rankArtifactsBySalience(candidates, actor.pos, activeHauls, nowMs, {
       maxDist: 22,
       fallbackPos: (a) => (a.parentKind === 'prop' ? props.find((p) => p.id === a.parentId)?.pos : undefined),
       isBlobAvailable,
     });
-    const briefs = ranked.map((r) => {
+    const scored = ranked.map((r) => {
+      const traits = resolveArtifactTraits(r.artifact);
+      const tags = artifactCapabilityTags({ ...r.artifact, traits });
+      return { r, traits, tags };
+    });
+    const tagged = scored.filter((s) => s.tags.length > 0 && s.r.dist <= 22).slice(0, TAGGED_ARTIFACT_LIMIT);
+    const taggedSet = new Set(tagged);
+    const ordered = [...tagged, ...scored.filter((s) => !taggedSet.has(s))].slice(0, MAX_ARTIFACTS);
+    const briefs = ordered.map(({ r, traits, tags }) => {
       const a = r.artifact;
       const physics = resolveArtifactPhysics(a);
       const stateText = a.catalogId === 'garden_bed' ? gardenStateAt(a.stateText, a.lastMutatedAt, nowMs) : a.stateText;
       const stationSummary = summarizeStationForAgents(a, nowMs);
-      const traits = resolveArtifactTraits(a);
-      const tags = artifactCapabilityTags({ ...a, traits });
       const productionView = artifactProductionView(a, nowMs);
       const production = {
         ...(a.production ?? {}),
@@ -185,11 +263,7 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
         }),
       };
     });
-    const tagged = briefs.filter((a) => (a.tags?.length ?? 0) > 0 && a.dist <= 22).slice(0, 8);
-    return [
-      ...tagged,
-      ...briefs.filter((a) => !tagged.includes(a)),
-    ].slice(0, MAX_ARTIFACTS);
+    return briefs;
   };
 
   const perceive = ({ actor, persona, home, isMoving, activity, citizenKind }: Sensed, around: Surroundings, heard: HeardLine[] = []): Perception => {

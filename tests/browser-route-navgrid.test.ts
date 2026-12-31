@@ -5,6 +5,7 @@ import {
   findRouteResult,
   isClear,
   isOpenPath,
+  markChunkObstaclesDirty,
   syncBrowserNavGrid,
 } from '../src/world/route';
 import { PLOT_SIZE, layoutOf, plotOf, setLiveColliderProvider, setPlotWalls } from '../src/world/layout';
@@ -49,6 +50,7 @@ describe('browser route delegated to shared chunked nav grid', () => {
       skipFootprints: [],
       extras: [{ type: 'box', x: 0, z: 12, hx: 1, hz: 1, id: 'dyn_wall', ownerId: PEER_B, destructible: true, kind: 'wall' }],
     } : { skipFootprints: [], extras: [] });
+    markChunkObstaclesDirty('0_0');
     expect(isClear(target.x, target.z)).toBe(false);
     expect(isOpenPath({ x: -3, z: 12 }, { x: 3, z: 12 })).toBe(false);
 
@@ -80,6 +82,7 @@ describe('browser route delegated to shared chunked nav grid', () => {
       skipFootprints: [],
       extras: [{ type: 'box', x: 0, z: 12, hx: 1, hz: 1, id: 'dyn_wall', ownerId: PEER_B, destructible: false, kind: 'wall' }],
     } : { skipFootprints: [], extras: [] });
+    markChunkObstaclesDirty('0_0');
     const detour = findRoute({ x: 0, z: 8 }, { x: 0, z: 16 });
     expect(detour).not.toBeNull();
     [from, ...(detour ?? [])].reduce((a, b) => { expect(isOpenPath(a, b)).toBe(true); return b; });
@@ -114,8 +117,10 @@ describe('browser route delegated to shared chunked nav grid', () => {
     const layer = PLOT_SIZE * PLOT_SIZE;
     for (let y = 0; y < 3; y += 1) cells[y * layer + spot!.gz * PLOT_SIZE + spot!.gx] = 1;
     setPlotWalls('0_0', cells);
+    markChunkObstaclesDirty('0_0');
     expect(isClear(spot!.x, spot!.z)).toBe(false);
     setPlotWalls('0_0', null);
+    markChunkObstaclesDirty('0_0');
     expect(isClear(spot!.x, spot!.z)).toBe(true);
   });
 });

@@ -521,6 +521,40 @@ const isBoundedChunkKey = (value: unknown): value is ChunkKey => {
 const chunkAtPos = (p: Pick<Vec3, 'x' | 'z'>): ChunkKey =>
   `${Math.floor(p.x / CHUNK_SIZE + 0.5)}_${Math.floor(p.z / CHUNK_SIZE + 0.5)}`;
 
+const chunkCoordsOf = (c: ChunkKey): [number, number] => {
+  const [cx = 0, cz = 0] = c.split('_').map(Number);
+  return [cx, cz];
+};
+
+/**
+ * Map that reports every write (set / successful delete / clear) to `onWrite`.
+ * Used for state whose derived projections (e.g. composed landmarks) are cached by revision.
+ */
+class RevisionMap<K, V> extends Map<K, V> {
+  private readonly onWrite: () => void;
+
+  constructor(onWrite: () => void) {
+    super();
+    this.onWrite = onWrite;
+  }
+
+  override set(key: K, value: V): this {
+    this.onWrite();
+    return super.set(key, value);
+  }
+
+  override delete(key: K): boolean {
+    const had = super.delete(key);
+    if (had) this.onWrite();
+    return had;
+  }
+
+  override clear(): void {
+    this.onWrite();
+    super.clear();
+  }
+}
+
 export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const storedKey = await opts.storage.get<string>('identity:secretKeyHex');
   const secretKeyHex = opts.secretKeyHex ?? storedKey ?? generateSecretKeyHex();
@@ -722,7 +756,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     return env;
   };
   const board: NoteRecord[] = [];
-  const props = new Map<string, PropRecord>();
+  // Landmark dirty version (P3.3): bumped on every write to the maps that feed composeLandmarks.
+  let landmarkRevision = 0;
+  const bumpLandmarkRevision = (): void => { landmarkRevision += 1; };
+  const props = new RevisionMap<string, PropRecord>(bumpLandmarkRevision);
   const portals = new Map<string, PortalAnchor>();
   const creditLists = new Map<PeerId, CreditAttestationEntry[]>(Array.isArray(savedCreditLists) ? savedCreditLists : []);
   const disputes: DisputeRecord[] = [];
@@ -744,7 +781,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
   const isLighthouseNow = (): boolean => Boolean(opts.lighthouse) || reputation.standing(peerId).isLighthouse;
   const pendingRedeems = new Map<string, { resolve: (r: TapToolResult) => void; timer: ReturnType<typeof setTimeout> }>();
-  const artifacts = new Map<string, SemanticArtifact>();
+  const artifacts = new RevisionMap<string, SemanticArtifact>(bumpLandmarkRevision);
   const starterMediaArtifacts: SemanticArtifact[] = [];
   const incomingGate = createEnvelopeGate(now);
   const incomingLimiter = createRateLimiter(now);
@@ -1061,7 +1098,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
   const findArtifact = (id: string): SemanticArtifact | undefined =>
     artifacts.get(id) ?? seedArtifacts(currentChunk).find((s) => s.artifactId === id);
-  const landmarkEntries = new Map<string, LandmarkCrdtEntry>();
+  const landmarkEntries = new RevisionMap<string, LandmarkCrdtEntry>(bumpLandmarkRevision);
+  let landmarkCache: { key: string; value: SemanticLandmark[] } | null = null;
   const navGrid = createChunkedNavGrid();
   interface ActiveNavigation {
     targetId?: string;
@@ -1080,7 +1118,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   }
   let activeNav: ActiveNavigation | null = null;
   let navRevision = 0;
-  let navObstacleSignature = '';
+  let navSyncKey = '';
+  let navSyncing = false;
+  const navChunkSignatures = new Map<ChunkKey, string>();
+  /** Nav grid chunks kept in sync; bounded by the untracked chunk-doc cache so docs are not thrashed. */
+  const NAV_SYNC_MAX_CHUNKS = MAX_UNTRACKED_CHUNK_DOCS;
   let lastNavStepAt = now();
   const NAV_TICK_MS = 50;
   const NAV_WALK_SPEED_MPS = 2.2;
@@ -1098,13 +1140,59 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     const ids = new Set([...artifacts.keys()]);
     return [...stored, ...seedArtifacts(currentChunk, ids)].map(withResolvedPhysics);
   };
+  /** Composed landmarks are cached and recomputed only when the landmark revision or the view inputs change (P3.3). */
   const currentLandmarks = (): SemanticLandmark[] => {
+    const key = `${landmarkRevision}|${currentChunk}|${starterMediaArtifacts.length}|${opts.transport.peers().join(',')}`;
+    if (landmarkCache && landmarkCache.key === key) return landmarkCache.value;
     const seeds = seedLandmarksFromArtifacts(seedArtifacts(currentChunk), currentChunk);
-    return composeLandmarks([...landmarkEntries.values()], seeds, visibleArtifacts());
+    const value = composeLandmarks([...landmarkEntries.values()], seeds, visibleArtifacts());
+    landmarkCache = { key, value };
+    return value;
   };
-  const syncNavObstacles = () => {
+  /**
+   * Chunks whose obstacles the nav grid must see: the start/goal bounding box plus the active
+   * route corridor, closed under a one-chunk ring so the grid's 3x3 cost context is complete.
+   * Sorted nearest-first and capped at NAV_SYNC_MAX_CHUNKS.
+   */
+  const navSyncChunks = (): ChunkKey[] => {
+    const seeds = new Set<ChunkKey>([currentChunk, chunkAtPos(pos)]);
+    if (activeNav) {
+      const [ax, az] = chunkCoordsOf(chunkAtPos(pos));
+      const [bx, bz] = chunkCoordsOf(chunkAtPos(activeNav.targetPos));
+      if (Math.abs(bx - ax) <= 4 && Math.abs(bz - az) <= 4) {
+        for (let cx = Math.min(ax, bx); cx <= Math.max(ax, bx); cx += 1) {
+          for (let cz = Math.min(az, bz); cz <= Math.max(az, bz); cz += 1) seeds.add(`${cx}_${cz}`);
+        }
+      }
+      for (const wp of activeNav.path) seeds.add(chunkAtPos(wp));
+    }
+    const ringed = new Set<ChunkKey>();
+    for (const c of seeds) {
+      const [cx, cz] = chunkCoordsOf(c);
+      for (let dx = -1; dx <= 1; dx += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) ringed.add(`${cx + dx}_${cz + dz}`);
+      }
+    }
+    const [hx, hz] = chunkCoordsOf(currentChunk);
+    const dist = (c: ChunkKey) => {
+      const [cx, cz] = chunkCoordsOf(c);
+      return Math.max(Math.abs(cx - hx), Math.abs(cz - hz));
+    };
+    return [...ringed].sort((a, b) => dist(a) - dist(b) || (a < b ? -1 : 1)).slice(0, NAV_SYNC_MAX_CHUNKS);
+  };
+  /** Static + live-artifact obstacles that sit on one chunk's ground (same rules as the single-chunk sync). */
+  const navObstaclesOf = (chunk: ChunkKey): NavObstacle[] => {
+    const ids = new Set(artifacts.keys());
+    const stored = [...artifacts.values()].filter((a) => {
+      if (a.parentKind !== 'chunk_ground' || a.parentId !== chunk) return false;
+      return !(a.dismantled || (a.physics?.durability ?? 1) <= 0);
+    });
+    const seen = new Set<string>();
+    const candidates = [...stored, ...seedArtifacts(chunk, ids)].map(withResolvedPhysics);
     const obs: NavObstacle[] = [];
-    for (const a of visibleArtifacts()) {
+    for (const a of candidates) {
+      if (seen.has(a.artifactId)) continue;
+      seen.add(a.artifactId);
       if (a.parentKind !== 'chunk_ground' || !a.pos) continue;
       const collider = resolveArtifactCollider(a);
       if (!collider.solid) continue;
@@ -1122,11 +1210,28 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         ...(door ? { door: true } : {}),
       });
     }
-    const signature = `${currentChunk}|${JSON.stringify(obs)}`;
-    if (signature === navObstacleSignature) return;
-    navObstacleSignature = signature;
-    navGrid.setChunkObstacles(currentChunk, obs);
-    navRevision += 1;
+    return obs;
+  };
+  const syncNavObstacles = () => {
+    if (navSyncing) return; // chunk loads can re-enter via refreshChunkDocView
+    navSyncing = true;
+    try {
+      const chunks = navSyncChunks();
+      for (const c of chunks) ensureChunkDoc(c);
+      const key = `${landmarkRevision}|${starterMediaArtifacts.length}|${chunks.join(',')}`;
+      if (key === navSyncKey) return;
+      navSyncKey = key;
+      for (const c of chunks) {
+        const obs = navObstaclesOf(c);
+        const signature = JSON.stringify(obs);
+        if (navChunkSignatures.get(c) === signature) continue;
+        navChunkSignatures.set(c, signature);
+        navGrid.setChunkObstacles(c, obs);
+        navRevision += 1;
+      }
+    } finally {
+      navSyncing = false;
+    }
   };
   const checkActiveNavDestroyed = () => {
     if (!mind.activeNavTarget) return null;
@@ -3961,7 +4066,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!Number.isInteger(cx) || !Number.isInteger(cz) || Math.abs(cx) > 12 || Math.abs(cz) > 12) return { ok: false, error: 'invalid_chunk' };
         cancelNavigation();
         navGrid.setChunkObstacles(currentChunk, []);
-        navObstacleSignature = '';
+        navSyncKey = '';
+        navChunkSignatures.clear();
         currentChunk = `${cx}_${cz}`;
         clockPeer = null;
         clockSyncedAt = -Infinity;
@@ -3991,7 +4097,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         visualPos = { ...toPos };
         currentChunk = chunkAtPos(toPos);
         navGrid.setChunkObstacles(currentChunk, []);
-        navObstacleSignature = '';
+        navSyncKey = '';
+        navChunkSignatures.clear();
         return { ok: true, eventSeq: env.seq, data: { chunk: currentChunk, pos } };
       }
       case 'say': {

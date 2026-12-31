@@ -1,7 +1,7 @@
 import * as Y from 'yjs';
 import { isEnvelopeShape, verifyEnvelope } from '../crypto/signing.js';
 import type { PeerId, SignedEnvelope } from '../adapters/index.js';
-import { isGenesisCore } from '../native/harness.js';
+import { isGenesisCore } from './genesisCore.js';
 import { isAuthentic, isDisputeRecord, isSignedClaim } from './claims.js';
 import { COLLECTION_LIMITS } from './constants.js';
 import { isIncidentEvidence } from './conflict.js';

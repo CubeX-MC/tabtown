@@ -1,4 +1,4 @@
-import { bytesToBase64 } from '../net/binary.js';
+import { bytesToBase64 } from './base64.js';
 
 /**
  * Pure semantic voxel RLE codec shared across browser and headless daemon.

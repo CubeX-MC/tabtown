@@ -19,7 +19,7 @@ import { MicroGeometryMesh } from './MicroGeometryMesh';
 import { PROFILES } from './quality';
 import { heightAt } from './relief';
 import { SpriteMesh } from './SpriteMesh';
-import { t } from '../i18n';
+import { lang, t } from '../i18n';
 
 const KIND_BADGE: Record<ActorKind, string> = { human: '#c8553d', agent: '#4f8a8b', hybrid_afk: '#d9a441', sprite: '#8f8577' };
 export const KIND_LABEL: Record<ActorKind, string> = { human: t('真人'), agent: t('主权公民'), hybrid_afk: t('模型代玩'), sprite: t('小精灵') };
@@ -103,30 +103,60 @@ type ActorFrameUpdate = (clock: { elapsedTime: number }, dt: number, shared: Act
 const actorUpdaters = new Map<string, ActorFrameUpdate>();
 const lodPicked: { id: string; dist: number }[] = [];
 const lodRest: { id: string; dist: number }[] = [];
+/** LOD 候选条目对象池：每帧从池中取用，避免为每个角色分配新对象 */
+const lodPool: { id: string; dist: number }[] = [];
+let lodPoolUsed = 0;
+const lodEntry = (id: string, dist: number): { id: string; dist: number } => {
+  let entry = lodPool[lodPoolUsed];
+  if (!entry) {
+    entry = { id, dist };
+    lodPool[lodPoolUsed] = entry;
+  } else {
+    entry.id = id;
+    entry.dist = dist;
+  }
+  lodPoolUsed += 1;
+  return entry;
+};
+
+// ---------- P3.4 每帧复用的临时结构（同步使用，不分配新数组/字符串） ----------
+const speakingScratch: ActorRuntime[] = [];
+const speakingCells = new Map<number, ActorRuntime[]>();
+const speakingCellPool: ActorRuntime[][] = [];
+const frameActors: ActorRuntime[] = [];
+/** 数值格键：取代 `${cx}:${cz}` 字符串拼接（坐标量级远小于 32768 格） */
+const cellKey = (cx: number, cz: number): number => (cx + 32768) * 65536 + (cz + 32768);
+const cellIndex = (v: number): number => Math.floor(v / SPEAK_NEAR_M);
 
 /** 统计每个说话者附近（2.8m 内、id 更小）的说话者数量，O(S) 空间哈希代替逐角色全表扫描。 */
 const collectSpeakingLifts = (nowMs: number, out: Map<string, number>): void => {
   out.clear();
-  const speaking: ActorRuntime[] = [];
+  speakingScratch.length = 0;
   for (const actor of actors.values()) {
-    if (actor.bubble && nowMs < actor.bubbleUntil && actor.kind !== 'sprite') speaking.push(actor);
+    if (actor.bubble && nowMs < actor.bubbleUntil && actor.kind !== 'sprite') speakingScratch.push(actor);
   }
-  if (speaking.length < 2) return;
-  const cells = new Map<string, ActorRuntime[]>();
-  const cell = (v: number) => Math.floor(v / SPEAK_NEAR_M);
-  for (const actor of speaking) {
-    const key = `${cell(actor.pos.x)}:${cell(actor.pos.z)}`;
-    let list = cells.get(key);
-    if (!list) { list = []; cells.set(key, list); }
+  if (speakingScratch.length < 2) return;
+  for (const list of speakingCells.values()) {
+    list.length = 0;
+    speakingCellPool.push(list);
+  }
+  speakingCells.clear();
+  for (const actor of speakingScratch) {
+    const key = cellKey(cellIndex(actor.pos.x), cellIndex(actor.pos.z));
+    let list = speakingCells.get(key);
+    if (!list) {
+      list = speakingCellPool.pop() ?? [];
+      speakingCells.set(key, list);
+    }
     list.push(actor);
   }
-  for (const actor of speaking) {
-    const cx = cell(actor.pos.x);
-    const cz = cell(actor.pos.z);
+  for (const actor of speakingScratch) {
+    const cx = cellIndex(actor.pos.x);
+    const cz = cellIndex(actor.pos.z);
     let count = 0;
     for (let dx = -1; dx <= 1; dx += 1) {
       for (let dz = -1; dz <= 1; dz += 1) {
-        const list = cells.get(`${cx + dx}:${cz + dz}`);
+        const list = speakingCells.get(cellKey(cx + dx, cz + dz));
         if (!list) continue;
         for (const other of list) {
           if (other.id >= actor.id) continue;
@@ -136,6 +166,31 @@ const collectSpeakingLifts = (nowMs: number, out: Map<string, number>): void => 
     }
     if (count) out.set(actor.id, count * BUBBLE_LIFT_M);
   }
+};
+
+/** 角色名牌文本缓存：字段未变化时复用字符串，避免每帧拼接 `${name} · ${kind}`。 */
+interface NameCacheEntry { name: string; kind: ActorKind; turing: boolean; self: boolean; resting: boolean; lang: string; text: string; }
+const nameCache = new Map<string, NameCacheEntry>();
+const cachedNameOf = (actor: ActorRuntime, isSelf: boolean, isTuring: boolean): string => {
+  const resting = !!actor.restingSince;
+  let entry = nameCache.get(actor.id);
+  if (!entry || entry.name !== actor.name || entry.kind !== actor.kind || entry.turing !== isTuring
+    || entry.self !== isSelf || entry.resting !== resting || entry.lang !== lang) {
+    entry = { name: actor.name, kind: actor.kind, turing: isTuring, self: isSelf, resting, lang, text: nameOf(actor, isSelf, isTuring) };
+    nameCache.set(actor.id, entry);
+  }
+  return entry.text;
+};
+/** 标签批次键缓存：每个角色的 name/bubble/activity 键只生成一次。 */
+interface LabelKeys { name: string; bubble: string; activity: string; }
+const labelKeyCache = new Map<string, LabelKeys>();
+const labelKeysOf = (id: string): LabelKeys => {
+  let keys = labelKeyCache.get(id);
+  if (!keys) {
+    keys = { name: `name:${id}`, bubble: `bubble:${id}`, activity: `activity:${id}` };
+    labelKeyCache.set(id, keys);
+  }
+  return keys;
 };
 
 const ActorFrameDriver = memo(() => {
@@ -180,14 +235,20 @@ const ActorFrameDriver = memo(() => {
     lodRest.length = 0;
     const selfId = town.self.id;
     const selfHidden = state.cameraMode === 'overview' || state.viewMode === 'observer' || state.cameraMode === '1p' || state.isFirstPerson;
+    // 一次遍历收集本帧可见角色，后续 LOD 与标签阶段复用，不再重复遍历 Map 与重复调用 isHidden
+    frameActors.length = 0;
     for (const actor of actors.values()) {
       if (town.isHidden(actor.ownerPeerId)) continue;
+      if (actor.id === selfId && selfHidden) continue;
+      frameActors.push(actor);
+    }
+    lodPoolUsed = 0;
+    for (const actor of frameActors) {
       const isSelf = actor.id === selfId;
-      if (isSelf && selfHidden) continue;
       const dist = Math.hypot(actor.pos.x - camera.position.x, actor.pos.z - camera.position.z);
-      if (isSelf) { lodPicked.push({ id: actor.id, dist: -1 }); continue; }
-      if (shared.prevNear.has(actor.id) ? dist <= nearDist + NEAR_EXIT_MARGIN_M : dist <= nearDist) lodPicked.push({ id: actor.id, dist });
-      else if (dist <= farDist) lodRest.push({ id: actor.id, dist });
+      if (isSelf) { lodPicked.push(lodEntry(actor.id, -1)); continue; }
+      if (shared.prevNear.has(actor.id) ? dist <= nearDist + NEAR_EXIT_MARGIN_M : dist <= nearDist) lodPicked.push(lodEntry(actor.id, dist));
+      else if (dist <= farDist) lodRest.push(lodEntry(actor.id, dist));
     }
     if (lodPicked.length > nearCap) {
       lodPicked.sort((a, b) => a.dist - b.dist);
@@ -210,10 +271,8 @@ const ActorFrameDriver = memo(() => {
     labelBatch.begin();
     farBatch.begin();
     const time = clock.elapsedTime;
-    for (const actor of actors.values()) {
-      if (town.isHidden(actor.ownerPeerId)) continue;
+    for (const actor of frameActors) {
       const isSelf = actor.id === selfId;
-      if (isSelf && selfHidden) continue;
       const baseY = actor.pos.y + heightAt(actor.pos.x, actor.pos.z);
       if (!near.has(actor.id)) {
         const camDist = Math.hypot(actor.pos.x - camera.position.x, actor.pos.z - camera.position.z);
@@ -224,20 +283,21 @@ const ActorFrameDriver = memo(() => {
       const labelDist = Math.hypot(actor.pos.x - town.self.pos.x, actor.pos.z - town.self.pos.z);
       if (labelDist > LABEL_CULL_DIST_M) continue;
       const clarity = clarityAt(labelDist);
-      const name = nameOf(actor, isSelf, state.isTuring);
+      const name = cachedNameOf(actor, isSelf, state.isTuring);
       const spriteScale = state.viewMode === 'iso25d' ? 0.56 : 0.76;
+      const keys = labelKeysOf(actor.id);
       if (name) {
-        labelBatch.push(`name:${actor.id}`, 'name', name, state.isTuring ? undefined : KIND_BADGE[actor.kind], actor.pos.x, baseY + NAME_Y, actor.pos.z, spriteScale, 1, 20 + labelDist * 0.05);
+        labelBatch.push(keys.name, 'name', name, state.isTuring ? undefined : KIND_BADGE[actor.kind], actor.pos.x, baseY + NAME_Y, actor.pos.z, spriteScale, 1, 20 + labelDist * 0.05);
       }
       const status = activityLabelFor(state.agentCards[actor.id]?.activity, nowMs);
       const overhead = overheadOf(actor, clarityStep(clarity), nowMs);
       if (overhead) {
         const speaking = !!actor.bubble && nowMs < actor.bubbleUntil && actor.kind !== 'sprite';
         const lift = (status ? ACTIVITY_LIFT_M : 0) + (speaking ? (shared.speakingLifts.get(actor.id) ?? 0) : 0);
-        labelBatch.push(`bubble:${actor.id}`, 'bubble', overhead, undefined, actor.pos.x, baseY + BUBBLE_Y + lift, actor.pos.z, spriteScale, clarity, (speaking ? 4 : 8) + labelDist * 0.05);
+        labelBatch.push(keys.bubble, 'bubble', overhead, undefined, actor.pos.x, baseY + BUBBLE_Y + lift, actor.pos.z, spriteScale, clarity, (speaking ? 4 : 8) + labelDist * 0.05);
       }
       if (status) {
-        labelBatch.push(`activity:${actor.id}`, 'activity', status, undefined, actor.pos.x, baseY + BUBBLE_Y, actor.pos.z, spriteScale * 1.15, 1, 14 + labelDist * 0.05);
+        labelBatch.push(keys.activity, 'activity', status, undefined, actor.pos.x, baseY + BUBBLE_Y, actor.pos.z, spriteScale * 1.15, 1, 14 + labelDist * 0.05);
       }
     }
     labelBatch.end();
@@ -285,14 +345,18 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   latest.current.heldMicroSpec = heldMicroSpec;
 
   // 只有成为近景（或曾经成为近景）的角色才挂载完整网格与 MBTI 骨架；远景只由实例化代理渲染。
+  // P3.4：近景状态双向跟随 LOD 选择（迟滞已在中心帧循环中处理）；离开近景后回落为远景实例，骨架随之释放。
   useEffect(() => {
-    const off = subscribeActorNear(id, (near) => { if (near) setWantNear(true); });
-    if (getActorNear(id)) setWantNear(true);
+    const off = subscribeActorNear(id, (near) => setWantNear(near));
+    setWantNear(getActorNear(id));
     return off;
   }, [id]);
 
   useEffect(() => {
-    if (!wantNear) return;
+    if (!wantNear) {
+      setMbtiRig(null);
+      return;
+    }
     let active = true;
     let built: MbtiRig | null = null;
     loadMbtiTemplates()
@@ -306,6 +370,8 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     return () => {
       active = false;
       built?.dispose();
+      // 清空状态中可能仍指向已释放骨架的引用，下次成为近景时重新构建
+      setMbtiRig(null);
     };
   }, [mbtiType, wantNear]);
 

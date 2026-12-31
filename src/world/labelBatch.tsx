@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react';
+import { useEffect, useRef } from 'react';
 import { memo } from 'react';
 import * as THREE from 'three';
 import { BUBBLE_STYLE, layoutLabel, NAME_STYLE, paintLabel, WORLD_PER_PX, type LabelLayout, type TextStyle } from './textSprite';
@@ -111,7 +111,14 @@ const prepareSlot = (c: Candidate): Slot | null => {
 };
 
 // ---------- mesh / geometry ----------
-const material = new THREE.ShaderMaterial({
+/**
+ * 材质与图集资源按引用计数懒创建：首个 LabelBatchMesh 挂载时 acquire，最后一个卸载（或 Canvas 重挂）时
+ * release 并完整 dispose 材质/CanvasTexture，并清空图集状态，下次挂载再重建。
+ */
+let material: THREE.ShaderMaterial | null = null;
+let atlasRefs = 0;
+
+const createLabelMaterial = (): THREE.ShaderMaterial => new THREE.ShaderMaterial({
   uniforms: { atlas: { value: null } },
   vertexShader: [
     'attribute vec3 iPos;',
@@ -256,10 +263,42 @@ export const labelBatch = {
   get debug() { return { slots: slots.size, candidates: candidateCount, budget, frameSeq }; },
 };
 
-const createMesh = (): THREE.Mesh => {
+/** 增加图集引用；首次引用时创建材质与（可用时的）图集画布。 */
+export const acquireLabelAtlas = (): void => {
+  atlasRefs += 1;
+  if (!material) material = createLabelMaterial();
   ensureAtlas();
-  const geometry = makeGeometry();
-  const mesh = new THREE.Mesh(geometry, material);
+};
+
+/** 释放图集引用；最后一个引用释放时完整 dispose 材质、CanvasTexture 并清空图集状态。 */
+export const releaseLabelAtlas = (): void => {
+  if (atlasRefs === 0) return;
+  atlasRefs -= 1;
+  if (atlasRefs > 0) return;
+  if (activeMesh) detach(activeMesh);
+  texture?.dispose();
+  material?.dispose();
+  material = null;
+  texture = null;
+  canvas = null;
+  ctx = null;
+  shelves = [];
+  slots.clear();
+  atlasDirty = false;
+  lastUploadAt = -Infinity;
+  candidateCount = 0;
+};
+
+/** 调试/测试用：当前引用计数与是否持有 GPU 资源句柄。 */
+export const labelAtlasStats = (): { refs: number; hasMaterial: boolean; hasTexture: boolean; slots: number } => ({
+  refs: atlasRefs,
+  hasMaterial: material !== null,
+  hasTexture: texture !== null,
+  slots: slots.size,
+});
+
+const createMesh = (): THREE.Mesh => {
+  const mesh = new THREE.Mesh(makeGeometry(), material ?? (material = createLabelMaterial()));
   mesh.frustumCulled = false;
   mesh.renderOrder = 2;
   mesh.matrixAutoUpdate = false;
@@ -274,7 +313,7 @@ const attach = (mesh: THREE.Mesh): void => {
   sizeAttr = geometry.getAttribute('iSize') as THREE.InstancedBufferAttribute;
   uvAttr = geometry.getAttribute('iUv') as THREE.InstancedBufferAttribute;
   opacityAttr = geometry.getAttribute('iOpacity') as THREE.InstancedBufferAttribute;
-  if (ensureAtlas()) material.uniforms.atlas!.value = texture;
+  if (ensureAtlas() && material) material.uniforms.atlas!.value = texture;
 };
 
 const detach = (mesh: THREE.Mesh): void => {
@@ -284,15 +323,25 @@ const detach = (mesh: THREE.Mesh): void => {
   }
 };
 
+/**
+ * 挂载时在 effect 中 acquire/创建网格并挂到分组下，卸载时 detach、释放几何与图集引用。
+ * 在 effect 内成对执行，StrictMode 的双重挂载也能保持引用计数平衡。
+ */
 export const LabelBatchMesh = memo(() => {
-  const mesh = useMemo(createMesh, []);
+  const group = useRef<THREE.Group>(null);
   useEffect(() => {
+    const host = group.current;
+    acquireLabelAtlas();
+    const mesh = createMesh();
+    host?.add(mesh);
     attach(mesh);
     return () => {
       detach(mesh);
+      host?.remove(mesh);
       mesh.geometry.dispose();
+      releaseLabelAtlas();
     };
-  }, [mesh]);
-  return <primitive object={mesh} />;
+  }, []);
+  return <group ref={group} />;
 });
 LabelBatchMesh.displayName = 'LabelBatchMesh';

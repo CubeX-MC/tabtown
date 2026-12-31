@@ -93,7 +93,17 @@ const computeBudget = createComputeBudget(() => thoughtsPerMinute);
 
 // ---------- 统一引擎级互斥调度锁（PriorityQueue + Mutex） ----------
 const schedulerQueue = createPriorityQueue(1);
-let activeGenerations = 0;
+/**
+ * GPU-busy depth: in-flight generations PLUS model load/compile phases (and disposing a previous GPU engine).
+ * The main thread runs its 30fps FrameGovernor (`inferring`) for the whole span, not only while tokens stream.
+ */
+let gpuBusyDepth = 0;
+const markGpuBusy = (delta: 1 | -1) => {
+  const before = gpuBusyDepth;
+  gpuBusyDepth = Math.max(0, gpuBusyDepth + delta);
+  if (before === 0 && gpuBusyDepth > 0) post({ type: 'inferring', isActive: true });
+  else if (before > 0 && gpuBusyDepth === 0) post({ type: 'inferring', isActive: false });
+};
 
 const enqueueJob = (priority: number, _label: string, run: () => Promise<void>, boost = 0) => {
   void schedulerQueue.run(async () => {
@@ -120,8 +130,7 @@ const enqueueGenerateResult = (
       async () => {
         if (engine !== active) return reject(new Error('engine_replaced'));
         if (active.usesGpu) {
-          activeGenerations += 1;
-          if (activeGenerations === 1) post({ type: 'inferring', isActive: true });
+          markGpuBusy(1);
         }
         try {
           resolve(
@@ -133,8 +142,7 @@ const enqueueGenerateResult = (
           reject(err);
         } finally {
           if (active.usesGpu) {
-            activeGenerations -= 1;
-            if (activeGenerations === 0) post({ type: 'inferring', isActive: false });
+            markGpuBusy(-1);
           }
         }
       },
@@ -171,6 +179,20 @@ const createEngine = (config: Exclude<EngineConfig, { tier: 0 }>, onProgress: (p
       : createTransformersEngine(config.modelId, onProgress, config.source);
 
 const switchEngine = async (config: EngineConfig) => {
+  // Load + compile (WebGPU shader compile happens inside createEngine) and disposing a previous GPU engine
+  // are GPU-heavy: hold the inferring protection across the whole span, not just generation.
+  const holdsGpu = config.tier !== 0 && config.backend !== 'bridge';
+  const releasesGpu = !!engine?.usesGpu;
+  const protect = holdsGpu || releasesGpu;
+  if (protect) markGpuBusy(1);
+  try {
+    await switchEngineInner(config);
+  } finally {
+    if (protect) markGpuBusy(-1);
+  }
+};
+
+const switchEngineInner = async (config: EngineConfig) => {
   const token = ++engineToken;
   const previous = engine;
   engine = null;

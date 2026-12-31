@@ -79,6 +79,7 @@ import { floorAt } from '../world/blockWalls';
 import { mountedMicroGroups } from '../world/microTransforms';
 import { heightAt } from '../world/relief';
 import { resolveCarriedArtifactPlacement } from '../world/directActions';
+import { markChunkObstaclesDirty } from '../world/route';
 import { createCoalescedScheduler } from '../state/syncCoalesce';
 import { naturalWonderBaseEntry } from '../world/worldSeeds';
 import { cachedSeedArtifacts } from '../world/seedCache';
@@ -132,7 +133,7 @@ import { buildAgentCard } from './agentCard';
 import { actorIdFor, isActorOn, speaksFor, createMovementValidator, createRateLimiter, isValidTransit, RATE_RULES } from '../net/validator';
 import { actors, applyTransform, createActor, interpolateRemotes, toPacket, type ActorRuntime } from '../state/actors';
 import { pushArc } from '../state/arcs';
-import { hasLiveModel, patchIfChanged, patchTown, pushChat, showToast, useTownStore, type ChatEntry } from '../state/useTownStore';
+import { hasLiveModel, patchIfChanged, patchTown, pushChat, showToast, useTownStore, type ChatEntry, type TownState } from '../state/useTownStore';
 import type { PreferenceChange } from '../state/preferences';
 import { packMemorySlice, parseMemorySlice } from '../state/memorySlice';
 import { clarityAt, clarityStep, garble } from '../state/hearing';
@@ -494,10 +495,51 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     artifactIdentity.set(artifact.artifactId, { source: artifact, sig, stable: artifact });
     return artifact;
   };
+  // P3.3 同步门控：窗口、打开区块的视图引用、活跃搬运、可见性行（peers）与关系覆盖层全部未变，
+  // 且上次发布的切片仍是 store 中的同一引用时，整段重建（O(N) 过滤/映射 + 深比较）可以跳过。
+  type WorldViewGate = {
+    keys: readonly string[];
+    views: readonly unknown[];
+    deps: readonly unknown[];
+    artifacts: readonly SemanticArtifact[];
+    published: readonly (readonly [string, unknown])[];
+  };
+  let worldViewGate: WorldViewGate | null = null;
+  const sameRefs = (a: readonly unknown[], b: readonly unknown[]): boolean => {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) return false;
+    return true;
+  };
+  const publishedIntact = (gate: WorldViewGate): boolean => {
+    const state = useTownStore.getState() as unknown as Record<string, unknown>;
+    return gate.published.every(([key, value]) => state[key] === value);
+  };
   const syncWorldView = () => {
     remoteWorldSync.cancel();
     world.flushView();
     const town = world.view(TOWN_CHUNK);
+    const curChunk = aoi.current();
+    const windowKeys = aoi.window();
+    const gateKeys: ChunkKey[] = [...windowKeys, TOWN_CHUNK, curChunk];
+    const gateViews = gateKeys.map((key) => world.view(key));
+    const gateDeps: unknown[] = [useTownStore.getState().activeHauls, useTownStore.getState().peers, starterRelics, starterMediaArtifacts];
+    for (const [id, relic] of peerRelics) gateDeps.push(id, relic);
+    for (const [id, touch] of relicTouchOverlay) gateDeps.push(id, touch);
+    const gate = worldViewGate;
+    if (gate && sameRefs(gate.keys, gateKeys) && sameRefs(gate.views, gateViews) && sameRefs(gate.deps, gateDeps) && publishedIntact(gate)) {
+      // 门控命中：输入未变，切片保持原引用；仅重跑非切片副作用。
+      patchIfChanged('hiddenArtifactIds', hiddenArtifactIds());
+      observeOutputClaims(gate.artifacts);
+      mason.sync();
+      natives.sync();
+      if (windowKeys.includes(TOWN_CHUNK)) exchange.onDisputes(town.disputes);
+      return;
+    }
+    const published: [string, unknown][] = [];
+    const publish = <K extends keyof TownState>(key: K, value: TownState[K]) => {
+      patchIfChanged(key, value);
+      published.push([key, useTownStore.getState()[key]]);
+    };
     const visible = (n: BulletinNote) => !social.isHidden(n.authorPeerId);
     // yjsWorld 已经解析过物理属性；种子缓存也在入库前解析，缺失时只补一次。
     const crdtArtifacts = world.allArtifacts()
@@ -530,7 +572,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     }
     const nextGround = world.allGroundItems();
     const nextContainers = world.allContainers();
-    const curChunk = aoi.current();
     const nextCrops = aoi.window().flatMap((key) => world.view(key).crops);
     const nextAnimals = aoi.window().flatMap((key) => world.view(key).animals);
     const mergedRelics = new Map<string, MediaRelicMeta>();
@@ -572,38 +613,53 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       for (const id of artifactIdentity.keys()) if (!keep.has(id)) artifactIdentity.delete(id);
     }
     // 逐切片比较，只写入真正变化的部分；未变化的数组保持旧引用，避免订阅者无谓重渲染。
-    patchIfChanged('props', world.allProps().filter((p) => !social.isHidden(p.creatorPeerId) && !destroyedIds.has(`prop_${p.id}`)));
-    patchIfChanged('notes', town.notes.filter(visible));
-    patchIfChanged('knowledge', town.knowledge.filter(visible));
-    patchIfChanged('portals', effectivePortals(world.portals().filter((a) => !social.isHidden(a.creatorPeerId))));
-    patchIfChanged('worldLog', world.view(curChunk).log.filter((e) => !social.isHidden(e.authorPeerId)));
-    patchIfChanged('artifacts', nextArtifacts);
+    publish('props', world.allProps().filter((p) => !social.isHidden(p.creatorPeerId) && !destroyedIds.has(`prop_${p.id}`)));
+    publish('notes', town.notes.filter(visible));
+    publish('knowledge', town.knowledge.filter(visible));
+    publish('portals', effectivePortals(world.portals().filter((a) => !social.isHidden(a.creatorPeerId))));
+    publish('worldLog', world.view(curChunk).log.filter((e) => !social.isHidden(e.authorPeerId)));
+    publish('artifacts', nextArtifacts);
     observeOutputClaims(nextArtifacts);
-    patchIfChanged('activeHauls', activeHauls);
+    publish('activeHauls', activeHauls);
     patchIfChanged('hiddenArtifactIds', hiddenArtifactIds());
-    patchIfChanged('groundItems', nextGround);
-    patchIfChanged('containers', nextContainers);
-    patchIfChanged('incidents', world.allIncidents().slice(-60));
-    patchIfChanged('crops', nextCrops);
-    patchIfChanged('animals', nextAnimals);
-    patchIfChanged('relics', [...mergedRelics.values()]);
+    publish('groundItems', nextGround);
+    publish('containers', nextContainers);
+    publish('incidents', world.allIncidents().slice(-60));
+    publish('crops', nextCrops);
+    publish('animals', nextAnimals);
+    publish('relics', [...mergedRelics.values()]);
     {
       // Haul preview positions are ephemeral state overlays: the landmark index must
       // follow the same live artifact coordinates the renderer sees.
       const artifactById = new Map(nextArtifacts.map((a) => [a.artifactId, a]));
-      patchIfChanged('landmarks', world.allLandmarks()
+      publish('landmarks', world.allLandmarks()
         .map((lm) => {
           const live = artifactById.get(lm.id);
           return live?.pos ? { ...lm, pos: { ...live.pos } } : lm;
         })
         .filter((lm) => !lm.ownerId || !social.isHidden(lm.ownerId)));
     }
+    worldViewGate = { keys: gateKeys, views: gateViews, deps: gateDeps, artifacts: nextArtifacts, published };
     mason.sync();
     natives.sync();
     if (aoi.window().includes(TOWN_CHUNK)) exchange.onDisputes(town.disputes);
   };
 
-  const hauls = new Map<string, HaulSession>();
+  // Carried artifacts sit on the nav grid: a haul write that moves or re-leads a session invalidates route obstacles.
+  const hauls = new (class extends Map<string, HaulSession> {
+    override set(key: string, value: HaulSession): this {
+      const prev = this.get(key);
+      if (!prev || prev.x !== value.x || prev.z !== value.z || prev.rot !== value.rot || prev.leaderId !== value.leaderId || prev.helperIds.join() !== value.helperIds.join()) {
+        markChunkObstaclesDirty();
+      }
+      return super.set(key, value);
+    }
+    override delete(key: string): boolean {
+      const had = super.delete(key);
+      if (had) markChunkObstaclesDirty();
+      return had;
+    }
+  })();
   let lastHaulPoseAt = 0;
   let haulYjsWrites = 0;
   let haulFollow = { x: 0, z: 0 };
@@ -752,8 +808,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const physics = resolveArtifactPhysics(artifact);
     if (Math.hypot(actor.pos.x - session.x, actor.pos.z - session.z) > physics.footprintRadiusM + 3) return t('再走近一点');
     const helperId = actor.ownerPeerId;
-    if (session.leaderId !== helperId && !session.helperIds.includes(helperId)) session.helperIds.push(helperId);
-    hauls.set(artifactId, session);
+    // 不可变更新：hauls 的 Map.set 以 helperIds 变化判定导航障碍失效（成为帮手的本机玩家会忽略该物件的碰撞）。
+    const next = session.leaderId !== helperId && !session.helperIds.includes(helperId)
+      ? { ...session, helperIds: [...session.helperIds, helperId] }
+      : session;
+    hauls.set(artifactId, next);
     publishHauls();
     broadcast({ type: 'assist_haul', artifactId, chunk: chunkOfArtifact(artifact), ...(session.haulLease ? { haulLease: session.haulLease } : {}) });
     return null;
@@ -763,7 +822,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const session = hauls.get(artifactId);
     if (!session) return t('没有正在进行的搬运');
     if (session.leaderId !== peerId) {
-      session.helperIds = session.helperIds.filter((id) => id !== peerId);
+      hauls.set(artifactId, { ...session, helperIds: session.helperIds.filter((id) => id !== peerId) });
       publishHauls();
       broadcast({ type: 'leave_haul', artifactId, chunk: aoi.current() });
       return null;
@@ -987,6 +1046,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       colliderCache.set(chunk, patch);
     }
     return patch;
+  });
+  // Artifact, container, or voxel-plot writes can change any chunk's nav obstacles (route obstacleRevision).
+  const unsubNavObstacles = useTownStore.subscribe((state, prev) => {
+    if (state.artifacts !== prev.artifacts || state.containers !== prev.containers || state.plots !== prev.plots) {
+      markChunkObstaclesDirty();
+    }
   });
 
   const ejectRelics = (artifact: SemanticArtifact, relicsToDrop: ReturnType<typeof slottedRelicsOf>) => {
@@ -1287,7 +1352,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       lastVitalSyncAt: s.lastVitalSyncAt,
       ...(s.vitalState === 'downed' && { downedReason: s.downedReason ?? 'hazard', downedAt: s.lastVitalSyncAt }),
     };
-  });
+  }, () => markChunkObstaclesDirty(aoi.current()));
   if (hydrated.restoredFromSave) {
     resolveAntiTrapSelf();
     lastGroundedPos = { x: self.pos.x, y: self.pos.y, z: self.pos.z };
@@ -2344,8 +2409,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         });
         if (!verdict.ok) return undefined;
         if (!session.helperIds.includes(env.senderPeerId) && session.leaderId !== env.senderPeerId) {
-          session.helperIds.push(env.senderPeerId);
-          hauls.set(payload.artifactId, { ...session, helperIds: [...session.helperIds] });
+          hauls.set(payload.artifactId, { ...session, helperIds: [...session.helperIds, env.senderPeerId] });
           publishHauls();
         }
         return undefined;
@@ -2358,7 +2422,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         });
         if (!verdict.ok) return undefined;
         if (session?.leaderId === env.senderPeerId) hauls.delete(payload.artifactId);
-        else if (session) session.helperIds = session.helperIds.filter((id) => id !== env.senderPeerId);
+        else if (session) hauls.set(payload.artifactId, { ...session, helperIds: session.helperIds.filter((id) => id !== env.senderPeerId) });
         publishHauls();
         syncWorldView();
         return undefined;
@@ -4104,6 +4168,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     close: async () => {
       unsubPlayerState();
+      unsubNavObstacles();
       globalThis.removeEventListener?.('pagehide', onPageHide);
       globalThis.document?.removeEventListener?.('visibilitychange', onVisibilityChange);
       await playerPersistence.dispose(capturePlayerSnapshot());

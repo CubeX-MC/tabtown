@@ -23,7 +23,7 @@ import {
 } from './production.js';
 import { evaluateGramophoneState } from './stations.js';
 import { MAX_ARTIFACT_STATE, escapeUntrustedWorldText } from './v2_1.js';
-import { cleanAgentSpeech } from '../agent/toolParser.js';
+import { cleanAgentSpeech } from './speech.js';
 import { validateMicroGeometry } from './microGeometry.js';
 import type { ArtifactParentKind, SignedClaim, Vec3 } from './types.js';
 import type { SemanticLandmark } from './landmarks.js';

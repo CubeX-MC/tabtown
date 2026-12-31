@@ -1,5 +1,5 @@
 import { isEnvelopeShape, isPeerId, SIGNATURE_RE } from '../crypto/signing.js';
-import { isGenesisCore } from '../native/harness.js';
+import { isGenesisCore } from './genesisCore.js';
 import { isSignedClaim, REJECT_REASONS } from './claims.js';
 import { isBallotCommitShape, isBallotPollShape, isBallotRevealShape } from './commitReveal.js';
 import { isIncidentEvidence } from './conflict.js';

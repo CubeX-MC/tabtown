@@ -6,6 +6,7 @@ import { patchTown, useTownStore } from '../state/useTownStore';
 import type { ChunkKey } from '../types/protocol';
 import { chunkCenter } from '../types/world';
 import { house, library } from './buildings';
+import { BoundedLruCache } from './boundedCache';
 import { glowMaterial, mergeParts } from './geometry';
 import { useBuildingHaulTransform } from './haulAnimator';
 import { layoutOf } from './layout';
@@ -17,7 +18,19 @@ const WEAR_MAT_CRIT = new THREE.MeshStandardMaterial({ vertexColors: true, rough
 const wearMaterial = (tier: number): THREE.MeshStandardMaterial => (tier === 2 ? WEAR_MAT_CRIT : tier === 1 ? WEAR_MAT_WORN : WEAR_MAT_FULL);
 
 interface BuildingGeometry { solid: THREE.BufferGeometry; glow: THREE.BufferGeometry | null; }
-const buildingGeometryCache = new Map<string, BuildingGeometry | null>();
+/**
+ * P3.4：建筑几何按 LRU 上限（覆盖 3×3 区块窗口的建筑数量，约 9 块 × 若干栋）常驻；
+ * 淘汰时 dispose()，之后再次访问会按需重建。
+ */
+const BUILDING_GEOMETRY_CACHE_LIMIT = 128;
+const buildingGeometryCache = new BoundedLruCache<string, BuildingGeometry | null>(
+  BUILDING_GEOMETRY_CACHE_LIMIT,
+  (built) => {
+    if (!built) return;
+    built.solid.dispose();
+    built.glow?.dispose();
+  },
+);
 const buildingGeometryOf = (chunk: ChunkKey, buildingId: string): BuildingGeometry | null => {
   const key = `${chunk}|${buildingId}`;
   if (buildingGeometryCache.has(key)) return buildingGeometryCache.get(key) ?? null;
@@ -44,7 +57,14 @@ const BuildingMesh = memo(({ chunk, buildingId }: { chunk: string; buildingId: s
   const z = artifact?.pos?.z ?? center.z + (building?.z ?? 0);
   const rot = artifact?.rot ?? 0;
   const groupRef = useBuildingHaulTransform(artifactKey, x, z, rot);
-  const geo = useMemo(() => buildingGeometryOf(chunk as ChunkKey, buildingId), [chunk, buildingId]);
+  // P3.4：BuildingMesh 若直接渲染缓存几何，LRU 淘汰会 dispose 仍在屏幕上的几何。
+  // 与批量路径（transformedClone）一致：这里持有自有克隆，卸载时释放；缓存只作几何源。
+  const geo = useMemo(() => {
+    const built = buildingGeometryOf(chunk as ChunkKey, buildingId);
+    if (!built) return null;
+    return { solid: built.solid.clone(), glow: built.glow ? built.glow.clone() : null };
+  }, [chunk, buildingId]);
+  useEffect(() => () => { geo?.solid.dispose(); geo?.glow?.dispose(); }, [geo]);
   if (!building || !geo || artifact?.dismantled || (artifact && resolveArtifactPhysics(artifact).durability <= 0)) return null;
   const physics = artifact ? resolveArtifactPhysics(artifact) : null;
   const wear = physics ? physics.durability / Math.max(1, physics.maxDurability) : 1;

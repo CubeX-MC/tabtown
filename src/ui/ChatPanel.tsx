@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTown } from '../app/context';
 import { actors } from '../state/actors';
 import { chatScopeAt, isInputFocused, QUICK_CHAT_CHIPS } from '../state/ux';
@@ -33,6 +33,58 @@ interface DisplayItem {
 const isDistantAi = (m: ChatEntry, selfPos: { x: number; z: number }): boolean =>
   !!m.isAiChatter && !m.isAmplified && m.channel === 'proximity' && !!m.pos && Math.hypot(m.pos.x - selfPos.x, m.pos.z - selfPos.z) > PROXIMITY_RADIUS;
 
+interface ChatRowsProps {
+  chat: ChatEntry[];
+  items: DisplayItem[];
+  expanded: Record<string, boolean>;
+  onExpand: (key: string) => void;
+  isFocused: boolean;
+  isHovered: boolean;
+  isSheetOpen: boolean;
+  isAfk: boolean;
+  isTuring: boolean;
+}
+
+/**
+ * Owns the per-second clock (idle fade + echo window). Ticking here re-renders only the message rows,
+ * not the whole chat panel with its input and chips.
+ */
+const ChatRows = memo(({ chat, items, expanded, onExpand, isFocused, isHovered, isSheetOpen, isAfk, isTuring }: ChatRowsProps) => {
+  const town = useTown();
+  const now = useRecentClock(chat.at(-1)?.at ?? 0);
+  const canEcho = (m: ChatEntry) => !m.isSelf && !town.isOwnPeer(m.peerId) && m.channel === 'proximity' && !m.isAmplified && !isAfk && now - m.at < ECHO_WINDOW_MS;
+
+  const renderRow = (m: ChatEntry) => {
+    const isIdle = !isFocused && !isHovered && !isSheetOpen && now - m.at > IDLE_FADE_MS;
+    return (
+      <li key={m.id} className={[m.isSelf && 'self', m.isAmplified && 'amplified', isIdle && 'idle-fade'].filter(Boolean).join(' ') || undefined}>
+        <b>{m.name}</b>
+        {!isTuring && m.kind !== 'human' && <i className={`kind ${m.kind}`}>{m.actorId.startsWith('native:') ? 'WORLD-NATIVE' : KIND_LABEL[m.kind]}</i>}
+        {m.channel === 'chunk' && <i className="kind">{t('全区')}</i>}
+        <span>{m.text}</span>
+        {canEcho(m) && <button type="button" className="echo" disabled={m.isEchoed} title={t('10 秒内两人附议，这句话会传遍全区')} onClick={() => town.echo(m)}>{m.isEchoed ? t('已附议') : t('附议')}</button>}
+      </li>
+    );
+  };
+
+  return (
+    <>
+      {items.map((item) => {
+        if (item.kind === 'single') return renderRow(item.entries[0]!);
+        if (expanded[item.key]) return item.entries.map(renderRow);
+        return (
+          <li key={item.key} className="folded-chat">
+            <button type="button" className="link" onClick={() => onExpand(item.key)}>
+              {t('远处有 {0} 名居民正在讨论「{1}」（点击展开）', item.speakers, item.topic)}
+            </button>
+          </li>
+        );
+      })}
+    </>
+  );
+});
+ChatRows.displayName = 'ChatRows';
+
 export const ChatPanel = () => {
   const town = useTown();
   const chat = useTownStore((s) => s.chat);
@@ -50,9 +102,12 @@ export const ChatPanel = () => {
   const nearest = agents[0];
   const modes: Mode[] = ['proximity', ...(nearest ? ['agent' as const] : []), ...(agents.length > 1 ? ['swarm' as const] : [])];
   const mode = modes.includes(chosen) ? chosen : 'proximity';
-  const now = useRecentClock(chat.at(-1)?.at ?? 0);
-  const scope = chatScopeAt(town.self.pos, artifacts, now);
-  const canEcho = (m: ChatEntry) => !m.isSelf && !town.isOwnPeer(m.peerId) && m.channel === 'proximity' && !m.isAmplified && !isAfk && now - m.at < ECHO_WINDOW_MS;
+  // Full artifacts scan happens once per artifacts change, not per render: only microphones matter for scope.
+  const microphones = useMemo(
+    () => artifacts.filter((a) => a.catalogId === 'plaza_microphone' && !!a.pos),
+    [artifacts],
+  );
+  const scope = chatScopeAt(town.self.pos, microphones);
   const label = mode === 'proximity'
     ? (scope.isMic ? `🎙 ${t('全区')}` : t('附近 {0}m', PROXIMITY_RADIUS))
     : { agent: t('问{0}', nearest?.name ?? ''), swarm: t('群议') }[mode];
@@ -87,6 +142,8 @@ export const ChatPanel = () => {
     }
     return out;
   }, [chat, town.self.pos.x, town.self.pos.z]);
+
+  const expandItem = useCallback((key: string) => setExpanded((s) => ({ ...s, [key]: true })), []);
 
   useEffect(() => {
     log.current?.scrollTo({ top: log.current.scrollHeight });
@@ -162,19 +219,6 @@ export const ChatPanel = () => {
     patchTown({ replyToName: null });
   }, [replyToName, isAfk]);
 
-  const renderRow = (m: ChatEntry) => {
-    const isIdle = !isFocused && !isHovered && !isSheetOpen && now - m.at > IDLE_FADE_MS;
-    return (
-      <li key={m.id} className={[m.isSelf && 'self', m.isAmplified && 'amplified', isIdle && 'idle-fade'].filter(Boolean).join(' ') || undefined}>
-        <b>{m.name}</b>
-        {!isTuring && m.kind !== 'human' && <i className={`kind ${m.kind}`}>{m.actorId.startsWith('native:') ? 'WORLD-NATIVE' : KIND_LABEL[m.kind]}</i>}
-        {m.channel === 'chunk' && <i className="kind">{t('全区')}</i>}
-        <span>{m.text}</span>
-        {canEcho(m) && <button type="button" className="echo" disabled={m.isEchoed} title={t('10 秒内两人附议，这句话会传遍全区')} onClick={() => town.echo(m)}>{m.isEchoed ? t('已附议') : t('附议')}</button>}
-      </li>
-    );
-  };
-
   const showChips = !isAfk && (isFocused || isSheetOpen || isHovered);
   return (
     <section
@@ -192,17 +236,17 @@ export const ChatPanel = () => {
       )}
       <ol ref={log} aria-live="polite">
         {chat.length === 0 && (showChips || isSheetOpen) && <li className="empty">{t('走近别人，说句话吧。')}</li>}
-        {items.map((item) => {
-          if (item.kind === 'single') return renderRow(item.entries[0]!);
-          if (expanded[item.key]) return item.entries.map(renderRow);
-          return (
-            <li key={item.key} className="folded-chat">
-              <button type="button" className="link" onClick={() => setExpanded((s) => ({ ...s, [item.key]: true }))}>
-                {t('远处有 {0} 名居民正在讨论「{1}」（点击展开）', item.speakers, item.topic)}
-              </button>
-            </li>
-          );
-        })}
+        <ChatRows
+          chat={chat}
+          items={items}
+          expanded={expanded}
+          onExpand={expandItem}
+          isFocused={isFocused}
+          isHovered={isHovered}
+          isSheetOpen={isSheetOpen}
+          isAfk={isAfk}
+          isTuring={isTuring}
+        />
       </ol>
       {showChips && (
         <div className="quick-chips" role="group" aria-label={t('快捷发言')}>

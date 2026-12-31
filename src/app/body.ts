@@ -50,7 +50,13 @@ export interface BodyControls {
 }
 
 /** 主控角色的身体：走跑蹲跳、摆姿势、坐下、挨打后踉跄。不碰网络 */
-export const createBody = (self: ActorRuntime, now: () => number = Date.now, readVitals: () => ActorVitals = () => defaultVitals()) => {
+export const createBody = (
+  self: ActorRuntime,
+  now: () => number = Date.now,
+  readVitals: () => ActorVitals = () => defaultVitals(),
+  /** 坐下/起身改变了座位占用的物件（导航忽略集随之变化）时通知一次 */
+  onSeatChange?: () => void,
+) => {
   const input = { x: 0, z: 0 };
   const controls: BodyControls = { isRunning: false, isCrouching: false, facing: null, isGliding: false };
   /** 上一次的方向与此刻的步速，松手后用来滑停 */
@@ -62,6 +68,11 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
   let held: Pose = 'none';
   let isSeated = false;
   let seatedArtifactId: string | null = null;
+  const setSeatedArtifact = (id: string | null) => {
+    if (seatedArtifactId === id) return;
+    seatedArtifactId = id;
+    onSeatChange?.();
+  };
   let vy = 0;
   let isAirborne = false;
   let swingUntil = 0;
@@ -84,7 +95,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
     }
     held = 'none';
     isSeated = false;
-    seatedArtifactId = null;
+    setSeatedArtifact(null);
   };
   const leap = () => {
     vy = JUMP_SPEED;
@@ -209,7 +220,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
       held = 'sit';
       drift.pace = 0;
       isSeated = true;
-      seatedArtifactId = seat.artifactId ?? null;
+      setSeatedArtifact(seat.artifactId ?? null);
       vy = 0;
     },
     isSeated: () => isSeated,
@@ -235,7 +246,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
       halt();
       held = 'none';
       isSeated = false;
-      seatedArtifactId = null;
+      setSeatedArtifact(null);
       vy = 0;
       Object.assign(knock, { x: 0, z: 0 });
       drift.pace = 0;

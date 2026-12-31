@@ -1,13 +1,42 @@
 import { useFrame } from '@react-three/fiber';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { evaluateCropStage, type CropPlotRecord } from '../../packages/core/src/protocol/farming';
 import { useTownStore } from '../state/useTownStore';
 import { createCropBedLibrary, type CropBedLibrary } from './cropModels';
+import { applyCropSway, cropSwayAmplitude, isCropDetailCulled, shouldRefreshCropView } from './cropFrame';
 import { heightAt } from './relief';
 
 const MATTE_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05 });
-const CROP_DETAIL_CULL_M = 45;
+
+// ---------- P3.4 Layer-level frame scheduler ----------
+// 各作物不再各自挂 useFrame：由 FarmingLayer 内唯一的 CropFrameScheduler 统一驱动已注册的任务。
+
+interface CropFrameState { clock: THREE.Clock; camera: THREE.Camera; }
+type CropFrameTask = (state: CropFrameState) => void;
+const cropFrameTasks = new Map<string, CropFrameTask>();
+
+const CropFrameScheduler = () => {
+  useFrame((state) => {
+    // forEach 避免每帧创建 Map 迭代器对象
+    cropFrameTasks.forEach((task) => task(state));
+  });
+  return null;
+};
+
+/** 注册作物级帧任务：挂载时登记、卸载时注销；每帧调用的是最新渲染的闭包。 */
+const useCropFrame = (task: CropFrameTask): void => {
+  const id = useId();
+  const latest = useRef(task);
+  latest.current = task;
+  useEffect(() => {
+    const run: CropFrameTask = (state) => latest.current(state);
+    cropFrameTasks.set(id, run);
+    return () => {
+      if (cropFrameTasks.get(id) === run) cropFrameTasks.delete(id);
+    };
+  }, [id]);
+};
 
 const CropMesh = memo(({ plot, lib }: { plot: CropPlotRecord; lib: CropBedLibrary }) => {
   const foliageRef = useRef<THREE.Group>(null);
@@ -17,19 +46,16 @@ const CropMesh = memo(({ plot, lib }: { plot: CropPlotRecord; lib: CropBedLibrar
   const y = heightAt(plot.x, plot.z);
   const phase = plot.x * 1.3 + plot.z * 0.9;
 
-  useFrame(({ clock, camera }) => {
+  useCropFrame(({ clock, camera }) => {
     const nowMs = Date.now();
-    if (nowMs - lastCheckAtRef.current >= 500) {
+    if (shouldRefreshCropView(lastCheckAtRef.current, nowMs)) {
       lastCheckAtRef.current = nowMs;
       const next = evaluateCropStage(plot, nowMs);
       if (next.stage !== view.stage || next.isWatered !== view.isWatered || next.isRipe !== view.isRipe) setView(next);
     }
     const f = foliageRef.current;
-    if (!f || Math.hypot(plot.x - camera.position.x, plot.z - camera.position.z) > CROP_DETAIL_CULL_M) return;
-    const t = clock.elapsedTime;
-    const amp = view.stage === 3 ? 0.075 : view.stage === 2 ? 0.045 : view.stage === 1 ? 0.025 : 0;
-    f.rotation.z = Math.sin(t * 1.85 + phase) * amp;
-    f.rotation.x = Math.cos(t * 1.35 + phase * 0.7) * amp * 0.55;
+    if (!f || isCropDetailCulled(plot.x, plot.z, camera.position.x, camera.position.z)) return;
+    applyCropSway(f.rotation, clock.elapsedTime, phase, cropSwayAmplitude(view.stage));
   });
 
   return (
@@ -66,6 +92,7 @@ export const FarmingLayer = () => {
   useEffect(() => () => lib.dispose(), [lib]);
   return (
     <group name="farming-layer">
+      <CropFrameScheduler />
       {crops.map((plot) => <CropMesh key={plot.id} plot={plot} lib={lib} />)}
     </group>
   );

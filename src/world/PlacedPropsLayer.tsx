@@ -3,10 +3,11 @@ import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { useTown } from '../app/context';
+import { artifactSpatialIndexOf, queryArtifactIndices } from '../state/artifactSpatialIndex';
 import { checkCatalogPlacement } from '../state/ux';
 import { useTownStore } from '../state/useTownStore';
 import { plotOriginOf } from '../state/voxelSync';
-import type { PlacedProp, PortalAnchor } from '../types/protocol';
+import type { PlacedProp, PortalAnchor, SemanticArtifact } from '../types/protocol';
 import { chunkAt, chunkCenter, PREFABS } from '../types/world';
 import { layoutOf } from './layout';
 import { MicroGeometryMesh } from './MicroGeometryMesh';
@@ -109,6 +110,11 @@ const ChunkProps = memo(({ stage: { props } }: { stage: ChunkStage }) => {
 });
 ChunkProps.displayName = 'ChunkProps';
 
+/** checkCatalogPlacement 对物件的重叠半径（与 src/state/ux.ts 中 `< 1.05` 判定一致） */
+const CATALOG_OVERLAP_RADIUS_M = 1.05;
+const catalogNearIdx: number[] = [];
+const catalogNearArtifacts: SemanticArtifact[] = [];
+
 const ghostMaterial = new THREE.MeshStandardMaterial({ transparent: true, opacity: 0.48, depthWrite: false, roughness: 0.6 });
 const ghostEdgeMat = new THREE.LineBasicMaterial({ color: '#ffffff', transparent: true, opacity: 0.85, depthWrite: false });
 const voxelEdgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(1.03, 1.03, 1.03));
@@ -150,7 +156,12 @@ const BuildGhost = () => {
       catalogGroup.current.position.set(pointer.x, heightAt(pointer.x, pointer.z), pointer.z);
       catalogGroup.current.rotation.y = s.buildRotY;
       const chunk = chunkAt({ x: pointer.x, z: pointer.z });
-      const ok = checkCatalogPlacement(pointer.x, pointer.z, s.props, s.artifacts, layoutOf(chunk).footprints, chunkCenter(chunk)).valid;
+      // P3.1：只把落在重叠判定半径（1.05m）内的物件交给 checkCatalogPlacement，避免每帧全表扫描
+      const index = artifactSpatialIndexOf(s.artifacts);
+      queryArtifactIndices(index, pointer.x, pointer.z, CATALOG_OVERLAP_RADIUS_M, catalogNearIdx);
+      catalogNearArtifacts.length = 0;
+      for (const idx of catalogNearIdx) catalogNearArtifacts.push(index.source[idx]!);
+      const ok = checkCatalogPlacement(pointer.x, pointer.z, s.props, catalogNearArtifacts, layoutOf(chunk).footprints, chunkCenter(chunk)).valid;
       if (ok !== validRef.current) {
         validRef.current = ok;
         setCatalogValid(ok);
