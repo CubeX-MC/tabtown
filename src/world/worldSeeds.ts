@@ -1,4 +1,6 @@
 import { withResolvedPhysics } from '../../packages/core/src/protocol/physics';
+import { naturalLandmarkId, type LandmarkBaseEntry, type SemanticLandmark } from '../../packages/core/src/protocol/landmarks';
+import { generateSeedSmallvilleArtifacts } from '../../packages/core/src/protocol/smallvilleCatalog';
 import {
   buildingPhysicsForRole,
   canonicalBuildingKind,
@@ -7,14 +9,65 @@ import {
   migrateLegacyProp,
 } from '../../packages/core/src/protocol/townWorldSeeds';
 import type { ChunkKey, PeerId, SemanticArtifact } from '../types/protocol';
-import { chunkCenter } from '../types/world';
+import { chunkCenter, TOWN_SEED } from '../types/world';
 import { layoutOf } from './layout';
-import { buildingsOfChunk } from './townBuildings';
+import { buildingsOfChunk, seedBuildingArtifacts } from './townBuildings';
 
 export { migratedPropIds, migrateLegacyProp };
 
 import { SYSTEM_PEER } from '../../packages/core/src/protocol/world';
 const SYSTEM: PeerId = SYSTEM_PEER;
+
+/** Deterministic natural-wonder landmarks derived from the chunk layout (no Yjs writes needed to observe them). */
+export const naturalWonderLandmarks = (chunk: ChunkKey): SemanticLandmark[] => {
+  const wonder = layoutOf(chunk).wonder;
+  if (!wonder) return [];
+  const center = chunkCenter(chunk);
+  const x = center.x + wonder.x;
+  const z = center.z + wonder.z;
+  const id = naturalLandmarkId(TOWN_SEED, x, z, wonder.kind);
+  return [{
+    id,
+    kind: wonder.kind,
+    chunk,
+    pos: { x, y: 0, z },
+    source: 'natural',
+    canonical_name: null,
+    aliases: {},
+    named_by: null,
+    named_at: null,
+    status: 'active',
+    updated_at: 0,
+  }];
+};
+
+/** Shared Yjs base record for a natural wonder so name claims remain readable to every client/daemon. */
+export const naturalWonderBaseEntry = (lm: SemanticLandmark): LandmarkBaseEntry => ({
+  entryKind: 'base',
+  id: lm.id,
+  landmarkId: lm.id,
+  kind: lm.kind,
+  chunk: lm.chunk,
+  pos: { ...lm.pos },
+  source: 'natural',
+  createdAt: 0,
+});
+
+/** Every deterministic virtual seed artifact for a chunk (buildings, Smallville furniture, starter town). */
+export const generateAllSeedArtifacts = (chunk: ChunkKey, existingIds: ReadonlySet<string> = new Set()): SemanticArtifact[] => {
+  const seen = new Set(existingIds);
+  const out: SemanticArtifact[] = [];
+  const push = (artifact: SemanticArtifact) => {
+    if (seen.has(artifact.artifactId)) return;
+    seen.add(artifact.artifactId);
+    out.push(artifact);
+  };
+  for (const artifact of seedBuildingArtifacts(chunk, seen)) push(artifact);
+  for (const artifact of generateSeedSmallvilleArtifacts(chunk, seen)) push(artifact);
+  for (const artifact of generateSeedWorldArtifacts(chunk, seen)) push(artifact);
+  for (const artifact of generateSeedTownArtifacts(chunk, seen)) push(artifact);
+  return out;
+};
 
 const base = (
   artifactId: string,

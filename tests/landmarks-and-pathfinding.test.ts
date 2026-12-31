@@ -311,11 +311,17 @@ describe('Local cognitive landmark view & daemon goto/build/destroy integration'
       expect((aliased.data as SemanticLandmark).canonical_name).toBe('微风亭');
       expect(Object.values((aliased.data as SemanticLandmark).aliases)).toContain('茶歇亭');
 
-      // Navigate via alias using 2.5D pathfinding.
+      // Navigate via alias using 2.5D pathfinding (interpolated traversal; step deterministically to arrival).
       const go = await citizen.callTool('goto', { target: '茶歇亭' });
       expect(go.ok).toBe(true);
-      expect((go.data as { status: string; targetId: string }).status).toBe('ok');
+      expect((go.data as { status: string; targetId: string; walking?: boolean }).status).toBe('ok');
       expect((go.data as { targetId: string }).targetId).toBe(lmId);
+      expect((go.data as { walking?: boolean }).walking).toBe(true);
+      const baseAt = Date.now();
+      for (let i = 1; i <= 400; i += 1) {
+        citizen.stepNavigation(baseAt + i * 250);
+        if (!(citizen.readResource('town://self') as { navigation?: unknown }).navigation) break;
+      }
 
       // town://landmarks exposes the built/visited landmark with fenced name.
       const known = citizen.readResource('town://landmarks') as Array<{ id: string; sources: string[] }>;

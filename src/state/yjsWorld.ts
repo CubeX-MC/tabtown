@@ -10,7 +10,7 @@ import { chunkAt, chunkDistance } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
 import { chunkDbName, chunkDbPrefix, DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, ROOM_DB_PREFIX, writeCold } from './coldStore';
 import { seedBuildingArtifacts } from '../world/townBuildings';
-import { generateSeedWorldArtifacts, migrateLegacyProp } from '../world/worldSeeds';
+import { generateSeedWorldArtifacts, migrateLegacyProp, naturalWonderLandmarks } from '../world/worldSeeds';
 import { withResolvedPhysics } from '../../packages/core/src/protocol/physics';
 import { generateSeedSmallvilleArtifacts } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { generateSeedTownArtifacts } from '../../packages/core/src/protocol/townWorldSeeds';
@@ -179,7 +179,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         const seen = new Set(seedArts.map((s) => s.artifactId));
         for (const seed of generateSeedTownArtifacts(chunk)) if (!seen.has(seed.artifactId)) { seedArts.push(seed); seen.add(seed.artifactId); }
         return readLandmarksFromDoc(doc, {
-          seeds: seedLandmarksFromArtifacts(seedArts, chunk),
+          seeds: [...seedLandmarksFromArtifacts(seedArts, chunk), ...naturalWonderLandmarks(chunk)],
           verifyEnv: (env) => verifier.check(env) === true,
         });
       })(),

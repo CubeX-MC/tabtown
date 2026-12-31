@@ -25,9 +25,9 @@ export interface LayoutItem {
 }
 
 export type Collider =
-  | { type: 'circle'; x: number; z: number; r: number; id?: string }
-  | { type: 'box'; x: number; z: number; hx: number; hz: number; id?: string }
-  | { type: 'obb'; x: number; z: number; hx: number; hz: number; rot: number; id?: string };
+  | { type: 'circle'; x: number; z: number; r: number; id?: string; ownerId?: string; destructible?: boolean; kind?: string; door?: boolean }
+  | { type: 'box'; x: number; z: number; hx: number; hz: number; id?: string; ownerId?: string; destructible?: boolean; kind?: string; door?: boolean }
+  | { type: 'obb'; x: number; z: number; hx: number; hz: number; rot: number; id?: string; ownerId?: string; destructible?: boolean; kind?: string; door?: boolean };
 
 export interface ChunkLayout {
   key: ChunkKey;
@@ -318,6 +318,9 @@ let liveColliderPatch: (chunk: ChunkKey) => LiveColliderPatch = () => ({ skipFoo
 export const setLiveColliderProvider = (provider: (chunk: ChunkKey) => LiveColliderPatch): void => {
   liveColliderPatch = provider;
 };
+
+/** Read the current live (SemanticArtifact + container) collider patch for a chunk. */
+export const liveCollidersFor = (chunk: ChunkKey): LiveColliderPatch => liveColliderPatch(chunk);
 
 /** 把目标位置推出障碍物并夹在世界边界内；支持 OBB 与圆的多轮 MTV 滑动解析 */
 export const resolveCollisions = (

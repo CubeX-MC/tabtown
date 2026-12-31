@@ -8,6 +8,7 @@ import { extractThinking } from '../../packages/core/src/thinking';
 import { createTransformersEngine } from './engines/transformersEngine';
 import { createWebllmEngine } from './engines/webllmEngine';
 import { buildMinutesPrompt, isWorthMinutes, MINUTES_TOKENS, parseMinutes } from './minutes';
+import { buildLandmarkNamingPrompt, LANDMARK_NAME_TOKENS, parseLandmarkNamingOutput, type NaturalWonderBrief } from './landmarkNaming';
 import {
   loadMemory, loadSocialLedger, loadWorkingState, remember, saveMemory, saveSocialLedger, saveWorkingState, summarizeEpisodes, touchSocialLedger, WORKING_DEDUP_LIMIT, type SocialLedger,
 } from './memory';
@@ -637,6 +638,34 @@ const sendPostcard = async (agentId: string, since: number) => {
   post({ type: 'postcard', agentId, postcard, friends, lines: summarizeEpisodes(episodes) });
 };
 
+/** 首次发现未命名的自然奇观：在统一互斥队列里以最低优先级排一次命名调用，不打断对话或自主行动 */
+const nameLandmark = async (agentId: string, landmark: NaturalWonderBrief) => {
+  const agent = agents.get(agentId);
+  const active = engine;
+  if (!agent) return;
+  if (!active) {
+    post({ type: 'landmark_name_failed', agentId, landmarkId: landmark.id });
+    return;
+  }
+  try {
+    const raw = await enqueueGenerate(
+      INFERENCE_PRIORITY.reflection,
+      `name_landmark:${landmark.id}`,
+      active,
+      buildLandmarkNamingPrompt(agent.lastSeen, landmark),
+      LANDMARK_NAME_TOKENS,
+    );
+    const name = parseLandmarkNamingOutput(raw);
+    if (!agents.has(agentId)) return;
+    post(name
+      ? { type: 'landmark_named', agentId, landmarkId: landmark.id, name }
+      : { type: 'landmark_name_failed', agentId, landmarkId: landmark.id });
+  } catch (err) {
+    console.warn('[agent] landmark naming failed', err);
+    if (agents.has(agentId)) post({ type: 'landmark_name_failed', agentId, landmarkId: landmark.id });
+  }
+};
+
 const rent = async (id: string, messages: ChatMessage[], maxTokens: number) => {
   const active = engine;
   if (!active) return post({ type: 'generated', id, text: null });
@@ -699,6 +728,7 @@ self.onmessage = ({ data }: MessageEvent<ToWorker>) => {
       plannerEnabled = data.enabled;
       return;
     case 'summarize': return void sendPostcard(data.agentId, data.since);
+    case 'name_landmark': return void nameLandmark(data.agentId, data.landmark);
     case 'generate': return void rent(data.id, data.messages, data.maxTokens);
   }
 };

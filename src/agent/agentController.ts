@@ -6,6 +6,7 @@ import { checkActiveNavigationTarget } from '../../packages/core/src/agent/pathf
 import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import type { SemanticLandmark } from '../../packages/core/src/protocol/landmarks';
 import { cleanAgentSpeech } from '../../packages/core/src/agent/toolParser';
+import { unnamedNaturalWondersNear } from './landmarkNaming';
 import type { Builder } from '../app/builder';
 import type { MemoryKeeper } from '../app/memoryKeeper';
 import type { MoveTarget } from '../app/movement';
@@ -66,6 +67,7 @@ interface Puppet extends Walker {
   conversation: ConversationManager;
   errands: ReturnType<typeof createErrandTracker>;
   knownLandmarks: KnownLandmarkStore;
+  wonderNamingAttempted: Set<string>;
   activeNavTargetId?: string;
   deferred?: AgentAction[];
   lastActionResult?: string;
@@ -171,7 +173,8 @@ export const createAgentController = (deps: AgentDeps) => {
     const { x, z } = chunkCenter(deps.chunk());
     puppets.set(actor.id, {
       actor, citizenKind, persona, home: { x, z }, target: null, route: [], isSlow: false, heard: [],
-      conversation: new ConversationManager(), errands: createErrandTracker(), knownLandmarks: createKnownLandmarkStore(), proxyPending: 0, waveUntil: 0, thinkUntil: 0,
+      conversation: new ConversationManager(), errands: createErrandTracker(), knownLandmarks: createKnownLandmarkStore(), wonderNamingAttempted: new Set(),
+      proxyPending: 0, waveUntil: 0, thinkUntil: 0,
       gesture: null, assist: null, activity: { text: '', until: 0 },
     });
   };
@@ -216,6 +219,14 @@ export const createAgentController = (deps: AgentDeps) => {
     const now = Date.now();
     const worldLandmarks = deps.landmarks?.() ?? [];
     if (worldLandmarks.length) p.knownLandmarks.noteVisible(worldLandmarks, p.actor.pos, 28, now);
+    if (worldLandmarks.length && deps.namePlaceAs && hasLiveModel()) {
+      for (const wonder of unnamedNaturalWondersNear(worldLandmarks, p.actor.pos, 28)) {
+        if (p.wonderNamingAttempted.has(wonder.id)) continue;
+        p.wonderNamingAttempted.add(wonder.id);
+        send({ type: 'name_landmark', agentId: p.actor.id, landmark: wonder });
+        break;
+      }
+    }
     const knownLandmarks = worldLandmarks.length ? p.knownLandmarks.visibleForPrompt(worldLandmarks, p.actor.pos) : undefined;
     const greetingIds = view.nearby.filter(a => !p.errands.current() && p.conversation.shouldInitiate(a.id, a.dist, now)).map(a => a.id);
     const ambient = p.ambient;
@@ -664,6 +675,12 @@ export const createAgentController = (deps: AgentDeps) => {
         return;
       }
       case 'proxy_failed': return failProxy(data.request, puppets.get(data.agentId));
+      case 'landmark_named': {
+        const puppet = puppets.get(data.agentId);
+        if (puppet && data.name) deps.namePlaceAs?.(puppet.actor, data.landmarkId, data.name);
+        return;
+      }
+      case 'landmark_name_failed': return;
       case 'snapshot':
         if (data.agentId === self.id) deps.onSnapshot(data.highlight);
         return;
@@ -745,6 +762,7 @@ export const createAgentController = (deps: AgentDeps) => {
         const targetId = puppet.activeNavTargetId ?? puppet.errands.current()?.targetId;
         const isMoving = puppet.target !== null && advance(puppet, puppet.target, speed, dt, targetId && deps.landmarks ? {
           targetId,
+          route: { actorPeerId: puppet.actor.ownerPeerId },
           isTargetDestroyed: () => Boolean(checkActiveNavigationTarget(targetId, deps.landmarks!())),
           onTargetDestroyed: () => {
             puppet.target = null;
@@ -753,8 +771,9 @@ export const createAgentController = (deps: AgentDeps) => {
             while (puppet.errands.current()) puppet.errands.advance({ x: -1e9, z: -1e9 });
             puppet.lastActionResult = `FAILED: target_destroyed ${targetId}`;
           },
-          onBlocked: () => {
-            puppet.lastActionResult = `FAILED: blocked moving to (${puppet.target?.x}, ${puppet.target?.z})`;
+          onBlocked: (blocked) => {
+            const detail = JSON.stringify({ reason: blocked.reason, blocker: blocked.blocker, options: blocked.options });
+            puppet.lastActionResult = `FAILED: blocked moving to (${puppet.target?.x}, ${puppet.target?.z}) ${detail}`;
           },
         } : undefined);
         if (!isMoving && puppet.target) {

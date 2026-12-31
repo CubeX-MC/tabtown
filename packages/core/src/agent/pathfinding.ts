@@ -103,6 +103,10 @@ const pointHitsObstacle = (x: number, z: number, radius: number, obs: NavObstacl
   return false;
 };
 
+/** Browser multi-part colliders use `<artifactId>#<partIndex>` ids; ignore checks match the artifact id too. */
+const matchesIgnore = (id: string, ignoreIds?: ReadonlySet<string>): boolean =>
+  Boolean(ignoreIds && (ignoreIds.has(id) || (id.includes('#') && ignoreIds.has(id.replace(/#\d+$/, '')))));
+
 const approxObstacleRadius = (obs: Pick<NavObstacle, 'collider'>): number => {
   const c = obs.collider;
   if (!c.solid) return 0;
@@ -382,7 +386,7 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
     const bi = g.blockerIdx[idx]!;
     if (bi < 0) return { cost: COST_OPEN, blocker: null };
     const obs = g.obstacles[bi]!;
-    if (ignoreIds?.has(obs.id)) return { cost: COST_OPEN, blocker: null };
+    if (matchesIgnore(obs.id, ignoreIds)) return { cost: COST_OPEN, blocker: null };
     if (obs.door) return { cost: COST_DOOR, blocker: obs };
     if (!obs.destructible) return { cost: Infinity, blocker: obs };
     const isForeign = Boolean(obs.ownerId && actorPeerId && obs.ownerId !== actorPeerId);
@@ -448,6 +452,30 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
       }
     },
     costAt: (x: number, z: number, actorPeerId?: string) => sampleCell(x, z, actorPeerId).cost,
+    /** Exact point collision against nearby solid obstacles (used by browser movement checks). */
+    pointBlockerAt: (
+      x: number,
+      z: number,
+      actorPeerId?: string,
+      opts: { ignoreIds?: ReadonlySet<string> } = {},
+    ): NavBlockerInfo | null => {
+      const centerChunk = chunkKeyAt(x, z);
+      const [ccx, ccz] = parseChunk(centerChunk);
+      for (let dx = -1; dx <= 1; dx += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) {
+          const list = obstaclesByChunk.get(`${ccx + dx}_${ccz + dz}`);
+          if (!list) continue;
+          for (const obs of list.values()) {
+            if (!obs.collider.solid || matchesIgnore(obs.id, opts.ignoreIds)) continue;
+            if (pointHitsObstacle(x, z, actorRadius, obs)) {
+              void actorPeerId;
+              return toBlockerInfo(obs);
+            }
+          }
+        }
+      }
+      return null;
+    },
     dirtyChunks: () => [...grids.entries()].filter(([, g]) => g.dirty).map(([k]) => k),
     rebuildCount: () => totalRebuilds,
     chunkRebuildCount: (chunk: ChunkKey) => grids.get(chunk)?.rebuilds ?? 0,

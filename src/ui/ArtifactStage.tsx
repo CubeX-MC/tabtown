@@ -87,6 +87,8 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
   const gramophone = artifact.station?.kind === 'gramophone' ? artifact.station.gramophone : null;
   const gramDisc = gramophone?.disc ?? null;
   const gramPlaying = gramophone ? evaluateGramophoneState(gramophone, Date.now()).isPlaying : false;
+  const landmark = useTownStore((s) => s.landmarks.find((l) => l.id === artifact.artifactId));
+  const landmarkAliases = landmark ? Object.values(landmark.aliases).filter((alias) => alias.trim().length > 0) : [];
 
   const act = (action: string, state: string) => {
     const err = town.mutateArtifact(artifact.artifactId, action, state);
@@ -223,6 +225,13 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
         {creatorName && <span className="artifact-owner-text">{t('创建者')} {creatorName}</span>}
         {holderName && holderName !== creatorName && <span className="artifact-owner-text">{t('持有人')} {holderName}</span>}
       </div>
+      {landmark && (
+        <p className="hint artifact-landmark">
+          {t('地标名：{0}', landmark.canonical_name || (landmark.source === 'natural' ? t('未命名奇观') : t('未命名地标')))}
+          {' · '}{landmark.status === 'destroyed' ? t('已毁') : t('尚存')}
+          {landmarkAliases.length > 0 && <> · {t('别名：{0}', landmarkAliases.join(t('、')))}</>}
+        </p>
+      )}
       <div className="artifact-metrics">
         <span className="hint">{t('质量 {0} kg', Math.round(physics.massKg))} · {t('耐久 {0} / {1}', Math.round(physics.durability), Math.round(physics.maxDurability))}</span>
         <div

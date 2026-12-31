@@ -998,6 +998,23 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     artifacts.get(id) ?? seedArtifacts(currentChunk).find((s) => s.artifactId === id);
   const landmarkEntries = new Map<string, LandmarkCrdtEntry>();
   const navGrid = createChunkedNavGrid();
+  interface ActiveNavigation {
+    targetId?: string;
+    targetName?: string | null;
+    targetPos: Vec3;
+    goalRadiusM: number;
+    path: Vec3[];
+    waypointIndex: number;
+    ignoreIds?: ReadonlySet<string>;
+    revision: number;
+    startedAt: number;
+  }
+  let activeNav: ActiveNavigation | null = null;
+  let navRevision = 0;
+  let navObstacleSignature = '';
+  let lastNavStepAt = now();
+  const NAV_TICK_MS = 50;
+  const NAV_WALK_SPEED_MPS = 2.2;
   const visibleArtifacts = () => {
     const stored = [...artifacts.values()].filter((a) => {
       if (a.dismantled || (a.physics?.durability ?? 1) <= 0) return false;
@@ -1033,16 +1050,96 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         ...(door ? { door: true } : {}),
       });
     }
+    const signature = `${currentChunk}|${JSON.stringify(obs)}`;
+    if (signature === navObstacleSignature) return;
+    navObstacleSignature = signature;
     navGrid.setChunkObstacles(currentChunk, obs);
+    navRevision += 1;
   };
   const checkActiveNavDestroyed = () => {
     if (!mind.activeNavTarget) return null;
     const hit = checkActiveNavigationTarget(mind.activeNavTarget.id, currentLandmarks());
     if (!hit) return null;
     mind.activeNavTarget = null;
+    activeNav = null;
     while (mind.errands.current()) mind.errands.advance({ x: -1e9, z: -1e9 });
     mind.lastActionResult = `FAILED: target_destroyed ${hit.targetId}`;
     return hit;
+  };
+  const cancelNavigation = () => {
+    activeNav = null;
+    mind.activeNavTarget = null;
+  };
+  const finishNavigation = (nav: ActiveNavigation) => {
+    const dest = nav.path.at(-1) ?? nav.targetPos;
+    pos = { x: dest.x, y: 0, z: dest.z };
+    if (!isWebRtc || opts.transport.peers().length === 0) visualPos = { ...pos };
+    if (pose === 'sit') pose = 'stand';
+    if (nav.targetId) mind.knownLandmarks.noteVisited(nav.targetId, now());
+    mind.lastActionResult = `OK: arrived at (${Math.round(pos.x * 10) / 10}, ${Math.round(pos.z * 10) / 10})`;
+    activeNav = null;
+    mind.activeNavTarget = null;
+    scheduleCitizenSave();
+    if (isWebRtc) sendTransformNow();
+    else emit({ type: 'move', actorId, pos });
+  };
+  const replanActiveNavigation = (nav: ActiveNavigation): boolean => {
+    const res = navGrid.findPath(pos, nav.targetPos, {
+      actorPeerId: peerId,
+      goalRadiusM: nav.goalRadiusM,
+      ...(nav.ignoreIds ? { ignoreIds: nav.ignoreIds } : {}),
+    });
+    if (res.status !== 'ok') {
+      activeNav = null;
+      mind.activeNavTarget = null;
+      mind.lastActionResult = `FAILED: blocked moving to (${nav.targetPos.x}, ${nav.targetPos.z}) ${JSON.stringify({ reason: res.reason, blocker: res.blocker, options: res.options })}`;
+      return false;
+    }
+    nav.path = res.path.map((p) => ({ x: p.x, y: 0, z: p.z }));
+    nav.waypointIndex = 0;
+    nav.revision = navRevision;
+    return true;
+  };
+  /** Advance an active goto errand by one tick (called by the transform/nav timer or deterministically in tests). */
+  const stepNavigation = (at = now()): void => {
+    if (!activeNav) {
+      lastNavStepAt = at;
+      return;
+    }
+    if (checkActiveNavDestroyed()) {
+      lastNavStepAt = at;
+      return;
+    }
+    syncNavObstacles();
+    const nav = activeNav;
+    if (nav.revision !== navRevision && !replanActiveNavigation(nav)) {
+      lastNavStepAt = at;
+      return;
+    }
+    const dtS = Math.max(0, Math.min(0.5, (at - lastNavStepAt) / 1000));
+    lastNavStepAt = at;
+    let budget = NAV_WALK_SPEED_MPS * dtS;
+    while (budget > 1e-6 && activeNav === nav) {
+      const wp = nav.path[nav.waypointIndex];
+      if (!wp) {
+        finishNavigation(nav);
+        return;
+      }
+      const dx = wp.x - pos.x;
+      const dz = wp.z - pos.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist <= 1e-4) {
+        nav.waypointIndex += 1;
+        continue;
+      }
+      const step = Math.min(budget, dist);
+      rotY = Math.atan2(dx, dz);
+      pos = { x: pos.x + (dx / dist) * step, y: 0, z: pos.z + (dz / dist) * step };
+      if (!isWebRtc || opts.transport.peers().length === 0) visualPos = { ...pos };
+      budget -= step;
+      if (step >= dist - 1e-6) nav.waypointIndex += 1;
+    }
+    if (activeNav === nav && nav.waypointIndex >= nav.path.length) finishNavigation(nav);
   };
   const recordLandmarkEntry = (entry: LandmarkCrdtEntry) => {
     landmarkEntries.set(entry.id, entry);
@@ -1689,6 +1786,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             const dx = tx - pos.x;
             const dz = tz - pos.z;
             if (Math.hypot(dx, dz) > 0.01) rotY = Math.atan2(dx, dz);
+            cancelNavigation();
             pos = { x: tx, y: 0, z: tz };
             if (pose === 'sit') pose = 'stand';
             sendTransformNow();
@@ -2661,6 +2759,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   nativeHostRef = natives;
   let stepTimer: ReturnType<typeof setInterval> | undefined;
   let transformTimer: ReturnType<typeof setInterval> | undefined;
+  let navTimer: ReturnType<typeof setInterval> | undefined;
 
   const unsubscribe = opts.transport.onMessage((env, fromPeerId) => {
     void handleIncoming(env, fromPeerId);
@@ -2761,7 +2860,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           : null;
         return {
           timeLabel: currentTimeLabel(),
-          ...(isWebRtc && anim === 'walk' ? { walkingPos: { ...visualPos } } : {}),
+          ...(activeNav || (isWebRtc && anim === 'walk') ? { walkingPos: { ...visualPos } } : {}),
+          ...(activeNav ? { navigation: { targetId: activeNav.targetId ?? null, targetName: activeNav.targetName ?? null, destination: activeNav.path.at(-1) ?? activeNav.targetPos } } : {}),
           peerId, actorId, displayName, chunk: currentChunk, pos, materials, schedulerMode, isLighthouse: isLighthouseNow(), isQuizzable: isQuizzableNow,
           budget: budget.remaining(), metabolism: metabolismOf(peerId),
           inventory, heldItemId: heldItemIdOf(inventory) ?? null, poise: Math.round(poise), stamina: Math.round(stamina), isStaggered: isStaggered(),
@@ -3187,6 +3287,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         settleVitals();
         if (vitals.state === 'downed') return { ok: false, error: 'downed' };
         if (!isFiniteCoord(args.x) || !isFiniteCoord(args.z)) return { ok: false, error: 'invalid_coordinates' };
+        cancelNavigation();
         const dx = args.x - pos.x;
         const dz = args.z - pos.z;
         if (Math.hypot(dx, dz) > 0.01) rotY = Math.atan2(dx, dz);
@@ -3214,40 +3315,73 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const list = currentLandmarks();
         const resolved = resolveGotoTarget(targetInput, list, pos);
         if (resolved.status !== 'ok') {
-          mind.activeNavTarget = null;
+          cancelNavigation();
           return { ok: false, error: resolved.status, data: resolved };
         }
+        cancelNavigation();
         syncNavObstacles();
         const targetArt = resolved.targetId ? findArtifact(resolved.targetId) : undefined;
         const goalRadiusM = targetArt ? Math.max(1.5, resolveArtifactPhysics(targetArt).footprintRadiusM + 0.8) : 0;
-        const pathRes = navGrid.findPath(pos, resolved.targetPos, {
-          actorPeerId: peerId,
-          goalRadiusM,
-          ...(resolved.targetId ? { ignoreIds: new Set([resolved.targetId]) } : {}),
-        });
-        if (pathRes.status !== 'ok') {
-          return { ok: false, error: pathRes.status, data: pathRes };
+        const ignoreIds = resolved.targetId ? new Set([resolved.targetId]) : undefined;
+        const withinGoal = goalRadiusM > 0 && Math.hypot(resolved.targetPos.x - pos.x, resolved.targetPos.z - pos.z) <= goalRadiusM;
+        if (!withinGoal) {
+          const pathRes = navGrid.findPath(pos, resolved.targetPos, {
+            actorPeerId: peerId,
+            goalRadiusM,
+            ...(ignoreIds ? { ignoreIds } : {}),
+          });
+          if (pathRes.status !== 'ok') {
+            cancelNavigation();
+            return { ok: false, error: pathRes.status, data: pathRes };
+          }
+          if (resolved.targetId) {
+            mind.activeNavTarget = { id: resolved.targetId, name: resolved.targetName, pos: resolved.targetPos };
+            const stillAlive = checkActiveNavDestroyed();
+            if (stillAlive) return { ok: false, error: 'target_destroyed', data: stillAlive };
+          }
+          const dest = pathRes.path.at(-1) ?? resolved.targetPos;
+          const dx = dest.x - pos.x;
+          const dz = dest.z - pos.z;
+          if (Math.hypot(dx, dz) > 0.01) rotY = Math.atan2(dx, dz);
+          if (pose === 'sit') pose = 'stand';
+          if (Math.hypot(dest.x - pos.x, dest.z - pos.z) <= 0.01) {
+            pos = { x: dest.x, y: 0, z: dest.z };
+            if (resolved.targetId) mind.knownLandmarks.noteVisited(resolved.targetId, now());
+            mind.lastActionResult = `OK: arrived at (${Math.round(pos.x * 10) / 10}, ${Math.round(pos.z * 10) / 10})`;
+            mind.activeNavTarget = null;
+            activeNav = null;
+            scheduleCitizenSave();
+            if (isWebRtc) {
+              sendTransformNow();
+              return { ok: true, data: { status: 'ok', path: pathRes.path, cost: pathRes.cost, targetId: resolved.targetId, targetName: resolved.targetName, pos: { ...pos }, destination: dest, walking: false } };
+            }
+            const env = emit({ type: 'move', actorId, pos });
+            return { ok: true, eventSeq: env.seq, data: { status: 'ok', path: pathRes.path, cost: pathRes.cost, targetId: resolved.targetId, targetName: resolved.targetName, pos: { ...pos }, destination: dest, walking: false } };
+          }
+          activeNav = {
+            ...(resolved.targetId ? { targetId: resolved.targetId } : {}),
+            targetName: resolved.targetName ?? null,
+            targetPos: { ...resolved.targetPos },
+            goalRadiusM,
+            path: pathRes.path.map((p) => ({ x: p.x, y: 0, z: p.z })),
+            waypointIndex: 0,
+            ...(ignoreIds ? { ignoreIds } : {}),
+            revision: navRevision,
+            startedAt: now(),
+          };
+          lastNavStepAt = now();
+          scheduleCitizenSave();
+          if (isWebRtc) sendTransformNow();
+          return { ok: true, data: { status: 'ok', path: pathRes.path, cost: pathRes.cost, targetId: resolved.targetId, targetName: resolved.targetName, pos: { ...pos }, destination: dest, walking: true } };
         }
-        if (resolved.targetId) {
-          mind.activeNavTarget = { id: resolved.targetId, name: resolved.targetName, pos: resolved.targetPos };
-          const stillAlive = checkActiveNavDestroyed();
-          if (stillAlive) return { ok: false, error: 'target_destroyed', data: stillAlive };
-        }
-        const dest = pathRes.path.at(-1) ?? resolved.targetPos;
-        const dx = dest.x - pos.x;
-        const dz = dest.z - pos.z;
-        if (Math.hypot(dx, dz) > 0.01) rotY = Math.atan2(dx, dz);
-        pos = { x: dest.x, y: 0, z: dest.z };
-        if (pose === 'sit') pose = 'stand';
         if (resolved.targetId) mind.knownLandmarks.noteVisited(resolved.targetId, now());
-        mind.activeNavTarget = null;
+        mind.lastActionResult = `OK: arrived at (${Math.round(pos.x * 10) / 10}, ${Math.round(pos.z * 10) / 10})`;
         scheduleCitizenSave();
         if (isWebRtc) {
           sendTransformNow();
-          return { ok: true, data: { status: 'ok', path: pathRes.path, cost: pathRes.cost, targetId: resolved.targetId, targetName: resolved.targetName, pos } };
+          return { ok: true, data: { status: 'ok', path: [{ ...resolved.targetPos }], cost: 0, targetId: resolved.targetId, targetName: resolved.targetName, pos: { ...pos }, destination: resolved.targetPos, walking: false } };
         }
-        const env = emit({ type: 'move', actorId, pos });
-        return { ok: true, eventSeq: env.seq, data: { status: 'ok', path: pathRes.path, cost: pathRes.cost, targetId: resolved.targetId, targetName: resolved.targetName, pos } };
+        return { ok: true, data: { status: 'ok', path: [{ ...resolved.targetPos }], cost: 0, targetId: resolved.targetId, targetName: resolved.targetName, pos: { ...pos }, destination: resolved.targetPos, walking: false } };
       }
       case 'name_landmark': {
         const landmarkId = String(args.landmarkId ?? '').trim();
@@ -3269,6 +3403,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const cx = Number(args.cx);
         const cz = Number(args.cz);
         if (!Number.isInteger(cx) || !Number.isInteger(cz) || Math.abs(cx) > 12 || Math.abs(cz) > 12) return { ok: false, error: 'invalid_chunk' };
+        cancelNavigation();
+        navGrid.setChunkObstacles(currentChunk, []);
+        navObstacleSignature = '';
         currentChunk = `${cx}_${cz}`;
         clockPeer = null;
         clockSyncedAt = -Infinity;
@@ -3292,10 +3429,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const fromPos = dSrc <= dTgt ? anchor.sourcePos : anchor.targetPos;
         const toPos = dSrc <= dTgt ? anchor.targetPos : anchor.sourcePos;
         if (!isValidTransit({ fromPos, toPos }, anchor, pos)) return { ok: false, error: 'invalid_transit' };
+        cancelNavigation();
         const env = emit({ type: 'portal_transit', actorId, portalId, fromPos: { ...fromPos }, toPos: { ...toPos } });
         pos = { ...toPos };
         visualPos = { ...toPos };
         currentChunk = chunkAtPos(toPos);
+        navGrid.setChunkObstacles(currentChunk, []);
+        navObstacleSignature = '';
         return { ok: true, eventSeq: env.seq, data: { chunk: currentChunk, pos } };
       }
       case 'say': {
@@ -4779,6 +4919,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             const next = { ...art, pos: { x, y: 0, z }, rot, lastMutatedAt: now() };
             artifacts.set(artifactId, next);
             writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(next, peerId));
+            syncNavObstacles();
           }
           const env = name === 'finish_haul'
             ? emit({ type: 'finish_haul', artifactId, x, z, rot, chunk: currentChunk })
@@ -5230,6 +5371,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (opts.transport.peers().length > 0) sendTransformNow();
         }, TRANSFORM_INTERVAL_MS);
       }
+      navTimer = setInterval(() => stepNavigation(), NAV_TICK_MS);
+      (navTimer as { unref?: () => void }).unref?.();
       const stepMs = opts.nativeStepMs ?? 2_000;
       if (stepMs > 0) stepTimer = setInterval(() => void natives.step(), stepMs);
       const aeMs = opts.antiEntropyMs ?? ANTI_ENTROPY_MS;
@@ -5292,6 +5435,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     },
     stop: async () => {
       if (transformTimer) clearInterval(transformTimer);
+      if (navTimer) clearInterval(navTimer);
       if (stepTimer) clearInterval(stepTimer);
       if (shepherdTimer) clearInterval(shepherdTimer);
       if (antiEntropyTimer) clearInterval(antiEntropyTimer);
@@ -5323,6 +5467,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       return () => { chatListeners.delete(listener); };
     },
     stepNatives: () => natives.step(),
+    /** Deterministically advance an active interpolated goto traversal (same path as the nav timer). */
+    stepNavigation: (at?: number) => stepNavigation(at),
     setWatch: (watchChunks: ChunkKey[]) => {
       extTransport.setWatch?.([...watchChunks]);
     },

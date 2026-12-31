@@ -11,6 +11,7 @@ import {
 } from '../types/world';
 import { canNudge, isValidPose } from '../state/overlays';
 import { isBuildable } from '../world/layout';
+import { generateAllSeedArtifacts } from '../world/worldSeeds';
 import { effectivePortals, freeSlot, newAnchor } from './portals';
 import { t } from '../i18n';
 
@@ -68,7 +69,12 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     const isOnGate = effectivePortals(world.portals()).some((a) => Math.hypot(a.targetPos.x - x, a.targetPos.z - z) < PREFABS.portal_gate.radius + radius);
     const isOverlapping = isOnGate || privileges.isBuiltOver?.(x, z, radius) || props.some((p) => Math.hypot(p.pos.x - x, p.pos.z - z) < (PREFABS[p.prefabId].radius + radius) * 0.8);
     if (isOverlapping) return 'overlap';
-    const chunkArts = world.view(chunkAt({ x, z })).artifacts ?? [];
+    const chunkKey = chunkAt({ x, z });
+    const viewArts = world.view(chunkKey).artifacts ?? [];
+    const chunkArts = [...new Map([
+      ...generateAllSeedArtifacts(chunkKey, new Set(viewArts.map((a) => a.artifactId))),
+      ...viewArts,
+    ].map((a) => [a.artifactId, a] as const)).values()];
     if (chunkArts.length) {
       const existing = chunkArts
         .filter((a) => a.parentKind === 'chunk_ground' && a.pos && !a.dismantled)

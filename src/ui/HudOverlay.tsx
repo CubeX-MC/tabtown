@@ -17,6 +17,7 @@ import { DebugPanel } from './DebugPanel';
 import { InventoryHotbar } from './InventoryHotbar';
 import { VitalsHud } from './VitalsHud';
 import { LandmarkModal } from './LandmarkModal';
+import { TownMapModal } from './TownMapModal';
 import { LibraryModal } from './LibraryModal';
 import { MobileControls } from './MobileControls';
 import { NoteBoxModal } from './NoteBoxModal';
@@ -163,6 +164,7 @@ export const HudOverlay = () => {
       {panel === 'library' && <LibraryModal />}
       {panel === 'portal' && <PortalModal />}
       {panel === 'landmark' && <LandmarkModal />}
+      {panel === 'map' && <TownMapModal />}
       {panel === 'settings' && <SettingsModal />}
       {panel === 'bell' && <BellModal />}
       {panel === 'claims' && <ClaimsModal />}

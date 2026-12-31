@@ -80,7 +80,7 @@ import { mountedMicroGroups } from '../world/microTransforms';
 import { heightAt } from '../world/relief';
 import { resolveCarriedArtifactPlacement } from '../world/directActions';
 import { createCoalescedScheduler } from '../state/syncCoalesce';
-import { generateSeedWorldArtifacts } from '../world/worldSeeds';
+import { generateSeedWorldArtifacts, naturalWonderBaseEntry } from '../world/worldSeeds';
 import { filterHiddenArtifacts, hiddenArtifactIds, hideArtifactLocally } from '../state/hiddenArtifacts';
 import {
   applyHaulRotation,
@@ -549,6 +549,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       crops: nextCrops,
       animals: nextAnimals,
       relics: [...mergedRelics.values()],
+      landmarks: world.allLandmarks().filter((lm) => !lm.ownerId || !social.isHidden(lm.ownerId)),
     });
     mason.sync();
     natives.sync();
@@ -846,6 +847,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const ox = origin?.x ?? x;
       const oz = origin?.z ?? z;
       const moved = Math.hypot(x - ox, z - oz) > 0.15 || !!artifact.dismantled || physics.durability <= 0;
+      const navMeta = {
+        ownerId: artifact.creatorPeerId,
+        destructible: Number.isFinite(physics.maxDurability) && physics.durability > 0,
+        kind: artifact.buildingKind ?? artifact.propKind ?? artifact.catalogId ?? artifact.station?.kind ?? 'artifact',
+      };
 
       if (artifact.buildingKind) {
         if (moved && origin) {
@@ -853,7 +859,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           if (!artifact.dismantled && physics.durability > 0 && !ignored.has(artifact.artifactId)) {
             const col = resolveArtifactCollider({ ...artifact, pos: { ...artifact.pos, x, z }, rot });
             if (col.solid && col.shape === 'obb') {
-              extras.push({ type: 'obb', x, z, hx: col.halfW, hz: col.halfD, rot: col.rot, id: artifact.artifactId });
+              extras.push({ type: 'obb', x, z, hx: col.halfW, hz: col.halfD, rot: col.rot, id: artifact.artifactId, ...navMeta });
             }
           }
         }
@@ -867,24 +873,24 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const col = resolveArtifactCollider({ ...artifact, pos: { ...artifact.pos, x, z }, rot });
       if (!col.solid) continue;
       if (col.shape === 'circle') {
-        extras.push({ type: 'circle', x, z, r: col.radius, id: artifact.artifactId });
+        extras.push({ type: 'circle', x, z, r: col.radius, id: artifact.artifactId, ...navMeta });
       } else if (col.shape === 'obb') {
-        extras.push({ type: 'obb', x, z, hx: col.halfW, hz: col.halfD, rot: col.rot, id: artifact.artifactId });
+        extras.push({ type: 'obb', x, z, hx: col.halfW, hz: col.halfD, rot: col.rot, id: artifact.artifactId, ...navMeta });
       } else {
         for (const part of col.parts) {
           const c = Math.cos(rot);
           const s = Math.sin(rot);
           const wx = x + part.ox * c + part.oz * s;
           const wz = z - part.ox * s + part.oz * c;
-          if (part.shape === 'circle') extras.push({ type: 'circle', x: wx, z: wz, r: part.radius, id: artifact.artifactId });
-          else extras.push({ type: 'obb', x: wx, z: wz, hx: part.halfW, hz: part.halfD, rot: rot + part.rot, id: artifact.artifactId });
+          if (part.shape === 'circle') extras.push({ type: 'circle', x: wx, z: wz, r: part.radius, id: artifact.artifactId, ...navMeta });
+          else extras.push({ type: 'obb', x: wx, z: wz, hx: part.halfW, hz: part.halfD, rot: rot + part.rot, id: artifact.artifactId, ...navMeta });
         }
       }
     }
 
     for (const cont of useTownStore.getState().containers) {
       if (cont.chunk !== chunk || cont.durability <= 0) continue;
-      extras.push({ type: 'obb', x: cont.pos.x, z: cont.pos.z, hx: 0.46, hz: 0.42, rot: cont.rotY, id: `container_${cont.id}` });
+      extras.push({ type: 'obb', x: cont.pos.x, z: cont.pos.z, hx: 0.46, hz: 0.42, rot: cont.rotY, id: `container_${cont.id}`, destructible: true, kind: 'container' });
     }
     return { skipFootprints, extras };
   });
@@ -2415,7 +2421,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     nodeReadyAt,
     landmarks: () => world.allLandmarks(),
     namePlaceAs: (actor, clusterId, label) => {
-      world.proposeLandmarkName(aoi.current(), { landmarkId: clusterId, name: label, namedBy: actor.id, namedAt: Date.now() }, signerFor(actor.ownerPeerId));
+      const lm = world.allLandmarks().find((l) => l.id === clusterId);
+      const chunk = lm ? chunkAt(lm.pos) : aoi.current();
+      if (lm?.source === 'natural') world.putLandmark(chunk, naturalWonderBaseEntry(lm), signerFor(actor.ownerPeerId));
+      world.proposeLandmarkName(chunk, { landmarkId: clusterId, name: label, namedBy: actor.id, namedAt: Date.now() }, signerFor(actor.ownerPeerId));
+      syncWorldView();
     },
     speakAs: (actor, text, replyTo, targetId) => !!speakAs(actor, text, 'proximity', replyTo, targetId),
     onActivity: (actor, code) => {

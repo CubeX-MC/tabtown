@@ -118,8 +118,8 @@ const LANDMARK_ELIGIBLE_KINDS = new Set<string>([
   'upright_piano', 'piano', 'plaza_microphone', 'ballot_box', 'painting_easel', 'journal_desk',
   'library_bookshelf', 'espresso_machine', 'cafe_counter', 'market_display', 'campfire_hearth',
   'party_table', 'public_chalkboard', 'icebox_cooler',
-  // Natural wonders
-  'wonder', 'pond', 'spire', 'elder_tree', 'oasis', 'ruin',
+  // Natural wonders (keep layout WonderSite kinds and canonical aliases eligible)
+  'wonder', 'pond', 'spire', 'elder', 'elder_tree', 'monolith', 'ruins', 'ruin', 'arch', 'ribs', 'windmill', 'oasis',
 ]);
 
 const LANDMARK_EXCLUDED_KINDS = new Set<string>([
