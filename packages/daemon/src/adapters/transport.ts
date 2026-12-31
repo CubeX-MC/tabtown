@@ -14,7 +14,9 @@ import {
 import { resolveNodeWebSocket } from './wsFallback.js';
 
 type MsgHandler = (envelope: SignedEnvelope<unknown>, fromPeerId: PeerId) => void;
-const MAX_RELAY_FRAME_BYTES = 64_000;
+// sync_frame carries a 64 KiB raw chunk (~87 KiB Base64) plus envelope metadata;
+// keep the relay ceiling comfortably above that while still bounding floods.
+const MAX_RELAY_FRAME_BYTES = 128 * 1024;
 
 /**
  * In-process decentralized loopback bus for zero-dependency multi-daemon swarms,

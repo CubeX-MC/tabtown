@@ -375,6 +375,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     chunk: () => aoi.current(),
     isMuted: social.isMuted,
     isHosting: () => useTownStore.getState().isHosting,
+    roomId: stored.roomId,
   });
   const backpack = createBackpack({
     world: () => world,
@@ -384,6 +385,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     onSeeded: aid.thankSeeder,
     onServed: aid.onSeeded,
     onRuins: (link, digest) => archaeology.onRuins(link, digest),
+    roomId: stored.roomId,
   });
   backpack.load().catch((err: unknown) => console.warn('[backpack] 读取失败', err));
 
@@ -1240,7 +1242,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     lastGroundedPos = { x: self.pos.x, y: self.pos.y, z: self.pos.z };
     lastSavedPos = { ...lastGroundedPos };
   }
-  const materials = createMaterials(stored.materials);
+  const materials = createMaterials(stored.materials, Date.now, stored.roomId);
   // v2.4: physical vitals, resource cooldowns, and witness poise anti-cheat tracker
   const nodeReadyAt = new Map<string, number>();
   const propDurability = new Map<string, number>();
@@ -1440,6 +1442,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   const exchange = createExchange(stored.claims, {
     signer, materials, transport: () => transport, displayName: () => identity.displayName, isHidden: social.isHidden,
     serve: aid.serveClaim, expect: aid.expect, publishDispute: (record) => world.addDispute(TOWN_CHUNK, record),
+    roomId: stored.roomId,
   });
   const mason = createMason({ world, peerId, self, isHidden: social.isHidden, materials });
 
@@ -2023,7 +2026,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           };
         });
       case 'crdt_state_vector':
-      case 'crdt_update': return world.receive(payload, link);
+      case 'crdt_update':
+      case 'sync_frame': return world.receive(payload, link);
       case 'media_probe':
       case 'media_have':
       case 'media_want':
@@ -3374,10 +3378,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       patchTown({ isSeeding });
       kvSet(SEEDING_KEY, isSeeding).catch((err: unknown) => console.warn('[backpack] 设置保存失败', err));
     },
-    packMemory: packMemorySlice,
+    packMemory: () => packMemorySlice(stored.roomId),
     /** 载入记忆切片，返回合并的区块数；逐条验签后才会显示 */
     absorbMemory: async (json: string): Promise<number> => {
-      const slices = parseMemorySlice(json);
+      const slices = parseMemorySlice(json, stored.roomId);
       for (const [chunk, update] of slices) await world.absorb(chunk, update);
       return slices.length;
     },

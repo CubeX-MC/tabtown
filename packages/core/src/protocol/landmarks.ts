@@ -5,6 +5,7 @@ import type { ChunkKey, PeerId, SignedEnvelope, Vec3 } from '../adapters/index.j
 import { isPeerId } from './agentCard.js';
 import { escapeUntrustedWorldText, type SemanticArtifact } from './v2_1.js';
 import { MAX_LANDMARKS_PER_CHUNK } from './limits.js';
+import { writeCollectionEntry } from './crdtQuota.js';
 
 export { MAX_LANDMARKS_PER_CHUNK };
 
@@ -100,8 +101,8 @@ export const createBuiltLandmarkId = (): string => {
 };
 
 export const landmarkBaseKey = (landmarkId: string): string => landmarkId;
-export const landmarkNameKey = (landmarkId: string, peerId: PeerId, namedAt: number): string =>
-  `name:${landmarkId}:${peerId.slice(0, 16)}:${namedAt}`;
+export const landmarkNameKey = (landmarkId: string, peerId: PeerId, _namedAt?: number): string =>
+  `name:${landmarkId}:${peerId.slice(0, 16)}`;
 export const landmarkTombstoneKey = (landmarkId: string, peerId: PeerId): string =>
   `tomb:${landmarkId}:${peerId.slice(0, 16)}`;
 
@@ -296,7 +297,6 @@ export const composeLandmarks = (
         named_at: seed.named_at ?? seed.updated_at,
       });
     }
-
     // Order strictly by named_at ASC, peerId lexicographical ASC, then claim id ASC.
     claims.sort((a, b) =>
       a.named_at - b.named_at ||
@@ -386,7 +386,7 @@ export const syncLandmarkToDoc = (
 ): void => {
   const map = doc.getMap<unknown>(LANDMARKS_MAP_NAME);
   if (map.has(entry.id)) return;
-  map.set(entry.id, sign ? sign(entry) : entry);
+  writeCollectionEntry(doc, 'landmarks', entry.id, sign ? sign(entry) : entry);
 };
 
 /** Appends a naming proposal into the shared Y.Map (`landmarks`) without clobbering concurrent proposals. */
@@ -397,7 +397,16 @@ export const proposeLandmarkNameInDoc = (
 ): LandmarkNameClaim | null => {
   const cleaned = cleanLandmarkName(input.name);
   if (!cleaned) return null;
-  const id = landmarkNameKey(input.landmarkId, input.peerId, input.namedAt);
+  const id = landmarkNameKey(input.landmarkId, input.peerId);
+  const existingRaw = doc.getMap<unknown>(LANDMARKS_MAP_NAME).get(id);
+  if (existingRaw && typeof existingRaw === 'object') {
+    const existing = ('payload' in existingRaw
+      ? (existingRaw as { payload?: unknown }).payload
+      : existingRaw) as Partial<LandmarkNameClaim> | null;
+    if (existing?.entryKind === 'name' && existing.peerId === input.peerId && (existing.named_at ?? -Infinity) >= input.namedAt) {
+      return null;
+    }
+  }
   const claim: LandmarkNameClaim = {
     entryKind: 'name',
     id,
@@ -407,7 +416,8 @@ export const proposeLandmarkNameInDoc = (
     peerId: input.peerId,
     named_at: input.namedAt,
   };
-  doc.getMap<unknown>(LANDMARKS_MAP_NAME).set(id, sign ? sign(claim) : claim);
+  const written = writeCollectionEntry(doc, 'landmarks', id, sign ? sign(claim) : claim);
+  if (!written) return null;
   return claim;
 };
 
@@ -426,7 +436,7 @@ export const destroyLandmarkInDoc = (
     destroyed_at: input.destroyedAt,
     ...(input.ruinPos ? { ruin_pos: { x: input.ruinPos.x, y: input.ruinPos.y ?? 0, z: input.ruinPos.z } } : {}),
   };
-  doc.getMap<unknown>(LANDMARKS_MAP_NAME).set(id, sign ? sign(tomb) : tomb);
+  writeCollectionEntry(doc, 'landmarks', id, sign ? sign(tomb) : tomb);
   return tomb;
 };
 

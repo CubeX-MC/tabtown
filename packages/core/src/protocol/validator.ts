@@ -3,7 +3,7 @@ import { isGenesisCore } from '../native/harness.js';
 import { isSignedClaim, REJECT_REASONS } from './claims.js';
 import { isBallotCommitShape, isBallotPollShape, isBallotRevealShape } from './commitReveal.js';
 import { isIncidentEvidence } from './conflict.js';
-import { MAX_CHAT_LENGTH, MAX_CRDT_UPDATE_B64, MAX_NATIVE_STATE_B64, MAX_PROXY_PROMPT_LENGTH, MAX_REQUEST_ID_LENGTH, MAX_CRDT_STATE_VECTOR_B64 } from './constants.js';
+import { MAX_CHAT_LENGTH, MAX_CRDT_UPDATE_B64, MAX_NATIVE_STATE_B64, MAX_PROXY_PROMPT_LENGTH, MAX_REQUEST_ID_LENGTH, MAX_CRDT_STATE_VECTOR_B64, MAX_SYNC_FRAME_B64_CHARS, MAX_SYNC_FRAMES_PER_TRANSFER } from './constants.js';
 import { isAnimalRecord, MAX_ANIMALS_PER_CHUNK } from './ecology.js';
 import { isCropType } from './farming.js';
 import { isDeviceCertShape, isKeyRotationShape, verifyCrossSignedEnvelope, type CrossSignedEnvelope } from './identityCert.js';
@@ -225,6 +225,13 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   gesture_beckon: (p, s) => isActorOf(p.actorId, s) && isVec3(p.pos) && (p.intent === 'help_ritual' || p.intent === 'follow_me'),
   crdt_state_vector: (p) => isChunkKey(p.chunk) && isStr(p.vector, MAX_CRDT_STATE_VECTOR_B64),
   crdt_update: (p) => isChunkKey(p.chunk) && isStr(p.update, MAX_CRDT_B64),
+  sync_frame: (p) =>
+    isChunkKey(p.chunkKey) && isStr(p.transferId, 64, 1) &&
+    Number.isInteger(p.seq) && Number.isInteger(p.total) &&
+    (p.total as number) >= 1 && (p.total as number) <= MAX_SYNC_FRAMES_PER_TRANSFER &&
+    (p.seq as number) >= 0 && (p.seq as number) < (p.total as number) &&
+    typeof p.sha256 === 'string' && /^[0-9a-f]{64}$/.test(p.sha256) &&
+    isStr(p.chunkB64, MAX_SYNC_FRAME_B64_CHARS, 1),
   self_sync: (p) => isStr(p.iv, 32, 16) && isStr(p.data, MAX_CRDT_B64, 1),
   trust_list: (p, s) => isStr(p.name, MAX_NAME_LENGTH, 1) && Array.isArray(p.entries) && p.entries.length <= MAX_TRUST_ENTRIES && p.entries.every((e) => isTrustEntry(e, s)),
   proxy_decline: (p) => isId(p.requestId) && (p.reason === undefined || p.reason === 'failed'),
@@ -516,7 +523,7 @@ export const rateRuleFor = (type: string): RateRule => {
   if (type === 'mint_relic') return RATE_RULES.relicMint;
   if (type.startsWith('media_')) return RATE_RULES.media;
   if (type.startsWith('claim_')) return RATE_RULES.claim;
-  return type.startsWith('crdt_') || type === 'self_sync' ? RATE_RULES.crdt : RATE_RULES.control;
+  return type.startsWith('crdt_') || type === 'self_sync' || type === 'sync_frame' ? RATE_RULES.crdt : RATE_RULES.control;
 };
 
 export const createRateLimiter = (now: () => number = Date.now) => {

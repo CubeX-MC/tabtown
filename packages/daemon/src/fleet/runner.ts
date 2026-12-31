@@ -235,6 +235,8 @@ export const startFleet = async (manifest: FleetManifest, opts: StartFleetOption
         budget: mergedBudget,
         storage,
         transport,
+        dataDir: paths.dir,
+        roomId: manifest.room,
         archiveDir: cfg.archiveDir ? resolve(cwd, cfg.archiveDir) : paths.archiveDir,
         ...(answerProxyPrompt ? {
           onProxyPrompt: (promptText, fromPeerId, claim, maxTokens) =>

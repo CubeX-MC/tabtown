@@ -14,6 +14,8 @@ import { diagnose, type Reach, type Trouble } from './reach.js';
 import { createRelayPool, DEFAULT_APP_ID, DEFAULT_ROOM_ID, relayHealth, type RelayConfig, type RelayHealth, type TurnServer } from './relays.js';
 import type { RelayClient } from './relaySocket.js';
 import { createSignalingHub } from './signaling.js';
+import { base64ToBytes } from './binary.js';
+import { buildSyncFrames, SYNC_FRAME_THRESHOLD_BYTES } from './syncFrame.js';
 import type { RTCDataChannelLike, RTCIceServerConfig, RTCPeerConnectionLike, TransportPlatformAdapter } from './types.js';
 
 export { NAT_TIMEOUT_MS, OUT_OF_RANGE_LINK_MS };
@@ -279,6 +281,27 @@ export const createWebRtcTransport = <
   const authed = (): AuthedLink[] => [...links.values()].filter(isAuthed);
 
   const sendTo = (link: Link, payload: TPayload | SignedEnvelope<TPayload>, asSigner: EnvelopeSigner = signer) => {
+    const inner = 'signature' in payload ? payload.payload : payload;
+    const crdt = inner as unknown as { type?: unknown; chunk?: unknown; update?: unknown };
+    if (
+      crdt?.type === 'crdt_update' &&
+      typeof crdt.chunk === 'string' &&
+      typeof crdt.update === 'string' &&
+      crdt.update.length > SYNC_FRAME_THRESHOLD_BYTES
+    ) {
+      try {
+        const frames = buildSyncFrames(crdt.chunk as ChunkKey, base64ToBytes(crdt.update));
+        for (const frame of frames) {
+          const frameEnv = asSigner.sign(frame as unknown as TPayload);
+          reliable.send(frameEnv as unknown as JsonValue, { target: link.tid }).catch((err: unknown) => {
+            if (!closed && links.has(link.tid)) console.warn('[net] 分片消息发送失败', err);
+          });
+        }
+        return;
+      } catch (err) {
+        console.warn('[net] 无法拆分大 CRDT 更新，退回原始发送', err);
+      }
+    }
     const env = 'signature' in payload ? payload : asSigner.sign(payload);
     reliable.send(env as unknown as JsonValue, { target: link.tid }).catch((err: unknown) => {
       if (!closed && links.has(link.tid)) console.warn('[net] 可靠消息发送失败', err);

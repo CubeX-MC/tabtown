@@ -33,6 +33,7 @@ export type { RateRule } from './protocol/validator.js';
 export * from './protocol/world.js';
 export * from './protocol/voxel.js';
 export * from './protocol/validator.js';
+export * from './protocol/crdtFirewall.js';
 export * from './protocol/artifactSync.js';
 export * from './protocol/tap.js';
 export * from './protocol/v2_1.js';

@@ -1,6 +1,6 @@
 import { DEFAULT_APP_ID } from '../net/relays.js';
 import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
-import { MAX_CHAT_LENGTH, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from './constants.js';
+import { MAX_CHAT_LENGTH, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK, MAX_PROPS_PER_CHUNK } from './constants.js';
 import { CHAT_HEARING_LIMIT_M, CHAT_PROXIMITY_RADIUS_M } from './salience.js';
 
 /**
@@ -47,12 +47,11 @@ export const DAY_LENGTH_S = 600;
 export const PROXIMITY_RADIUS = CHAT_PROXIMITY_RADIUS_M;
 export const HEARING_LIMIT = CHAT_HEARING_LIMIT_M;
 export const MAX_AGENT_BUBBLE = 100;
-export { MAX_CHAT_LENGTH, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK };
+export { MAX_CHAT_LENGTH, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK, MAX_PROPS_PER_CHUNK };
 export const MAX_NAME_LENGTH = 20;
 export const BUBBLE_MS = 7_000;
 
 // CRDT soft limits & build quotas
-export const MAX_PROPS_PER_CHUNK = 300;
 export const MAX_NOTE_TITLE = 60;
 export const MAX_NOTE_BODY = 800;
 export const MAX_PROP_LABEL = 24;

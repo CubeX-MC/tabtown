@@ -14,7 +14,10 @@ const MAX_FUTURE_MS = 10 * 60_000;
 export const isFromFuture = (createdAt: number, now = Date.now()): boolean => createdAt > now + MAX_FUTURE_MS;
 
 /** 验签较慢（毫秒级），按时间片在空隙中完成，冷启动载入数百条记录也不会卡住渲染。 */
-export const createRecordVerifier = (onProgress: () => void) => {
+export const createRecordVerifier = (
+  onProgress: () => void,
+  onInvalid?: (env: SignedEnvelope<unknown>) => void,
+) => {
   const verdicts = new WeakMap<object, boolean>();
   const queued = new WeakSet<object>();
   let queue: SignedEnvelope<unknown>[] = [];
@@ -25,7 +28,9 @@ export const createRecordVerifier = (onProgress: () => void) => {
     let done = 0;
     while (done < queue.length && performance.now() - start < SLICE_MS) {
       const env = queue[done]!;
-      verdicts.set(env, verifyEnvelope(env));
+      const isValid = verifyEnvelope(env);
+      verdicts.set(env, isValid);
+      if (!isValid) onInvalid?.(env);
       done += 1;
     }
     queue = queue.slice(done);

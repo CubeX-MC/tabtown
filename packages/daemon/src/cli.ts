@@ -288,6 +288,8 @@ const runLegacyDaemon = async (args: readonly string[]) => {
     budget,
     storage,
     transport,
+    dataDir: dirname(resolve(identityFile)),
+    roomId,
     ...(archiveDir ? { archiveDir: resolve(archiveDir) } : {}),
     ...(cliAnswerProxy ? {
       onProxyPrompt: (promptText, fromPeerId, claim, maxTokens) =>

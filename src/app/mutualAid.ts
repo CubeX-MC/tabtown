@@ -1,6 +1,6 @@
 import type { AgentController } from '../agent/agentController';
 import type { ProxyRequest } from '../agent/types';
-import { kvGet, kvSet } from '../crypto/idb';
+import { readRoomStorage, writeRoomStorage } from '../state/roomStorage';
 import { createReputation, type ReputationState } from '../net/reputation';
 import { actorIdFor } from '../net/validator';
 import type { AuthedLink, Transport } from '../net/transport';
@@ -19,8 +19,8 @@ const MAX_SWARM = 4;
 const SWARM_PREFIX = 'swarm:';
 export const SUMMON_PROMPT = '/summon';
 
-export const loadReputation = async (): Promise<Partial<ReputationState>> => {
-  const stored = await kvGet<Partial<ReputationState>>(STORE_KEY);
+export const loadReputation = async (roomId?: string): Promise<Partial<ReputationState>> => {
+  const stored = await readRoomStorage<Partial<ReputationState>>(STORE_KEY, roomId);
   return stored && Array.isArray(stored.vouches) ? stored : {};
 };
 
@@ -34,6 +34,8 @@ export interface MutualAidDeps {
   isHosting: () => boolean;
   /** 按主人选定的策略排队；null 表示谢绝 */
   priorityOf: (id: PeerId, hasClaim?: boolean) => number | null;
+  /** Room namespace for locally persisted reputation (defaults to the public town). */
+  roomId?: string;
 }
 
 type ProxyChat = Extract<LinkPayload, { type: 'proxy_chat_request' }>;
@@ -58,7 +60,7 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
   const save = () => {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      kvSet(STORE_KEY, reputation.snapshot()).catch((err: unknown) => console.warn('[aid] 信誉保存失败', err));
+      writeRoomStorage(STORE_KEY, deps.roomId, reputation.snapshot()).catch((err: unknown) => console.warn('[aid] 信誉保存失败', err));
     }, SAVE_DEBOUNCE_MS);
   };
 

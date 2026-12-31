@@ -1,4 +1,4 @@
-import { kvGet, kvSet } from '../crypto/idb';
+import { readRoomStorage, writeRoomStorage } from '../state/roomStorage';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { ChunkKey } from '../types/protocol';
 import { t } from '../i18n';
@@ -40,13 +40,13 @@ export const newDay = (s: MaterialState, now: number): MaterialState =>
 export const visit = (s: MaterialState, chunk: ChunkKey): MaterialState =>
   (s.visited.includes(chunk) ? s : earn({ ...s, visited: [...s.visited, chunk] }, GAINS.explore.amount));
 
-export const createMaterials = (stored: unknown, now: () => number = Date.now) => {
+export const createMaterials = (stored: unknown, now: () => number = Date.now, roomId?: string) => {
   let state = parseMaterials(stored, now());
   const commit = (next: MaterialState) => {
     if (next === state) return;
     state = next;
     patchTown({ blocks: state.blocks });
-    kvSet(KEY, state).catch((err: unknown) => console.warn('[materials] 保存失败', err));
+    writeRoomStorage(KEY, roomId, state).catch((err: unknown) => console.warn('[materials] 保存失败', err));
   };
   const gain = (next: MaterialState, kind: Gain) => {
     const got = next.blocks - state.blocks;
@@ -71,5 +71,5 @@ export const createMaterials = (stored: unknown, now: () => number = Date.now) =
     },
   };
 };
-export const loadMaterials = () => kvGet<unknown>(KEY);
+export const loadMaterials = (roomId?: string) => readRoomStorage<unknown>(KEY, roomId);
 export type Materials = ReturnType<typeof createMaterials>;

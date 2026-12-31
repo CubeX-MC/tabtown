@@ -1,4 +1,4 @@
-import { kvGet, kvSet } from '../crypto/idb';
+import { readRoomStorage, writeRoomStorage } from '../state/roomStorage';
 import { isPeerId, type EnvelopeSigner } from '../crypto/signing';
 import { conflictBetween, endorseClaim, holderOf, isAuthentic, issueClaim, isExpired, judge, type Verdict } from '../net/claims';
 import { MAX_CLAIM_TEXT, MAX_DISPUTE_NOTE, MAX_ENDORSEMENTS } from '../net/claimShape';
@@ -51,6 +51,8 @@ export interface ExchangeDeps {
   /** 等候某人的回答 */
   expect: (requestId: string, provider: PeerId) => void;
   publishDispute: (record: DisputeRecord) => Promise<void>;
+  /** Room namespace for the local claim ledger (defaults to the public town). */
+  roomId?: string;
 }
 
 type Redeem = Extract<LinkPayload, { type: 'claim_redeem_request' }>;
@@ -81,7 +83,7 @@ export const createExchange = (stored: unknown, deps: ExchangeDeps) => {
     if (next === ledger) return;
     ledger = next;
     show();
-    kvSet(KEY, ledger).catch((err: unknown) => {
+    writeRoomStorage(KEY, deps.roomId, ledger).catch((err: unknown) => {
       console.warn('[exchange] 账簿保存失败', err);
       showToast(t('承诺函没能存到这台设备，刷新后可能丢失'));
     });
@@ -264,5 +266,5 @@ export const createExchange = (stored: unknown, deps: ExchangeDeps) => {
     },
   };
 };
-export const loadExchange = () => kvGet<unknown>(KEY);
+export const loadExchange = (roomId?: string) => readRoomStorage<unknown>(KEY, roomId);
 export type Exchange = ReturnType<typeof createExchange>;

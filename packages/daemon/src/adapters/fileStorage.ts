@@ -7,7 +7,11 @@ import type { ChunkKey, StorageAdapter } from 'tabtown-core';
  * Atomic JSON file StorageAdapter with rolling daily snapshots & SHA-256 content-addressed manifest export
  * (compatible with IPFS / Nostr backup pinning without requiring any central server).
  */
-export const createFileStorage = (dataDir: string): StorageAdapter => {
+export interface FileStorage extends StorageAdapter {
+  readonly dataDir: string;
+}
+
+export const createFileStorage = (dataDir: string): FileStorage => {
   const storePath = join(dataDir, 'state.json');
   let loading: Promise<Record<string, unknown>> | null = null;
   let writing: Promise<unknown> = Promise.resolve();
@@ -37,6 +41,7 @@ export const createFileStorage = (dataDir: string): StorageAdapter => {
   };
 
   return {
+    dataDir,
     get: async <T>(key: string) => (await load())[key] as T | undefined,
     set: async <T>(key: string, value: T) => {
       const data = await load();

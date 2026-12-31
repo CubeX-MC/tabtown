@@ -1,4 +1,5 @@
 export * from './binary.js';
+export * from './syncFrame.js';
 export * from './crdtSync.js';
 export * from './types.js';
 export * from './relaySocket.js';
