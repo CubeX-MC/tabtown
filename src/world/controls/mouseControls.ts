@@ -2,6 +2,7 @@ import { ITEM_SPECS, type ActorInventory } from '../../../packages/core/src/prot
 import { isFavoriteFood, yieldReady } from '../../../packages/core/src/protocol/ecology';
 import { evaluateCropStage } from '../../../packages/core/src/protocol/farming';
 import type { HaulSession } from '../../app/haulRuntime';
+import { isFountainArtifact, isLampArtifact, isPianoArtifact } from '../../../packages/core/src/protocol/commands';
 import type { CrosshairTarget } from '../crosshairTarget';
 import {
   findHeldRepairMaterial,
@@ -132,9 +133,9 @@ export const decideMcRmbAction = (input: {
           return { type: 'open_station', artifactId: a.artifactId };
         }
         if (a.relic) return { type: 'pickup_relic', artifactId: a.artifactId };
-        if (a.propKind === 'lamp' || a.catalogId === 'street_lamp') return { type: 'toggle_lamp', artifactId: a.artifactId };
-        if (a.propKind === 'fountain' || a.catalogId === 'fountain') return { type: 'wish_fountain', artifactId: a.artifactId };
-        if (a.catalogId === 'upright_piano' || a.catalogId === 'piano') return { type: 'play_piano', artifactId: a.artifactId };
+        if (isLampArtifact(a)) return { type: 'toggle_lamp', artifactId: a.artifactId };
+        if (isFountainArtifact(a)) return { type: 'wish_fountain', artifactId: a.artifactId };
+        if (isPianoArtifact(a)) return { type: 'play_piano', artifactId: a.artifactId };
         if (a.propKind === 'bench' || a.propKind === 'chair' || a.catalogId === 'bench' || a.catalogId === 'chair' || a.catalogId === 'stool') {
           return { type: 'sit' };
         }

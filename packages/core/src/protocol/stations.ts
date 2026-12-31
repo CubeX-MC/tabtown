@@ -104,6 +104,12 @@ export interface StationSmelterState {
   settledAt: number;
   /** Cook milliseconds already earned while fuel was burning. */
   cookElapsedMs: number;
+  /**
+   * Deterministic timestamp at which the current output stack was produced.
+   * Stable across observers (derived from the settled cook end), used as the
+   * Claim-by-Receipt output batch identity for smelters.
+   */
+  outputBornAt?: number | null;
 }
 
 export type ArtifactStationState =
@@ -171,6 +177,7 @@ export const emptySmelter = (nowMs = 0): StationSmelterState => ({
   cookDurationMs: 0,
   settledAt: nowMs,
   cookElapsedMs: 0,
+  outputBornAt: null,
 });
 
 export const stationForCatalog = (catalogId: string | undefined, nowMs = 0): ArtifactStationState | undefined => {
@@ -221,7 +228,8 @@ export const isArtifactStation = (v: unknown): v is ArtifactStationState => {
     (m.cookStartedAt === null || (typeof m.cookStartedAt === 'number' && Number.isFinite(m.cookStartedAt))) &&
     typeof m.cookDurationMs === 'number' && Number.isFinite(m.cookDurationMs) && m.cookDurationMs >= 0 && m.cookDurationMs <= 120_000 &&
     typeof m.settledAt === 'number' && Number.isFinite(m.settledAt) &&
-    typeof m.cookElapsedMs === 'number' && Number.isFinite(m.cookElapsedMs) && m.cookElapsedMs >= 0;
+    typeof m.cookElapsedMs === 'number' && Number.isFinite(m.cookElapsedMs) && m.cookElapsedMs >= 0 &&
+    (m.outputBornAt === undefined || m.outputBornAt === null || (typeof m.outputBornAt === 'number' && Number.isFinite(m.outputBornAt)));
 };
 
 const fuelMsOf = (itemId: ItemId): number => ITEM_SPECS[itemId].fuelMs ?? 0;
@@ -256,6 +264,7 @@ export const evaluateSmelterState = (state: StationSmelterState, nowMs: number):
     input: state.input ? { ...state.input } : null,
     fuel: state.fuel ? { ...state.fuel } : null,
     output: state.output ? { ...state.output } : null,
+    outputBornAt: state.outputBornAt ?? null,
   };
   let t = next.settledAt;
   const target = Math.max(t, nowMs);
@@ -294,8 +303,10 @@ export const evaluateSmelterState = (state: StationSmelterState, nowMs: number):
       const cookEnd = next.cookStartedAt + next.cookDurationMs;
       const eventAt = Math.min(target, burnEnd, cookEnd);
       if (eventAt >= cookEnd && cookEnd <= burnEnd) {
+        const hadOutput = next.output !== null;
         next.input = takeOne(next.input);
         next.output = addOne(next.output, recipe.output);
+        if (!hadOutput) next.outputBornAt = cookEnd;
         next.cookStartedAt = null;
         next.cookElapsedMs = 0;
         t = cookEnd;
@@ -491,7 +502,11 @@ export const takeSmelterSlot = (
   const settled = evaluateSmelterState(state, nowMs).nextState;
   const stack = settled[slot];
   if (!stack) return { ok: false, error: 'empty_slot' };
-  return { ok: true, state: { ...settled, [slot]: null }, stack: { ...stack } };
+  return {
+    ok: true,
+    state: { ...settled, [slot]: null, ...(slot === 'output' ? { outputBornAt: null } : {}) },
+    stack: { ...stack },
+  };
 };
 
 export const settleArtifactStation = (artifact: SemanticArtifact, nowMs: number): SemanticArtifact => {

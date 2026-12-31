@@ -43,6 +43,7 @@ export const browserArtifactCopy = (): ProductionCopy => ({
     containerSlotsFull: t('容器格子已满'),
     containerEmpty: t('容器是空的'),
     needMessage: t('需要一句留言内容'),
+    batchChanged: t('这批产物已经被取走或更新了'),
     unknownAction: t('未知动作'),
   },
   cost: {

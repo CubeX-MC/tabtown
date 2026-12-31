@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { gardenStateAt, getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { canPocketArtifact, resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { evaluateGramophoneState } from '../../packages/core/src/protocol/stations';
+import { isFountainArtifact, isLampArtifact, isPianoArtifact } from '../../packages/core/src/protocol/commands';
 import { artifactTitle, humanArtifactState, mutateHint } from '../app/artifactCopy';
 import { useTown } from '../app/context';
 import { dismantleArtifactWithConfirm, repairArtifactWithFeedback } from '../app/interact';
@@ -100,14 +101,14 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
       patchTown({ inspectedArtifactId: null, panel: 'portal' });
       return true;
     }
-    if (artifact.propKind === 'lamp') {
+    if (isLampArtifact(artifact)) {
       const err = town.toggleLamp(artifact.artifactId);
-      if (err) showToast(err);
+      if (err) showToast(mutateHint(err));
       return true;
     }
-    if (artifact.propKind === 'fountain') {
+    if (isFountainArtifact(artifact)) {
       const err = town.wishAtFountain(artifact.artifactId);
-      if (err) showToast(err);
+      if (err) showToast(mutateHint(err));
       return true;
     }
     if (artifact.propKind === 'bench') {
@@ -122,8 +123,8 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
     return false;
   };
   const hasPrimary = isPortalArtifact(artifact)
-    || artifact.propKind === 'lamp'
-    || artifact.propKind === 'fountain'
+    || isLampArtifact(artifact)
+    || isFountainArtifact(artifact)
     || artifact.propKind === 'bench'
     || Boolean(gramophone && gramDisc);
 
@@ -138,7 +139,7 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
       return;
     }
     const err = pocketable ? town.pickupArtifact(artifact.artifactId) : town.startHaul(artifact.artifactId);
-    if (err) showToast(err);
+    if (err) showToast(mutateHint(err));
     else patchTown({ inspectedArtifactId: null });
   };
 
@@ -161,7 +162,7 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
 
   const runDamage = () => {
     const err = town.damageArtifact(artifact.artifactId);
-    if (err) showToast(err);
+    if (err) showToast(mutateHint(err));
   };
 
   useEffect(() => {
@@ -258,14 +259,14 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
           </button>
         </div>
       )}
-      {artifact.propKind === 'lamp' && (
+      {isLampArtifact(artifact) && (
         <div className="artifact-actions">
           <button type="button" onClick={runPrimary}>
             <kbd>E</kbd>{artifact.activityKind === 'off' || artifact.stateText === 'off' ? t('点亮路灯') : t('熄灭路灯')}
           </button>
         </div>
       )}
-      {artifact.propKind === 'fountain' && (
+      {isFountainArtifact(artifact) && (
         <div className="artifact-actions">
           <button type="button" onClick={runPrimary}>
             <kbd>E</kbd>{t('向喷泉许愿')}
@@ -305,7 +306,7 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
         {!mine && <button type="button" onClick={runHide}><kbd>H</kbd>{t('本地隐藏')}</button>}
       </div>
       {artifact.catalogId === 'ballot_box' && <BallotBoxSection />}
-      {canEdit && artifact.catalogId === 'upright_piano' && <PianoKeys onPhrase={(phrase) => act('play', phrase)} />}
+      {canEdit && isPianoArtifact(artifact) && <PianoKeys onPhrase={(phrase) => { const err = town.playPiano(artifact.artifactId, phrase); if (err) showToast(mutateHint(err)); }} />}
       {canEdit && artifact.catalogId === 'painting_easel' && <EaselPad onLeave={(state) => act('paint', state)} />}
       {canEdit && note && <LeaveNote {...note} onLeave={(state) => act(note.verb, state)} />}
       {canEdit && !isStation && tpl && tpl.quickActions.length > 0 && (

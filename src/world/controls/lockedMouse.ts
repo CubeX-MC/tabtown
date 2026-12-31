@@ -1,5 +1,5 @@
 import { interact, interactWithGramophone, repairArtifactWithFeedback } from '../../app/interact';
-import { artifactTitle } from '../../app/artifactCopy';
+import { artifactTitle, mutateHint } from '../../app/artifactCopy';
 import { playEffect, } from '../../app/sounds';
 import { playWarmChord } from '../../audio/foley';
 import type { TownClient } from '../../app/townClient';
@@ -124,17 +124,17 @@ export const executeMcRmb = (
     }
     case 'toggle_lamp': {
       const err = town.toggleLamp(action.artifactId);
-      if (err) showToast(err);
+      if (err) showToast(mutateHint(err));
       return;
     }
     case 'wish_fountain': {
       const err = town.wishAtFountain(action.artifactId);
-      if (err) showToast(err);
+      if (err) showToast(mutateHint(err));
       return;
     }
     case 'play_piano': {
-      const err = town.mutateArtifact(action.artifactId, 'play', t('在广场钢琴上弹了一段旋律'));
-      if (err) showToast(err);
+      const err = town.playPiano(action.artifactId);
+      if (err) showToast(mutateHint(err));
       else playWarmChord();
       return;
     }

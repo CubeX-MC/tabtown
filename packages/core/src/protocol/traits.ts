@@ -34,6 +34,8 @@ export interface ArtifactProductionState {
   message?: string;
   /** Last time a production action succeeded. */
   lastBakedAt?: number;
+  /** Stable identity of the currently claimable output batch (Claim-by-Receipt). */
+  outputBatchId?: string;
   updatedAt?: number;
 }
 
@@ -100,6 +102,7 @@ export const isArtifactProductionState = (v: unknown): v is ArtifactProductionSt
   if (p.message !== undefined && (typeof p.message !== 'string' || p.message.length > 120)) return false;
   if (p.updatedAt !== undefined && (typeof p.updatedAt !== 'number' || !Number.isFinite(p.updatedAt))) return false;
   if (p.lastBakedAt !== undefined && (typeof p.lastBakedAt !== 'number' || !Number.isFinite(p.lastBakedAt))) return false;
+  if (p.outputBatchId !== undefined && (typeof p.outputBatchId !== 'string' || p.outputBatchId.length > 160)) return false;
   return true;
 };
 

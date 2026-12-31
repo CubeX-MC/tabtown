@@ -13,6 +13,7 @@ import {
 } from '../../packages/core/src/protocol/physics';
 import type { ActorVitals } from '../../packages/core/src/protocol/vitals';
 import type { PeerId, SemanticArtifact } from '../types/protocol';
+import type { HaulLease } from '../types/protocol';
 import { heightAt } from '../world/relief';
 
 export const HAUL_ROT_STEP_RAD = Math.PI / 4; // 45°
@@ -39,6 +40,8 @@ export interface HaulSession {
   engagedHelperIds?: PeerId[];
   holdOffsetM?: number;
   strainWobbleUntil?: number;
+  /** P1.3: short-lived leader lease; only its unexpired leader may drive this haul. */
+  haulLease?: HaulLease;
 }
 
 /** Normalize an angle in radians to (-PI, PI]. */

@@ -163,7 +163,7 @@ export type TownEventPayloadV2_5 =
 
 export type TownEventPayloadV2_1 =
   | { type: 'artifact_create'; artifact: Omit<SemanticArtifact, 'recentWitnesses' | 'historyTail'>; chunk: ChunkKey }
-  | { type: 'artifact_mutate'; microGeo?: SemanticArtifact['microGeo']; activityKind?: string; lastActorName?: string; artifactId: string; actionVerb: string; newStateText: string; attachedClaim?: SignedClaim; traits?: SemanticArtifact['traits']; interactionRadius?: SemanticArtifact['interactionRadius']; production?: SemanticArtifact['production']; chunk: ChunkKey }
+  | { type: 'artifact_mutate'; microGeo?: SemanticArtifact['microGeo']; activityKind?: string; lastActorName?: string; artifactId: string; actionVerb: string; newStateText: string; attachedClaim?: SignedClaim; traits?: SemanticArtifact['traits']; interactionRadius?: SemanticArtifact['interactionRadius']; production?: SemanticArtifact['production']; station?: SemanticArtifact['station']; chunk: ChunkKey }
   | { type: 'artifact_transfer'; artifactId: string; targetKind: ArtifactParentKind; targetId: string; pos?: Vec3; chunk: ChunkKey };
 
 export type ClaimKind = 'proxy_inference' | 'materials' | 'custom_pact';
@@ -283,12 +283,19 @@ export type LostMediaPayload =
   | { type: 'shelf_insert'; artifactId: string; backpackSlotIndex: number; targetSlotIndex?: number; relic: MediaRelicMeta; chunk: ChunkKey }
   | { type: 'shelf_take'; artifactId: string; sourceSlotIndex: number; chunk: ChunkKey };
 
+/** Short-lived leader lease for a cooperative haul session (Phase P1.3). */
+export interface HaulLease {
+  sessionId: string;
+  leaderId: PeerId;
+  expiresAt: number;
+}
+
 export type PhysicsPayload =
-  | { type: 'start_haul'; artifactId: string; chunk: ChunkKey }
-  | { type: 'assist_haul'; artifactId: string; chunk: ChunkKey }
-  | { type: 'leave_haul'; artifactId: string; chunk: ChunkKey }
-  | { type: 'finish_haul'; artifactId: string; x: number; z: number; rot: number; chunk: ChunkKey }
-  | { type: 'haul_pose'; artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number }
+  | { type: 'start_haul'; artifactId: string; chunk: ChunkKey; haulLease?: HaulLease }
+  | { type: 'assist_haul'; artifactId: string; chunk: ChunkKey; haulLease?: HaulLease }
+  | { type: 'leave_haul'; artifactId: string; chunk: ChunkKey; haulLease?: HaulLease }
+  | { type: 'finish_haul'; artifactId: string; x: number; z: number; rot: number; chunk: ChunkKey; haulLease?: HaulLease }
+  | { type: 'haul_pose'; artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; haulLease?: HaulLease }
   | { type: 'damage_artifact'; artifactId: string; toolItemId?: string; chunk: ChunkKey }
   | { type: 'repair_artifact'; artifactId: string; itemId: string; chunk: ChunkKey }
   | { type: 'remove_artifact'; artifactId: string; chunk: ChunkKey };

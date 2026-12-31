@@ -1,13 +1,15 @@
 import { isLandmarkKindEligible } from '../../packages/core/src/protocol/landmarks';
 import { resolveArtifactCollider } from '../../packages/core/src/protocol/collision';
+import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import { resolveArtifactTraits } from '../../packages/core/src/protocol/traits';
 import { validatePlacementClearance } from '../../packages/core/src/agent/pathfinding';
 import { createRateLimiter } from '../net/validator';
 import type { ActorRuntime } from '../state/actors';
 import { showToast, useTownStore } from '../state/useTownStore';
 import type { YjsWorld } from '../state/yjsWorld';
-import type { BulletinNote, ChunkKey, PeerId, PlacedProp, PortalAnchor, PrefabId, Vec3 } from '../types/protocol';
+import type { BulletinNote, ChunkKey, PeerId, PlacedProp, PortalAnchor, PrefabId, SemanticArtifact, Vec3 } from '../types/protocol';
 import {
-  BUILD_QUOTA, BUILDS_PER_MINUTE, chunkAt, LIGHTHOUSE_BUILD_QUOTA, MAX_NOTE_BODY, MAX_NOTE_TITLE, MAX_PROP_LABEL, MAX_PROPS_PER_CHUNK, MAX_SIGN_TEXT, PREFABS, RESONATORS, RITUAL_PREFABS,
+  BUILD_QUOTA, BUILDS_PER_MINUTE, chunkAt, LIGHTHOUSE_BUILD_QUOTA, MAX_NOTE_BODY, MAX_NOTE_TITLE, MAX_PROP_LABEL, MAX_PROPS_PER_CHUNK, MAX_SIGN_TEXT, PREFABS, RITUAL_PREFABS,
 } from '../types/world';
 import { canNudge, isValidPose } from '../state/overlays';
 import { isBuildable } from '../world/layout';
@@ -51,9 +53,10 @@ export interface BuilderPrivileges {
 export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: BuilderPrivileges) => {
   const limiter = createRateLimiter();
 
+  // Artifacts are the single durable build track (legacy props are projected in as migrated artifacts),
+  // so quota counts artifacts only — the legacy prop view must never be double-counted.
   const usedQuota = (chunk: ChunkKey) =>
-    world.view(chunk).props.filter((p) => p.creatorPeerId === peerId).length
-    + world.view(chunk).artifacts.filter((a) => a.creatorPeerId === peerId && a.propKind && !a.dismantled).length;
+    world.view(chunk).artifacts.filter((a) => a.creatorPeerId === peerId && a.propKind && !a.dismantled).length;
   const quota = () => (privileges.isLighthouse() ? LIGHTHOUSE_BUILD_QUOTA : BUILD_QUOTA);
   const isUnlocked = (prefab: PrefabId) => !PREFABS[prefab].isExclusive || privileges.isLighthouse();
 
@@ -99,32 +102,33 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     if (verdict !== 'ok') return VERDICT_TEXT[verdict];
     if (!limiter.allow('build', BUILD_RULE)) return t('每分钟最多摆放 {0} 个，稍等一下', BUILDS_PER_MINUTE);
     const label = spec.label?.trim().slice(0, MAX_PROP_LABEL);
+    // P1.5: RITUAL_PREFABS and portal_gate are SemanticArtifacts too; the Yjs `props` map is
+    // a read-only legacy migration source and receives NO new writes from the builder.
     const isBlueprint = RITUAL_PREFABS.includes(spec.prefabId);
-    const ritualOnly = isBlueprint || spec.prefabId === 'portal_gate';
-    const isPlaced = ritualOnly
-      ? world.placeProp({
-        ...spec, label: label || undefined, id, pos: { x, y: 0, z }, creatorPeerId: peerId, createdAt: Date.now(),
-        ...(isBlueprint && { activationState: 'blueprint', requiredResonators: RESONATORS }),
-      })
-      : world.putArtifact(chunkAt({ x, z }), {
-        artifactId: `prop_${id}`.slice(0, 64),
-        name: (label || PREFABS[spec.prefabId].name).slice(0, 32),
-        parentKind: 'chunk_ground',
-        parentId: chunkAt({ x, z }),
-        pos: { x, y: 0, z },
-        creatorPeerId: peerId,
-        holderPeerId: peerId,
-        stateText: (label || PREFABS[spec.prefabId].name).slice(0, 120),
-        accessRule: spec.isLocked ? 'holder_only' : 'public',
-        portable: false,
-        createdAt: Date.now(),
-        lastMutatedAt: Date.now(),
-        lastWitnessedAt: Date.now(),
-        recentWitnesses: [],
-        historyTail: [],
-        propKind: spec.prefabId,
-        rot: spec.rotY,
-      });
+    const chunk = chunkAt({ x, z });
+    const now = Date.now();
+    const prefabName = (label || PREFABS[spec.prefabId].name).slice(0, 32);
+    const artifact: SemanticArtifact = {
+      artifactId: `prop_${id}`.slice(0, 64),
+      name: prefabName,
+      parentKind: 'chunk_ground',
+      parentId: chunk,
+      pos: { x, y: 0, z },
+      creatorPeerId: peerId,
+      holderPeerId: peerId,
+      stateText: (label || PREFABS[spec.prefabId].name).slice(0, 120),
+      accessRule: spec.isLocked ? 'holder_only' : 'public',
+      portable: false,
+      createdAt: now,
+      lastMutatedAt: now,
+      lastWitnessedAt: now,
+      recentWitnesses: [],
+      historyTail: [],
+      propKind: spec.prefabId,
+      traits: resolveArtifactTraits({ propKind: spec.prefabId }),
+      rot: spec.rotY,
+    };
+    const isPlaced = world.putArtifact(chunk, artifact);
     if (!isPlaced) return t('区块尚未载入，请稍后再试');
     if (isLandmarkKindEligible(spec.prefabId)) {
       const lmId = `prop_${id}`.slice(0, 64);
@@ -173,7 +177,16 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
   const nudge = (actor: ActorRuntime, id: string, pos: { x: number; z: number }, rotY: number): boolean => {
     const prop = world.allProps().find((p) => p.id === id);
     const pose = { id, pos: { x: pos.x, y: 0, z: pos.z }, rotY, actorId: actor.id, moverPeerId: peerId, createdAt: Date.now() };
-    return !!prop && isValidPose(prop, pose) && limiter.allow(`nudge:${actor.id}`, NUDGE_RULE) && world.movePropTo(chunkAt(prop.pos), pose);
+    if (!prop || !isValidPose(prop, pose) || !limiter.allow(`nudge:${actor.id}`, NUDGE_RULE)) return false;
+    // New writes land on the migrated SemanticArtifact, never on the read-only legacy props map.
+    const artifact = world.allArtifacts().find((a) => a.artifactId === `prop_${id}` || a.artifactId === id);
+    if (artifact) {
+      if (artifact.creatorPeerId !== peerId && artifact.holderPeerId !== peerId && artifact.accessRule !== 'public') return false;
+      return world.putArtifact(chunkAt(prop.pos), {
+        ...artifact, pos: { x: pos.x, y: 0, z: pos.z }, rot: rotY, lastMutatedAt: Date.now(),
+      });
+    }
+    return false;
   };
   const pushNear = (actor: ActorRuntime, x: number, z: number): string | null => {
     const nearest = world.view(chunkAt({ x, z })).props
@@ -191,13 +204,15 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
 
   /** 改写自己立的告示牌；沿用同一条记录，不新增数据 */
   const writeSign = (id: string, rawText: string): string | null => {
-    const prop = world.allProps().find((p) => p.id === id);
-    if (!prop || prop.creatorPeerId !== peerId || prop.prefabId !== 'signpost') return t('只能改写自己立的告示牌');
+    const artifact = world.allArtifacts().find((a) => (a.artifactId === `prop_${id}` || a.artifactId === id) && a.propKind === 'signpost' && !a.dismantled);
+    if (!artifact || (artifact.creatorPeerId !== peerId && artifact.holderPeerId !== peerId)) return t('只能改写自己立的告示牌');
     if (!limiter.allow('sign', SIGN_RULE)) return t('改得太快了，歇一会儿再写');
-    // 只写回作者自己的字段，铭记次数等合并得出的信息不能混进签名记录
-    const { prefabId, pos, rotY, colorHex, label, creatorPeerId, createdAt, isLocked } = prop;
     const text = rawText.trim().slice(0, MAX_SIGN_TEXT);
-    return world.placeProp({ id, prefabId, pos, rotY, colorHex, creatorPeerId, createdAt, ...(label && { label }), ...(isLocked && { isLocked }), ...(text && { text }) }) ? null : t('区块尚未载入，请稍后再试');
+    return world.putArtifact(chunkAt(artifact.pos ?? { x: 0, z: 0 }), {
+      ...artifact,
+      ...(text ? { stateText: text } : {}),
+      lastMutatedAt: Date.now(),
+    }) ? null : t('区块尚未载入，请稍后再试');
   };
 
   const removeNear = (x: number, z: number): string | null => {
@@ -208,7 +223,18 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     if (!nearest) return t('这里没有可以拆除的摆件');
     if (nearest.prop.creatorPeerId !== peerId) return t('只能拆除自己摆放的东西');
     const anchor = nearest.prop.prefabId === 'portal_gate' ? portalAt(nearest.prop) : undefined;
-    world.removeProp(nearest.prop);
+    const artifact = world.allArtifacts().find((a) => a.artifactId === `prop_${nearest.prop.id}` && a.propKind === nearest.prop.prefabId);
+    if (artifact) {
+      const removed = world.putArtifact(chunkAt(nearest.prop.pos), {
+        ...artifact,
+        dismantled: true,
+        lastMutatedAt: Date.now(),
+        physics: { ...resolveArtifactPhysics(artifact), durability: 0 },
+      });
+      if (!removed) return t('区块尚未载入，请稍后再试');
+    } else {
+      return t('这里没有可以拆除的摆件');
+    }
     if (anchor) world.removePortal(anchor).catch((err: unknown) => console.warn('[portal] 移除锚点失败', err));
     return null;
   };

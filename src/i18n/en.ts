@@ -415,6 +415,8 @@ const EN_ARTIFACT: Readonly<Record<string, string>> = {
   '容器格子已满': 'Container slots are full',
   '容器是空的': 'Container is empty',
   '需要一句留言内容': 'A message is required',
+  '这批产物已经被取走或更新了': 'That output batch is no longer available',
+  '现在还不能这么做': 'That is not possible right now',
   '未知动作': 'Unknown action',
   '面粉 x{0}': 'Flour x{0}',
   '{0} x{1}': '{0} x{1}',

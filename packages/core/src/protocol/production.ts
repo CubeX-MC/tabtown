@@ -1,6 +1,11 @@
 import type { PeerId } from '../adapters/index.js';
 import { cleanAgentSpeech } from '../agent/toolParser.js';
 import {
+  makeOutputBatchId,
+  outputClaimWinnerFor,
+  type ArtifactOutputClaimWinner,
+} from './artifactClaims.js';
+import {
   addSlotToInventory,
   BACKPACK_SLOTS,
   consumeItemCount,
@@ -107,6 +112,8 @@ export interface ProductionCopy {
     containerSlotsFull: string;
     containerEmpty: string;
     needMessage: string;
+    /** Shown when a claim targets an output batch that has already been replaced/consumed. */
+    batchChanged?: string;
     unknownAction: string;
   };
   cost: {
@@ -164,6 +171,7 @@ export const DEFAULT_PRODUCTION_COPY: ProductionCopy = {
     containerSlotsFull: 'Container slots are full',
     containerEmpty: 'Container is empty',
     needMessage: 'A message is required',
+    batchChanged: 'That output batch is no longer available',
     unknownAction: 'Unknown action',
   },
   cost: {
@@ -292,6 +300,53 @@ export const artifactProductionView = (artifact: ArtifactProductionLike, now: nu
     ...(production.message !== undefined ? { message: production.message } : {}),
     ...(lastBakedAt !== undefined ? { lastBakedAt } : {}),
   };
+};
+
+export interface ClaimableOutput {
+  batchId: string;
+  itemId: ItemId;
+  qty: number;
+  source: 'station' | 'production';
+}
+
+/**
+ * Current exclusive output batch with its stable, arrival-order-independent id.
+ * Smelter batches are anchored to the deterministic cook completion timestamp
+ * (`outputBornAt`); oven/kitchen batches to the persisted `outputBatchId` (or the
+ * deterministic bake timestamp when only legacy state exists).
+ */
+export const claimableOutputOf = (
+  artifact: ArtifactProductionLike & { artifactId?: string },
+  now: number,
+): ClaimableOutput | null => {
+  const artifactId = artifact.artifactId ?? 'artifact';
+  const production = artifact.production ?? {};
+  const smelter = smelterOf(artifact);
+  if (smelter) {
+    const settled = evaluateSmelterState(smelter, now).nextState;
+    if (settled.output) {
+      const anchor = settled.outputBornAt ?? production.lastBakedAt ?? 0;
+      return {
+        batchId: production.outputBatchId?.includes(':smelter:')
+          ? production.outputBatchId
+          : makeOutputBatchId(artifactId, `smelter:${anchor}`),
+        itemId: settled.output.itemId,
+        qty: settled.output.qty,
+        source: 'station',
+      };
+    }
+  }
+  const output = production.output;
+  if (output) {
+    return {
+      batchId: production.outputBatchId
+        ?? makeOutputBatchId(artifactId, `prod:${production.lastBakedAt ?? 0}:${output.itemId}:${output.qty}`),
+      itemId: output.itemId,
+      qty: output.qty,
+      source: 'production',
+    };
+  }
+  return null;
 };
 
 /** Rebuild a minimal actor inventory from perception pack slots (for pre-decision availability). */
@@ -452,6 +507,8 @@ export interface ApplyArtifactActionOptions {
   actorPeerId?: PeerId;
   actorName?: string;
   speech?: string;
+  /** Claim-by-Receipt: when set, take_output redeems ONLY this exact output batch. */
+  batchId?: string;
   /** Optional localized copy; defaults to English (headless / protocol default). */
   copy?: ProductionCopy;
 }
@@ -528,12 +585,20 @@ export const applyArtifactAction = (
     const breadLabel = labelOf(BAKE_BREAD_RECIPE.output.itemId);
     production.output = { ...nextOutput };
     production.lastBakedAt = now;
+    production.outputBatchId = makeOutputBatchId(base.artifactId, `bake:${now}:${opts.actorPeerId ?? 'anon'}`);
     production.burningUntil = now + BAKE_BREAD_RECIPE.workMs;
     let station: ArtifactStationState | undefined = base.station;
     if (base.station?.kind === 'smelter') {
       // Keep existing burn timers / in-flight cooking untouched; only place the bread on the surface.
       const settled = evaluateSmelterState(base.station.smelter, now).nextState;
-      station = { kind: 'smelter', smelter: { ...settled, output: { ...nextOutput } } };
+      station = {
+        kind: 'smelter',
+        smelter: {
+          ...settled,
+          output: { ...nextOutput },
+          outputBornAt: settled.output ? (settled.outputBornAt ?? now) : now,
+        },
+      };
     }
     const nextArtifact = withHistory(base, opts, now, 'bake', copy.stateText.baked(breadLabel, nextOutput.qty), {
       ...(station ? { station } : {}),
@@ -551,16 +616,22 @@ export const applyArtifactAction = (
   }
 
   if (action === 'take_output') {
-    const view = artifactProductionView(base, now);
-    const output = view.output;
-    if (!output) return fail(inputArtifact, inputInventory, copy.state.nothingToTake);
+    // Claim-by-Receipt redemption: `batchId` is checked against the committed batch so a
+    // winning claim can never consume a newer/different output batch.
+    const claimable = claimableOutputOf(base, now);
+    if (!claimable) return fail(inputArtifact, inputInventory, copy.state.nothingToTake);
+    if (opts.batchId !== undefined && opts.batchId !== claimable.batchId) {
+      return fail(inputArtifact, inputInventory, copy.state.batchChanged ?? copy.state.nothingToTake, 'batch_changed');
+    }
+    const output: ArtifactTraitStack = { itemId: claimable.itemId, qty: claimable.qty };
     const added = addSlotToInventory(inputInventory, { kind: 'item', itemId: output.itemId, qty: output.qty });
     if (added.remainder > 0) return fail(inputArtifact, inputInventory, copy.state.backpackFull(labelOf(output.itemId), output.qty), 'backpack_full');
     production.output = null;
+    production.outputBatchId = undefined;
     const smelter = currentSmelter(base, now);
     let station: ArtifactStationState | undefined = base.station;
     if (smelter && base.station?.kind === 'smelter') {
-      station = { kind: 'smelter', smelter: { ...smelter, output: null } };
+      station = { kind: 'smelter', smelter: { ...smelter, output: null, outputBornAt: null } };
     }
     const nextArtifact = withHistory(base, opts, now, 'take', copy.stateText.surfaceCleared, {
       production,
@@ -662,3 +733,161 @@ export const artifactMenuTags = (artifact: ArtifactProductionLike): string[] => 
 
 export const artifactTraitSummary = (artifact: ArtifactProductionLike): ArtifactTrait[] =>
   normalizeArtifactTraits(resolveArtifactTraits(artifact));
+
+// ---------- Claim-by-Receipt redemption timing (P1.2) ----------
+
+/** Convergence window used when at least one peer is connected. Solo play redeems instantly. */
+export const OUTPUT_CLAIM_WINDOW_MS = 300;
+
+export interface OutputClaimCoordinatorOptions {
+  selfActorId: PeerId;
+  windowMs?: number;
+  /**
+   * Durable idempotency keys restored from storage after a browser refresh / Daemon restart.
+   * A batch already in this list is never granted again even if a stale snapshot still shows it.
+   */
+  initialRedeemed?: Iterable<string>;
+  /** Persist one idempotency key after a successful redemption or explicit markRedeemed(). */
+  onRedeemed?: (batchId: string) => void;
+  /** True while any connected peer could still contribute a competing claim. */
+  hasPeers: () => boolean;
+  now: () => number;
+  setTimer: (fn: () => void, ms: number) => unknown;
+  clearTimer: (handle: unknown) => void;
+  /**
+   * Apply the winning receipt locally (move the output stack into this actor's inventory).
+   * Must return true only when the redemption actually happened; the coordinator then
+   * records the idempotency key so the same batch can never be granted twice.
+   */
+  onRedeem: (
+    artifact: SemanticArtifact,
+    batchId: string,
+    winner: ArtifactOutputClaimWinner,
+    output: { itemId: ItemId; qty: number },
+  ) => boolean;
+}
+
+export interface OutputClaimCoordinator {
+  /** Feed the latest composed artifact. Returns true when a redemption happened synchronously. */
+  observe(artifact: SemanticArtifact): boolean;
+  /** Peer sync confirmation arrived: redeem a pending winner without waiting out the window. */
+  flush(): boolean;
+  /** Redeem immediately when currently entitled (used by callers after their own claim write). */
+  redeemNow(): boolean;
+  markRedeemed(batchId: string): void;
+  isRedeemed(batchId: string): boolean;
+  redeemedBatchIds(): string[];
+  pendingBatchId(): string | null;
+  reset(): void;
+}
+
+/**
+ * Pure-TypeScript redemption scheduler shared by browser and Daemon:
+ * - solo (no connected peers): redeem as soon as compose shows `claimedBy === self`;
+ * - with peers: wait `windowMs` (or an explicit flush/sync confirmation), then re-check
+ *   the latest composed artifact before granting anything;
+ * - only the deterministic winner ever redeems, and each batchId at most once locally.
+ */
+export const createOutputClaimCoordinator = (opts: OutputClaimCoordinatorOptions): OutputClaimCoordinator => {
+  const windowMs = Math.max(0, opts.windowMs ?? OUTPUT_CLAIM_WINDOW_MS);
+  const redeemed = new Set<string>(opts.initialRedeemed ?? []);
+  let latest: SemanticArtifact | null = null;
+  let pending: { batchId: string; handle: unknown } | null = null;
+
+  const rememberRedeemed = (batchId: string): void => {
+    if (redeemed.has(batchId)) return;
+    redeemed.add(batchId);
+    try {
+      opts.onRedeemed?.(batchId);
+    } catch {
+      // A storage failure must never regress the in-memory idempotency key.
+    }
+  };
+
+  const cancelPending = () => {
+    if (!pending) return;
+    opts.clearTimer(pending.handle);
+    pending = null;
+  };
+
+  const entitled = (): {
+    artifact: SemanticArtifact;
+    batchId: string;
+    winner: ArtifactOutputClaimWinner;
+    output: { itemId: ItemId; qty: number };
+  } | null => {
+    const artifact = latest;
+    if (!artifact) return null;
+    const claimable = claimableOutputOf(artifact, opts.now());
+    if (!claimable || redeemed.has(claimable.batchId)) return null;
+    const winner = outputClaimWinnerFor(artifact, claimable.batchId);
+    if (!winner || winner.claimedBy !== opts.selfActorId) return null;
+    return {
+      artifact,
+      batchId: claimable.batchId,
+      winner,
+      output: { itemId: claimable.itemId, qty: claimable.qty },
+    };
+  };
+
+  const tryRedeem = (): boolean => {
+    const target = entitled();
+    if (!target) return false;
+    let ok = false;
+    try {
+      ok = opts.onRedeem(target.artifact, target.batchId, target.winner, target.output);
+    } catch {
+      ok = false;
+    }
+    if (ok) {
+      rememberRedeemed(target.batchId);
+      if (pending?.batchId === target.batchId) pending = null;
+    }
+    return ok;
+  };
+
+  const observe = (artifact: SemanticArtifact): boolean => {
+    latest = artifact;
+    const target = entitled();
+    if (!target) {
+      cancelPending();
+      return false;
+    }
+    if (!opts.hasPeers()) {
+      cancelPending();
+      return tryRedeem();
+    }
+    if (pending?.batchId === target.batchId) return false;
+    cancelPending();
+    const batchId = target.batchId;
+    const handle = opts.setTimer(() => {
+      if (!pending || pending.batchId !== batchId) return;
+      pending = null; // timer fired: should not be cleared from inside its own callback
+      tryRedeem();
+    }, windowMs);
+    pending = { batchId, handle };
+    return false;
+  };
+
+  return {
+    observe,
+    flush: () => {
+      if (!pending) return false;
+      cancelPending();
+      return tryRedeem();
+    },
+    redeemNow: () => {
+      cancelPending();
+      return tryRedeem();
+    },
+    markRedeemed: (batchId) => rememberRedeemed(batchId),
+    isRedeemed: (batchId) => redeemed.has(batchId),
+    redeemedBatchIds: () => [...redeemed],
+    pendingBatchId: () => pending?.batchId ?? null,
+    reset: () => {
+      cancelPending();
+      redeemed.clear();
+      latest = null;
+    },
+  };
+};

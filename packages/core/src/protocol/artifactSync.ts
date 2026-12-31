@@ -1,5 +1,13 @@
 import { holderOf, isAuthentic, isSignedClaim } from './claims.js';
 import type { ArtifactHistoryEntry, PeerId, SemanticArtifact, SignedClaim } from './types.js';
+import type { ArtifactDamageEvent, ArtifactRepairEvent } from './physics.js';
+import { composeArtifactDurability, mergeDamageEvents, mergeRepairEvents, resolveArtifactPhysics } from './physics.js';
+import {
+  isArtifactOutputClaim,
+  resolveOutputClaimWinners,
+  type ArtifactOutputClaim,
+  type ArtifactOutputClaimWinner,
+} from './artifactClaims.js';
 import { enforceArtifactCaps, recordWitnessReceipt } from './v2_1.js';
 import { isSemanticArtifact } from './validator.js';
 
@@ -35,11 +43,24 @@ export interface ArtifactStateRecord {
   buildingKind?: string;
   rot?: number;
   dismantled?: boolean;
+  /** Own-authored monotonic damage receipts (Delta-Record model, P1.1). */
+  damageDeltas?: ArtifactDamageEvent[];
+  /** Own-authored monotonic repair receipts. */
+  repairDeltas?: ArtifactRepairEvent[];
+  /**
+   * Present iff this artifactStates entry is a claim-by-receipt receipt
+   * (`claim_output`): it carries ONLY the claim and never a state snapshot.
+   */
+  claimOutput?: ArtifactOutputClaim;
 }
 
 export type ArtifactRecord = SemanticArtifact & { id: string };
 
 export const artifactStateId = (artifactId: string, actor: PeerId): string => `${artifactId}:${actor.slice(0, 12)}`;
+
+/** Claim receipts live under their own immutable key so they can never overwrite state snapshots. */
+export const artifactClaimReceiptId = (artifactId: string, claimId: string): string =>
+  `${artifactId}:claim:${claimId}`;
 
 export const toStateRecord = (a: SemanticArtifact, actor: PeerId, attachedClaim?: SignedClaim): ArtifactStateRecord => ({
   id: artifactStateId(a.artifactId, actor),
@@ -69,11 +90,46 @@ export const toStateRecord = (a: SemanticArtifact, actor: PeerId, attachedClaim?
   ...(a.buildingKind && { buildingKind: a.buildingKind }),
   ...(a.rot !== undefined && { rot: a.rot }),
   ...(a.dismantled && { dismantled: true }),
+  ...(a.damageDeltas?.some((e) => e.actorId === actor) && {
+    damageDeltas: a.damageDeltas.filter((e) => e.actorId === actor),
+  }),
+  ...(a.repairDeltas?.some((e) => e.actorId === actor) && {
+    repairDeltas: a.repairDeltas.filter((e) => e.actorId === actor),
+  }),
+});
+
+/**
+ * Build a claim-only (`claim_output`) state record: `{ batchId, actorId, ts, claimId }`.
+ * The snapshot fields exist only so the record remains shape-compatible with artifactStates;
+ * composeArtifacts never applies them over a live artifact.
+ */
+export const toClaimReceiptRecord = (
+  artifact: SemanticArtifact,
+  claim: ArtifactOutputClaim,
+): ArtifactStateRecord => ({
+  id: artifactClaimReceiptId(artifact.artifactId, claim.claimId),
+  artifactId: artifact.artifactId,
+  actorPeerId: claim.actorId,
+  createdAt: claim.ts,
+  stateText: artifact.stateText,
+  holderPeerId: artifact.holderPeerId,
+  parentKind: artifact.parentKind,
+  parentId: artifact.parentId,
+  historyTail: [],
+  claimOutput: claim,
 });
 
 export const isArtifactStateRecord = (v: unknown): v is ArtifactStateRecord => {
   const r = v as Partial<ArtifactStateRecord> | null;
-  if (!r || typeof r.artifactId !== 'string' || typeof r.actorPeerId !== 'string' || r.id !== artifactStateId(r.artifactId, r.actorPeerId)) return false;
+  if (!r || typeof r.artifactId !== 'string' || typeof r.actorPeerId !== 'string') return false;
+  if (r.claimOutput !== undefined) {
+    if (!isArtifactOutputClaim(r.claimOutput)) return false;
+    if (r.claimOutput.actorId !== r.actorPeerId) return false;
+    if (r.id !== artifactClaimReceiptId(r.artifactId, r.claimOutput.claimId)) return false;
+    if (r.createdAt !== r.claimOutput.ts) return false;
+  } else if (r.id !== artifactStateId(r.artifactId, r.actorPeerId)) {
+    return false;
+  }
   if (r.attachedClaim !== undefined && !isSignedClaim(r.attachedClaim)) return false;
   return isSemanticArtifact({
     ...r, name: '·', creatorPeerId: r.actorPeerId, accessRule: 'public', portable: false,
@@ -107,6 +163,23 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
   const isExternal = actor !== current.creatorPeerId;
   const history = [...current.historyTail, ...record.historyTail.filter((h) => h.actorPeerId === actor)];
   const unique = [...new Map(history.map((h) => [`${h.ts}:${h.actorPeerId}`, h])).values()].sort((a, b) => a.ts - b.ts).slice(-5);
+  // Delta-Record durability: union receipts by eventId across every node's record, then sum.
+  const damageDeltas = mergeDamageEvents(current.damageDeltas, record.damageDeltas);
+  const repairDeltas = mergeRepairEvents(current.repairDeltas, record.repairDeltas);
+  const hasLedger = damageDeltas.length > 0 || repairDeltas.length > 0;
+  const mergedPhysics = record.physics ? { ...(current.physics ?? {}), ...record.physics } : current.physics;
+  let physics: SemanticArtifact['physics'];
+  let depleted = false;
+  if (hasLedger) {
+    const resolved = resolveArtifactPhysics({ ...current, ...(mergedPhysics ? { physics: mergedPhysics } : {}) });
+    const durability = composeArtifactDurability(resolved.maxDurability, damageDeltas, repairDeltas);
+    physics = { ...resolved, durability };
+    depleted = durability <= 0;
+  } else if (record.physics) {
+    // Legacy records without a ledger keep their absolute physics snapshot.
+    physics = { ...record.physics };
+  }
+  const dismantled = Boolean(current.dismantled || record.dismantled || depleted);
   return {
     ...current,
     stateText: record.stateText,
@@ -128,14 +201,16 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
     historyTail: unique,
     ...(record.station && { station: record.station }),
     ...(record.relic && { relic: record.relic }),
-    ...(record.physics && { physics: record.physics }),
+    ...(physics ? { physics } : {}),
     ...(record.traits?.length && { traits: record.traits }),
     ...(record.interactionRadius !== undefined && { interactionRadius: record.interactionRadius }),
     ...(record.production && { production: record.production }),
     ...(record.propKind && { propKind: record.propKind }),
     ...(record.buildingKind && { buildingKind: record.buildingKind }),
     ...(record.rot !== undefined && { rot: record.rot }),
-    ...(record.dismantled && { dismantled: true }),
+    ...(damageDeltas.length ? { damageDeltas } : {}),
+    ...(repairDeltas.length ? { repairDeltas } : {}),
+    ...(dismantled && { dismantled: true }),
   };
 };
 
@@ -145,15 +220,25 @@ export const composeArtifacts = (
   seeds: readonly SemanticArtifact[] = [],
   trustedBy?: (holder: PeerId) => ReadonlySet<PeerId> | undefined,
 ): SemanticArtifact[] => {
+  const ordered = [...states].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
   const byArtifact = new Map<string, ArtifactStateRecord[]>();
-  for (const s of [...states].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1))) {
+  const claimsByArtifact = new Map<string, ArtifactOutputClaim[]>();
+  for (const s of ordered) {
+    if (s.claimOutput) {
+      claimsByArtifact.set(s.artifactId, [...(claimsByArtifact.get(s.artifactId) ?? []), s.claimOutput]);
+      continue;
+    }
     byArtifact.set(s.artifactId, [...(byArtifact.get(s.artifactId) ?? []), s]);
   }
   const own = originals.map((a) => ({
     ...a, recentWitnesses: [], historyTail: a.historyTail.filter((h) => h.actorPeerId === a.creatorPeerId),
   }));
   const touched = seeds.filter((s) => byArtifact.has(s.artifactId) && !own.some((a) => a.artifactId === s.artifactId));
-  const composed = [...own, ...touched].map((base) =>
-    (byArtifact.get(base.artifactId) ?? []).reduce((acc, record) => (isAllowed(acc, record, trustedBy) ? apply(acc, record) : acc), base as SemanticArtifact));
+  const composed = [...own, ...touched].map((base) => {
+    const folded = (byArtifact.get(base.artifactId) ?? [])
+      .reduce((acc, record) => (isAllowed(acc, record, trustedBy) ? apply(acc, record) : acc), base as SemanticArtifact);
+    const winners: ArtifactOutputClaimWinner[] = resolveOutputClaimWinners(claimsByArtifact.get(base.artifactId) ?? []);
+    return winners.length ? { ...folded, claimWinners: winners } : folded;
+  });
   return enforceArtifactCaps(composed);
 };

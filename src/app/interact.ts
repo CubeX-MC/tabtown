@@ -15,7 +15,8 @@ import {
   resolveActiveTargetArtifact,
 } from '../world/directActions';
 import { pointer } from '../world/pointer';
-import { artifactTitle } from './artifactCopy';
+import { isArchiveDeskArtifact } from '../../packages/core/src/protocol/commands';
+import { artifactTitle, mutateHint } from './artifactCopy';
 import type { TownClient } from './townClient';
 
 const dismantleGuard = createDismantleConfirmGuard();
@@ -51,7 +52,7 @@ export const repairArtifactWithFeedback = (
   const before = resolveArtifactPhysics(artifact).durability;
   const err = town.repairArtifact(artifact.artifactId, itemId);
   if (err) {
-    showToast(err);
+    showToast(mutateHint(err));
     return false;
   }
   const updated = useTownStore.getState().artifacts.find((a) => a.artifactId === artifact.artifactId);
@@ -78,7 +79,7 @@ export const dismantleArtifactWithConfirm = (
   }
   const err = town.removeArtifact(artifact.artifactId);
   if (err) {
-    showToast(err);
+    showToast(mutateHint(err));
     return false;
   }
   showToast(t('已拆除「{0}」', title));
@@ -214,7 +215,7 @@ export const interactWithGramophone = (town: TownClient, art: SemanticArtifact, 
   // Case A: Empty gramophone + holding disc_relic -> insert & play immediately
   if (!loaded && heldDisc) {
     void town.gramophoneInsert(art.artifactId, heldDisc.index).then((err) => {
-      if (err) showToast(err);
+      if (err) showToast(mutateHint(err));
       else showToast(t('♪ 正在播放：《{0}》', heldDisc.relic.title));
     });
     return;
@@ -222,7 +223,7 @@ export const interactWithGramophone = (town: TownClient, art: SemanticArtifact, 
   // Case B: Loaded gramophone + holding a different disc_relic -> 1-step swap
   if (loaded && heldDisc && heldDisc.relic.id !== loaded.id) {
     void town.gramophoneSwap(art.artifactId, heldDisc.index).then((err) => {
-      if (err) showToast(err);
+      if (err) showToast(mutateHint(err));
       else showToast(t('♪ 正在播放：《{0}》', heldDisc.relic.title));
     });
     return;
@@ -231,7 +232,7 @@ export const interactWithGramophone = (town: TownClient, art: SemanticArtifact, 
   if (loaded) {
     const hasSpace = state.inventory.slots.some((s) => s === null);
     const err = town.gramophoneEject(art.artifactId);
-    if (err) showToast(err);
+    if (err) showToast(mutateHint(err));
     else if (hasSpace) showToast(t('⏏ 已弹出唱片：《{0}》', loaded.title));
     return;
   }
@@ -325,7 +326,9 @@ export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): v
       || art?.catalogId === 'lectern' || art?.catalogId === 'bookshelf';
     const station = art?.station?.kind === 'smelter' || art?.station?.kind === 'workbench'
       || art?.catalogId === 'cooking_stove' || art?.catalogId === 'craft_workbench';
-    if (art?.station?.kind === 'archive_desk' || art?.catalogId === 'archive_desk') {
+    if (art && isArchiveDeskArtifact(art)) {
+      const denied = town.archiveDesk(art.artifactId);
+      if (denied) { showToast(mutateHint(denied)); return; }
       patchTown({ isArchiveMintOpen: true, inspectedArtifactId: null, mediaStationId: null, stationModalId: null });
     } else if (isPortalArtifact(art)) {
       patchTown({ panel: 'portal', inspectedArtifactId: null, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });

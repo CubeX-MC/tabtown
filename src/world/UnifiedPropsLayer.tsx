@@ -5,7 +5,7 @@ import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics
 import { usePropHaulTransform } from './haulAnimator';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import type { PrefabId, SemanticArtifact } from '../types/protocol';
-import { PREFABS, RITUAL_PREFABS } from '../types/world';
+import { PREFABS } from '../types/world';
 import { FountainWater } from './FountainWater';
 import { box, glowMaterial, mergeParts } from './geometry';
 import {
@@ -24,7 +24,6 @@ import { isPortalArtifact } from './directActions';
 import { ResonanceBell } from './ResonanceBell';
 
 const PREFAB_KINDS = new Set<string>(['bench', 'lamp', 'tree', 'signpost', 'stall', 'cube_block', 'lighthouse', 'knowledge_pavilion', 'portal_gate', 'sculpture', 'native_cradle']);
-const RITUAL_SET = new Set<string>(RITUAL_PREFABS);
 const DROPLETS = 130;
 
 const fenceGeo = (length: number) => {
@@ -207,8 +206,9 @@ export const UnifiedPropsLayer = () => {
   const haulingSet = useMemo(() => new Set(haulingKey ? haulingKey.split('|') : []), [haulingKey]);
   const props = useMemo(() => artifacts.filter((a) => {
     if (!a.propKind || a.parentKind !== 'chunk_ground') return false;
-    // Legacy ritual prefabs & signed signposts keep their specialized visuals in PlacedPropsLayer (zero duplicate overlap).
-    if (a.artifactId.startsWith('prop_') && (RITUAL_SET.has(a.propKind) || a.propKind === 'signpost')) return false;
+    // P1.5: every artifact-backed prefab (including RITUAL_PREFABS / portal_gate / signposts) is
+    // projected into the unified PlacedProp view and rendered by PlacedPropsLayer — never both tracks.
+    if (Object.prototype.hasOwnProperty.call(PREFABS, a.propKind)) return false;
     return true;
   }), [artifacts]);
 

@@ -70,8 +70,8 @@ export const generateSeedTownArtifacts = (
     { id: '0_0:b10:canteen', name: 'Canteen', kind: 'canteen', x: -24.5, z: 12, mass: 9_000, hp: 3_000, r: 3.2 },
     { id: '0_0:b11:hall', name: 'Town Hall', kind: 'town_hall', x: -25, z: 24, mass: 35_000, hp: 8_000, r: 3.2 },
   ];
-  const furniture: Array<{ id: string; name: string; kind: string; x: number; z: number; rot?: number; activityKind?: string }> = [
-    { id: 'world_0_0_fountain', name: 'Fountain', kind: 'fountain', x: 0, z: 0 },
+  const furniture: Array<{ id: string; name: string; kind: string; x: number; z: number; rot?: number; activityKind?: string; interactionRadius?: number }> = [
+    { id: 'world_0_0_fountain', name: 'Fountain', kind: 'fountain', x: 0, z: 0, interactionRadius: 5 },
     { id: 'world_0_0_board', name: 'Notice Board', kind: 'board', x: 8.5, z: -8.5, rot: -Math.PI / 4 },
     { id: 'world_0_0_bell', name: 'Resonance Bell', kind: 'bell', x: -8.5, z: 7.5 },
     { id: 'world_0_0_notebox', name: 'Note Box', kind: 'notebox', x: 8.5, z: 7.5, rot: Math.atan2(-8.5, -7.5) },
@@ -108,12 +108,15 @@ export const generateSeedTownArtifacts = (
         hardness: 3.8,
         footprintRadiusM: building.r,
       },
+      // Large structures declare their reach explicitly; the unified gate is interactionRadius ?? 2.8m.
+      interactionRadius: Math.min(6, Math.max(2.8, Math.round((building.r + 2.4) * 10) / 10)),
     }));
   }
   for (const item of furniture) {
     push(seed(item.id, item.name, chunk, item.x, item.z, {
       propKind: item.kind,
       rot: item.rot ?? 0,
+      ...(item.interactionRadius !== undefined ? { interactionRadius: item.interactionRadius } : {}),
       ...(item.activityKind ? { activityKind: item.activityKind, stateText: item.activityKind } : {}),
     }));
   }
