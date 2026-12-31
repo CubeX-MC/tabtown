@@ -4,6 +4,7 @@ import type { HeardSoundBrief, PackSlotBrief } from '../../packages/core/src/pro
 import type { RelicForm, RelicKind } from '../../packages/core/src/protocol/mediaRelic';
 import type { ArtifactProductionState, ArtifactTrait } from '../../packages/core/src/protocol/traits';
 import type { ArtifactActionId } from '../../packages/core/src/protocol/production';
+import type { NaturalWonderBrief } from './landmarkNaming';
 
 /** 主线程每秒送给 Worker 的感知快照（纯数据，可结构化克隆） */
 export interface NearbyActor {
@@ -308,6 +309,8 @@ export type ToWorker =
   | { type: 'budget'; thoughtsPerMinute: number }
   | { type: 'planner'; enabled: boolean }
   | { type: 'retire'; agentId: string }
+  /** 首次看见未命名的自然奇观：请该居民用低优先级推理起个名字 */
+  | { type: 'name_landmark'; agentId: string; landmark: NaturalWonderBrief }
   /** 世界原住民的无状态推理，与其他生成共用同一把互斥锁 */
   | { type: 'generate'; id: string; messages: ChatMessage[]; maxTokens: number };
 
@@ -322,4 +325,6 @@ export type FromWorker =
   /** 高显著性事件刚刚发生，可以拍照 */
   | { type: 'snapshot'; agentId: string; highlight: EpisodicHighlight }
   | { type: 'postcard'; agentId: string; postcard: EpisodicPostcard; friends: string[]; lines: string[] }
+  | { type: 'landmark_named'; agentId: string; landmarkId: string; name: string }
+  | { type: 'landmark_name_failed'; agentId: string; landmarkId: string }
   | { type: 'generated'; id: string; text: string | null };

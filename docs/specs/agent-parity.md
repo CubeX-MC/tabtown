@@ -92,6 +92,13 @@ Never interpolate raw world titles, `stateText`, relic bytes, memory entries, or
 - **CoT models**: [`openaiClient.ts`](../../packages/core/src/llm/openaiClient.ts) separates `reasoning_content/reasoning`; `recoverTrailingActionFromThought()` recovers a complete trailing action JSON when `content` is empty, while never treating mid-thought prose or partial JSON as an action.
 - See the full audit and verification record in [`docs/artifact-affordance-report.md`](../artifact-affordance-report.md).
 
+### 4.4 Landmark navigation, dynamic blockers & natural-wonder naming
+
+- **Browser routing**: [`src/world/route.ts`](../../src/world/route.ts) delegates `isClear` / `isOpenPath` / `findRoute` and `findRouteResult` to a shared `createChunkedNavGrid` fed from static layout colliders, live `SemanticArtifact`/container colliders, and voxel walls. Blocked movement surfaces `{ reason, blocker, options }` into `agentController.ts` (`FAILED: blocked moving to ...`).
+- **Shared landmarks**: [`packages/core/src/protocol/landmarks.ts`](../../packages/core/src/protocol/landmarks.ts) composes Yjs `landmarks` entries deterministically by `(named_at ASC, peerId ASC)` and keeps non-winning names as aliases; tombstones are monotonic. Browser views seed natural WonderSites from `src/world/layout.ts` with `naturalLandmarkId(worldSeed, x, z, kind)`; discovering an unnamed site queues one reflection-priority naming call in `agent.worker.ts` and proposes the name (plus a shared base record) through `townClient.ts`.
+- **Daemon goto**: `daemon.ts` walks `pathRes.path` waypoints incrementally on the transform/nav loop (`stepNavigation`), replans when dynamic obstacles change, stops on `target_destroyed` tombstones, and records the visit on arrival. `agentLoop.ts` waits while the citizen is walking.
+- **Browser UI**: `TownMapModal.tsx` lists landmarks with aliases, standing/destroyed status and ruin coordinates; `ArtifactStage.tsx` shows the same landmark metadata for the inspected artifact.
+
 ## 5. Action Parity Rules
 
 When adding a new interactive capability, keep all 4 surfaces aligned:

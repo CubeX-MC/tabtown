@@ -1,4 +1,5 @@
-import { findRoute, type Waypoint } from '../world/route';
+import type { NavPathResult } from '../../packages/core/src/agent/pathfinding';
+import { findRouteResult, type RouteOptions, type Waypoint } from '../world/route';
 import { moveToward, type Mover, type MoveTarget } from './movement';
 
 export interface Walker {
@@ -11,7 +12,8 @@ export interface AdvanceOptions {
   targetId?: string;
   isTargetDestroyed?: () => boolean;
   onTargetDestroyed?: () => void;
-  onBlocked?: () => void;
+  onBlocked?: (blocked: Extract<NavPathResult, { status: 'blocked' }>) => void;
+  route?: RouteOptions;
 }
 
 /** 朝目标走一步；受阻时绕行一次，绕不过去才放弃。返回是否还在路上 */
@@ -26,12 +28,12 @@ export const advance = (walker: Walker, target: MoveTarget, speed: number, dt: n
   const result = moveToward(walker.actor, walker.route[0] ?? target, speed, dt);
   if (result === 'arrived' && walker.route.length > 1) walker.route = walker.route.slice(1);
   else if (result === 'stuck' && !walker.route.length) {
-    const next = findRoute(walker.actor.pos, target);
-    if (!next) {
-      opts?.onBlocked?.();
+    const next = findRouteResult(walker.actor.pos, target, opts?.route);
+    if (next.status !== 'ok') {
+      opts?.onBlocked?.(next);
       return false;
     }
-    walker.route = next;
+    walker.route = next.path.map(({ x, z }) => ({ x, z }));
   } else return result === 'moving';
   return walker.route.length > 0;
 };

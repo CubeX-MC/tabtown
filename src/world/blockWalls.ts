@@ -44,6 +44,21 @@ export const wallsNear = (key: ChunkKey, x: number, z: number, feet: number): Co
     .map(([cx, cz]) => ({ type: 'box', x: plot.x + cx + 0.5, z: plot.z + cz + 0.5, hx: 0.5, hz: 0.5 }));
 };
 
+/** All body-height voxel wall columns of a chunk plot, in chunk-local coordinates (for nav-grid sync). */
+export const wallCollidersFor = (key: ChunkKey, feet = 0): Collider[] => {
+  const cells = plots.get(key);
+  if (!cells) return [];
+  const plot = plotOf(key);
+  const out: Collider[] = [];
+  for (let gx = 0; gx < PLOT_SIZE; gx += 1) {
+    for (let gz = 0; gz < PLOT_SIZE; gz += 1) {
+      if (!isWall(cells, gx, gz, feet)) continue;
+      out.push({ type: 'box', x: plot.x + gx + 0.5, z: plot.z + gz + 0.5, hx: 0.5, hz: 0.5, kind: 'voxel_wall', destructible: false });
+    }
+  }
+  return out;
+};
+
 const columnAt = (x: number, z: number) => {
   const key = chunkAt({ x, z });
   const cells = plots.get(key);

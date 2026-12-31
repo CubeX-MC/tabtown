@@ -18,7 +18,7 @@ Both browsers and `tabtown-daemon` default to a single unified WebRTC P2P mesh (
 | --- | --- | --- | --- |
 | **A — Transform** | Unreliable | `~15 Hz` (suppressed when idle) | `pos`, `rotY`, `anim`, `pose`, `heldItemId`, `hp`, `hunger`, `vitalState`, `poise` (never persisted) |
 | **B — Signed Events** | Reliable, Ed25519-signed | Event-driven | `chat`, `distress_call`, `sensory_sound`, `haul_pose` (`120 ms` ephemeral), `media_probe`/`have`/`want`/`chunk`, `ballot_*`, `checkpoint_publish`, `claim_*`, `trust_list`, `native_*` |
-| **C — Yjs CRDT** | State-vector anti-entropy | On mutation only | Signed envelopes in per-chunk `Y.Doc` maps (`props`, `notes`, `knowledge`, `log`, `portals`, `witness`, `activations`, `poses`, `voxels`, `voxelTags`, `disputes`, `artifacts`, `artifactStates`, `groundItems`, `containers`, `incidents`, `crops`, `animals`, `relics`, `nativeAgents`, `nativeSponsors`) |
+| **C — Yjs CRDT** | State-vector anti-entropy | On mutation only | Signed envelopes in per-chunk `Y.Doc` maps (`props`, `notes`, `knowledge`, `log`, `portals`, `witness`, `activations`, `poses`, `voxels`, `voxelTags`, `disputes`, `artifacts`, `artifactStates`, `groundItems`, `containers`, `incidents`, `crops`, `animals`, `relics`, `landmarks`, `nativeAgents`, `nativeSponsors`) |
 
 **Receiver-side verification (`packages/core/src/protocol/validator.ts`)**: Receivers independently reject invalid records by checking Ed25519 signature (via `verifyCrossSignedEnvelope`), clock bounds (`isFromFuture`), per-type rate limits (`RATE_RULES`), replay `seq` window, reach distance, speed cap (`createMovementValidator`), downed-actor movement freeze, and payload schema.
 
@@ -30,6 +30,7 @@ Both browsers and `tabtown-daemon` default to a single unified WebRTC P2P mesh (
   - Content-addressed ID: SHA-256 hex digest computed via WebCrypto (`computeCid`), re-verified on every `put()` in both `mediaBlobStore.ts` and `archiveStore.ts`.
   - Format checks: `.mid`/`.midi` must pass `MThd` header check (`isMidiHeader`); text formats must be valid UTF-8 plain text; optional `pointerUri` must match `ALLOWED_POINTER_SCHEMES` (`https://`, `magnet:?xt=urn:btih:`, `ipfs://`, `nostr:`).
 - **On-demand slice streaming**: Missing blobs exchange over WebRTC in `MEDIA_CHUNK_SLICE_BYTES = 16 KB` slices (`media_probe` → `media_have` → `media_want` → `media_chunk`). Zero online seeders surfaces as **Lost Media** until a holder returns.
+- **Shared landmarks**: `landmarks` stores base records, concurrent naming claims and destruction tombstones; natural wonders also derive deterministic virtual seeds from chunk layout, so names/aliases and tombstones survive reloads and merge by `(named_at ASC, peerId ASC)` ([`packages/core/src/protocol/landmarks.ts`](../../packages/core/src/protocol/landmarks.ts)).
 - **Zero high-frequency Yjs writes**: Crop growth (`farming.ts`), animal breeding/yield cooldowns (`ecology.ts`), smelter burn progress (`stations.ts`), Gramophone playback offset (`evaluateGramophoneState`), and relic fade (`fading.ts`) MUST derive purely from stored timestamps (`settledAt`, `lastTouchedAt`, etc.).
 
 ## 3. Browser Human-Player Persistence (`playerPersistence.ts`)

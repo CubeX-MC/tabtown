@@ -127,6 +127,9 @@ export const Toolbar = () => {
         <button type="button" className="tool pill-toggle" aria-label={t('小镇日报')} title={t('只读小镇日报与状态检查点')} onClick={() => patchTown((s) => ({ isChronicleOpen: !s.isChronicleOpen }))}>
           <span>{t('日报')}</span>
         </button>
+        <button type="button" className="tool pill-toggle" aria-label={t('地标地图')} title={t('查看地标、别名与已毁遗迹')} onClick={() => togglePanel('map')}>
+          <span>{t('地图')}</span>
+        </button>
         <button type="button" className="tool pill-toggle" aria-label={t('档案')} title={t('铸造或上传失落媒体')} onClick={() => patchTown({ isArchiveMintOpen: true })}>
           <span>📚 {t('档案')}</span>
         </button>
@@ -173,6 +176,7 @@ export const Toolbar = () => {
           <button type="button" onClick={() => { setMenuOpen(false); toggleMesh(); }}>{t('连接透视')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); togglePanel('claims'); }}>{t('承诺函')}{pending > 0 ? ` (${pending})` : ''}</button>
           <button type="button" onClick={() => { setMenuOpen(false); patchTown((s) => ({ isChronicleOpen: !s.isChronicleOpen })); }}>{t('小镇日报')}</button>
+          <button type="button" onClick={() => { setMenuOpen(false); togglePanel('map'); }}>{t('地标地图')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); toggleAudio(); }}>{audioOn ? t('音效：开') : t('音效：关')}</button>
           <button type="button" onClick={() => { setMenuOpen(false); togglePanel('settings'); }}>{t('设置')}</button>
         </div>

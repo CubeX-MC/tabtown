@@ -897,6 +897,10 @@ export const createAutonomousAgentLoop = (opts: AgentLoopOptions) => {
     try {
       if (mind.proxyPending && trigger === 'autonomous') return false;
       const activeErrand = mind.errands.current();
+      if (!activeErrand && trigger === 'autonomous') {
+        const walking = opts.citizen.readResource('town://self') as { navigation?: unknown } | null;
+        if (walking?.navigation) return false;
+      }
       if (activeErrand && trigger !== 'human_direct' && trigger !== 'proxy_request') {
         const selfInfo = opts.citizen.readResource('town://self') as {
           pos: { x: number; z: number }; walkingPos?: { x: number; z: number };

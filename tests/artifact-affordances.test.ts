@@ -278,6 +278,15 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
       expect(await loop.tickOnce()).toBe(true);
       expect(inputs).toHaveLength(1);
       expect(inputs[0]!.repertoire.affordances.some((o) => o.kind === 'approach_artifact' && o.targetId === stoveId)).toBe(true);
+      // Daemon goto now walks waypoints incrementally; let the first approach finish before observing arrival.
+      const settleNavigation = () => {
+        const baseAt = Date.now();
+        for (let i = 1; i <= 400; i += 1) {
+          citizen.stepNavigation(baseAt + i * 250);
+          if (!(citizen.readResource('town://self') as { navigation?: unknown }).navigation) break;
+        }
+      };
+      settleNavigation();
 
       // Tick 2: arrival menu is pushed once; bake_bread is visible but locked with the flour reason.
       expect(await loop.tickOnce()).toBe(true);
@@ -312,6 +321,7 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
 
       // Tick 3: leave → planning sees the stove tags again and goes to the stove.
       expect(await loop.tickOnce()).toBe(true);
+      settleNavigation();
       // Tick 4: re-arrival pushes a fresh menu; bake_bread is now available and executes atomically.
       expect(await loop.tickOnce()).toBe(true);
       const bakeInput = inputs.at(-1)!;

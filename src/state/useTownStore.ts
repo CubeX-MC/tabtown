@@ -22,6 +22,7 @@ import type { ActorKind, AgentCard, BulletinNote, ChunkKey, CreditTag, GroundIte
 import type { CropPlotRecord } from '../../packages/core/src/protocol/farming';
 import type { AnimalRecord } from '../../packages/core/src/protocol/ecology';
 import type { MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
+import type { SemanticLandmark } from '../../packages/core/src/protocol/landmarks';
 import { levelFor, loadQuality, saveQuality, type QualityChoice, type QualityLevel } from '../world/quality';
 import { loadControls, saveControls, type ControlScheme } from './controls';
 import { BUILD_QUOTA } from '../types/world';
@@ -54,7 +55,7 @@ export interface MeshLayers {
   entropy: boolean;
 }
 export type InspectorTab = 'card' | 'mind' | 'relations' | 'claims';
-export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'landmark' | 'bell' | 'debug' | 'pixel' | 'turing' | 'notebox' | 'claims' | 'sign';
+export type Panel = 'none' | 'bulletin' | 'library' | 'settings' | 'portal' | 'landmark' | 'bell' | 'debug' | 'pixel' | 'turing' | 'notebox' | 'claims' | 'sign' | 'map';
 
 /** 逐格、整面铺满、写标签 */
 export type BuildBrush = 'single' | 'fill' | 'tag';
@@ -258,6 +259,7 @@ export interface TownState {
   agentCards: Record<string, AgentCard>;
   thoughtTraces: Record<string, ThoughtTracePayload[]>;
   artifacts: SemanticArtifact[];
+  landmarks: SemanticLandmark[];
   inspectedArtifactId: string | null;
   mediaStationId: string | null;
   stationModalId: string | null;
@@ -399,6 +401,7 @@ export const useTownStore = create<TownState>(() => ({
   agentCards: {},
   thoughtTraces: {},
   artifacts: [],
+  landmarks: [],
   inspectedArtifactId: null,
   mediaStationId: null,
   stationModalId: null,
