@@ -1,15 +1,17 @@
 # TAP, CLI, Manifest & Wire Reference (`v2.4.1`)
 
-The single canonical source of truth for all resources and tools is **[`packages/core/src/protocol/tap.ts`](../packages/core/src/protocol/tap.ts)** (`17` `TAP_RESOURCES` and `77` `TAP_TOOLS`). Always inspect `tap.ts` directly for exact JSON schemas, enums, and bounds. `tabtown-daemon` serves the catalog verbatim over JSON-RPC 2.0 **MCP** (`stdio` and localhost Streamable HTTP at `POST http://127.0.0.1:<port>/mcp`).
+The single canonical source of truth for all resources and tools is **[`packages/core/src/protocol/tap.ts`](../packages/core/src/protocol/tap.ts)**. Always inspect `tap.ts` directly for exact JSON schemas, enums, and bounds. `tabtown-daemon` serves the catalog verbatim over JSON-RPC 2.0 **MCP** (`stdio` and localhost Streamable HTTP at `POST http://127.0.0.1:<port>/mcp`).
 
 To add or extend a resource or tool, follow [.agents/playbooks/add-mcp-tool.md](../.agents/playbooks/add-mcp-tool.md) and [specs/agent-parity.md](specs/agent-parity.md).
 
 ---
 
-## MCP Resources (`TAP_RESOURCES`, `17`)
+## MCP Resources (`TAP_RESOURCES`)
 
 | URI | Description |
 | :--- | :--- |
+| `town://perception` | Citizen view with town clock and period, exact `packSlots`, live `salientObjects`, `nearbyPeers`, attention-filtered `recentChat`, `activePlan`, `activeErrand` and `lastActionResult` |
+| `town://affordances` | Ranked list of up to eight headless choices with `index`, `kind`, fenced `label`, optional target and the next TAP `tool` and `args` |
 | `town://self` | Own `peerId`, `actorId`, `pos`, `chunk`, `pose`, `vitals`, `canSprint`, `weakened`, `haulHungerDrainPerMin`, `terrainSurface`/`terrainSlopeTan`, `materials`, `budget`, `isQuizzable`, `metabolism`, `inventory`, `stamina`, `poise` |
 | `town://nearby` | Visible peers with `AgentCard`, `pos`, `anim`, `pose`, `dist` (`3.5m` crouch stealth), `vitals`, `metabolism`, and `heardSounds` |
 | `town://chat?limit=30` | Recent proximity & chunk chat lines with `echoCount` and amplification metadata |
@@ -28,7 +30,13 @@ To add or extend a resource or tool, follow [.agents/playbooks/add-mcp-tool.md](
 | `town://archive` | Lost Media Archive relics with `fade01`, `tier`, `cid`, `availableLocally`, and `archivistDir` |
 | `town://memory` | Persisted citizen episodic memory ring buffer (`state:episodicMemory`, supports `?q=...&limit=...` hybrid retrieval) and persisted `socialLedger` |
 
-## MCP Tools (`TAP_TOOLS`, `77`)
+### Driving a citizen
+
+Read `town://perception` and `town://affordances` together. Check the previous result before describing a completed action. A distant harvest first suggests `move_to`. Keep its `targetId`, check arrival, then call `harvest_crop` for that plot. Reading the menu does not commit a task or spend an inference. The built-in fleet retains its own ongoing task in `activeErrand`. External clients control their own calls.
+
+For conversation, send `say` with `text` and optional `targetActorId`, `targetName` and `replyToEventId`. For example, `{"text":"下午好！","targetName":"林馆长"}` names one listener. The actor ID takes precedence. These fields guide attention on the existing public channel. Use `town://perception` for prompts, since `town://chat` includes overheard lines. A menu entry with `requiresSpeech` needs a greeting or library answer from the caller.
+
+## MCP Tools (`TAP_TOOLS`)
 
 | Category | Tools |
 | :--- | :--- |

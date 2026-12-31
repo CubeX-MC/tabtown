@@ -78,11 +78,65 @@ describe('智能体控制器', () => {
   const setup = async (isDeployed = true) => {
     vi.useFakeTimers(); vi.stubGlobal('Worker', FakeWorker); vi.stubGlobal('window', { matchMedia: () => ({ matches: false }) }); vi.stubGlobal('navigator', { hardwareConcurrency: 8 }); actors.clear(); online = 1; isLeading = false; useTownStore.setState({ props: [], engine: { tier: 2, state: 'ready', progress: 1, message: '' } });
     const { createAgentController } = await import('../src/agent/agentController'); const self = createActor({ id: actorIdFor(A, 'self'), ownerPeerId: A, kind: 'human', name: '甲', avatarSeed: 1, pos: { x: 0, y: 0, z: 8 } }, true); actors.set(self.id, self);
-    const deps = { peerId: A, ...(isDeployed && { sovereignPeerId: 'c'.repeat(64) }), self, zone: { online: () => online, isLeading: () => isLeading, clock: { seconds: () => 0, weather: () => 'sunny' } }, builder: { place: vi.fn(), post: vi.fn(), usedQuota: vi.fn(() => 0), nudge: vi.fn(() => true) }, chunk: vi.fn(() => '0_0'), persona: () => '人设', speakAs: vi.fn(), broadcast: vi.fn(), isHidden: () => false, syncActorIds: vi.fn(), onBeat: vi.fn(), onProxyReply: vi.fn(), onProxyFailed: vi.fn(), onSnapshot: vi.fn(), onPostcard: vi.fn(), keeper: { restoreProp: vi.fn(() => null as PlacedProp | null) } };
+    const deps = { peerId: A, ...(isDeployed && { sovereignPeerId: 'c'.repeat(64) }), self, zone: { online: () => online, isLeading: () => isLeading, clock: { seconds: () => 0, weather: () => 'sunny' } }, builder: { place: vi.fn(), post: vi.fn(), usedQuota: vi.fn(() => 0), nudge: vi.fn(() => true) }, chunk: vi.fn(() => '0_0'), persona: () => '人设', speakAs: vi.fn(), onActivity: vi.fn(), survivalAs: vi.fn(() => null as string | null), broadcast: vi.fn(), isHidden: () => false, syncActorIds: vi.fn(), onBeat: vi.fn(), onProxyReply: vi.fn(), onProxyFailed: vi.fn(), onSnapshot: vi.fn(), onPostcard: vi.fn(), keeper: { restoreProp: vi.fn(() => null as PlacedProp | null) } };
     const c = createAgentController(deps as unknown as AgentDeps); const act = (agentId: string, ...actions: Extract<FromWorker, { type: 'actions' }>['actions']) => FakeWorker.last.onmessage!({ data: { type: 'actions', agentId, actions } }); const resident = () => [...actors.values()].find((a) => a.kind === 'agent' && a.isLocal);
     return { c, deps, self, act, resident, worker: FakeWorker.last };
   };
   const chat = (actorId: string, text: string) => ({ type: 'chat', actorId, channel: 'proximity', text, pos: { x: 0, y: 0, z: 8 } }) as const;
+
+  test('路上不调用模型或提前操作，旁听不打断，真人提问立即送达', async () => {
+    const x = await setup();
+    vi.advanceTimersByTime(SETTLED_MS);
+    const r = x.resident()!;
+    const pos = { ...r.pos };
+    const goal = { x: pos.x + 10, z: pos.z };
+    const perceptions = () => x.worker.posted.flatMap(m => m.type === 'perceive' ? m.perceptions.filter(p => p.agentId === r.id) : []);
+    x.worker.posted.length = 0;
+    x.act(r.id, { type: 'goto', ...goal }, { type: 'harvest_crop', plotId: 'plot' });
+    expect(x.deps.onActivity).toHaveBeenCalledWith(r, 'walking');
+    x.c.hear({ ...chat('other', '要烤面包吗？'), pos, targetActorId: 'bystander' }, 'other-1');
+    x.c.hear({ ...chat('other', '在吗？'), pos, targetActorId: r.id }, 'other-2');
+    vi.advanceTimersByTime(3000);
+    expect(perceptions()).toHaveLength(0);
+    expect(x.deps.survivalAs).not.toHaveBeenCalled();
+    x.c.hear({ ...chat(x.self.id, '忙吗？'), pos, targetActorId: r.id }, 'human-1');
+    expect(perceptions()).toHaveLength(1);
+    expect(perceptions()[0]!.heard.map(h => h.text)).toEqual(['忙吗？']);
+    expect(perceptions()[0]!.ambient).toContain('[ambient]');
+    expect(JSON.stringify(perceptions())).not.toContain('烤面包');
+    Object.assign(r.pos, goal);
+    vi.advanceTimersByTime(1000);
+    expect(x.deps.survivalAs).toHaveBeenCalledExactlyOnceWith(r, { type: 'harvest_crop', plotId: 'plot' });
+    expect(x.deps.onActivity).toHaveBeenLastCalledWith(r, 'farming');
+    vi.advanceTimersByTime(1000);
+    expect(perceptions().at(-1)?.lastActionResult).toBe('OK: harvest_crop plot');
+    expect(x.deps.speakAs).not.toHaveBeenCalled();
+    x.deps.survivalAs.mockReturnValueOnce('plot_not_found');
+    x.act(r.id, { type: 'water_crop', plotId: 'gone' });
+    vi.advanceTimersByTime(1000);
+    expect(perceptions().at(-1)?.lastActionResult).toBe('FAILED: water_crop gone plot_not_found');
+    x.c.close();
+  });
+  test('炉灶投料与添柴一起等待抵达，定向对话不越过六米', async () => {
+    const x = await setup();
+    vi.advanceTimersByTime(SETTLED_MS);
+    const r = x.resident()!;
+    const goal = { x: r.pos.x + 10, z: r.pos.z };
+    const food = { type: 'station_insert', artifactId: 'oven', slot: 'input', itemId: 'wheat', qty: 1 } as const;
+    const fuel = { ...food, slot: 'fuel', itemId: 'timber' } as const;
+    x.act(r.id, { type: 'goto', ...goal }, food, fuel);
+    expect(x.deps.survivalAs).not.toHaveBeenCalled();
+    Object.assign(r.pos, goal);
+    vi.advanceTimersByTime(1000);
+    expect(x.deps.survivalAs.mock.calls).toEqual([[r, food], [r, fuel]]);
+    const friend = createActor({ id: 'friend', kind: 'agent', name: '乙', avatarSeed: 3, ownerPeerId: B, pos: { ...r.pos } }, false);
+    actors.set(friend.id, friend);
+    x.c.hear({ ...chat(friend.id, '你好'), pos: { ...r.pos }, targetActorId: r.id }, 'greet');
+    friend.pos.x += 7;
+    x.act(r.id, { type: 'say', toId: friend.id, replyTo: 'greet', text: '你好' });
+    expect(x.deps.speakAs).not.toHaveBeenCalled();
+    x.c.close();
+  });
 
   test('刚进镇先看清有没有人；没有独立身份就永远不凭空添人', async () => {
     const x = await setup();
@@ -123,6 +177,7 @@ describe('智能体控制器', () => {
   test('执行各类动作', async () => {
     const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); const r = x.resident()!; const friend = createActor({ id: 'f', ownerPeerId: B, kind: 'hybrid_afk', name: '乙', avatarSeed: 1, pos: { x: 3, y: 0, z: 8 } }, false); actors.set('f', friend);
     x.act(r.id, { type: 'wave' }, { type: 'think' }); x.c.step(0.1, Date.now()); expect(r.anim).toBe('wave'); vi.advanceTimersByTime(1900); x.c.step(0.1, Date.now()); expect(r.anim).toBe('think');
+    friend.pos = { ...r.pos };
     x.act(r.id, { type: 'say', text: '嗨', toId: 'f', topic: '话' }); expect(x.deps.broadcast).toHaveBeenCalledWith(expect.objectContaining({ type: 'agent_thought_arc' })); x.c.step(0.1, Date.now()); expect(r.anim).toBe('idle');
     x.act(r.id, { type: 'goto', x: r.pos.x + 3, z: r.pos.z + 3 }); x.c.step(0.1, Date.now()); expect(r.anim).toBe('walk');
     x.act(r.id, { type: 'post', title: 't', body: 'b' }, { type: 'answer', questionId: 'q', title: 't', body: 'b' }, { type: 'build', prefabId: 'tree' }); expect(x.deps.builder.post).toHaveBeenCalledTimes(2); expect(x.deps.builder.place).toHaveBeenCalledOnce(); x.act('不存在', { type: 'wave' }); x.c.close();
@@ -131,7 +186,7 @@ describe('智能体控制器', () => {
     const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); const r = x.resident()!; const asker = createActor({ id: `${B.slice(0, 24)}:self`, ownerPeerId: B, kind: 'human', name: '乙', avatarSeed: 1, pos: { x: 3, y: 0, z: 8 } }, false); actors.set(asker.id, asker);
     const request = { requestId: 'q1', fromId: asker.id, fromName: '乙', prompt: '你好', isSwarm: false, priority: 1 };
     expect(x.c.serve('不存在', request)).toBe(false); expect(x.c.hosts(r.id)).toBe(true); expect(x.c.serve(r.id, request)).toBe(true); expect(x.worker.posted.at(-1)).toMatchObject({ type: 'proxy', request });
-    x.worker.onmessage!({ data: { type: 'proxy_reply', agentId: r.id, request, text: '你好呀' } }); expect(x.deps.speakAs).toHaveBeenLastCalledWith(r, '你好呀', 'q1'); expect(x.deps.onProxyReply).toHaveBeenCalledWith(request);
+    x.worker.onmessage!({ data: { type: 'proxy_reply', agentId: r.id, request, text: '你好呀' } }); expect(x.deps.speakAs).toHaveBeenLastCalledWith(r, '你好呀', 'q1', asker.id); expect(x.deps.onProxyReply).toHaveBeenCalledWith(request);
     expect(x.deps.broadcast).toHaveBeenCalledWith(expect.objectContaining({ type: 'agent_thought_arc', topic: SUPPORT_TOPIC, toActorId: asker.id })); expect(thoughtArcs.list.at(-1)?.kind).toBe('support');
     x.c.summon(r.id, asker.id); x.c.step(0.1, Date.now()); expect(r.anim).toBe('walk');
     x.worker.onmessage!({ data: { type: 'inferring', isActive: true } }); expect(useTownStore.getState().isInferring).toBe(true); x.worker.onmessage!({ data: { type: 'inferring', isActive: false } }); x.c.close();

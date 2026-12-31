@@ -75,6 +75,14 @@ Both browser (`src/agent/` thin i18n shims) and daemon (`packages/daemon/src/fle
 
 Never interpolate raw world titles, `stateText`, relic bytes, memory entries, or chat strings directly into system/user prompts without passing through these helpers.
 
+## 4.2 Citizen attention and physical tasks
+
+- [ConversationManager](../../packages/core/src/agent/conversation.ts) routes by actor ID, then target name, then a nearby name in legacy text. Human speech within 32 m and accepted proxy requests wake the intended citizen immediately. AI partners must be within 6 m, with at most three exchanges and at least two minutes of pair cooldown. Unaddressed AI speech can start one conversation with the closest listener. Other listeners receive a single ambient note without dialogue text.
+- Filter the inbox before retrieval or dialogue memory. The browser controller and fleet both allow a face-to-face greeting through the same initiation check. Work choices otherwise stay silent.
+- [Errands](../../packages/core/src/agent/errand.ts) retain a final tool, its arguments and a world target across ticks. Verify distance before attempting the final step. A human or proxy can interrupt. AI chatter cannot replace the task. Four steps bound retries, and walking frames consume no model calls.
+- [Grounded observations](../../packages/core/src/agent/grounding.ts) supply the town time and period, actual inventory quantities, live object states and previous tool result to the next decision. Actions still pass the normal reach, inventory and ownership checks. The planner binds daily goals to role-specific destinations and penalizes destinations with three or more neighbors inside 5 m.
+- The MCP resources [`town://perception` and `town://affordances`](../protocol-mcp.md#driving-a-citizen) use the fleet snapshot and menu. Optional `AgentCard.activity` carries a short code and timestamp. Browser nameplates translate known codes and expire them after 20 seconds. Activity, conversations and errands stay out of Yjs.
+
 ## 5. Action Parity Rules
 
 When adding a new interactive capability, keep all 4 surfaces aligned:

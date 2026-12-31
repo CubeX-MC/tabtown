@@ -2,10 +2,14 @@ import type { ChunkKey, Vec3 } from '../adapters/index.js';
 import type { PromptMessage } from '../native/prompt.js';
 import { ANIMAL_SPECS, isAnimalSpecies } from '../protocol/ecology.js';
 import { formatSmallvilleObjectLine, getSmallvilleTemplate } from '../protocol/smallvilleCatalog.js';
-import { escapeUntrustedWorldText, fenceWorldText, wrapUntrustedArtifactText } from '../protocol/v2_1.js';
+import { escapeUntrustedWorldText, fenceWorldText } from '../protocol/v2_1.js';
 import { stripThinking } from '../thinking.js';
 import type { CoreEpisode } from './memory.js';
-import { extractFirstBalancedJson } from './toolParser.js';
+import { FACE_TO_FACE_M, PAIR_COOLDOWN_MS } from './conversation.js';
+import { crowdPenalty, type PlanAnchor } from './planner.js';
+import { GROUNDING_RULE, groundedObservation } from './grounding.js';
+import { reachFor } from './errand.js';
+import { cleanAgentSpeech, extractFirstBalancedJson } from './toolParser.js';
 
 /**
  * Pure, i18n-free Affordance Menu enumeration, salience ranking, decision prompt kernel,
@@ -13,8 +17,8 @@ import { extractFirstBalancedJson } from './toolParser.js';
  * Zero DOM / zero Three.js / zero Node imports.
  */
 export const MAX_AFFORDANCES = 8;
-export const AFFORDANCE_GREET_RADIUS = 13;
-export const AFFORDANCE_GREET_COOLDOWN_MS = 90_000;
+export const AFFORDANCE_GREET_RADIUS = FACE_TO_FACE_M;
+export const AFFORDANCE_GREET_COOLDOWN_MS = PAIR_COOLDOWN_MS;
 export const AFFORDANCE_SIT_RADIUS = 6;
 export const AFFORDANCE_WANDER_RADIUS = 11;
 
@@ -35,6 +39,7 @@ export type AffordanceKind =
   | 'start_haul'
   | 'finish_haul'
   | 'repair_artifact'
+  | 'gather_resource'
   | 'harvest_crop'
   | 'water_crop'
   | 'feed_animal'
@@ -137,6 +142,7 @@ export interface AffordanceArtifact {
   x: number;
   z: number;
   lit?: boolean;
+  occupied?: boolean;
   isPlaying?: boolean;
   isBurning?: boolean;
   durabilityRatio?: number;
@@ -253,6 +259,10 @@ export interface AffordancePerception {
   timeLabel: string;
   isTownSquare: boolean;
   activity?: string;
+  lastActionResult?: string;
+  ambient?: string;
+  anchor?: PlanAnchor;
+  resources?: readonly { nodeId: string; itemId: string; pos: { x: number; z: number }; ready: boolean; dist: number }[];
   hp?: number;
   hunger?: number;
   vitalState?: string;
@@ -357,6 +367,8 @@ export interface BuildAffordancesOptions {
   /** When true, omits options without a headless TAP tool counterpart (e.g. `read_note`). */
   headless?: boolean;
   labels?: Partial<AffordanceLabels>;
+  autonomous?: boolean;
+  shouldInitiate?: (id: string, dist: number, now: number) => boolean;
 }
 
 const near = (me: Pick<AffordancePerception, 'pos'>, p: { x: number; z: number }, radius: number) =>
@@ -396,12 +408,15 @@ export const buildCoreAffordances = (
   const { now, rng = Math.random, headless = false } = opts;
   const labels: AffordanceLabels = { ...DEFAULT_AFFORDANCE_LABELS, ...opts.labels };
   const list: Omit<CoreAffordanceOption, 'index'>[] = [];
+  const byCrowding = <T extends { x: number; z: number }>(items: readonly T[] = []) =>
+    [...items].sort((a, b) => crowdPenalty(a, me.nearby) - crowdPenalty(b, me.nearby));
+  me = { ...me, crops: byCrowding(me.crops), artifacts: byCrowding(me.artifacts), fauna: byCrowding(me.fauna) };
   const push = (opt: Omit<CoreAffordanceOption, 'index'>) => {
     if (headless && HEADLESS_UNSUPPORTED_AFFORDANCES.has(opt.kind)) return;
     if (list.length < MAX_AFFORDANCES) list.push(opt);
   };
-  const pack = me.pack ?? [];
   const packSlots = me.packSlots ?? [];
+  const pack = packSlots.length ? packSlots.map(slot => slot.itemId) : me.pack ?? [];
 
   // 1. Urgent survival / distress / rescue first so wander never overrides them
   if (me.vitalState === 'downed' || (me.hp ?? 100) <= 0) {
@@ -448,7 +463,7 @@ export const buildCoreAffordances = (
   }
 
   // 3. Direct conversation / echoes
-  const lastHeard = me.heard.at(-1);
+  const lastHeard = opts.autonomous ? undefined : me.heard.at(-1);
   if (lastHeard && (lastHeard.fromKind === 'human' || lastHeard.isAddressed)) {
     push({
       kind: 'reply',
@@ -468,6 +483,10 @@ export const buildCoreAffordances = (
         line: lastHeard,
       });
     }
+  }
+
+  if (me.anchor && !near(me, me.anchor, 3)) {
+    push({ kind: 'wander', label: labels.wander + ' → ' + me.anchor.kind, x: me.anchor.x, z: me.anchor.z });
   }
 
   // 4. Lost Media & Gramophone interactions
@@ -495,9 +514,11 @@ export const buildCoreAffordances = (
   }
 
   // 5. Ecology & workstations
+  const resource = me.resources?.find(n => n.ready && n.dist <= 14);
+  if (resource) push({ kind: 'gather_resource', label: 'Gather ' + resource.itemId, targetId: resource.nodeId, ...resource.pos });
   const ripe = me.crops?.find((c) => c.ripe && c.dist <= 12);
   if (ripe) push({ kind: 'harvest_crop', label: `Harvest ripe ${ripe.cropType}`, targetId: ripe.id, x: ripe.x, z: ripe.z });
-  const dry = me.crops?.find((c) => c.dry && c.dist <= 12);
+  const dry = me.crops?.find((c) => !c.ripe && c.dry && c.dist <= 12);
   if (dry) push({ kind: 'water_crop', label: `Water dry ${dry.cropType}`, targetId: dry.id, x: dry.x, z: dry.z });
   const yieldBeast = me.fauna?.find((a) => a.yieldReady && a.dist <= 12);
   if (yieldBeast) push({ kind: 'collect_animal_yield', label: `Collect yield from ${yieldBeast.species}`, targetId: yieldBeast.id, x: yieldBeast.x, z: yieldBeast.z });
@@ -516,8 +537,10 @@ export const buildCoreAffordances = (
     if (raw) push({ kind: 'station_insert', label: `Load ${raw} into cooking stove`, artifact: stove, itemId: raw, stationSlot: 'input' });
   }
   const workbench = (me.artifacts ?? []).find((a) => a.catalogId === 'craft_workbench' && a.dist <= 12);
-  if (workbench && (pack.filter((id) => id === 'herb').length >= 3 || pack.filter((id) => id === 'wool').length >= 2)) {
-    const recipeId = pack.filter((id) => id === 'herb').length >= 3 ? 'bandage_herbs' : 'cloth';
+  const count = (item: string) => packSlots.length
+    ? packSlots.reduce((n, s) => n + (s.itemId === item ? s.qty : 0), 0) : pack.filter(id => id === item).length;
+  if (workbench && (count('herb') >= 3 || count('wool') >= 2)) {
+    const recipeId = count('herb') >= 3 ? 'bandage_herbs' : 'cloth';
     push({ kind: 'craft_recipe', label: `Craft ${recipeId} at workbench`, artifact: workbench, recipeId });
   }
 
@@ -528,7 +551,7 @@ export const buildCoreAffordances = (
   if (fountain) push({ kind: 'wish_fountain', label: 'Make a wish at the fountain', artifact: fountain });
   const piano = (me.artifacts ?? []).find((a) => a.catalogId === 'upright_piano' && a.dist <= 12);
   if (piano) push({ kind: 'play_piano', label: 'Play a short melody on the piano', artifact: piano });
-  const benchArt = (me.artifacts ?? []).find((a) => a.propKind === 'bench' && a.dist <= 10);
+  const benchArt = (me.artifacts ?? []).find((a) => a.propKind === 'bench' && !a.occupied && a.dist <= 10);
   if (benchArt) push({ kind: 'sit', label: 'Sit on the nearby bench', artifact: benchArt });
 
   // 7. Civic / creative / social options
@@ -547,7 +570,9 @@ export const buildCoreAffordances = (
       artifact: publicArtifact,
     });
   }
-  const target = me.nearby.find((a) => a.kind !== 'sprite' && a.dist < AFFORDANCE_GREET_RADIUS && now - (mind.greeted[a.id] ?? -Infinity) > AFFORDANCE_GREET_COOLDOWN_MS);
+  const target = me.nearby.find((a) => a.kind !== 'sprite' && a.dist <= AFFORDANCE_GREET_RADIUS &&
+    now - (mind.greeted[a.id] ?? -Infinity) >= AFFORDANCE_GREET_COOLDOWN_MS &&
+    (opts.shouldInitiate?.(a.id, a.dist, now) ?? !opts.autonomous));
   if (target) {
     push({ kind: 'greet', label: labels.greet(target.name), requiresSpeech: true, targetName: target.name, targetId: target.id });
   }
@@ -588,9 +613,14 @@ export const buildCoreAffordances = (
     const bench = me.furniture.find((f) => f.prefabId === 'bench' && near(me, f, AFFORDANCE_SIT_RADIUS));
     if (bench) push({ kind: 'sit', label: labels.sitBench });
   }
-  push({ kind: 'wander', label: labels.wander });
+  if (!list.some(o => o.kind === 'wander')) push({ kind: 'wander', label: labels.wander });
   return list.slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
+
+/** If a small model narrates instead of choosing, prefer available work that needs
+ * no speech, inventory spend, construction or changes to another citizen's objects. */
+export const silentWorkFallback = <T extends { kind: AffordanceKind }>(options: readonly T[]) =>
+  options.find(o => ['wander', 'harvest_crop', 'water_crop', 'gather_resource', 'sit'].includes(o.kind));
 
 export const formatCoreOptionForTrace = (
   option: Pick<CoreAffordanceOption, 'kind' | 'label' | 'artifact'>,
@@ -642,11 +672,11 @@ export const formatCoreArtifactLine = (a: AffordanceArtifact): string => {
   if (a.lit !== undefined) flags.push(a.lit ? 'LIT' : 'OFF');
   if (a.durabilityRatio !== undefined && a.durabilityRatio < 0.75) flags.push(`HP:${Math.round(a.durabilityRatio * 100)}%`);
   if (a.relic) {
-    flags.push(`RELIC:${escapeUntrustedWorldText(a.relic.title, 28)}:${Math.round(a.relic.fade01 * 100)}%`);
+    flags.push(`RELIC:${fenceWorldText('relic', a.relic.title, 28)}:${Math.round(a.relic.fade01 * 100)}%`);
     if (a.relic.availableLocally === false) flags.push('0_SEEDERS');
   }
   const tag = flags.length ? ` [${flags.join(',')}]` : '';
-  return `${formatSmallvilleObjectLine({ ...a, lastMutatedAt: a.lastMutatedAt ?? 0 })}${tag}\n${wrapUntrustedArtifactText(a).boundary}`;
+  return `${fenceWorldText('object', formatSmallvilleObjectLine({ ...a, lastMutatedAt: a.lastMutatedAt ?? 0 }), 120)}${tag}`;
 };
 
 export const formatCorePerceptionExtras = (me: Pick<AffordancePerception, 'terrainSurface' | 'terrainSlopeTan' | 'collisionBlocked' | 'packSlots' | 'heardSounds' | 'activeHauls' | 'fadedRelics'>): string[] => {
@@ -657,19 +687,19 @@ export const formatCorePerceptionExtras = (me: Pick<AffordancePerception, 'terra
   if (me.packSlots?.length) {
     const slots = me.packSlots.slice(0, 8).map((s) =>
       s.relicTitle
-        ? `#${s.slotIndex}:${s.itemId}("${escapeUntrustedWorldText(s.relicTitle, 24)}"${s.cid ? ` cid=${s.cid.slice(0, 8)}` : ''}${s.fade01 !== undefined ? ` fade=${Math.round(s.fade01 * 100)}%` : ''})`
+        ? `#${s.slotIndex}:${s.itemId}("${fenceWorldText('relic', s.relicTitle, 24)}"${s.cid ? ` cid=${s.cid.slice(0, 8)}` : ''}${s.fade01 !== undefined ? ` fade=${Math.round(s.fade01 * 100)}%` : ''})`
         : `#${s.slotIndex}:${s.itemId}x${s.qty}`,
     ).join(', ');
     lines.push(`Pack: ${slots}`);
   }
   if (me.heardSounds?.length) {
-    lines.push(`Sounds: ${me.heardSounds.slice(0, 6).map((s) => escapeUntrustedWorldText(s.text, 90)).join(' | ')}`);
+    lines.push(`Sounds: ${me.heardSounds.slice(0, 6).map((s) => fenceWorldText('sound', s.text, 90)).join(' | ')}`);
   }
   if (me.activeHauls?.length) {
     lines.push(`Hauls: ${me.activeHauls.slice(0, 4).map((h) => `${h.artifactId} dist=${h.dist.toFixed(1)}m mass=${Math.round(h.massKg)}kg force=${Math.round(h.totalForce)} ratio=${h.loadRatio.toFixed(2)} strain=${Math.round(h.strain01 * 100)}% move=${h.canMove ? 'yes' : 'STUCK'} drain=${h.hungerDrainPerMin.toFixed(1)}/min`).join(' | ')}`);
   }
   if (me.fadedRelics?.length) {
-    lines.push(`FadedRelics: ${me.fadedRelics.slice(0, 4).map((r) => `${escapeUntrustedWorldText(r.title, 28)}(${r.tier}${r.availableLocally === false ? ',0_SEEDERS' : ''} ${r.dist.toFixed(1)}m)`).join(', ')}`);
+    lines.push(`FadedRelics: ${me.fadedRelics.slice(0, 4).map((r) => `${fenceWorldText('relic', r.title, 28)}(${r.tier}${r.availableLocally === false ? ',0_SEEDERS' : ''} ${r.dist.toFixed(1)}m)`).join(', ')}`);
   }
   return lines;
 };
@@ -691,30 +721,31 @@ export interface AffordancePromptOptions {
 
 /** Compact fenced affordance decision prompt kernel safe for local 4B models (`num_ctx = 4096`). */
 export const buildCoreAffordancePrompt = (
-  me: Pick<AffordancePerception, 'name' | 'persona' | 'vitalsLine' | 'terrainSurface' | 'terrainSlopeTan' | 'collisionBlocked' | 'packSlots' | 'heardSounds' | 'activeHauls' | 'fadedRelics' | 'artifacts'>,
+  me: Partial<Pick<AffordancePerception, 'timeLabel' | 'lastActionResult' | 'ambient' | 'crops' | 'ruins'>> & Pick<AffordancePerception, 'name' | 'persona' | 'vitalsLine' | 'terrainSurface' | 'terrainSlopeTan' | 'collisionBlocked' | 'packSlots' | 'heardSounds' | 'activeHauls' | 'fadedRelics' | 'artifacts'>,
   recalledMemories: readonly Pick<CoreEpisode, 'kind' | 'who' | 'text'>[],
   options: readonly Pick<CoreAffordanceOption, 'index' | 'label'>[],
   opts: AffordancePromptOptions = {},
 ): PromptMessage[] => {
   const safeName = escapeUntrustedWorldText(me.name, 24);
   const safePersona = escapeUntrustedWorldText(me.persona || 'Friendly town resident.', 280);
-  const menu = options.map((o) => `${o.index}. ${escapeUntrustedWorldText(o.label, 120)}`).join('\n');
+  const menu = options.map((o) => `${o.index}. ${fenceWorldText('option', o.label, 120)}`).join('\n');
   const recalled = recalledMemories
     .slice(0, 4)
     .map((e) => fenceWorldText('memory', e.who ? `${e.who}: ${e.text}` : e.text, 140))
     .join('\n');
   const extras = formatCorePerceptionExtras(me);
+  const facts = groundedObservation(me);
   const maxArt = opts.maxArtifacts ?? 8;
   const artifactsFence = me.artifacts?.length
     ? `\n\n${me.artifacts.slice(0, maxArt).map(formatCoreArtifactLine).join('\n')}`
     : '';
   const socialLine = opts.socialSummary ? `Social: ${fenceWorldText('social', opts.socialSummary, 220)}` : '';
-  const planLine = opts.activePlanGoal ? `Plan: ${escapeUntrustedWorldText(opts.activePlanGoal, 80)}` : '';
+  const planLine = opts.activePlanGoal ? `Plan: ${fenceWorldText('plan', opts.activePlanGoal, 80)}` : '';
   const peLine = opts.predictionErrorNotes?.length
     ? `Notes: ${opts.predictionErrorNotes.slice(0, 2).map((n) => fenceWorldText('memory', n, 100)).join(' | ')}`
     : '';
   const urgentLine = opts.urgentSpeaker
-    ? `PRIORITY: ${escapeUntrustedWorldText(opts.urgentSpeaker, 24)} just spoke nearby — prefer replying naturally.`
+    ? `PRIORITY: ${fenceWorldText('name', opts.urgentSpeaker, 24)} just spoke nearby — prefer replying naturally.`
     : '';
 
   const schemaHint = opts.allowEpistemicUpdate
@@ -730,6 +761,9 @@ export const buildCoreAffordancePrompt = (
         ...(planLine ? [planLine] : []),
         ...(socialLine ? [socialLine] : []),
         ...(peLine ? [peLine] : []),
+        GROUNDING_RULE,
+        'Work silently. Only a directed greeting may use speech in public chat.',
+        JSON.stringify(facts),
         ...extras,
         ...(urgentLine ? [urgentLine] : []),
         opts.menuInstruction ?? schemaHint,
@@ -766,7 +800,7 @@ export const mapAffordanceToTapTool = (
   selfPos: Vec3,
   opts: { home?: { x: number; z: number }; rng?: () => number; replyToEventId?: string } = {},
 ): { tool: string; args: Record<string, unknown> } | null => {
-  const clean = stripThinking(speech).trim().slice(0, 200);
+  const clean = cleanAgentSpeech(speech);
   const home = opts.home ?? { x: 0, z: 0 };
   const rng = opts.rng ?? Math.random;
 
@@ -774,7 +808,7 @@ export const mapAffordanceToTapTool = (
     case 'reply': {
       if (!clean) return null;
       const replyId = opts.replyToEventId ?? option.line?.id;
-      return { tool: 'say', args: { text: clean, ...(replyId ? { replyToEventId: replyId } : {}) } };
+      return { tool: 'say', args: { text: clean, targetActorId: option.targetId, targetName: option.targetName, ...(replyId ? { replyToEventId: replyId } : {}) } };
     }
     case 'echo_chat': {
       if (!option.line?.fromPeerId || !option.line.seq) return null;
@@ -782,17 +816,17 @@ export const mapAffordanceToTapTool = (
     }
     case 'restore_ruin': {
       if (!option.ruin) return null;
-      return approachIfFar(selfPos, option.ruin.x, option.ruin.z, 3.2)
+      return approachIfFar(selfPos, option.ruin.x, option.ruin.z, reachFor(option.kind))
         ?? { tool: 'restore_ruin', args: { targetKind: 'prop', targetId: option.ruin.id } };
     }
     case 'restore_relic': {
       if (!option.relicId) return null;
-      return approachIfFar(selfPos, option.x, option.z, 2.8)
+      return approachIfFar(selfPos, option.x, option.z, reachFor(option.kind))
         ?? { tool: 'restore_relic', args: { relicId: option.relicId } };
     }
     case 'join_ritual': {
       if (!option.blueprint) return null;
-      return approachIfFar(selfPos, option.blueprint.x, option.blueprint.z, 3.0)
+      return approachIfFar(selfPos, option.blueprint.x, option.blueprint.z, reachFor(option.kind))
         ?? { tool: 'join_ritual', args: { blueprintPropId: option.blueprint.id } };
     }
     case 'distress_call':
@@ -801,88 +835,92 @@ export const mapAffordanceToTapTool = (
       return option.itemId ? { tool: 'consume_item', args: { itemId: option.itemId } } : null;
     case 'revive_actor':
       if (!option.targetId || !option.itemId) return null;
-      return approachIfFar(selfPos, option.x, option.z, 2.2)
+      return approachIfFar(selfPos, option.x, option.z, reachFor(option.kind))
         ?? { tool: 'revive_actor', args: { targetActorId: option.targetId, itemId: option.itemId } };
     case 'assist_haul':
       if (!option.targetId) return null;
-      return approachIfFar(selfPos, option.x, option.z, 2.6)
+      return approachIfFar(selfPos, option.x, option.z, reachFor(option.kind))
         ?? { tool: 'assist_haul', args: { artifactId: option.targetId } };
     case 'start_haul':
       if (!option.artifact) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.4)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'start_haul', args: { artifactId: option.artifact.artifactId } };
     case 'finish_haul':
       if (!option.targetId) return null;
       return { tool: 'finish_haul', args: { artifactId: option.targetId, x: option.x ?? selfPos.x, z: option.z ?? selfPos.z } };
     case 'repair_artifact':
       if (!option.artifact || !option.itemId) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.4)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'repair_artifact', args: { artifactId: option.artifact.artifactId, itemId: option.itemId } };
+    case 'gather_resource':
+      if (!option.targetId) return null;
+      return approachIfFar(selfPos, option.x, option.z, reachFor(option.kind))
+        ?? { tool: 'gather_resource', args: { nodeId: option.targetId } };
     case 'harvest_crop':
       if (!option.targetId) return null;
-      return approachIfFar(selfPos, option.x, option.z, 2.4)
+      return approachIfFar(selfPos, option.x, option.z, reachFor(option.kind))
         ?? { tool: 'harvest_crop', args: { plotId: option.targetId } };
     case 'water_crop':
       if (!option.targetId) return null;
-      return approachIfFar(selfPos, option.x, option.z, 2.4)
+      return approachIfFar(selfPos, option.x, option.z, reachFor(option.kind))
         ?? { tool: 'water_crop', args: { plotId: option.targetId } };
     case 'feed_animal':
       if (!option.targetId || !option.itemId) return null;
-      return approachIfFar(selfPos, option.x, option.z, 2.6)
+      return approachIfFar(selfPos, option.x, option.z, reachFor(option.kind))
         ?? { tool: 'feed_animal', args: { animalId: option.targetId, itemId: option.itemId } };
     case 'collect_animal_yield':
       if (!option.targetId) return null;
-      return approachIfFar(selfPos, option.x, option.z, 2.4)
+      return approachIfFar(selfPos, option.x, option.z, reachFor(option.kind))
         ?? { tool: 'collect_animal', args: { animalId: option.targetId } };
     case 'station_insert':
       if (!option.artifact || !option.itemId) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.4)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'station_insert', args: { artifactId: option.artifact.artifactId, slot: option.stationSlot === 'fuel' ? 'fuel' : 'input', itemId: option.itemId, qty: 1 } };
     case 'station_take':
       if (!option.artifact) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.4)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'station_take', args: { artifactId: option.artifact.artifactId, slot: option.stationSlot ?? 'output' } };
     case 'craft_recipe':
       if (!option.artifact || !option.recipeId) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.4)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'craft_recipe', args: { artifactId: option.artifact.artifactId, recipeId: option.recipeId, count: 1 } };
     case 'gramophone_insert':
       if (!option.artifact || option.slotIndex === undefined) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.4)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'gramophone_insert', args: { artifactId: option.artifact.artifactId, slotIndex: option.slotIndex } };
     case 'gramophone_eject':
       if (!option.artifact) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.4)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'gramophone_eject', args: { artifactId: option.artifact.artifactId } };
     case 'gramophone_toggle':
       if (!option.artifact) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.4)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'gramophone_toggle', args: { artifactId: option.artifact.artifactId } };
     case 'shelf_insert':
       if (!option.artifact || option.slotIndex === undefined) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.4)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'shelf_insert', args: { artifactId: option.artifact.artifactId, backpackSlotIndex: option.slotIndex } };
     case 'shelf_take':
       if (!option.artifact) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.4)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'shelf_take', args: { artifactId: option.artifact.artifactId, sourceSlotIndex: option.slotIndex ?? 0 } };
     case 'toggle_lamp':
       if (!option.artifact) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.8)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'toggle_lamp', args: { artifactId: option.artifact.artifactId } };
     case 'wish_fountain':
       if (!option.artifact) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 4.2)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'wish_fountain', args: { artifactId: option.artifact.artifactId } };
     case 'play_piano':
       if (!option.artifact) return null;
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.6)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? { tool: 'play_piano', args: { artifactId: option.artifact.artifactId, ...(clean ? { phrase: clean.slice(0, 80) } : {}) } };
     case 'mutate_artifact': {
       if (!option.artifact) return null;
       const tpl = getSmallvilleTemplate(option.artifact.catalogId);
       const qa = tpl?.quickActions[0];
-      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 3.0)
+      return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
         ?? {
           tool: 'mutate_artifact',
           args: {
@@ -926,16 +964,17 @@ export const mapAffordanceToTapTool = (
       return { tool: 'answer_library', args: { questionId: option.note.id, answer: clean.slice(0, 800) } };
     case 'greet':
       if (!clean) return null;
-      return { tool: 'say', args: { text: clean } };
+      return { tool: 'say', args: { text: clean, targetActorId: option.targetId, targetName: option.targetName } };
     case 'travel_chunk':
       return option.chunkTarget ? { tool: 'travel_chunk', args: { ...option.chunkTarget } } : null;
     case 'sit':
       if (option.artifact) {
-        return approachIfFar(selfPos, option.artifact.x, option.artifact.z, 2.4)
+        return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
           ?? { tool: 'sit', args: { artifactId: option.artifact.artifactId } };
       }
       return { tool: 'sit', args: {} };
     case 'wander': {
+      if (option.x !== undefined && option.z !== undefined) return { tool: 'move_to', args: { x: option.x, z: option.z } };
       const angle = rng() * Math.PI * 2;
       const radius = 5 + rng() * (AFFORDANCE_WANDER_RADIUS - 5);
       return {

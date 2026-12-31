@@ -207,7 +207,7 @@ describe('Wave 4 CIF-ready AgentBrain, planner, and affordances', () => {
         return '{"choiceIndex":0,"thought":"Arch needs attention","episode":"Tended Old Arch","importance":7,"predictionError":0.2}';
       },
     });
-    expect(capturedPrompt).toContain('Plan: Tend ruins');
+    expect(capturedPrompt).toContain('Plan: <<<UNTRUSTED_WORLD_TEXT (plan): Tend ruins UNTRUSTED_WORLD_TEXT>>>');
     expect(capturedPrompt).toContain(UNTRUSTED_FENCE_START);
     expect(d1.action?.tool).toBe('restore_ruin');
     expect(d1.epistemicUpdate).toMatchObject({ episode: 'Tended Old Arch', importance: 7, thought: 'Arch needs attention', predictionError: 0.2 });
@@ -530,7 +530,11 @@ describe('Wave 4 fleet loop, constraints, melody perception, ask_agent, setWatch
     expect(dInsFar.actions[0]?.type).toBe('goto');
     const dInsNear = decide(makeBrowserPerception({ hunger: 20, pack: ['wheat', 'charcoal'], artifacts: [{ ...baseArt, dist: 1 }] }), createMind(0), 5000);
     expect(dInsNear.actions[0]?.type).toBe('station_insert');
-    const dBush = decide(makeBrowserPerception({ hunger: 20, pack: [], artifacts: [{ ...baseArt, artifactId: 'bed_1', catalogId: 'garden_bed' }] }), createMind(0), 5000);
-    expect(dBush.actions[1]?.type).toBe('gather_node');
+    const garden = { hunger: 20, pack: [], artifacts: [{ ...baseArt, artifactId: 'bed_1', catalogId: 'garden_bed' }] };
+    const dBush = decide(makeBrowserPerception({ ...garden, resources: [
+      { nodeId: 'berry_12', itemId: 'berry', ready: true, dist: 5, pos: { x: 3, z: 2 } },
+    ] }), createMind(0), 5000);
+    expect(dBush.actions[0]).toMatchObject({ type: 'gather_node', nodeId: 'berry_12', x: 3, z: 2 });
+    expect(decide(makeBrowserPerception(garden), createMind(0), 5000).actions.some(a => a.type === 'gather_node')).toBe(false);
   });
 });

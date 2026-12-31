@@ -50,7 +50,4 @@ export const skyAt = (worldTimeSeconds: number): SkyBlend => {
 export const WEATHER_LABEL: Record<Weather, string> = { sunny: t('晴'), dusk: t('黄昏'), night: t('夜晚'), rain: t('小雨') };
 
 /** 以清晨 6 点为一天起点的钟面时间 */
-export const clockLabel = (worldTimeSeconds: number): string => {
-  const minutes = Math.floor(((worldTimeSeconds % DAY_LENGTH_S) / DAY_LENGTH_S) * 1440 + 360) % 1440;
-  return `${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`;
-};
+export { townTimeLabel as clockLabel } from '../../packages/core/src/agent/grounding';

@@ -1,3 +1,6 @@
+import { silentWorkFallback } from '../../packages/core/src/agent/affordances';
+import { bindPlanAnchors } from '../../packages/core/src/agent/planner';
+import { matchGreetingToClock } from '../../packages/core/src/agent/grounding';
 import { createBridgeEngine } from './engines/bridgeEngine';
 import { applyAffordance, buildAffordances, createMind, decide, formatOptionForTrace, shouldAttend, type Decision, type Mind } from './engines/fsmEngine';
 import { createPriorityQueue, INFERENCE_PRIORITY } from '../../packages/core/src/agent/priorityQueue';
@@ -54,6 +57,7 @@ interface Agent {
   social: SocialLedger;
   dialogues: Map<string, DialogueTurn[]>;
   isBusy: boolean;
+  pendingHuman?: Perception;
   inbox: { line: HeardLine; at: number }[];
   minutesAt: number;
   lastAffordanceAt: number;
@@ -277,30 +281,11 @@ const noteReading = (me: Perception, agent: Agent, title: string) => {
   addHighlight(me.agentId, agent, { kind: 'encounter', chunk: me.chunk, pos: { ...me.pos }, rawSummary: title });
 };
 
-const episodeOf = (action: AgentAction, me: Perception, hasRead: boolean): Omit<Episode, 'at'> | null => {
-  switch (action.type) {
-    case 'say': {
-      if (hasRead && !action.toId) return null;
-      const target = me.nearby.find((n) => n.id === action.toId);
-      return { kind: 'said', who: target?.name, entities: target?.peerId ? [target.peerId] : [], chunk: me.chunk, pos: { ...me.pos }, text: action.text };
-    }
-    case 'answer': return { kind: 'answered', chunk: me.chunk, text: action.title, importance: 7 };
-    case 'post': return { kind: 'posted', chunk: me.chunk, text: action.title, importance: 6 };
-    case 'build': return { kind: 'built', chunk: me.chunk, text: action.prefabId === 'tree' ? t('一棵树') : t('一张长椅'), importance: 5 };
-    case 'build_blueprint': return { kind: 'built', chunk: me.chunk, text: action.label || action.blueprintId, importance: 6 };
-    case 'place_voxel': return { kind: 'built', chunk: me.chunk, text: t('一块体素砖'), importance: 4 };
-    case 'create_artifact': return { kind: 'posted', chunk: me.chunk, text: action.name, importance: 6 };
-    case 'restore_ruin': return { kind: 'restored', chunk: me.chunk, pos: { x: action.x, y: 0, z: action.z }, text: t('铭记了一处褪色遗迹'), importance: 7 };
-    case 'restore_relic': return { kind: 'restored', chunk: me.chunk, pos: { x: action.x, y: 0, z: action.z }, text: `restored relic ${action.relicId}`, importance: 7 };
-    case 'repair_artifact': return { kind: 'built', chunk: me.chunk, pos: { x: action.x, y: 0, z: action.z }, text: `repaired ${action.artifactId}`, importance: 6 };
-    case 'assist_haul': return { kind: 'built', chunk: me.chunk, pos: { x: action.x, y: 0, z: action.z }, text: `helped haul ${action.artifactId}`, importance: 6 };
-    case 'gramophone_insert': return { kind: 'posted', chunk: me.chunk, text: `played disc on ${action.artifactId}`, importance: 5 };
-    case 'toggle_lamp': return { kind: 'built', chunk: me.chunk, text: `toggled lamp ${action.artifactId}`, importance: 4 };
-    case 'wish_fountain': return { kind: 'restored', chunk: me.chunk, text: `wished at ${action.artifactId}`, importance: 5 };
-    case 'play_piano': return { kind: 'posted', chunk: me.chunk, text: `played piano ${action.phrase ?? ''}`.trim(), importance: 5 };
-    case 'echo_chat': return { kind: 'echoed', chunk: me.chunk, text: t('附议了一条广场发言'), importance: 4 };
-    default: return null;
-  }
+/** World changes enter memory only through the controller's result, never from a proposed action. */
+const speechEpisode = (action: AgentAction, me: Perception): Omit<Episode, 'at'> | null => {
+  if (action.type !== 'say') return null;
+  const target = me.nearby.find(n => n.id === action.toId);
+  return { kind: 'said', who: target?.name, entities: target?.peerId ? [target.peerId] : [], chunk: me.chunk, pos: { ...me.pos }, text: action.text };
 };
 
 /** 没说出来的话就不说；只有真人当面问起时，用一个问号表示“没听懂”，绝不拿套话顶替 */
@@ -311,10 +296,8 @@ const withoutSpeech = ({ actions, speech }: Decision): AgentAction[] =>
   });
 
 const priorityForSpeech = (me: Perception, decision: Decision): number => {
-  const { speech, actions } = decision;
+  const { speech } = decision;
   if (!speech) return INFERENCE_PRIORITY.autonomous;
-  const target = actions[speech.actionIndex];
-  if (target?.type === 'say' && target.replyTo) return INFERENCE_PRIORITY.humanDirect;
   if (speech.kind === 'reply') {
     const line = me.heard.find((h) => h.fromId === speech.toId);
     if (line?.fromKind === 'human') return INFERENCE_PRIORITY.humanDirect;
@@ -330,6 +313,7 @@ const peerNamesOf = (me: Perception): Record<string, string> =>
 const writeSpeech = async (me: Perception, agent: Agent, decision: Decision): Promise<{ actions: AgentAction[]; thought: string | null }> => {
   const { speech, actions } = decision;
   if (!speech) return { actions, thought: null };
+  if (speech.kind === 'comment') return { actions: withoutSpeech(decision), thought: null };
   const active = engine;
   if (!active) return { actions: withoutSpeech(decision), thought: null };
   try {
@@ -337,7 +321,8 @@ const writeSpeech = async (me: Perception, agent: Agent, decision: Decision): Pr
     const dialogue = speech.toId ? agent.dialogues.get(speech.toId) : undefined;
     const messages = buildPrompt(me, agent.memory, speech, { social: agent.social, dialogue, peerNames: peerNamesOf(me) });
     const result = await enqueueGenerateResult(priorityForSpeech(me, decision), `speech:${me.agentId}`, active, messages, MAX_TOKENS[speech.kind]);
-    const text = cleanOutput(result.answer, speech.kind);
+    const clean = cleanOutput(result.answer, speech.kind);
+    const text = speech.kind === 'answer' ? clean : matchGreetingToClock(clean, me.timeLabel);
     if (!text) return { actions: withoutSpeech(decision), thought: result.thought };
     return {
       thought: result.thought,
@@ -358,7 +343,7 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
   if (!active || me.isMoving || now < agent.mind.restUntil) return false;
   if (now - agent.lastAffordanceAt < AFFORDANCE_MIN_GAP_MS) return false;
   if (!computeBudget.canThink(me.agentId, now)) return false;
-  const options = buildAffordances(me, agent.mind, now);
+  const options = buildAffordances({ ...me, heard: [] }, agent.mind, now);
   if (!options.length) return false;
   const activeGoal = plannerEnabled ? activePlanBlock(agent.plan, me.timeLabel) : null;
   if (activeGoal) {
@@ -382,18 +367,14 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
     );
     if (!agents.has(me.agentId)) return true;
     const picked = parseAffordanceOutput(result.answer, options.length - 1);
-    if (!picked) {
-      if (result.thought) {
-        post({
-          type: 'actions',
-          agentId: me.agentId,
-          actions: [{ type: 'thought_trace', summary: result.thought.slice(0, 280), activeGoal: me.activity || 'affordance', choices: options.map(formatOptionForTrace) }],
-        });
-      }
-      return true;
-    }
-    const option = options[picked.choiceIndex]!;
-    const applied = applyAffordance(me, agent.mind, option, picked.speech, now);
+    if (agent.pendingHuman) return true;
+    const option = picked ? options[picked.choiceIndex] : silentWorkFallback(options);
+    if (!option) return true;
+    const words = picked?.speech ?? '';
+    const speech = option.kind === 'greet' ? matchGreetingToClock(words, me.timeLabel) : words;
+    const applied = applyAffordance(me, agent.mind, option, speech, now);
+    // A menu choice is a proposal. Only a directed greeting may produce public speech.
+    applied.actions = applied.actions.filter(a => a.type !== 'say' || (option.kind === 'greet' && !!a.toId));
     agent.mind = applied.mind;
     if (option.line) {
       agent.inbox = agent.inbox.filter((m) => m.line.id !== option.line!.id);
@@ -409,7 +390,7 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
       },
     ];
     actions.forEach((action) => {
-      const episode = episodeOf(action, me, false);
+      const episode = speechEpisode(action, me);
       if (episode) record(me.agentId, agent, episode);
       if (action.type === 'say' && action.toId) pushDialogue(agent, action.toId, { role: 'self', name: me.name, text: action.text });
     });
@@ -420,7 +401,7 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
     console.warn('[agent] Affordance 决策失败', err);
     return true;
   } finally {
-    agent.isBusy = false;
+    releaseAgent(agent);
   }
 };
 
@@ -437,8 +418,17 @@ const consumeHandledInbox = (agent: Agent, decision: Decision, heardList: readon
   }
 };
 
+// During a slow generation a human can arrive even while ordinary perception ticks are paused.
+const releaseAgent = (agent: Agent) => {
+  agent.isBusy = false;
+  const pending = agent.pendingHuman;
+  if (!pending) return;
+  agent.pendingHuman = undefined;
+  if (agents.get(pending.agentId) === agent) void think({ ...pending, heard: [] });
+};
+
 const think = async (seen: Perception) => {
-  let me = seen;
+  let me = { ...seen, heard: seen.heard.filter(line => line.fromKind === 'human' || shouldAttend(line)) };
   const agent = agentOf(me.agentId);
   agent.lastSeen = me;
   noticeChats(me, agent);
@@ -456,11 +446,15 @@ const think = async (seen: Perception) => {
     ...agent.inbox.filter((m) => now - m.at < ttl),
     ...me.heard.filter((line) => shouldAttend(line)).map((line) => ({ line, at: now })),
   ];
-  if (agent.isBusy) return;
+  if (agent.isBusy) {
+    if (me.heard.some(h => h.fromKind === 'human' && h.isAddressed)) agent.pendingHuman = me;
+    return;
+  }
   if (plannerEnabled) {
     if (!agent.plan.length) agent.plan = buildDeterministicDayPlan(me, agent.social);
+    agent.plan = bindPlanAnchors(agent.plan, me);
     const block = activePlanBlock(agent.plan, me.timeLabel);
-    if (block) me = { ...me, activity: me.activity || block.goal };
+    if (block) me = { ...me, anchor: block.anchor, home: block.anchor ?? me.home, activity: me.activity || block.goal };
   }
   const currentHeard = agent.inbox.map((m) => m.line);
   // 没有急需回应的消息时，有真模型就优先使用 Affordance Menu 自主决策（覆盖附近人/物件/遗迹/生存/搬运/唱片/声音）
@@ -496,7 +490,7 @@ const think = async (seen: Perception) => {
     const { actions, thought } = await writeSpeech({ ...me, heard: currentHeard }, agent, decision);
     if (!agents.has(me.agentId)) return;
     actions.forEach((action) => {
-      const episode = episodeOf(action, me, !!readTitle);
+      const episode = speechEpisode(action, me);
       if (episode) record(me.agentId, agent, episode);
       if (action.type === 'say' && action.toId) {
         pushDialogue(agent, action.toId, { role: 'self', name: me.name, text: action.text });
@@ -514,7 +508,7 @@ const think = async (seen: Perception) => {
     }
     post({ type: 'actions', agentId: me.agentId, actions });
   } finally {
-    agent.isBusy = false;
+    releaseAgent(agent);
   }
 };
 
@@ -531,14 +525,14 @@ const runDayPlanAndReflect = async (me: Perception, agent: Agent, now: number) =
         const raw = await enqueueGenerate(INFERENCE_PRIORITY.reflection, `plan:${me.agentId}`, active, buildDayPlanPrompt(me, agent.memory, agent.social), 180);
         const parsed = parseDayPlan(raw);
         if (parsed && agents.has(me.agentId)) {
-          agent.plan = parsed;
-          const block = activePlanBlock(parsed, me.timeLabel);
+          agent.plan = bindPlanAnchors(parsed, me);
+          const block = activePlanBlock(agent.plan, me.timeLabel);
           if (block) {
             post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'thought_trace', summary: block.goal, activeGoal: block.preferredKind }] });
           }
         }
       } catch { /* 保留确定性日程兜底 */ } finally {
-        agent.isBusy = false;
+        releaseAgent(agent);
       }
     }
   }
@@ -557,7 +551,7 @@ const runDayPlanAndReflect = async (me: Perception, agent: Agent, now: number) =
   } catch (err) {
     console.warn('[agent] 反思生成失败，留待下轮', err);
   } finally {
-    agent.isBusy = false;
+    releaseAgent(agent);
   }
 };
 
@@ -577,7 +571,7 @@ const writeMinutes = async (me: Perception, agent: Agent, now: number) => {
   } catch (err) {
     console.warn('[agent] 纪要生成失败，留待下次', err);
   } finally {
-    agent.isBusy = false;
+    releaseAgent(agent);
   }
 };
 
@@ -644,7 +638,7 @@ const answerProxy = async (request: ProxyRequest, me: Perception) => {
         { social: agent.social, dialogue, peerNames: peerNamesOf(me) },
       );
       const result = await enqueueGenerateResult(INFERENCE_PRIORITY.proxyService, `proxy:${request.requestId}`, active, messages, MAX_TOKENS.reply, undefined, request.priority);
-      text = cleanOutput(result.answer, 'reply');
+      text = matchGreetingToClock(cleanOutput(result.answer, 'reply'), me.timeLabel);
       if (result.thought && agents.has(me.agentId)) {
         post({
           type: 'actions',

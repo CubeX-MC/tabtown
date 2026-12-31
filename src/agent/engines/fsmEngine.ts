@@ -7,6 +7,7 @@ import {
   type AffordanceLabels,
   type CoreAffordanceOption,
 } from '../../../packages/core/src/agent/affordances';
+import { FACE_TO_FACE_M, MAX_DYADIC_TURNS, PAIR_COOLDOWN_MS } from '../../../packages/core/src/agent/conversation';
 import { getSmallvilleTemplate } from '../../../packages/core/src/protocol/smallvilleCatalog';
 import { ANIMAL_SPECS, isAnimalSpecies } from '../../../packages/core/src/protocol/ecology';
 import { t } from '../../i18n';
@@ -16,14 +17,14 @@ import { t } from '../../i18n';
  * - 兼容规则状态机 decide()，供测试与兜底使用；
  * - 接入真模型时，内核结合感知动态生成 3–5 个合法选项（含铭记遗迹、附议、参与共鸣、跨区块探索），
  *   小模型只需单选 { choiceIndex, speech? }，外部强脑可扩展结构化工具调用。
- * - v2.0 已移除全区硬禁言 isHushed；AI-to-AI 放宽至动态 8 轮，并加入话题收敛检测。
+ * - 会话管理器在进入工作线程前按距离、收件人和会话状态筛选发言。
  */
 
-const GREET_RADIUS = 13;
-const GREET_COOLDOWN_MS = 90_000;
+const GREET_RADIUS = FACE_TO_FACE_M;
+const GREET_COOLDOWN_MS = PAIR_COOLDOWN_MS;
 const SPEAK_GAP_MS = 2_500;
-const TURN_WINDOW_MS = 3 * 60_000;
-export const MAX_TURNS_WITH_AGENT = 8;
+const TURN_WINDOW_MS = PAIR_COOLDOWN_MS;
+export const MAX_TURNS_WITH_AGENT = MAX_DYADIC_TURNS;
 /** 对人即时回应；智能体之间保持自然流畅节奏 */
 const AGENT_REPLY_GAP_MS = 2_200;
 const READ_INTERVAL_MS = 70_000;
@@ -33,7 +34,6 @@ const BUILD_INTERVAL_MS = 10 * 60_000;
 const RESTORE_COOLDOWN_MS = 60_000;
 const ARRIVE_RADIUS = 3;
 const WANDER_RADIUS = 11;
-const INTERJECT_CHANCE = 0.85;
 
 const BOARD = { x: 7.2, z: -6.4 };
 const LIBRARY = { x: -17, z: -10 };
@@ -45,6 +45,7 @@ interface Talk {
   at: number;
   topic: string;
   lastText?: string;
+  lastEventId?: string;
   ended?: boolean;
 }
 
@@ -139,9 +140,8 @@ export const isConversationConverged = (prevText: string | undefined, nextText: 
   return a === b || (a.length >= 6 && (a.includes(b) || b.includes(a)));
 };
 
-/** 没被点名也不是最近的听者时，按适中概率插话参与群体讨论 */
-export const shouldAttend = (line: HeardLine, rng: Rng = Math.random): boolean =>
-  line.isAddressed || rng() < INTERJECT_CHANCE;
+/** 旁听内容永不进入对话队列。 */
+export const shouldAttend = (line: HeardLine, _rng?: Rng): boolean => line.isAddressed;
 
 const activeTalk = (mind: Mind, id: string, now: number): Talk | null => {
   const talk = mind.talks[id];
@@ -152,14 +152,13 @@ const pickSmallvilleArtifact = (me: Perception): ArtifactBrief | undefined =>
   pickCoreSmallvilleArtifact(me) as ArtifactBrief | undefined;
 
 const decideReply = (me: Perception, mind: Mind, now: number): Decision | null => {
-  if (now - mind.spokeAt < SPEAK_GAP_MS) return null;
-  const line = me.heard.findLast((h) => {
+  const unheard = me.heard.filter(h => !h.id || mind.talks[h.fromId]?.lastEventId !== h.id);
+  const line = unheard.findLast(h => h.fromKind === 'human' && h.isAddressed) ?? unheard.findLast((h) => {
     const talk = activeTalk(mind, h.fromId, now);
     const turns = talk?.turns ?? 0;
-    if (h.fromKind === 'human') return true;
+    if (h.fromKind === 'human') return h.isAddressed;
     if (!h.isAddressed) return false;
     if (talk?.ended || isConversationConverged(talk?.lastText, h.text)) return false;
-    // 动态 8 轮上限 + 舒适间隔，允许完成讨价还价、协作商议与谣言传播
     return turns < MAX_TURNS_WITH_AGENT && now - mind.spokeAt >= AGENT_REPLY_GAP_MS;
   });
   if (!line) return null;
@@ -172,7 +171,7 @@ const decideReply = (me: Perception, mind: Mind, now: number): Decision | null =
       spokeAt: now,
       restUntil: now + 4_000,
       greeted: { ...mind.greeted, [line.fromId]: now },
-      talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic, lastText: line.text, ended } },
+      talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic, lastEventId: line.id, lastText: line.text, ended } },
     },
     actions: [{ type: 'say', text: '', toId: line.fromId, topic, ...(line.id && { replyTo: line.id }) }],
     speech: { kind: 'reply', toName: line.fromName, toId: line.fromId, prompt: line.text, actionIndex: 0 },
@@ -181,7 +180,7 @@ const decideReply = (me: Perception, mind: Mind, now: number): Decision | null =
 
 const decideGreeting = (me: Perception, mind: Mind, now: number): Decision | null => {
   if (now - mind.spokeAt < SPEAK_GAP_MS * 2) return null;
-  const target = me.nearby.find((a) => a.kind !== 'sprite' && a.dist < GREET_RADIUS && now - (mind.greeted[a.id] ?? -Infinity) > GREET_COOLDOWN_MS);
+  const target = me.nearby.find((a) => a.kind !== 'sprite' && a.dist <= GREET_RADIUS && (me.greetingIds?.includes(a.id) ?? true) && now - (mind.greeted[a.id] ?? -Infinity) >= GREET_COOLDOWN_MS);
   if (!target) return null;
   const approach = target.dist > ARRIVE_RADIUS
     ? [{ type: 'goto' as const, x: target.pos.x + (me.pos.x - target.pos.x) * 0.35, z: target.pos.z + (me.pos.z - target.pos.z) * 0.35 }]
@@ -216,8 +215,8 @@ const finishErrand = (me: Perception, mind: Mind, now: number): Decision | null 
   if (errand.kind === 'read') {
     return {
       mind: { ...done, readIds: [...mind.readIds, errand.note.id].slice(-50) },
-      actions: [{ type: 'say', text: '', topic: errand.note.title }],
-      speech: { kind: 'comment', toName: errand.note.author, prompt: `《${errand.note.title}》${errand.note.body}`, actionIndex: 0 },
+      actions: [],
+      speech: null,
     };
   }
   return {
@@ -246,6 +245,9 @@ const SIT_RADIUS = 6;
 const wander = (me: Perception, mind: Mind, now: number, rng: Rng): Decision => {
   if (me.isTownSquare && now >= mind.nextBuildAt && me.kind === 'agent') {
     return { mind: { ...mind, nextBuildAt: now + BUILD_INTERVAL_MS }, actions: [{ type: 'build', prefabId: rng() < 0.5 ? 'tree' : 'bench' }], speech: null };
+  }
+  if (me.anchor && !near(me, me.anchor, 3)) {
+    return { mind: { ...mind, restUntil: now + 5_000 }, actions: [{ type: 'goto', x: me.anchor.x, z: me.anchor.z }], speech: null };
   }
   const sv = pickSmallvilleArtifact(me);
   if (sv && rng() < 0.45) {
@@ -280,11 +282,11 @@ const survival = (me: Perception, mind: Mind): Decision | null => {
     return { mind, actions: [{ type: 'distress_call' }], speech: null };
   }
   const fallen = me.nearby.find((n) => n.vitalState === 'downed');
-  if (fallen) {
-    const food = (me.pack ?? []).find((id) => id === 'bandage' || id === 'cooked_meat' || id === 'bread' || id === 'herb_tea' || id === 'cooked_egg') ?? 'cooked_meat';
+  const aid = (me.pack ?? []).find((id) => id === 'bandage' || id === 'cooked_meat' || id === 'bread' || id === 'herb_tea' || id === 'cooked_egg');
+  if (fallen && aid) {
     return {
       mind: { ...mind, restUntil: 0 },
-      actions: fallen.dist > 2.2 ? [{ type: 'goto', x: fallen.pos.x, z: fallen.pos.z }] : [{ type: 'revive_actor', targetId: fallen.id, itemId: food }],
+      actions: [...(fallen.dist > 2.2 ? [{ type: 'goto' as const, x: fallen.pos.x, z: fallen.pos.z }] : []), { type: 'revive_actor', targetId: fallen.id, itemId: aid }],
       speech: null,
     };
   }
@@ -300,17 +302,15 @@ const survival = (me: Perception, mind: Mind): Decision | null => {
     if (stove && raw && fuel) {
       return {
         mind,
-        actions: stove.dist > 2.4
-          ? [{ type: 'goto', x: stove.x, z: stove.z }]
-          : [
+        actions: [...(stove.dist > 2.4 ? [{ type: 'goto' as const, x: stove.x, z: stove.z }] : []),
             { type: 'station_insert', artifactId: stove.artifactId, slot: 'input', itemId: raw, qty: 1 },
             { type: 'station_insert', artifactId: stove.artifactId, slot: 'fuel', itemId: fuel, qty: 1 },
           ],
         speech: null,
       };
     }
-    const bush = me.artifacts?.find((a) => a.catalogId === 'garden_bed');
-    if (bush) return { mind, actions: [{ type: 'goto', x: bush.x, z: bush.z }, { type: 'gather_node', nodeId: 'berry', x: bush.x, z: bush.z }], speech: null };
+    const bush = me.resources?.find(n => n.ready && n.itemId === 'berry');
+    if (bush) return { mind, actions: [{ type: 'gather_node', nodeId: bush.nodeId, x: bush.pos.x, z: bush.pos.z }], speech: null };
   }
   return null;
 };
@@ -318,11 +318,11 @@ const survival = (me: Perception, mind: Mind): Decision | null => {
 const ecology = (me: Perception, mind: Mind): Decision | null => {
   const ripe = me.crops?.find((c) => c.ripe);
   if (ripe) {
-    return { mind, actions: ripe.dist > 2.4 ? [{ type: 'goto', x: ripe.x, z: ripe.z }] : [{ type: 'harvest_crop', plotId: ripe.id }], speech: null };
+    return { mind, actions: [...(ripe.dist > 2.4 ? [{ type: 'goto' as const, x: ripe.x, z: ripe.z }] : []), { type: 'harvest_crop', plotId: ripe.id }], speech: null };
   }
   const dry = me.crops?.find((c) => c.dry);
   if (dry) {
-    return { mind, actions: dry.dist > 2.4 ? [{ type: 'goto', x: dry.x, z: dry.z }] : [{ type: 'water_crop', plotId: dry.id }], speech: null };
+    return { mind, actions: [...(dry.dist > 2.4 ? [{ type: 'goto' as const, x: dry.x, z: dry.z }] : []), { type: 'water_crop', plotId: dry.id }], speech: null };
   }
   const seed = (me.pack ?? []).find((id) => id === 'wheat_seed' || id === 'herb_seed' || id === 'berry');
   if (seed && me.isTownSquare) {
@@ -333,15 +333,15 @@ const ecology = (me: Perception, mind: Mind): Decision | null => {
   const food = hungryBeast && isAnimalSpecies(hungryBeast.species) && (me.pack ?? []).find((id) =>
     (ANIMAL_SPECS[hungryBeast.species as keyof typeof ANIMAL_SPECS].favoriteFood as readonly string[]).includes(id));
   if (hungryBeast && food) {
-    return { mind, actions: hungryBeast.dist > 2.6 ? [{ type: 'goto', x: hungryBeast.x, z: hungryBeast.z }] : [{ type: 'feed_animal', animalId: hungryBeast.id, itemId: food }], speech: null };
+    return { mind, actions: [...(hungryBeast.dist > 2.6 ? [{ type: 'goto' as const, x: hungryBeast.x, z: hungryBeast.z }] : []), { type: 'feed_animal', animalId: hungryBeast.id, itemId: food }], speech: null };
   }
   const yieldBeast = me.fauna?.find((a) => a.yieldReady);
   if (yieldBeast) {
-    return { mind, actions: yieldBeast.dist > 2.4 ? [{ type: 'goto', x: yieldBeast.x, z: yieldBeast.z }] : [{ type: 'collect_animal', animalId: yieldBeast.id }], speech: null };
+    return { mind, actions: [...(yieldBeast.dist > 2.4 ? [{ type: 'goto' as const, x: yieldBeast.x, z: yieldBeast.z }] : []), { type: 'collect_animal', animalId: yieldBeast.id }], speech: null };
   }
   if ((me.hunger ?? 100) < 55) {
     const prey = me.fauna?.find((a) => a.adult);
-    if (prey) return { mind, actions: prey.dist > 2.2 ? [{ type: 'goto', x: prey.x, z: prey.z }] : [{ type: 'hunt_animal', animalId: prey.id }], speech: null };
+    if (prey) return { mind, actions: [...(prey.dist > 2.2 ? [{ type: 'goto' as const, x: prey.x, z: prey.z }] : []), { type: 'hunt_animal', animalId: prey.id }], speech: null };
   }
   const stove = me.artifacts?.find((a) => a.catalogId === 'cooking_stove');
   const raw = (me.pack ?? []).find((id) => id === 'raw_meat' || id === 'wheat' || id === 'egg');
@@ -349,7 +349,7 @@ const ecology = (me: Perception, mind: Mind): Decision | null => {
   if (stove && raw && fuel && (me.hunger ?? 100) < 70) {
     return {
       mind,
-      actions: stove.dist > 2.4 ? [{ type: 'goto', x: stove.x, z: stove.z }] : [
+      actions: [...(stove.dist > 2.4 ? [{ type: 'goto' as const, x: stove.x, z: stove.z }] : []),
         { type: 'station_insert', artifactId: stove.artifactId, slot: 'input', itemId: raw, qty: 1 },
         { type: 'station_insert', artifactId: stove.artifactId, slot: 'fuel', itemId: fuel, qty: 1 },
       ],
@@ -362,12 +362,14 @@ const ecology = (me: Perception, mind: Mind): Decision | null => {
   const herbCount = pack.filter((id) => id === 'herb').length;
   if (bench && (woolCount >= 2 || herbCount >= 3)) {
     const recipeId = herbCount >= 3 ? 'bandage_herbs' : 'cloth';
-    return { mind, actions: bench.dist > 2.4 ? [{ type: 'goto', x: bench.x, z: bench.z }] : [{ type: 'craft_recipe', artifactId: bench.artifactId, recipeId, count: 1 }], speech: null };
+    return { mind, actions: [...(bench.dist > 2.4 ? [{ type: 'goto' as const, x: bench.x, z: bench.z }] : []), { type: 'craft_recipe', artifactId: bench.artifactId, recipeId, count: 1 }], speech: null };
   }
   return null;
 };
 
 export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): Decision => {
+  const direct = decideReply(me, mind, now);
+  if (direct && (me.heard.some(h => h.fromKind === 'human' && h.isAddressed) || !mind.errand)) return direct;
   const care = survival(me, mind);
   if (care) return care;
   const haul = (me.activeHauls ?? []).find((h) => h.leaderId !== me.ownerPeerId && h.dist <= 14 && (h.strain01 > 0.4 || !h.canMove));
@@ -389,7 +391,7 @@ export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.
   }
   const farm = ecology(me, mind);
   if (farm && (me.hunger ?? 100) < 80) return farm;
-  const urgent = decideReply(me, mind, now) ?? finishErrand(me, mind, now) ?? decideGreeting(me, mind, now);
+  const urgent = finishErrand(me, mind, now) ?? decideGreeting(me, mind, now);
   if (urgent) return urgent;
   if (me.isMoving || now < mind.restUntil) return { mind, actions: [], speech: null };
   return startErrand(me, mind, now) ?? decideRuin(me, mind, now) ?? decideRelicRestore(me, mind, now) ?? wander(me, mind, now, rng);
@@ -420,7 +422,11 @@ const browserAffordanceLabels = (): AffordanceLabels => ({
 });
 
 export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): AffordanceOption[] =>
-  buildCoreAffordances(me, mind, { now, rng, labels: browserAffordanceLabels() }) as AffordanceOption[];
+  buildCoreAffordances(me, mind, {
+    now, rng, labels: browserAffordanceLabels(),
+    autonomous: me.greetingIds !== undefined && !me.heard.length,
+    shouldInitiate: id => me.greetingIds?.includes(id) ?? true,
+  }) as AffordanceOption[];
 
 export const formatOptionForTrace = (option: AffordanceOption): string =>
   formatCoreOptionForTrace(option, (name) => t('操作物件「{0}」', name));
@@ -444,7 +450,7 @@ export const applyAffordance = (
         ...mind,
         spokeAt: now,
         restUntil: now + 4_000,
-        talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic: talk?.topic ?? line.text.slice(0, 16), lastText: line.text } },
+        talks: { ...mind.talks, [line.fromId]: { name: line.fromName, turns: (talk?.turns ?? 0) + 1, at: now, topic: talk?.topic ?? line.text.slice(0, 16), lastEventId: line.id, lastText: line.text } },
       };
       return {
         mind: nextMind,
@@ -463,7 +469,7 @@ export const applyAffordance = (
       if (!option.ruin) return { mind, actions: [] };
       return {
         mind: { ...mind, restoredIds: [...(mind.restoredIds ?? []), option.ruin.id].slice(-40), nextRestoreAt: now + RESTORE_COOLDOWN_MS, restUntil: now + 6_000 },
-        actions: [{ type: 'restore_ruin', propId: option.ruin.id, x: option.ruin.x, z: option.ruin.z }, ...(clean ? [{ type: 'say' as const, text: clean }] : [])],
+        actions: [{ type: 'restore_ruin', propId: option.ruin.id, x: option.ruin.x, z: option.ruin.z }],
       };
     }
     case 'join_ritual': {
@@ -527,7 +533,7 @@ export const applyAffordance = (
       if (!option.note) return { mind, actions: [] };
       return {
         mind: { ...mind, readIds: [...mind.readIds, option.note.id].slice(-50), spokeAt: now, restUntil: now + 5_000 },
-        actions: [{ type: 'goto', ...BOARD }, ...(clean ? [{ type: 'say' as const, text: clean, topic: option.note.title }] : [])],
+        actions: [{ type: 'goto', ...BOARD }],
       };
     }
     case 'answer_question': {
@@ -663,6 +669,12 @@ export const applyAffordance = (
           { type: 'shelf_take', artifactId: option.artifact.artifactId, sourceSlotIndex: option.slotIndex ?? 0, x: option.artifact.x, z: option.artifact.z },
         ],
       };
+    case 'gather_resource':
+      if (!option.targetId || option.x === undefined || option.z === undefined) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [{ type: 'gather_node', nodeId: option.targetId, x: option.x, z: option.z }],
+      };
     case 'harvest_crop':
       if (!option.targetId || option.x === undefined || option.z === undefined) return { mind, actions: [] };
       return {
@@ -754,6 +766,9 @@ export const applyAffordance = (
         ],
       };
     default: {
+      if (option.x !== undefined && option.z !== undefined) {
+        return { mind: { ...mind, restUntil: now + 4_000 }, actions: [{ type: 'goto', x: option.x, z: option.z }] };
+      }
       const angle = rng() * Math.PI * 2;
       const radius = 5 + rng() * (WANDER_RADIUS - 5);
       return {

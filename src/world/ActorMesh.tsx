@@ -15,7 +15,7 @@ import { animateMbtiRig, buildMbtiRig, loadMbtiTemplates, mbtiForSeed, type Mbti
 import { MicroGeometryMesh } from './MicroGeometryMesh';
 import { heightAt } from './relief';
 import { SpriteMesh } from './SpriteMesh';
-import { BUBBLE_Y, bubbleLift } from './bubblePick';
+import { activityLabel, BUBBLE_Y, bubbleLift } from './bubblePick';
 import { BUBBLE_STYLE, createTextSprite, NAME_STYLE } from './textSprite';
 import { t } from '../i18n';
 
@@ -105,7 +105,11 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   const mbtiType = mbtiForSeed(seed);
   const avatar = useMemo(() => acquireAvatar(seed), [seed]);
   const [mbtiRig, setMbtiRig] = useState<MbtiRig | null>(null);
-  const labels = useMemo(() => ({ name: createTextSprite(NAME_STYLE), bubble: createTextSprite(BUBBLE_STYLE) }), []);
+  const labels = useMemo(() => ({
+    name: createTextSprite(NAME_STYLE),
+    bubble: createTextSprite(BUBBLE_STYLE),
+    activity: createTextSprite({ ...NAME_STYLE, size: 17, color: '#fffceb', background: 'rgba(29,65,61,0.88)', padding: 6 }),
+  }), []);
   const selfRingMat = useMemo(() => new THREE.MeshBasicMaterial({ color: '#ffe3a8', transparent: true, opacity: 0.72, depthWrite: false, toneMapped: false }), []);
   const phase = (seed % 100) / 10;
   const shadowRef = useRef<THREE.Mesh>(null);
@@ -133,6 +137,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   useEffect(() => () => {
     labels.name.dispose();
     labels.bubble.dispose();
+    labels.activity.dispose();
     selfRingMat.dispose();
   }, [labels, selfRingMat]);
 
@@ -183,10 +188,17 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       labels.bubble.setOpacity(clarity);
       labels.name.sprite.visible = name !== '';
       labels.bubble.sprite.visible = overhead !== '';
-      labels.bubble.sprite.position.y = BUBBLE_Y + bubbleLift(actor, nowMs);
+      const status = activityLabel(id, nowMs);
+      labels.activity.sprite.visible = !!status;
+      if (status) {
+        labels.activity.set(status);
+        labels.activity.setScale(spriteScale * 1.15);
+      }
+      labels.bubble.sprite.position.y = BUBBLE_Y + bubbleLift(actor, nowMs, status);
     } else {
       labels.name.sprite.visible = false;
       labels.bubble.sprite.visible = false;
+      labels.activity.sprite.visible = false;
     }
     if (sos.current) {
       const down = actor.vitalState === 'downed' || actor.hp === 0 || actor.pose === 'down';
@@ -261,6 +273,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       )}
       <mesh ref={sos} geometry={SHARED_SOS_GEO} material={SHARED_SOS_MAT} position={[0, 1.15, 0]} rotation-x={-Math.PI / 2} visible={false} dispose={null} />
       <mesh ref={selfRing} geometry={SHARED_SELF_RING_GEO} material={selfRingMat} position={[0, 0.05, 0]} rotation-x={-Math.PI / 2} visible={false} dispose={null} />
+      <primitive object={labels.activity.sprite} position={[0, BUBBLE_Y, 0]} />
       <primitive object={labels.name.sprite} position={[0, NAME_Y, 0]} />
       <primitive object={labels.bubble.sprite} position={[0, BUBBLE_Y, 0]} renderOrder={2} />
     </group>

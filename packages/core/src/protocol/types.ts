@@ -71,6 +71,8 @@ export interface ChatPayload {
   channel: 'proximity' | 'chunk';
   text: string;
   pos: Vec3;
+  targetActorId?: string;
+  targetName?: string;
   replyToEventId?: string;
   isQuizzable?: true;
 }

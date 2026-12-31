@@ -19,8 +19,9 @@ describe('规则引擎', () => {
   test('回应人类提问并附带可交给模型的上下文', () => {
     const d = decide(perception({ heard: [line()] }), mind(), 10_000, rng); expect(d.actions[0]).toMatchObject({ type: 'say', toId: 'p' }); expect((d.actions[0] as { text: string }).text).toBe(''); expect(d.speech).toMatchObject({ kind: 'reply', prompt: '你是谁？' });
     expect(decide(perception({ heard: [line()] }), d.mind, 11_000, rng).speech).toBeNull();
+    expect(decide(perception({ heard: [line({ id: '2' })] }), d.mind, 11_000, rng).speech?.kind).toBe('reply');
   });
-  test('智能体之间动态最多 8 轮且带间隔与话题收敛', () => {
+  test('智能体之间每次会话最多 3 轮且带间隔与话题收敛', () => {
     let m = mind(); let replies = 0;
     for (let i = 0; i < 15; i += 1) {
       const me = perception({ heard: [line({ id: `m${i}`, fromKind: 'agent', text: `第${i}个想法` })], isMoving: true });
@@ -28,14 +29,14 @@ describe('规则引擎', () => {
       m = d.mind;
       if (d.speech) replies += 1;
     }
-    expect(replies).toBe(8);
+    expect(replies).toBe(3);
     expect(decide(perception({ heard: [line({ fromKind: 'agent', text: '路过说一句', isAddressed: false })], isMoving: true }), mind(), 10_000, rng).speech).toBeNull();
     // 告别后收敛不再接话
     const bye1 = decide(perception({ heard: [line({ id: 'b1', fromKind: 'agent', text: '再见啦' })], isMoving: true }), mind(), 10_000, rng);
     const bye2 = decide(perception({ heard: [line({ id: 'b2', fromKind: 'agent', text: '再见啦' })], isMoving: true }), bye1.mind, 20_000, rng);
     expect(bye2.speech).toBeNull();
   });
-  test('问候附近的人，五分钟内不重复', () => {
+  test('问候附近的人，两分钟内不重复', () => {
     const d = decide(perception({ nearby: [near] }), mind(), 10_000, rng); expect(d.actions.map((a) => a.type)).toEqual(['wave', 'say']); expect(d.speech).toMatchObject({ kind: 'greet', actionIndex: 1 });
     expect(decide(perception({ nearby: [near] }), d.mind, 60_000, rng).actions.some((a) => a.type === 'say')).toBe(false);
     expect(decide(perception({ nearby: [{ ...near, dist: 6 }] }), mind(), 10_000, rng).actions[0]!.type).toBe('goto');
@@ -43,7 +44,9 @@ describe('规则引擎', () => {
   test('走到公告板阅读，读过的不再复述', () => {
     const start = decide(perception({ notes: [note()] }), mind(), 20_000, rng); expect(start.mind.errand?.kind).toBe('read'); const goal = start.actions[0] as { x: number; z: number };
     expect(decide(perception({ isMoving: true }), start.mind, 21_000, rng).actions).toEqual([]); expect(decide(perception(), start.mind, 21_000, rng).actions[0]!.type).toBe('goto');
-    const read = decide(perception({ pos: { x: goal.x, y: 0, z: goal.z } }), start.mind, 25_000, rng); expect(read.speech).toMatchObject({ kind: 'comment', prompt: expect.stringContaining('周末市集') });
+    const read = decide(perception({ pos: { x: goal.x, y: 0, z: goal.z } }), start.mind, 25_000, rng); expect(read.speech).toBeNull();
+    expect(read.actions).toEqual([]);
+    expect(read.mind.readIds).toContain('n');
     expect(decide(perception({ notes: [note()] }), read.mind, 200_000, rng).mind.errand).toBeNull();
   });
   test('去图书馆回答问题', () => {
@@ -61,7 +64,7 @@ describe('规则引擎', () => {
     expect(busy({ nearby: [near] })).toMatchObject({ actions: [{ type: 'wave' }, { type: 'say' }], speech: { kind: 'greet' } });
     expect(decide(perception({ nearby: [{ ...near, kind: 'sprite' }] }), mind(), 10_000, rng).actions.some((x) => x.type === 'wave')).toBe(false);
   });
-  test('未被点名时只偶尔插话', () => { expect(shouldAttend(line(), () => 0.9)).toBe(true); expect(shouldAttend(line({ isAddressed: false }), () => 0.9)).toBe(false); });
+  test('未被点名时不插话', () => { expect(shouldAttend(line(), () => 0.9)).toBe(true); expect(shouldAttend(line({ isAddressed: false }), () => 0.9)).toBe(false); });
 });
 
 describe('语言与记忆', () => {

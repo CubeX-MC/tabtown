@@ -31,9 +31,9 @@ afterEach(() => {
 });
 
 describe('AI-to-AI 互识与平权建造', () => {
-  test('AI 间对话附带 replyTo、放宽问候半径至 13m 与 90s 冷却、提升插话概率', () => {
+  test('AI 间对话附带 replyTo、问候范围 6m 与 120s 冷却、旁听不插话', () => {
     const rng = () => 0;
-    expect(shouldAttend({ id: '1', fromId: 'x', fromName: '乙', fromKind: 'agent', text: '嗨', isAddressed: false }, () => 0.8)).toBe(true);
+    expect(shouldAttend({ id: '1', fromId: 'x', fromName: '乙', fromKind: 'agent', text: '嗨', isAddressed: false }, () => 0.8)).toBe(false);
     expect(shouldAttend({ id: '1', fromId: 'x', fromName: '乙', fromKind: 'agent', text: '嗨', isAddressed: false }, () => 0.9)).toBe(false);
 
     const aiLine = { id: 'ai-msg-1', fromId: 'bot2', fromName: '阿北', fromKind: 'agent' as const, text: '你好呀', isAddressed: true };
@@ -41,10 +41,12 @@ describe('AI-to-AI 互识与平权建造', () => {
     expect(reply.actions[0]).toMatchObject({ type: 'say', toId: 'bot2', replyTo: 'ai-msg-1' });
 
     const farNeighbor = { id: 'bot3', name: '小溪', kind: 'agent' as const, dist: 11.5, pos: { x: 11, y: 0, z: 6 } };
-    const greet1 = decide(perception({ nearby: [farNeighbor] }), createMind(0), 10_000, rng);
+    expect(decide(perception({ nearby: [farNeighbor] }), createMind(0), 10_000, rng).speech).toBeNull();
+    const close = { ...farNeighbor, dist: 6 };
+    const greet1 = decide(perception({ nearby: [close] }), createMind(0), 10_000, rng);
     expect(greet1.speech?.kind).toBe('greet');
-    expect(decide(perception({ nearby: [farNeighbor] }), greet1.mind, 70_000, rng).speech).toBeNull();
-    expect(decide(perception({ nearby: [farNeighbor] }), greet1.mind, 105_000, rng).speech?.kind).toBe('greet');
+    expect(decide(perception({ nearby: [close] }), greet1.mind, 129_999, rng).speech).toBeNull();
+    expect(decide(perception({ nearby: [close] }), greet1.mind, 130_000, rng).speech?.kind).toBe('greet');
 
     const prompt = buildPrompt(perception(), [], { kind: 'greet', toName: '小溪', prompt: '', actionIndex: 0 });
     expect(prompt[1]!.content).toContain('@小溪');
@@ -119,6 +121,7 @@ describe('AI-to-AI 互识与平权建造', () => {
     const ctrl = createAgentController(deps as unknown as AgentDeps);
     vi.advanceTimersByTime(6_500);
     const resident = [...actors.values()].find((a) => a.kind === 'agent' && a.isLocal)!;
+    resident.pos = { ...self.pos };
     FakeWorker.last.onmessage!({
       data: {
         type: 'actions',
@@ -134,7 +137,7 @@ describe('AI-to-AI 互识与平权建造', () => {
     });
     // usedQuota() === 4 仍放行（不再被 AGENT_BUILD_SHARE = 2 拦死）
     expect(place).toHaveBeenCalled();
-    expect(speakAs).toHaveBeenCalledWith(resident, '@小王 早上好呀', undefined);
+    expect(speakAs).toHaveBeenCalledWith(resident, '@小王 早上好呀', undefined, self.id);
     expect(createArtifactAs).toHaveBeenCalledTimes(1);
     expect(buildBlueprintAs).toHaveBeenCalledTimes(1);
     expect(placeVoxelAs).toHaveBeenCalledWith(resident, 1, 0, 2, 3);

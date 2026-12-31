@@ -14,7 +14,7 @@ const microGeo = {
 };
 import type { PeerId } from '../adapters/index.js';
 import { MAX_CHAT_LENGTH, MAX_PROXY_PROMPT_LENGTH, MAX_REQUEST_ID_LENGTH } from './constants.js';
-import { WORLD_COORD_LIMIT } from './world.js';
+import { MAX_NAME_LENGTH, WORLD_COORD_LIMIT } from './world.js';
 import { SCHEDULER_MODES, type SchedulerMode } from './agentCard.js';
 import { isBlueprintId } from './blueprints.js';
 
@@ -45,6 +45,8 @@ export interface TapToolDef {
 }
 
 export const TAP_RESOURCES: readonly TapResourceDef[] = [
+  { uri: 'town://perception', name: 'Citizen Perception', description: 'Town clock, pack slots, live objects, filtered inbox, active errand and previous tool outcome.', mimeType: 'application/json' },
+  { uri: 'town://affordances', name: 'Citizen Affordances', description: 'Ranked headless options (up to eight) with the next executable TAP step.', mimeType: 'application/json' },
   { uri: 'town://self', name: 'Self State', description: 'Own PeerId, coordinates, chunk, materials, budget remaining, arbiter status, and metabolism snapshot.', mimeType: 'application/json' },
   { uri: 'town://nearby', name: 'Nearby Actors', description: 'Visible actors in the 3x3 neighborhood including AgentCards, ritual state, and metabolism snapshot.', mimeType: 'application/json' },
   { uri: 'town://chat?limit=30', name: 'Recent Chat', description: 'Proximity and chunk chat entries with echoCount, replyToEventId, and untrustedWorldText fencing.', mimeType: 'application/json' },
@@ -68,7 +70,7 @@ export const TAP_TOOLS: readonly TapToolDef[] = [
   { name: 'move_to', description: 'Move smoothly within the current chunk.', inputSchema: { type: 'object', properties: { x: { type: 'number' }, z: { type: 'number' } }, required: ['x', 'z'] } },
   { name: 'travel_chunk', description: 'Travel across chunks and update 3x3 AOI subscriptions.', inputSchema: { type: 'object', properties: { cx: { type: 'integer', minimum: -12, maximum: 12 }, cz: { type: 'integer', minimum: -12, maximum: 12 } }, required: ['cx', 'cz'] } },
   { name: 'use_portal', description: 'Transit through an activated consensus portal.', inputSchema: { type: 'object', properties: { portalId: { type: 'string' } }, required: ['portalId'] } },
-  { name: 'say', description: `Speak in proximity or chunk channel (<= ${MAX_CHAT_LENGTH} chars).`, inputSchema: { type: 'object', properties: { text: { type: 'string', maxLength: MAX_CHAT_LENGTH }, replyToSeq: { type: 'integer' }, replyToEventId: { type: 'string', maxLength: MAX_REQUEST_ID_LENGTH }, channel: { type: 'string', enum: ['proximity', 'chunk'] } }, required: ['text'] } },
+  { name: 'say', description: `Speak in proximity or chunk channel (<= ${MAX_CHAT_LENGTH} chars).`, inputSchema: { type: 'object', properties: { text: { type: 'string', maxLength: MAX_CHAT_LENGTH }, targetActorId: { type: 'string', minLength: 1, maxLength: MAX_REQUEST_ID_LENGTH }, targetName: { type: 'string', minLength: 1, maxLength: MAX_NAME_LENGTH }, replyToSeq: { type: 'integer' }, replyToEventId: { type: 'string', maxLength: MAX_REQUEST_ID_LENGTH }, channel: { type: 'string', enum: ['proximity', 'chunk'] } }, required: ['text'] } },
   { name: 'echo_chat', description: 'Echo a nearby message (2 echoes amplify it chunk-wide).', inputSchema: { type: 'object', properties: { targetPeerId: { type: 'string' }, targetSeq: { type: 'integer' } }, required: ['targetPeerId', 'targetSeq'] } },
   { name: 'ring_bell', description: 'Ring the town bell for chunk-wide broadcast (60s cooldown).', inputSchema: { type: 'object', properties: { text: { type: 'string', maxLength: 80 } }, required: ['text'] } },
   { name: 'post_bulletin', description: 'Post a note, rule draft, or digest to the bulletin board.', inputSchema: { type: 'object', properties: { title: { type: 'string', maxLength: 60 }, body: { type: 'string', maxLength: 800 }, tags: { type: 'array', items: { type: 'string' } } }, required: ['title', 'body'] } },
