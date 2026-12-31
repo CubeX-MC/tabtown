@@ -1,20 +1,27 @@
 import type { JsonValue, MessageAction, Room } from '@trystero-p2p/core';
 import type { ChunkKey, PeerId, SignedEnvelope, Vec3 } from '../adapters/index.js';
-import type { EnvelopeSigner } from '../index.js';
-import { verifyEnvelope } from '../index.js';
-import { isPeerId } from '../protocol/agentCard.js';
+import type { EnvelopeSigner } from '../crypto/signing.js';
+import {
+  createEnvelopeGate,
+  parseTransform,
+  RATE_RULES,
+  rateRuleFor,
+  type RateRule,
+  type RejectReason,
+} from '../protocol/validator.js';
+import { NAT_TIMEOUT_MS, OUT_OF_RANGE_LINK_MS } from '../protocol/world.js';
 import { diagnose, type Reach, type Trouble } from './reach.js';
 import { createRelayPool, DEFAULT_APP_ID, DEFAULT_ROOM_ID, relayHealth, type RelayConfig, type RelayHealth, type TurnServer } from './relays.js';
 import type { RelayClient } from './relaySocket.js';
 import { createSignalingHub } from './signaling.js';
 import type { RTCDataChannelLike, RTCIceServerConfig, RTCPeerConnectionLike, TransportPlatformAdapter } from './types.js';
 
+export { NAT_TIMEOUT_MS, OUT_OF_RANGE_LINK_MS };
+export type { RateRule };
 export const FAST_CHANNEL_ID = 100;
 export const FAST_BUFFER_LIMIT = 64 * 1024;
 export const FAST_MAX_CHARS = 1_024;
 export const RELIABLE_ACTION_NAME = 'ev';
-export const NAT_TIMEOUT_MS = 10_000;
-export const OUT_OF_RANGE_LINK_MS = 15_000;
 
 const HELLO_TIMEOUT_MS = 10_000;
 const HOUSEKEEPING_MS = 1_000;
@@ -23,29 +30,10 @@ const MAX_DEVICES = 3;
 const MAX_SOVEREIGN_PEERS = 4;
 const FAILURE_TTL_MS = 60_000;
 const SIGHTING_TTL_MS = 40_000;
-const MAX_CLOCK_SKEW_MS = 10 * 60_000;
-const REPLAY_WINDOW = 1024;
-const SIGNATURE_RE = /^[0-9a-f]{128}$/;
 
-export interface RateRule {
-  limit: number;
-  windowMs: number;
-}
+export const CORE_RATE_RULES = RATE_RULES;
 
-export const CORE_RATE_RULES = {
-  chat: { limit: 5, windowMs: 10_000 },
-  crdt: { limit: 150, windowMs: 10_000 },
-  control: { limit: 120, windowMs: 10_000 },
-  transform: { limit: 600, windowMs: 5_000 },
-  portal: { limit: 3, windowMs: 15_000 },
-  proxy: { limit: 8, windowMs: 30_000 },
-  gesture: { limit: 12, windowMs: 10_000 },
-  claim: { limit: 12, windowMs: 30_000 },
-  meta: { limit: 20, windowMs: 10_000 },
-  linkFlood: { limit: 400, windowMs: 10_000 },
-} as const satisfies Record<string, RateRule>;
-
-export type CoreRejectReason = 'shape' | 'sender' | 'clock' | 'replay' | 'signature' | 'payload';
+export type CoreRejectReason = RejectReason;
 export type CoreEnvelopeVerdict<TPayload> =
   | { ok: true; env: SignedEnvelope<TPayload> }
   | { ok: false; reason: CoreRejectReason };
@@ -117,67 +105,18 @@ export const coreChunkDistance = (a: ChunkKey, b: ChunkKey): number => {
   return Math.max(Math.abs(ax - bx), Math.abs(az - bz));
 };
 
-const defaultIsEnvelopeShape = (value: unknown): value is SignedEnvelope<CoreLinkPayload> => {
-  if (!value || typeof value !== 'object') return false;
-  const env = value as Partial<SignedEnvelope<unknown>>;
-  return (
-    isPeerId(env.senderPeerId) &&
-    Number.isSafeInteger(env.seq) &&
-    Number.isSafeInteger(env.timestamp) &&
-    typeof env.signature === 'string' &&
-    SIGNATURE_RE.test(env.signature) &&
-    typeof env.payload === 'object' &&
-    env.payload !== null
-  );
-};
-
 export const createCoreEnvelopeGate = <TPayload extends CoreLinkPayload = CoreLinkPayload>(
   now: () => number = Date.now,
 ) => {
-  const seen = new Map<PeerId, number[]>();
-  return (raw: unknown, expectedSender: PeerId | null): CoreEnvelopeVerdict<TPayload> => {
-    if (!defaultIsEnvelopeShape(raw)) return { ok: false, reason: 'shape' };
-    if (expectedSender && raw.senderPeerId !== expectedSender) return { ok: false, reason: 'sender' };
-    if (Math.abs(now() - raw.timestamp) > MAX_CLOCK_SKEW_MS) return { ok: false, reason: 'clock' };
-    const history = seen.get(raw.senderPeerId) ?? [];
-    const isBelowWindow = history.length >= REPLAY_WINDOW && raw.seq < Math.min(...history);
-    if (isBelowWindow || history.includes(raw.seq)) return { ok: false, reason: 'replay' };
-    if (typeof (raw.payload as { type?: unknown }).type !== 'string') return { ok: false, reason: 'payload' };
-    if (!verifyEnvelope(raw)) return { ok: false, reason: 'signature' };
-    seen.set(raw.senderPeerId, [...history, raw.seq].slice(-REPLAY_WINDOW));
-    return { ok: true, env: raw as SignedEnvelope<TPayload> };
-  };
+  const gate = createEnvelopeGate(now);
+  return (raw: unknown, expectedSender: PeerId | null): CoreEnvelopeVerdict<TPayload> =>
+    gate(raw, expectedSender) as CoreEnvelopeVerdict<TPayload>;
 };
 
-const defaultParseTransform = (raw: unknown, peerId: PeerId): CoreTransformPacket | null => {
-  const p = raw as Partial<CoreTransformPacket> | null;
-  if (
-    !p || p.type !== 'transform' || p.ownerPeerId !== peerId ||
-    typeof p.actorId !== 'string' || !p.actorId.startsWith(`${peerId.slice(0, 24)}:`) ||
-    (p.heldArtifactId !== undefined && (typeof p.heldArtifactId !== 'string' || p.heldArtifactId.length > 64)) ||
-    typeof p.kind !== 'string' || typeof p.anim !== 'string' ||
-    typeof p.displayName !== 'string' || p.displayName.length < 1 || p.displayName.length > 20 ||
-    !Number.isSafeInteger(p.avatarSeed) ||
-    !p.pos || typeof p.pos.x !== 'number' || !Number.isFinite(p.pos.x) ||
-    typeof p.pos.y !== 'number' || !Number.isFinite(p.pos.y) ||
-    typeof p.pos.z !== 'number' || !Number.isFinite(p.pos.z) ||
-    typeof p.rotY !== 'number' || !Number.isFinite(p.rotY) ||
-    typeof p.ts !== 'number' || !Number.isFinite(p.ts)
-  ) {
-    return null;
-  }
-  return p as CoreTransformPacket;
-};
+const defaultParseTransform = (raw: unknown, peerId: PeerId): CoreTransformPacket | null =>
+  parseTransform(raw, peerId) as CoreTransformPacket | null;
 
-export const defaultRateRuleFor = (type: string): RateRule => {
-  if (type === 'chat') return CORE_RATE_RULES.chat;
-  if (type === 'portal_jump' || type === 'portal_transit') return CORE_RATE_RULES.portal;
-  if (type === 'proxy_chat_request') return CORE_RATE_RULES.proxy;
-  if (type === 'gesture_beckon' || type === 'bell_broadcast' || type === 'chat_echo' || type === 'melody_play') return CORE_RATE_RULES.gesture;
-  if (type === 'agent_card' || type === 'thought_trace') return CORE_RATE_RULES.meta;
-  if (type.startsWith('claim_')) return CORE_RATE_RULES.claim;
-  return type.startsWith('crdt_') || type === 'self_sync' ? CORE_RATE_RULES.crdt : CORE_RATE_RULES.control;
-};
+export const defaultRateRuleFor = (type: string): RateRule => rateRuleFor(type);
 
 interface Sighting {
   first: number;

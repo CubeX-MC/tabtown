@@ -16,7 +16,7 @@ import { acquireTabLease, isGuestUrlParam, type TabLeaseHandle } from './crypto/
 import { loadRelayConfig } from './net/relays';
 import { loadCustomIceJson, parseCustomIceJson, resolveTurn } from './net/turn';
 import { loadPlayerState } from './state/playerPersistence';
-import { DEFAULT_ROOM_ID, normalizeRoomId } from '../packages/core/src/net/relays';
+import { DEFAULT_ROOM_ID, MAX_PER_KIND, MAX_TURN_SERVERS, normalizeRoomId } from '../packages/core/src/net/relays';
 import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { AmbientSound } from './ui/AmbientSound';
 import { CradleInviteCard } from './ui/CradleInviteCard';
@@ -98,10 +98,15 @@ export const App = () => {
         console.warn('[turn] 忽略无效的本地自定义 ICE 配置', err);
       }
       const mergedRelays = customIce.stun.length
-        ? { ...relays, stun: [...new Set([...customIce.stun, ...relays.stun])] }
+        ? { ...relays, stun: [...new Set([...customIce.stun, ...relays.stun])].slice(0, MAX_PER_KIND) }
         : relays;
       const resolvedTurn = await resolveTurn(mergedRelays);
-      const turn = customIce.turn.length ? [...resolvedTurn, ...customIce.turn] : resolvedTurn;
+      const dedupedTurn = new Map<string, (typeof resolvedTurn)[number]>();
+      for (const s of [...resolvedTurn, ...customIce.turn]) {
+        const key = `${s.urls}|${s.username}`;
+        if (!dedupedTurn.has(key) && dedupedTurn.size < MAX_TURN_SERVERS) dedupedTurn.set(key, s);
+      }
+      const turn = [...dedupedTurn.values()];
       if (isDisposed) return;
       client = createTownClient(identity, mergedRelays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn, materials, claims, sovereign, sovereignKeyPeerId, playerState, ...(roomId && { roomId }) });
       window.__town = client;

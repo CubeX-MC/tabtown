@@ -191,9 +191,9 @@ export const startFleet = async (manifest: FleetManifest, opts: StartFleetOption
           platform: sharedWebRtc.platform,
         });
       } else if (manifest.relays?.nostr?.length) {
-        transport = createNostrTransportAdapter(peerId, manifest.relays.nostr);
+        transport = createNostrTransportAdapter(peerId, manifest.relays.nostr, { roomId: manifest.room });
       } else if (manifest.relays?.relay) {
-        transport = createWsRelayAdapter(peerId, [manifest.relays.relay]);
+        transport = createWsRelayAdapter(peerId, [manifest.relays.relay], { roomId: manifest.room });
       } else {
         transport = (loopback ?? createLoopbackBus()).connect(peerId);
       }
@@ -250,8 +250,8 @@ export const startFleet = async (manifest: FleetManifest, opts: StartFleetOption
         } : {
           mcpOnlyProxyInbox: Boolean(cfg.mcpPort || opts.enableMcp),
         }),
+        ...(manifest.llm ? { modelLabel: manifest.llm.model } : {}),
         ...(cfg.rental && queuedGenerate && manifest.llm ? {
-          modelLabel: manifest.llm.model,
           generate: (msgs, maxTokens) => queuedGenerate(msgs, maxTokens, INFERENCE_PRIORITY.autonomous),
           rental: {
             enabled: true,

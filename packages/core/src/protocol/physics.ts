@@ -38,7 +38,8 @@ export interface HaulPhysicsResult {
 
 export const POCKET_MAX_MASS_KG = 5;
 export const MAX_MOVABLE_RATIO = 3;
-export const DAMAGE_COOLDOWN_MS = 450;
+import { DAMAGE_PROP_COOLDOWN_MS, isHeavyTool } from './conflict.js';
+export const DAMAGE_COOLDOWN_MS = DAMAGE_PROP_COOLDOWN_MS;
 export const HAUL_POSE_INTERVAL_MS = 120;
 
 const clamp = (n: number, min: number, max: number): number => Math.max(min, Math.min(max, n));
@@ -107,7 +108,7 @@ const strikePower = (toolItemId?: string): number => {
   if (!toolItemId) return 10;
   if (toolItemId === 'stick' || toolItemId === 'timber') return 14;
   if (toolItemId === 'stone') return 20;
-  if (toolItemId === 'iron_ingot' || toolItemId === 'hammer' || toolItemId === 'crowbar' || toolItemId === 'stone_axe') return 34;
+  if (toolItemId === 'iron_ingot' || isHeavyTool(toolItemId)) return 34;
   return 10;
 };
 

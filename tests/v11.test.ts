@@ -4,7 +4,7 @@ import { adviseTier, probeHardware, type HardwareReport } from '../src/agent/har
 import { buildMinutesPrompt, isWorthMinutes, parseMinutes } from '../src/agent/minutes';
 import { cacheStateOf } from '../src/agent/modelCache';
 import { canRun, formatSize, MODELS, recommendModel, vramOf } from '../src/agent/modelCatalog';
-import { createProxyQueue } from '../src/agent/proxyQueue';
+import { createPriorityQueue, INFERENCE_PRIORITY } from '../packages/core/src/agent/priorityQueue';
 import type { Episode } from '../src/agent/types';
 import { arrivalOf, effectivePortals, freeSlot, GATE_SLOTS, gateNear, newAnchor } from '../src/app/portals';
 import { createReputation, type Vouch } from '../src/net/reputation';
@@ -59,10 +59,19 @@ describe('本地信任网络', () => {
   });
 });
 
-test('推理队列：信誉高者先得，等待加分防饿死，过期与超额丢弃', () => {
-  const q = createProxyQueue<string>(); q.push('生人', 0, 0); q.push('熟人', 3, 10); q.push('生人2', 0, 20); expect(q.take(30)).toBe('熟人'); expect(q.take(30)).toBe('生人');
-  q.push('新熟人', 1, 40_000); expect(q.take(40_000)).toBe('生人2'); expect(q.take(200_000)).toBeNull();
-  for (let i = 0; i < 20; i += 1) q.push(`${i}`, i, 0); expect(q.size()).toBe(12); expect(q.take(1)).toBe('19');
+test('推理队列：高优先级与高 boost 先得，严格串行且可观测峰值并发', async () => {
+  const q = createPriorityQueue(1);
+  const order: string[] = [];
+  let releaseFirst!: () => void;
+  const gate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+  const p0 = q.run(async () => { await gate; order.push('first'); }, { priority: INFERENCE_PRIORITY.autonomous });
+  const p1 = q.run(async () => { order.push('stranger'); }, { priority: INFERENCE_PRIORITY.proxyService, boost: 0 });
+  const p2 = q.run(async () => { order.push('friend'); }, { priority: INFERENCE_PRIORITY.proxyService, boost: 3 });
+  const p3 = q.run(async () => { order.push('human'); }, { priority: INFERENCE_PRIORITY.humanDirect });
+  releaseFirst();
+  await Promise.all([p0, p1, p2, p3]);
+  expect(order).toEqual(['first', 'human', 'friend', 'stranger']);
+  expect(q.maxActiveObserved()).toBe(1);
 });
 
 describe('协议与传送门', () => {

@@ -105,10 +105,20 @@ describe('daemon resonance birth', () => {
   const trio = async () => {
     const bus = createLoopbackBus();
     const [a, b, c] = [await spawn(bus), await spawn(bus), await spawn(bus)];
+    await a.callTool('move_to', { x: 18, z: 18 });
     const built = await a.callTool('build_blueprint', { blueprintId: 'native_cradle', x: 20, z: 20 });
     const cradlePropId = (built.data as { propId: string }).propId;
     for (const citizen of [a, b, c]) await citizen.callTool('move_to', { x: 21, z: 20 });
     return { a, b, c, cradlePropId };
+  };
+  const lightCradle = async (trioCitizens: Awaited<ReturnType<typeof spawn>>[], cradlePropId: string) => {
+    for (const citizen of trioCitizens) await citizen.callTool('join_ritual', { blueprintPropId: cradlePropId });
+    clock += 1_800;
+    for (const citizen of trioCitizens) await citizen.callTool('join_ritual', { blueprintPropId: cradlePropId });
+    clock += 1_800;
+    for (const citizen of trioCitizens) await citizen.callTool('join_ritual', { blueprintPropId: cradlePropId });
+    clock += 1_800;
+    for (const citizen of trioCitizens) await citizen.callTool('join_ritual', { blueprintPropId: cradlePropId });
   };
   const invites = (d: Awaited<ReturnType<typeof spawn>>) =>
     (d.readResource('town://natives') as { invites: { nativeId: string }[] }).invites;
@@ -117,7 +127,7 @@ describe('daemon resonance birth', () => {
   test('three daemons light a cradle, one invites and two cosign', async () => {
     const { a, b, c, cradlePropId } = await trio();
     expect((await a.callTool('gather_native', { ...draft, cradlePropId })).error).toBe('not_in_lit_cradle');
-    for (const citizen of [a, b, c]) await citizen.callTool('join_ritual', { blueprintPropId: cradlePropId });
+    await lightCradle([a, b, c], cradlePropId);
     const started = await a.callTool('gather_native', { ...draft, cradlePropId });
     expect(started.ok).toBe(true);
     const { nativeId } = started.data as { nativeId: string };
@@ -131,7 +141,7 @@ describe('daemon resonance birth', () => {
 
   test('leaving the circle or answering twice is refused', async () => {
     const { a, b, c, cradlePropId } = await trio();
-    for (const citizen of [a, b, c]) await citizen.callTool('join_ritual', { blueprintPropId: cradlePropId });
+    await lightCradle([a, b, c], cradlePropId);
     const { nativeId } = (await a.callTool('gather_native', { ...draft, cradlePropId })).data as { nativeId: string };
     await vi.waitFor(() => expect(invites(b)).toHaveLength(1));
     await b.callTool('move_to', { x: 60, z: 60 });

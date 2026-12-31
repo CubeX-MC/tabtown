@@ -22,8 +22,8 @@ const stripOuterCodeFence = (text: string): string => {
  * Finds the first balanced `{ ... }` JSON object span, respecting quoted strings and escapes.
  * Prevents trailing prose braces from corrupting `JSON.parse`.
  */
-export const extractFirstBalancedJson = (text: string): string | null => {
-  const start = text.indexOf('{');
+const extractFirstBalancedSpan = (text: string, openCh: '{' | '[', closeCh: '}' | ']'): string | null => {
+  const start = text.indexOf(openCh);
   if (start < 0) return null;
   let depth = 0;
   let inString = false;
@@ -42,15 +42,21 @@ export const extractFirstBalancedJson = (text: string): string | null => {
     }
     if (ch === '"') {
       inString = true;
-    } else if (ch === '{') {
+    } else if (ch === openCh) {
       depth += 1;
-    } else if (ch === '}') {
+    } else if (ch === closeCh) {
       depth -= 1;
       if (depth === 0) return text.slice(start, i + 1);
     }
   }
   return null;
 };
+
+export const extractFirstBalancedJson = (text: string): string | null =>
+  extractFirstBalancedSpan(text, '{', '}');
+
+export const extractFirstBalancedJsonArray = (text: string): string | null =>
+  extractFirstBalancedSpan(text, '[', ']');
 
 /**
  * Tolerant JSON / tool-call extractor shared across browser and daemon agent loops.

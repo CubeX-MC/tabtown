@@ -1,7 +1,7 @@
 import type { ActorRuntime } from '../state/actors';
 import type { Pose } from '../state/pose';
 import { SPRINT_SPEED, WALK_SPEED } from '../types/world';
-import { computeMovementModifiers, defaultVitals, type ActorVitals } from '../../packages/core/src/protocol/vitals';
+import { computeMovementModifiers, defaultVitals, WEAK_HP, type ActorVitals } from '../../packages/core/src/protocol/vitals';
 import { floorAt, isHeadBlocked } from '../world/blockWalls';
 import { moveByDirection, type MoveTarget } from './movement';
 import { advance, type Walker } from './navigate';
@@ -152,7 +152,7 @@ export const createBody = (self: ActorRuntime, now: () => number = Date.now, rea
     if (held !== 'none') return held;
     if (readVitals().state === 'downed') return 'down';
     if (controls.isCrouching) return 'crouch';
-    if (readVitals().state === 'weakened' || readVitals().hp < 20 || readVitals().hunger <= 0) return isMoving ? 'weakened' : 'weakened';
+    if (readVitals().state === 'weakened' || readVitals().hp < WEAK_HP || readVitals().hunger <= 0) return isMoving ? 'weakened' : 'weakened';
     return controls.isRunning && isMoving && computeMovementModifiers(readVitals(), { sprint: true, crouch: false }).canSprint ? 'run' : 'none';
   };
 

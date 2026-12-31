@@ -497,6 +497,7 @@ export interface ExtendedTransportAdapter extends TransportAdapter {
   onLinkDown?: (handler: (peerId: PeerId) => void) => () => void;
   onInterest?: (handler: (peerId: PeerId, meta: Omit<PeerLinkMeta, 'device'>) => void) => () => void;
   peerMeta?: (peerId: PeerId) => PeerLinkMeta | undefined;
+  setWatch?: (chunks: ChunkKey[]) => void;
   stats?: () => CoreNetworkStats;
 }
 
@@ -578,6 +579,9 @@ export const createWebRtcTransportAdapter = (opts: WebRtcDaemonTransportOptions)
     },
     setChunks: (current, interest) => {
       inner?.setInterest(current, [...interest]);
+    },
+    setWatch: (chunks) => {
+      inner?.setWatch([...chunks]);
     },
     send: (toPeerId, envelope) => {
       const link = inner?.linkOf(toPeerId);

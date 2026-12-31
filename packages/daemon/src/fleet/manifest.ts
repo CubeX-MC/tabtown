@@ -14,6 +14,7 @@ const CHUNK_RE = /^-?\d+_-?\d+$/;
 
 export type LlmProvider = 'ollama' | 'openai-compatible';
 export type TransportMode = 'webrtc' | 'relay';
+export type CitizenBrainKind = 'standard';
 
 export interface FleetLlmConfig {
   provider: LlmProvider;
@@ -49,6 +50,7 @@ export interface CitizenManifest {
   rental?: CitizenRentalManifest;
   archiveDir?: string;
   autonomy: boolean;
+  brain?: CitizenBrainKind;
 }
 
 export interface FleetManifest {
@@ -269,6 +271,13 @@ export const validateManifest = (raw: unknown): FleetManifest => {
     }
 
     const autonomy = entry.autonomy === undefined ? Boolean(llm) : Boolean(entry.autonomy);
+    let brain: CitizenBrainKind | undefined;
+    if (entry.brain !== undefined) {
+      if (entry.brain !== 'standard') {
+        throw new Error(`Invalid citizens[${idx}].brain "${String(entry.brain)}" (expected "standard").`);
+      }
+      brain = entry.brain;
+    }
     return {
       id,
       name: name.slice(0, 20),
@@ -281,6 +290,7 @@ export const validateManifest = (raw: unknown): FleetManifest => {
       ...(rental ? { rental } : {}),
       ...(typeof entry.archiveDir === 'string' && entry.archiveDir.trim() ? { archiveDir: entry.archiveDir.trim() } : {}),
       autonomy,
+      ...(brain ? { brain } : {}),
     };
   });
 
@@ -324,6 +334,7 @@ export const renderManifestYaml = (manifest: FleetManifest): string => {
       ...(c.mcpPort ? { mcpPort: c.mcpPort } : {}),
       ...(c.rental ? { rental: c.rental } : {}),
       ...(c.budget ? { budget: c.budget } : {}),
+      ...(c.brain ? { brain: c.brain } : {}),
     })),
   };
   return [

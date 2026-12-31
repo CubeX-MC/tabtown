@@ -1,7 +1,20 @@
-import type { ChunkKey, PeerId, SignedEnvelope, TransportAdapter, WebSocketConstructor, WebSocketLike } from 'tabtown-core';
+import {
+  chunkTopic,
+  DEFAULT_APP_ID,
+  DEFAULT_ROOM_ID,
+  normalizeRoomId,
+  signalScopeFor,
+  type ChunkKey,
+  type PeerId,
+  type SignedEnvelope,
+  type TransportAdapter,
+  type WebSocketConstructor,
+  type WebSocketLike,
+} from 'tabtown-core';
 import { resolveNodeWebSocket } from './wsFallback.js';
 
 type MsgHandler = (envelope: SignedEnvelope<unknown>, fromPeerId: PeerId) => void;
+const MAX_RELAY_FRAME_BYTES = 64_000;
 
 /**
  * In-process decentralized loopback bus for zero-dependency multi-daemon swarms,
@@ -46,35 +59,19 @@ export const createLoopbackBus = (): LoopbackBus => {
 };
 
 /**
- * Optional real WebRTC adapter powered by `node-datachannel` (loaded dynamically so
- * environments installing with `--ignore-scripts` remain completely green).
- */
-export const tryLoadNodeWebRtc = async (): Promise<{ available: boolean; reason?: string }> => {
-  try {
-    await import('node-datachannel');
-    return { available: true };
-  } catch {
-    return {
-      available: false,
-      reason: 'node-datachannel is not installed (run npm install inside packages/daemon without --ignore-scripts for native WebRTC).',
-    };
-  }
-};
-
-/**
- * WebSocket relay signaling adapter using Node 22+/24 built-in WebSocket client.
- * Publishes signed envelopes wrapped in NIP-01/TabTown JSON frames so headless daemons
- * can interoperate with public or self-hosted relays without native C++ addons.
+ * WebSocket relay signaling adapter using Node 22+/24 built-in WebSocket client
+ * (with automatic `ws` fallback on Node 20). Uses canonical room-scoped chunk topics.
  */
 export const createWsRelayAdapter = (
   peerId: PeerId,
   relayUrls: readonly string[],
-  options: { WebSocket?: WebSocketConstructor } = {},
+  options: { appId?: string; roomId?: string; WebSocket?: WebSocketConstructor } = {},
 ): TransportAdapter => {
+  const scope = signalScopeFor(options.appId ?? DEFAULT_APP_ID, normalizeRoomId(options.roomId ?? DEFAULT_ROOM_ID));
   const handlers = new Set<MsgHandler>();
   const sockets: WebSocketLike[] = [];
   const seenPeers = new Set<PeerId>();
-  let topic = 'town-v2-0_0';
+  let topic = chunkTopic('0_0', scope);
   let openState = 1;
 
   const emitRaw = (msg: string) => {
@@ -93,7 +90,11 @@ export const createWsRelayAdapter = (
           const ws = new WsCtor(url);
           ws.onmessage = (ev) => {
             try {
-              const parsed = JSON.parse(String(ev.data)) as { channel?: string; envelope?: SignedEnvelope<unknown> };
+              const raw = String(ev.data);
+              if (raw.length > MAX_RELAY_FRAME_BYTES) return;
+              const parsed = JSON.parse(raw) as { channel?: string; to?: PeerId; envelope?: SignedEnvelope<unknown> };
+              if (parsed.channel && parsed.channel !== topic) return;
+              if (parsed.to && parsed.to !== peerId) return;
               if (!parsed.envelope || typeof parsed.envelope.senderPeerId !== 'string') return;
               if (parsed.envelope.senderPeerId === peerId) return;
               seenPeers.add(parsed.envelope.senderPeerId);
@@ -112,7 +113,7 @@ export const createWsRelayAdapter = (
       sockets.length = 0;
     },
     setChunks: (current) => {
-      topic = `town-v2-${current}`;
+      topic = chunkTopic(current, scope);
     },
     send: (toPeerId, envelope) => emitRaw(JSON.stringify({ channel: topic, to: toPeerId, envelope })),
     broadcast: (envelope) => emitRaw(JSON.stringify({ channel: topic, envelope })),

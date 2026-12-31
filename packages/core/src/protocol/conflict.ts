@@ -1,6 +1,7 @@
 import type { ChunkKey, PeerId } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
 import type { GatherableItemId, ItemId } from './items.js';
+import { WORLD_COORD_LIMIT } from './world.js';
 
 /**
  * TabTown v2.4: Natural Physical Conflict, Structural Damage,
@@ -20,10 +21,13 @@ export const POISE_REGEN_DELAY_MS = 3_500;
 export const STAGGER_DURATION_MS = 20_000;
 
 export const DAMAGE_PROP_RANGE_M = 3.0;
+export const DAMAGE_PROP_COOLDOWN_MS = 450;
 export const DAMAGE_PROP_STAMINA_COST = 15;
 export const BASE_PROP_DAMAGE = 20;
 export const TOOL_PROP_DAMAGE = 38;
 export const PILFER_RANGE_M = 2.2;
+export const SALVAGE_MIN_RATIO = 0.4;
+export const SALVAGE_RATIO_SPAN = 0.21;
 
 export const HEAR_PILFER_RADIUS_M = 16;
 export const HEAR_COMBAT_RADIUS_M = 32;
@@ -43,8 +47,8 @@ export interface IncidentEvidence {
   ts: number;
 }
 
-export const isHeavyTool = (heldItemId?: ItemId): boolean =>
-  heldItemId === 'hammer' || heldItemId === 'crowbar';
+export const isHeavyTool = (heldItemId?: ItemId | string): boolean =>
+  heldItemId === 'hammer' || heldItemId === 'crowbar' || heldItemId === 'stone_axe';
 
 export const strikeDamageFor = (heldItemId?: ItemId): number =>
   BASE_STRIKE_POISE + (isHeavyTool(heldItemId) ? TOOL_STRIKE_BONUS : 0);
@@ -68,7 +72,7 @@ export const spillMaterialsOnBreak = (
   cost: Partial<Record<GatherableItemId, number>>,
   seed = 1,
 ): Array<{ itemId: GatherableItemId; qty: number }> => {
-  const ratio = 0.4 + ((Math.abs(seed) % 21) / 100);
+  const ratio = SALVAGE_MIN_RATIO + ((Math.abs(seed) % Math.round(SALVAGE_RATIO_SPAN * 100)) / 100);
   const out: Array<{ itemId: GatherableItemId; qty: number }> = [];
   for (const [id, count] of Object.entries(cost)) {
     const qty = Math.max(1, Math.round((count ?? 0) * ratio));
@@ -92,7 +96,10 @@ export const isIncidentEvidence = (v: unknown): v is IncidentEvidence => {
     isPeerId(e.perpetratorPeerId) &&
     typeof e.targetId === 'string' && e.targetId.length >= 1 && e.targetId.length <= 96 &&
     typeof e.chunk === 'string' && /^-?\d{1,3}_-?\d{1,3}$/.test(e.chunk) &&
-    !!e.pos && typeof e.pos.x === 'number' && typeof e.pos.y === 'number' && typeof e.pos.z === 'number' &&
+    !!e.pos &&
+    typeof e.pos.x === 'number' && Number.isFinite(e.pos.x) && Math.abs(e.pos.x) <= WORLD_COORD_LIMIT &&
+    typeof e.pos.y === 'number' && Number.isFinite(e.pos.y) &&
+    typeof e.pos.z === 'number' && Number.isFinite(e.pos.z) && Math.abs(e.pos.z) <= WORLD_COORD_LIMIT &&
     typeof e.eventSeq === 'number' && Number.isSafeInteger(e.eventSeq) &&
     typeof e.eventSignature === 'string' && e.eventSignature.length >= 1 && e.eventSignature.length <= 128 &&
     typeof e.detail === 'string' && e.detail.length <= 140 &&

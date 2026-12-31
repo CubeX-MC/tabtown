@@ -80,6 +80,33 @@ export const computeCommitHash = (
   salt: string,
 ): Promise<string> => sha256HexWebCrypto(`tabtown:commit:v1|${topicId}|${masterId}|${choice}|${salt}`);
 
+export const BALLOT_CLOCK_GRACE_MS = 15_000;
+
+export const canAcceptBallotCommit = (
+  poll: Pick<BallotPoll, 'commitDeadline'> | undefined,
+  commit: Pick<BallotCommit, 'ts'>,
+  existing: Pick<BallotCommit, 'ts'> | undefined,
+  now = Date.now(),
+): boolean => {
+  if (!poll) return false;
+  const cutoff = poll.commitDeadline + BALLOT_CLOCK_GRACE_MS;
+  if (now > cutoff || commit.ts > cutoff) return false;
+  // Earliest commit wins so voters cannot overwrite their sealed choice late.
+  if (existing && existing.ts <= commit.ts) return false;
+  return true;
+};
+
+export const canAcceptBallotReveal = (
+  poll: Pick<BallotPoll, 'commitDeadline' | 'revealDeadline'> | undefined,
+  reveal: Pick<BallotReveal, 'ts'>,
+  now = Date.now(),
+): boolean => {
+  if (!poll) return false;
+  const openAt = poll.commitDeadline - BALLOT_CLOCK_GRACE_MS;
+  const closeAt = poll.revealDeadline + BALLOT_CLOCK_GRACE_MS;
+  return now >= openAt && now <= closeAt && reveal.ts <= closeAt;
+};
+
 export const ballotPhaseAt = (
   poll: Pick<BallotPoll, 'commitDeadline' | 'revealDeadline'>,
   now = Date.now(),

@@ -150,6 +150,14 @@ export const SMELT_RECIPES: readonly SmeltRecipe[] = [
   { input: 'egg', output: 'cooked_egg', cookDurationMs: 8_000 },
 ];
 
+/** Lazy lookup helpers avoid circular-import TDZ when stations.ts loads before items.ts finishes initializing ITEM_SPECS. */
+export const isSmelterFuelItem = (itemId: string): boolean => {
+  const spec = ITEM_SPECS[itemId as ItemId];
+  return Boolean(spec && (spec.fuelMs ?? 0) > 0);
+};
+export const isSmelterInputItem = (itemId: string): boolean =>
+  SMELT_RECIPES.some((r) => r.input === itemId);
+
 const SMELT_BY_INPUT = new Map(SMELT_RECIPES.map((r) => [r.input, r]));
 
 export const emptySmelter = (nowMs = 0): StationSmelterState => ({

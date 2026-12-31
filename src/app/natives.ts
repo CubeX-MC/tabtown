@@ -42,9 +42,8 @@ export type { NativeDraft };
 
 type NativePayload = Extract<LinkPayload, { type: `native_${string}` }>;
 
+import { fromBase64, toBase64 } from '../state/base64';
 const DISCOVER_MS = 60_000;
-const toBase64 = (bytes: Uint8Array): string => btoa(Array.from(bytes, (b) => String.fromCharCode(b)).join(''));
-const fromBase64 = (text: string): Uint8Array => Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
 export const createNatives = (deps: NativeDeps) => {
   const now = deps.now ?? Date.now;
   const { signer } = deps;

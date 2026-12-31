@@ -75,7 +75,7 @@ describe('clig.dev CLI & npm packaging hygiene', () => {
 
       const ver = spawnSync(process.execPath, [cli, '--version'], { cwd, encoding: 'utf8' });
       expect(ver.status).toBe(0);
-      expect(ver.stdout.trim()).toBe('2.4.0');
+      expect(ver.stdout.trim()).toBe('2.4.1');
     }
 
     const upHelp = spawnSync(process.execPath, [DAEMON_CLI, 'up', '--help'], { cwd, encoding: 'utf8' });

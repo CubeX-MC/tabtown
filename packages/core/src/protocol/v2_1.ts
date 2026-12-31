@@ -4,7 +4,7 @@ import type { ArtifactPhysics } from './physics.js';
 import type { ArtifactStationState } from './stations.js';
 import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
-import { isCoreClaimAuthentic, holderOfCoreClaim, type CoreSignedClaim } from '../index.js';
+import { isCoreClaimAuthentic, holderOfCoreClaim, type CoreSignedClaim } from './claims.js';
 
 /**
  * TabTown v2.1 Protocol Addendum:

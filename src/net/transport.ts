@@ -8,10 +8,11 @@ import {
 import type { EnvelopeSigner } from '../crypto/signing';
 import type { EphemeralTransformPacket, LinkPayload, SignedEnvelope } from '../types/protocol';
 import { APP_ID, chunkDistance, NAT_TIMEOUT_MS, OUT_OF_RANGE_LINK_MS } from '../types/world';
+import { browserOnline } from './browserOnline';
 import type { Reach } from './reach';
 import { createRelayPool, type RelayConfig } from './relays';
 import type { TurnServer } from './turn';
-import { createEnvelopeGate, createRateLimiter, isActorOn, parseTransform, RATE_RULES } from './validator';
+import { createEnvelopeGate, createRateLimiter, isActorOn, parseTransform, rateRuleFor } from './validator';
 
 export type Link = CoreLink<ReturnType<typeof createEnvelopeGate>>;
 
@@ -35,23 +36,6 @@ export interface TransportOptions {
   /** Checks whether this device can form direct WebRTC connections. */
   probe?: (iceServers: RTCIceServer[]) => Promise<Reach>;
 }
-
-const rateRuleFor = (type: string) => {
-  if (type === 'chat') return RATE_RULES.chat;
-  if (type === 'portal_jump' || type === 'portal_transit') return RATE_RULES.portal;
-  if (type === 'proxy_chat_request') return RATE_RULES.proxy;
-  if (type === 'gesture_beckon' || type === 'bell_broadcast' || type === 'chat_echo' || type === 'melody_play') return RATE_RULES.gesture;
-  if (type === 'agent_card' || type === 'thought_trace') return RATE_RULES.meta;
-  if (type === 'mint_relic') return RATE_RULES.relicMint;
-  if (type.startsWith('media_')) return RATE_RULES.media;
-  if (type.startsWith('claim_')) return RATE_RULES.claim;
-  return type.startsWith('crdt_') || type === 'self_sync' ? RATE_RULES.crdt : RATE_RULES.control;
-};
-
-const browserOnline = (listener: () => void) => {
-  globalThis.addEventListener?.('online', listener);
-  return () => globalThis.removeEventListener?.('online', listener);
-};
 
 /**
  * Browser P2P transport wrapper delegating 100% of signaling, DataChannel negotiation,

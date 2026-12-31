@@ -2,6 +2,7 @@ import type { ChunkKey, PeerId } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
 import { isMediaRelicMeta, type MediaRelicMeta } from './mediaRelic.js';
 import { escapeUntrustedWorldText } from './v2_1.js';
+import { WORLD_COORD_LIMIT } from './world.js';
 
 /**
  * TabTown v2.4: Tangible Physical Items, Backpack, Ground Drops, Containers
@@ -233,9 +234,10 @@ export const isCraftableItemId = (v: unknown): v is CraftableItemId =>
 
 const isVec3 = (v: unknown): v is { x: number; y: number; z: number } => {
   const p = v as Record<string, unknown> | null;
-  return !!p && typeof p.x === 'number' && Number.isFinite(p.x) &&
+  return !!p &&
+    typeof p.x === 'number' && Number.isFinite(p.x) && Math.abs(p.x) <= WORLD_COORD_LIMIT &&
     typeof p.y === 'number' && Number.isFinite(p.y) &&
-    typeof p.z === 'number' && Number.isFinite(p.z);
+    typeof p.z === 'number' && Number.isFinite(p.z) && Math.abs(p.z) <= WORLD_COORD_LIMIT;
 };
 
 const isId = (v: unknown): v is string => typeof v === 'string' && v.length >= 1 && v.length <= 96 && !/[\s\0]/.test(v);

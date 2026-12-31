@@ -253,9 +253,9 @@ const runLegacyDaemon = async (args: readonly string[]) => {
     });
   } else {
     transport = nostrUrls?.length
-      ? createNostrTransportAdapter(peerId, nostrUrls)
+      ? createNostrTransportAdapter(peerId, nostrUrls, { roomId })
       : relayUrl
-        ? createWsRelayAdapter(peerId, [relayUrl])
+        ? createWsRelayAdapter(peerId, [relayUrl], { roomId })
         : createLoopbackBus().connect(peerId);
   }
 

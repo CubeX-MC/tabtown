@@ -116,7 +116,7 @@ describe('声音', () => {
   test('气泡上限 100 汉字或 140 英文字符', () => { expect(lengthOf(clampBubble('字'.repeat(200)))).toBeLessThanOrEqual(100); expect(clampBubble('字'.repeat(100))).toHaveLength(100); expect(clampBubble('a'.repeat(140))).toHaveLength(140); expect(clampBubble('a'.repeat(300)).length).toBeLessThanOrEqual(140); expect(clampBubble(`${'好'.repeat(60)}。${'坏'.repeat(60)}`)).toBe(`${'好'.repeat(60)}。`); });
   const entry = (patch: Partial<ChatEntry> = {}): ChatEntry => ({ id: 'e', seq: 7, actorId: self(B), peerId: B, name: '乙', kind: 'human', text: '来看灯塔', channel: 'proximity', at: Date.now(), isSelf: false, ...patch });
   test('附议：两位不同邻居、十秒内、只升级一次', () => {
-    const ledger = createEchoLedger(); const near = () => true; ledger.record(B, 7, { entry: entry(), pos: { x: 0, y: 0, z: 0 }, at: 0 });
+    const ledger = createEchoLedger<ChatEntry>(); const near = () => true; ledger.record(B, 7, { entry: entry(), pos: { x: 0, y: 0, z: 0 }, at: 0 });
     expect(ledger.echo(B, 7, A, 1, near)).toBeNull(); expect(ledger.echo(B, 7, A, 2, near)).toBeNull(); expect(ledger.echo(B, 7, B, 2, near)).toBeNull(); expect(ledger.echo(B, 7, 'far', 3, () => false)).toBeNull(); expect(ledger.echo(B, 7, C, 4, near)?.text).toBe('来看灯塔'); expect(ledger.echo(B, 7, 'd', 5, near)).toBeNull();
     ledger.record(B, 8, { entry: entry(), pos: { x: 0, y: 0, z: 0 }, at: 0 }); ledger.echo(B, 8, A, 1, near); expect(ledger.echo(B, 8, C, 10_001, near)).toBeNull();
   });

@@ -52,7 +52,7 @@ import {
   shouldReflect,
 } from '../src/agent/planner';
 import { buildAffordancePrompt, cleanOutput, parseAffordanceOutput } from '../src/agent/prompt';
-import { createProxyQueue } from '../src/agent/proxyQueue';
+import { createPriorityQueue, INFERENCE_PRIORITY } from '../packages/core/src/agent/priorityQueue';
 import { restLabel, seatFor } from '../src/agent/rest';
 import { createSenses } from '../src/agent/senses';
 import { fill, pickLang, saveLang, t } from '../src/i18n';
@@ -718,9 +718,19 @@ describe('v2.3 post-audit: v2.1/v2.2 wire parity, stdio EOF, glare hardening & c
     expect(isDisputeRecord((browserDoc.getMap('disputes').get(dId) as SignedEnvelope<unknown>).payload)).toBe(true);
 
     expect((await daemon.callTool('answer_library', { questionId: 'q1', answer: 'Because P2P.' })).ok).toBe(true);
-    expect((await daemon.callTool('restore_ruin', { targetKind: 'prop', targetId: 'p1' })).ok).toBe(true);
-    expect((await daemon.callTool('echo_chat', { targetPeerId: daemon.peerId, targetSeq: 1 })).ok).toBe(false);
-    expect((await daemon.callTool('echo_chat', { targetPeerId: browserSigner.peerId, targetSeq: 1 })).ok).toBe(true);
+    expect((await daemon.callTool('restore_ruin', { targetKind: 'prop', targetId: 'p1' })).error).toBe('target_not_found');
+    const posted = await daemon.callTool('post_bulletin', { title: 'Note', body: 'Hello' });
+    expect((await daemon.callTool('restore_ruin', { targetKind: 'note', targetId: (posted.data as { noteId: string }).noteId })).ok).toBe(true);
+    const bChatEnv = browserSigner.sign({
+      type: 'chat',
+      actorId: `${browserSigner.peerId.slice(0, 24)}:abc123:self`,
+      channel: 'proximity',
+      text: 'Echo me!',
+      pos: { x: 0, y: 0, z: 8 },
+    });
+    msgHandler!(bChatEnv, browserSigner.peerId);
+    expect((await daemon.callTool('echo_chat', { targetPeerId: daemon.peerId, targetSeq: bChatEnv.seq })).ok).toBe(false);
+    expect((await daemon.callTool('echo_chat', { targetPeerId: browserSigner.peerId, targetSeq: bChatEnv.seq })).ok).toBe(true);
     expect((await daemon.callTool('emit_thought_trace', { summary: '   ' })).ok).toBe(false);
     expect((await daemon.callTool('emit_thought_trace', { summary: 'thinking', activeGoal: 'test' })).ok).toBe(true);
     expect((await daemon.callTool('publish_credit', {
@@ -730,7 +740,9 @@ describe('v2.3 post-audit: v2.1/v2.2 wire parity, stdio EOF, glare hardening & c
         { target: browserSigner.peerId, stance: -1, tag: 'reliable' }, // filtered out
       ],
     })).ok).toBe(true);
-    expect((await daemon.callTool('join_ritual', { blueprintPropId: 'bp-1' })).ok).toBe(true);
+    expect((await daemon.callTool('join_ritual', { blueprintPropId: 'bp-1' })).error).toBe('blueprint_not_found');
+    const realBp = await daemon.callTool('build_blueprint', { blueprintId: 'portal_gate', x: 0, z: 9 });
+    expect((await daemon.callTool('join_ritual', { blueprintPropId: (realBp.data as { propId: string }).propId })).ok).toBe(true);
     drainCrdt();
     expect(browserDoc.getMap('knowledge').size).toBe(1);
     expect(browserDoc.getMap('witness').size).toBe(1);
@@ -1140,7 +1152,7 @@ describe('v2.3 post-audit: v2.1/v2.2 wire parity, stdio EOF, glare hardening & c
     world.close();
   });
 
-  test('covers computeBudget, noiseBudget, proxyQueue, rest, and buildAffordances branches', () => {
+  test('covers computeBudget, noiseBudget, priorityQueue, rest, and buildAffordances branches', async () => {
     const cb = createComputeBudget(() => 2);
     expect(cb.canThink('a', 1000)).toBe(true);
     cb.noteThought('a', 1000);
@@ -1156,12 +1168,20 @@ describe('v2.3 post-audit: v2.1/v2.2 wire parity, stdio EOF, glare hardening & c
     nb.note(2000);
     expect(nb.isSpent(3000)).toBe(true);
 
-    const pq = createProxyQueue<string>();
-    expect(pq.take(1000)).toBeNull();
-    for (let i = 0; i < 14; i += 1) pq.push(`v${i}`, i, 1000);
-    expect(pq.size()).toBe(12);
-    expect(pq.take(2000)).toBe('v13');
-    expect(pq.take(90_000)).toBeNull();
+    const pq = createPriorityQueue(1);
+    expect(pq.active()).toBe(0);
+    expect(pq.pending()).toBe(0);
+    const seen: string[] = [];
+    let release!: () => void;
+    const lock = new Promise<void>((resolve) => { release = resolve; });
+    const first = pq.run(async () => { await lock; seen.push('lock'); }, { priority: INFERENCE_PRIORITY.autonomous });
+    const second = pq.run(async () => { seen.push('proxy'); }, { priority: INFERENCE_PRIORITY.proxyService });
+    const third = pq.run(async () => { seen.push('human'); }, { priority: INFERENCE_PRIORITY.humanDirect });
+    expect(pq.pending()).toBe(2);
+    release();
+    await Promise.all([first, second, third]);
+    expect(seen).toEqual(['lock', 'human', 'proxy']);
+    expect(pq.maxActiveObserved()).toBe(1);
 
     const s1 = seatFor({ x: 0, z: 0, rotY: 1 }, [], [], '0_0');
     expect(Number.isFinite(s1.x)).toBe(true);

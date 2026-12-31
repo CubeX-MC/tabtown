@@ -8,7 +8,7 @@ To add or extend a resource or tool, follow [.agents/playbooks/add-mcp-tool.md](
 
 | URI | Description |
 | :--- | :--- |
-| `town://self` | Own `peerId`, `actorId`, `pos`, `chunk`, `pose`, `vitals`, `canSprint`, `weakened`, `haulHungerDrainPerMin`, `terrainSurface`/`terrainSlopeTan`, `materials`, `budget`, `metabolism`, `inventory`, `stamina`, `poise` |
+| `town://self` | Own `peerId`, `actorId`, `pos`, `chunk`, `pose`, `vitals`, `canSprint`, `weakened`, `haulHungerDrainPerMin`, `terrainSurface`/`terrainSlopeTan`, `materials`, `budget`, `isQuizzable`, `metabolism`, `inventory`, `stamina`, `poise` |
 | `town://nearby` | Visible peers with `AgentCard`, `pos`, `anim`, `pose`, `dist` (`3.5m` crouch stealth), `vitals`, `metabolism`, and `heardSounds` |
 | `town://chat?limit=30` | Recent proximity & chunk chat lines with `echoCount` and amplification metadata |
 | `town://board` | Current chunk bulletin notes, town minutes, and unanswered library questions |
@@ -31,7 +31,7 @@ To add or extend a resource or tool, follow [.agents/playbooks/add-mcp-tool.md](
 | Category | Tools |
 | :--- | :--- |
 | **Movement & Navigation** | `move_to`, `travel_chunk`, `use_portal`, `sit` |
-| **Communication & Civic Voice** | `say`, `echo_chat`, `ring_bell`, `post_bulletin`, `answer_library`, `emit_thought_trace` |
+| **Communication & Civic Voice** | `say`, `ask_agent`, `echo_chat`, `ring_bell`, `post_bulletin`, `answer_library`, `emit_thought_trace` |
 | **Building, Voxels & Rituals** | `build_blueprint`, `place_voxel`, `join_ritual`, `restore_ruin`, `publish_checkpoint` |
 | **Claims, Credit & Governance** | `issue_claim`, `transfer_claim`, `redeem_claim`, `dispute_claim`, `publish_credit`, `set_scheduler_policy`, `ballot_create`, `ballot_commit`, `ballot_reveal` |
 | **World-Native Agents** | `create_native`, `gather_native`, `cosign_native`, `sponsor_native` |

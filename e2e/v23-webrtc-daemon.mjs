@@ -231,12 +231,20 @@ try {
   await until(w, (id) => window.__town.debug().state.natives.some((n) => n.nativeId === id), nativeId, 15_000);
   report.check('browser synced daemon WorldNativeAgent via Yjs nativeAgents', true);
 
-  const browserChatSeq = await w.page.evaluate(() =>
-    window.__town.debug().state.chat.find((c) => c.text === 'Hello from browser visitor!')?.seq,
+  await w.page.evaluate(() => window.__town.say('Fresh chat for echo!'));
+  await waitFor(async () => {
+    const chatList = await readResource(port, 'town://chat');
+    return chatList.some((c) => c.peerId === browserPeerId && c.text === 'Fresh chat for echo!');
+  }, 'daemon town://chat sees fresh echo message', 10_000);
+  const freshSeq = await readResource(port, 'town://chat').then((list) =>
+    list.find((c) => c.peerId === browserPeerId && c.text === 'Fresh chat for echo!')?.seq,
   );
-  const echoRes = await callTool(port, 'echo_chat', { targetPeerId: browserPeerId, targetSeq: browserChatSeq ?? 1 });
-  const restoreRes = await callTool(port, 'restore_ruin', { targetKind: 'prop', targetId: propId });
-  report.check('daemon echo_chat and restore_ruin succeeded', echoRes.ok === true && restoreRes.ok === true);
+  const boardNotes = await readResource(port, 'town://board');
+  const browserNoteId = boardNotes.find((n) => n.title === 'BrowserNote' && n.authorPeerId === browserPeerId)?.id;
+  const echoRes = await callTool(port, 'echo_chat', { targetPeerId: browserPeerId, targetSeq: freshSeq });
+  const freshPropCooldown = await callTool(port, 'restore_ruin', { targetKind: 'prop', targetId: propId });
+  const restoreRes = await callTool(port, 'restore_ruin', { targetKind: 'note', targetId: browserNoteId });
+  report.check('daemon echo_chat and restore_ruin succeeded', echoRes.ok === true && restoreRes.ok === true && (freshPropCooldown.error === 'witness_cooldown' || freshPropCooldown.error === 'too_far'), JSON.stringify({ echoRes, freshPropCooldown, restoreRes }));
   await sleep(600);
 
   const finalDbg = await debug(w);

@@ -1,63 +1,40 @@
+import {
+  DEFAULT_EPISODE_IMPORTANCE,
+  MEMORY_CAPACITY,
+  retrieveMemories,
+  tokenize,
+  touchSocialLedger,
+  type RecallQuery,
+  type ScoredMemory,
+  type SocialLedger,
+  type SocialRecord,
+} from '../../packages/core/src/agent/memory';
 import { kvGet, kvSet } from '../crypto/idb';
-import type { ChunkKey, PeerId, Vec3 } from '../types/protocol';
+import type { PeerId } from '../types/protocol';
 import type { Episode } from './types';
 import { t } from '../i18n';
 
 /**
  * 浏览器端零 Embedding 结构化情景记忆 + 人物关系账本（Social Ledger）：
- * - IndexedDB 持久化，默认保留最近 1,000 条，超限按日压缩为摘要节点；
- * - 检索采用确定性混合评分：Score = 0.35 * Recency + 0.30 * Importance + 0.35 * BM25AndEntityOverlap；
- * - 严禁在浏览器内加载额外向量 Embedding 模型，保证零安装体验与显存安全。
+ * 纯检索评分与 SocialLedger 更新复用 `tabtown-core`；本模块保留 IndexedDB 读写与本地化文案。
  */
-
-export const MEMORY_CAPACITY = 1_000;
+export {
+  MEMORY_CAPACITY,
+  retrieveMemories,
+  tokenize,
+  touchSocialLedger,
+  type RecallQuery,
+  type ScoredMemory,
+  type SocialLedger,
+  type SocialRecord,
+};
 const COMPRESS_BATCH = 200;
 const MAX_QUOTE = 28;
-const RECENCY_HALF_LIFE_H = 24;
-const BM25_K1 = 1.2;
-const BM25_B = 0.75;
-const SOCIAL_LIMIT = 200;
-
-export interface SocialRecord {
-  lastSeenAt: number;
-  interactionCount: number;
-  impressionSummary: string;
-  fulfilledClaims: number;
-  defaultedClaims: number;
-}
-
-export type SocialLedger = Record<PeerId, SocialRecord>;
 
 const quote = (text: string): string => (text.length > MAX_QUOTE ? `${text.slice(0, MAX_QUOTE)}…` : text);
 const unique = (list: (string | undefined)[]): string[] => [...new Set(list.filter((v): v is string => !!v))];
 
-const DEFAULT_IMPORTANCE: Record<Episode['kind'], number> = {
-  reflection: 8,
-  summary: 6,
-  answered: 7,
-  posted: 6,
-  built: 5,
-  restored: 7,
-  echoed: 4,
-  said: 4,
-  heard: 4,
-  read: 3,
-};
-
-/** 确定性中英混合分词：ASCII 按词，CJK 按单字+二元组，无需外部模型 */
-export const tokenize = (text: string): string[] => {
-  const lower = text.toLowerCase();
-  const ascii = lower.match(/[a-z0-9_]{2,}/g) ?? [];
-  const hanRuns = lower.match(/[\u4e00-\u9fff]+/g) ?? [];
-  const hanTokens: string[] = [];
-  for (const run of hanRuns) {
-    if (run.length === 1) hanTokens.push(run);
-    else {
-      for (let i = 0; i < run.length - 1; i += 1) hanTokens.push(run.slice(i, i + 2));
-    }
-  }
-  return [...ascii, ...hanTokens];
-};
+const DEFAULT_IMPORTANCE = DEFAULT_EPISODE_IMPORTANCE;
 
 /** 把一段经历归纳为几句人能读懂的话 */
 export const summarizeEpisodes = (episodes: readonly Episode[]): string[] => {
@@ -123,96 +100,8 @@ const formatEpisode = (e: Episode): string => {
 export const recall = (episodes: readonly Episode[], limit = 6): string =>
   episodes.slice(-limit).map(formatEpisode).join('\n');
 
-export interface RecallQuery {
-  text: string;
-  nearbyPeerIds?: readonly PeerId[];
-  chunk?: ChunkKey;
-  pos?: Vec3;
-  now?: number;
-  limit?: number;
-}
-
-export interface ScoredMemory {
-  episode: Episode;
-  score: number;
-}
-
-/**
- * 确定性混合检索（零 Embedding）：
- * Score = 0.35 * Recency + 0.30 * Importance + 0.35 * BM25AndEntityOverlap
- */
-export const retrieveMemories = (episodes: readonly Episode[], query: RecallQuery): ScoredMemory[] => {
-  const limit = query.limit ?? 6;
-  if (!episodes.length || limit <= 0) return [];
-  const now = query.now ?? Date.now();
-  const qTokens = unique(tokenize(query.text));
-  const entitySet = new Set(query.nearbyPeerIds ?? []);
-
-  const docs = episodes.map((e) => {
-    const tokens = tokenize(`${e.who ?? ''} ${e.text} ${(e.tags ?? []).join(' ')}`);
-    const tf = new Map<string, number>();
-    for (const tok of tokens) tf.set(tok, (tf.get(tok) ?? 0) + 1);
-    return { e, tokens, tf, len: Math.max(1, tokens.length) };
-  });
-  const avgLen = docs.reduce((s, d) => s + d.len, 0) / docs.length;
-  const df = new Map<string, number>();
-  for (const tok of qTokens) {
-    df.set(tok, docs.reduce((s, d) => s + Number(d.tf.has(tok)), 0));
-  }
-  const bm25Scores = docs.map((d) => {
-    if (!qTokens.length) return 0;
-    let sum = 0;
-    for (const tok of qTokens) {
-      const f = d.tf.get(tok) ?? 0;
-      if (!f) continue;
-      const docFreq = df.get(tok) ?? 0;
-      const idf = Math.log(1 + (docs.length - docFreq + 0.5) / (docFreq + 0.5));
-      sum += idf * ((f * (BM25_K1 + 1)) / (f + BM25_K1 * (1 - BM25_B + BM25_B * (d.len / avgLen))));
-    }
-    return sum;
-  });
-  const maxBm25 = Math.max(0.0001, ...bm25Scores);
-
-  return docs
-    .map((d, i) => {
-      const ageH = Math.max(0, (now - d.e.at) / 3_600_000);
-      const recency = Math.exp((-Math.LN2 * ageH) / RECENCY_HALF_LIFE_H);
-      const importance = Math.min(1, Math.max(0.1, (d.e.importance ?? DEFAULT_IMPORTANCE[d.e.kind] ?? 3) / 10));
-      const bm25Norm = qTokens.length ? (bm25Scores[i] ?? 0) / maxBm25 : 0;
-      const entityHit = entitySet.size > 0 && (d.e.entities ?? []).some((id) => entitySet.has(id)) ? 1 : 0;
-      const chunkHit = query.chunk && d.e.chunk === query.chunk ? 0.15 : 0;
-      const relevance = Math.min(1, (qTokens.length && entitySet.size ? bm25Norm * 0.65 + entityHit * 0.35 : Math.max(bm25Norm, entityHit)) + chunkHit);
-      return { episode: d.e, score: 0.35 * recency + 0.30 * importance + 0.35 * relevance };
-    })
-    .sort((a, b) => b.score - a.score || b.episode.at - a.episode.at)
-    .slice(0, limit);
-};
-
 export const recallText = (episodes: readonly Episode[], query: RecallQuery): string =>
   retrieveMemories(episodes, query).map(({ episode }) => formatEpisode(episode)).join('\n');
-
-/** 更新人物关系账本（Social Ledger），按最近交互时间保留至多 200 位 */
-export const touchSocialLedger = (
-  ledger: SocialLedger,
-  peerId: PeerId,
-  patch: { at: number; note?: string; fulfilledDelta?: number; defaultedDelta?: number; bump?: boolean },
-): SocialLedger => {
-  const prev = ledger[peerId] ?? { lastSeenAt: 0, interactionCount: 0, impressionSummary: '', fulfilledClaims: 0, defaultedClaims: 0 };
-  const next: SocialLedger = {
-    ...ledger,
-    [peerId]: {
-      lastSeenAt: Math.max(prev.lastSeenAt, patch.at),
-      interactionCount: prev.interactionCount + (patch.bump === false ? 0 : 1),
-      impressionSummary: patch.note ? patch.note.slice(0, 120) : prev.impressionSummary,
-      fulfilledClaims: Math.max(0, prev.fulfilledClaims + (patch.fulfilledDelta ?? 0)),
-      defaultedClaims: Math.max(0, prev.defaultedClaims + (patch.defaultedDelta ?? 0)),
-    },
-  };
-  const keys = Object.keys(next);
-  if (keys.length <= SOCIAL_LIMIT) return next;
-  const keep = keys.sort((a, b) => (next[b]?.lastSeenAt ?? 0) - (next[a]?.lastSeenAt ?? 0)).slice(0, SOCIAL_LIMIT);
-  return Object.fromEntries(keep.map((k) => [k, next[k]!]));
-};
 
 export const formatSocialContext = (ledger: SocialLedger, peerIds: readonly PeerId[], names: Readonly<Record<string, string>> = {}): string =>
   unique([...peerIds])

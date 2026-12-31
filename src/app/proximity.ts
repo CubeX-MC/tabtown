@@ -1,5 +1,9 @@
-import { resourceNodesForChunk, heldItemIdOf } from '../../packages/core/src/protocol/items';
-import { cropTypeForSeed } from '../../packages/core/src/protocol/farming';
+import { CONTAINER_RANGE_M, GATHER_RANGE_M, heldItemIdOf, PICKUP_RANGE_M, resourceNodesForChunk } from '../../packages/core/src/protocol/items';
+import { CROP_REACH_M, cropTypeForSeed } from '../../packages/core/src/protocol/farming';
+import { FEED_RANGE_M } from '../../packages/core/src/protocol/ecology';
+import { ARTIFACT_REACH_M } from '../../packages/core/src/protocol/v2_1';
+import { REVIVE_RANGE_M } from '../../packages/core/src/protocol/vitals';
+import { HAUL_ASSIST_REACH_M, INTERACT_REACH_M, PORTAL_INTERACT_REACH_M, SIGN_REACH_M } from '../../packages/core/src/protocol/world';
 import { isPlantableGround } from '../world/layout';
 import { poseOf } from '../world/ecologyRuntime';
 import { actors, type ActorRuntime } from '../state/actors';
@@ -13,12 +17,12 @@ import { gateNear } from './portals';
 import { seatNear } from './seats';
 import { BELL_REACH_M } from './voice';
 
-const INTERACT_RADIUS = 4;
-const SIGN_RADIUS = 2.6;
-const ARTIFACT_RADIUS = 2.6;
-const PICKUP_RADIUS = 2.6;
-const GATHER_RADIUS = 2.8;
-const CONTAINER_RADIUS = 2.6;
+const INTERACT_RADIUS = INTERACT_REACH_M;
+const SIGN_RADIUS = SIGN_REACH_M;
+const ARTIFACT_RADIUS = ARTIFACT_REACH_M;
+const PICKUP_RADIUS = PICKUP_RANGE_M;
+const GATHER_RADIUS = GATHER_RANGE_M;
+const CONTAINER_RADIUS = CONTAINER_RANGE_M;
 
 export type NearbyState = Pick<ReturnType<typeof useTownStore.getState>, 'nearby' | 'nearbyId'>;
 
@@ -29,7 +33,7 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
   const heldId = heldItemIdOf(inventory);
   const crop = crops
     .map((c) => ({ c, d: Math.hypot(self.pos.x - c.x, self.pos.z - c.z) }))
-    .filter((x) => x.d <= 2.8)
+    .filter((x) => x.d <= CROP_REACH_M)
     .sort((a, b) => a.d - b.d)[0]?.c;
   const beast = animals
     .filter((a) => a.alive)
@@ -37,16 +41,16 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
       const p = poseOf(a);
       return { a, d: Math.hypot(self.pos.x - p.x, self.pos.z - p.z) };
     })
-    .filter((x) => x.d <= 3.0)
+    .filter((x) => x.d <= FEED_RANGE_M)
     .sort((a, b) => a.d - b.d)[0]?.a;
   const ruin = keeper.decayingNear(self.pos);
   if (ruin) return { nearby: 'ruin', nearbyId: ruin.id };
   const livePos = (kind: string, fallback: { x: number; z: number }) =>
     artifacts.find((a) => a.propKind === kind && a.parentKind === 'chunk_ground' && !a.dismantled && a.pos)?.pos ?? fallback;
   const nearPortalArt = artifacts.some(
-    (a) => isPortalArtifact(a) && a.parentKind === 'chunk_ground' && !a.dismantled && a.pos && near(a.pos, 4.4),
+    (a) => isPortalArtifact(a) && a.parentKind === 'chunk_ground' && !a.dismantled && a.pos && near(a.pos, PORTAL_INTERACT_REACH_M),
   );
-  if (nearPortalArt || near(portalPosition(chunk), 4.4)) return { nearby: 'portal', nearbyId: null };
+  if (nearPortalArt || near(portalPosition(chunk), PORTAL_INTERACT_REACH_M)) return { nearby: 'portal', nearbyId: null };
   const gate = gateNear(portals, self.pos);
   if (gate) return { nearby: 'gate', nearbyId: gate.anchor.id };
   if (near(livePos('board', LANDMARKS.board))) return { nearby: 'bulletin', nearbyId: null };
@@ -71,7 +75,7 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
   const sign = props.find((p) => p.prefabId === 'signpost' && p.creatorPeerId === self.ownerPeerId && stageOf(p) !== 'forgotten' && near(p.pos, SIGN_RADIUS));
   if (sign) return { nearby: 'sign', nearbyId: sign.id };
   const downed = [...actors.values()]
-    .filter((a) => a.id !== self.id && (a.vitalState === 'downed' || a.hp === 0) && near(a.pos, 2.6))
+    .filter((a) => a.id !== self.id && (a.vitalState === 'downed' || a.hp === 0) && near(a.pos, REVIVE_RANGE_M))
     .sort((a, b) => Math.hypot(self.pos.x - a.pos.x, self.pos.z - a.pos.z) - Math.hypot(self.pos.x - b.pos.x, self.pos.z - b.pos.z))[0];
   if (downed && self.vitalState !== 'downed') return { nearby: 'revive', nearbyId: downed.id };
   const drop = groundItems
@@ -84,7 +88,7 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
     .map((c) => ({ c, d: Math.hypot(self.pos.x - c.pos.x, self.pos.z - c.pos.z) }))
     .sort((x, y) => x.d - y.d)[0]?.c;
   if (box) return { nearby: 'container', nearbyId: box.id };
-  const haul = useTownStore.getState().activeHauls.find((h) => h.leaderId !== self.ownerPeerId && Math.hypot(self.pos.x - h.x, self.pos.z - h.z) < 4.2);
+  const haul = useTownStore.getState().activeHauls.find((h) => h.leaderId !== self.ownerPeerId && Math.hypot(self.pos.x - h.x, self.pos.z - h.z) < HAUL_ASSIST_REACH_M);
   if (haul) return { nearby: 'haul', nearbyId: haul.artifactId };
   if (self.pose !== 'sit' && seatNear(self)) return { nearby: 'seat', nearbyId: null };
   if (nearestArt) return { nearby: 'artifact', nearbyId: nearestArt.artifactId };

@@ -1,4 +1,5 @@
 import { resolveCircleVsCircle, resolveCircleVsOBB } from '../../packages/core/src/protocol/collision';
+import { ROAD_HALF_WIDTH } from '../../packages/core/src/protocol/world';
 import type { ChunkKey, Vec3 } from '../types/protocol';
 import { CHUNK_SIZE, chunkAt, chunkCenter, parseChunkKey, PLOT_SIZE, TOWN_SEED, WORLD_LIMIT } from '../types/world';
 import { regionOf, type Biome, type RoofStyle, type Wonder } from './biomes';
@@ -54,9 +55,7 @@ export interface PlotCorner {
   x: number;
   z: number;
 }
-export { PLOT_SIZE };
-
-export const ROAD_HALF_WIDTH = 2.6;
+export { PLOT_SIZE, ROAD_HALF_WIDTH };
 const TOWN_PLAZA_RADIUS = 13;
 const SMALL_PLAZA_RADIUS = 6.5;
 

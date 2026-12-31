@@ -1,5 +1,5 @@
 import type { SignedEnvelope } from '../adapters/index.js';
-import { verifyDetached, verifyEnvelope, type EnvelopeSigner } from '../index.js';
+import { verifyDetached, verifyEnvelope, type EnvelopeSigner } from '../crypto/signing.js';
 import {
   MIN_TICK_GAP_MS,
   type NativeSwarmHarness, type NativeTickCommitPayload, type NativeTickReceipt, type NativeWorkspaceDiff, type NativeWorldAction,

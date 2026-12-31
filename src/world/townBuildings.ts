@@ -61,7 +61,8 @@ export interface DistrictLabel {
   z: number;
 }
 
-const SYSTEM_CREATOR_PEER: PeerId = '0'.repeat(64);
+import { SYSTEM_PEER } from '../../packages/core/src/protocol/world';
+const SYSTEM_CREATOR_PEER: PeerId = SYSTEM_PEER;
 
 const ROLE_ROOF_COLORS: Record<BuildingRole, readonly string[]> = {
   hall: ['#4d6278', '#3f5369'],

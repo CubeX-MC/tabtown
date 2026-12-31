@@ -1,5 +1,6 @@
 import { createBridgeEngine } from './engines/bridgeEngine';
 import { applyAffordance, buildAffordances, createMind, decide, formatOptionForTrace, shouldAttend, type Decision, type Mind } from './engines/fsmEngine';
+import { createPriorityQueue, INFERENCE_PRIORITY } from '../../packages/core/src/agent/priorityQueue';
 import { extractThinking } from '../../packages/core/src/thinking';
 import { createTransformersEngine } from './engines/transformersEngine';
 import { createWebllmEngine } from './engines/webllmEngine';
@@ -9,7 +10,7 @@ import {
 } from './memory';
 import { createComputeBudget } from './noiseBudget';
 import {
-  activePlanBlock, buildDayPlanPrompt, buildDeterministicDayPlan, buildReflectionPrompt, parseDayPlan, parseReflections, shouldReflect, type DailyPlanBlock,
+  activePlanBlock, buildDayPlanPrompt, buildDeterministicDayPlan, buildReflectionPrompt, DAY_PLAN_TTL_MS, parseDayPlan, parseReflections, shouldReflect, type DailyPlanBlock,
 } from './planner';
 import {
   buildPostcardPrompt, composeNarrative, fitNarrative, keepHighlight, makePostcard, pickHighlights, POSTCARD_TOKENS, quoteOf, SNAPSHOT_SALIENCE, strollHighlight, toHighlight,
@@ -45,13 +46,7 @@ const CHAT_HIGHLIGHT_GAP_MS = 60_000;
 const MAX_DIALOGUE_HISTORY = 6;
 const AFFORDANCE_MIN_GAP_MS = 12_000;
 
-export const INFERENCE_PRIORITY = {
-  humanDirect: 1,
-  proxyService: 2,
-  activeDialogue: 3,
-  autonomous: 4,
-  reflection: 5,
-} as const;
+export { INFERENCE_PRIORITY };
 
 interface Agent {
   mind: Mind;
@@ -70,14 +65,6 @@ interface Agent {
   saveTimer?: ReturnType<typeof setTimeout>;
 }
 
-interface ScheduledJob {
-  priority: number;
-  boost: number;
-  at: number;
-  run: () => Promise<void>;
-  label: string;
-}
-
 const agents = new Map<string, Agent>();
 let engine: TextEngine | null = null;
 let engineTier: 0 | 1 | 2 | 3 = 0;
@@ -87,35 +74,16 @@ let plannerEnabled = true;
 const computeBudget = createComputeBudget(() => thoughtsPerMinute);
 
 // ---------- 统一引擎级互斥调度锁（PriorityQueue + Mutex） ----------
-const schedulerQueue: ScheduledJob[] = [];
-let isSchedulerRunning = false;
+const schedulerQueue = createPriorityQueue(1);
 let activeGenerations = 0;
 
-const rankJob = (job: ScheduledJob, now: number): number =>
-  // 数值越小优先级越高；同类任务内 boost（如信誉分）越高越靠前，并加入轻微等待防饿死
-  job.priority * 100 - Math.min(50, job.boost) - Math.min(30, (now - job.at) / 15_000);
-
-const drainScheduler = async () => {
-  if (isSchedulerRunning) return;
-  isSchedulerRunning = true;
-  try {
-    while (schedulerQueue.length > 0) {
-      const now = Date.now();
-      schedulerQueue.sort((a, b) => rankJob(a, now) - rankJob(b, now) || a.at - b.at);
-      const next = schedulerQueue.shift()!;
-      await next.run();
-      if (schedulerQueue.length > 0 && next.priority === INFERENCE_PRIORITY.proxyService) {
-        await new Promise((r) => setTimeout(r, PROXY_GAP_MS));
-      }
+const enqueueJob = (priority: number, _label: string, run: () => Promise<void>, boost = 0) => {
+  void schedulerQueue.run(async () => {
+    await run();
+    if (schedulerQueue.pending() > 0 && priority === INFERENCE_PRIORITY.proxyService) {
+      await new Promise((r) => setTimeout(r, PROXY_GAP_MS));
     }
-  } finally {
-    isSchedulerRunning = false;
-  }
-};
-
-const enqueueJob = (priority: number, label: string, run: () => Promise<void>, boost = 0) => {
-  schedulerQueue.push({ priority, boost, at: Date.now(), run, label });
-  void drainScheduler();
+  }, { priority, boost });
 };
 
 const enqueueGenerateResult = (
@@ -549,8 +517,6 @@ const think = async (seen: Perception) => {
     agent.isBusy = false;
   }
 };
-
-const DAY_PLAN_TTL_MS = 10 * 60_000;
 
 /** 斯坦福小镇式“日程规划 + 定时反思”低优先级循环（在统一互斥锁下排队，绝不抢占人类直问） */
 const runDayPlanAndReflect = async (me: Perception, agent: Agent, now: number) => {

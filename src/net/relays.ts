@@ -1,4 +1,5 @@
 import {
+  createRelayPool as createCoreRelayPool,
   DEFAULT_RELAYS,
   isValidRelayUrl,
   relayHealth,
@@ -7,14 +8,15 @@ import {
   type RelayHealth,
 } from '../../packages/core/src/net/relays';
 import { kvGet, kvSet } from '../crypto/idb';
-import { createMqttRelay } from './mqttRelay';
-import { createNostrRelay } from './nostrRelay';
 import type { RelayClient } from './relaySocket';
-import { createTrackerRelay } from './trackerRelay';
 
 export { DEFAULT_RELAYS, isValidRelayUrl, relayHealth, sanitizeRelayConfig, type RelayConfig, type RelayHealth };
 
 const STORAGE_KEY = 'relay-config';
+const browserOnline = (listener: () => void) => {
+  globalThis.addEventListener?.('online', listener);
+  return () => globalThis.removeEventListener?.('online', listener);
+};
 
 export const loadRelayConfig = async (): Promise<RelayConfig> => {
   const stored = await kvGet<unknown>(STORAGE_KEY);
@@ -27,8 +29,5 @@ export const saveRelayConfig = async (config: RelayConfig): Promise<RelayConfig>
   return clean;
 };
 
-export const createRelayPool = (config: RelayConfig): RelayClient[] => [
-  ...config.nostr.map(createNostrRelay),
-  ...config.torrent.map(createTrackerRelay),
-  ...config.mqtt.map(createMqttRelay),
-];
+export const createRelayPool = (config: RelayConfig): RelayClient[] =>
+  createCoreRelayPool(config, { onOnline: browserOnline });

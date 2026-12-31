@@ -1,5 +1,4 @@
-import { sha256 } from '@noble/hashes/sha2.js';
-import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
+import { chunkStateHash as stateHashOf, isAheadOf } from '../../packages/core/src/net/crdtSync';
 import { IndexeddbPersistence } from 'y-indexeddb';
 import * as Y from 'yjs';
 import type { ChunkDigest, ChunkKey } from '../types/protocol';
@@ -56,10 +55,7 @@ export const listStoredChunks = async (roomId?: string): Promise<ChunkKey[]> => 
 };
 
 /** 状态向量哈希：与客户端插入顺序无关，两份副本一致则哈希一致 */
-export const stateHashOf = (doc: Y.Doc): string => {
-  const clocks = [...Y.decodeStateVector(Y.encodeStateVector(doc))].sort(([a], [b]) => a - b);
-  return bytesToHex(sha256(utf8ToBytes(clocks.map(([id, clock]) => `${id}:${clock}`).join(',')))).slice(0, 32);
-};
+export { isAheadOf, stateHashOf };
 
 const payloadsIn = (doc: Y.Doc, name: string): unknown[] =>
   [...doc.getMap<{ payload?: unknown } | null>(name).values()].map((env) => env?.payload);
@@ -78,10 +74,6 @@ export const digestDoc = (chunk: ChunkKey, doc: Y.Doc): ChunkDigest => ({
   updatedAt: Date.now(),
   ruinCount: Math.min(countRuins(doc), 300),
 });
-
-/** 两个状态向量相比，remote 是否有 local 还没见过的内容 */
-export const isAheadOf = (remote: Map<number, number>, local: Map<number, number>): boolean =>
-  [...remote].some(([client, clock]) => clock > (local.get(client) ?? 0));
 
 /** 早于某一时刻创建的记录 ID，用于区分“被带回的历史”与“正在发生的编辑” */
 export const historyKeys = (doc: Y.Doc, before: number): Set<string> => {

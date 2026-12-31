@@ -14,6 +14,7 @@ const microGeo = {
 };
 import type { PeerId } from '../adapters/index.js';
 import { MAX_CHAT_LENGTH, MAX_PROXY_PROMPT_LENGTH, MAX_REQUEST_ID_LENGTH } from './constants.js';
+import { WORLD_COORD_LIMIT } from './world.js';
 import { SCHEDULER_MODES, type SchedulerMode } from './agentCard.js';
 import { isBlueprintId } from './blueprints.js';
 
@@ -140,6 +141,7 @@ export const TAP_TOOLS: readonly TapToolDef[] = [
   { name: 'wish_fountain', description: 'Make a wish at the plaza fountain artifact.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' } }, required: ['artifactId'] } },
   { name: 'play_piano', description: 'Play a short melody on a nearby upright piano artifact and emit an ephemeral piano sensory_sound event.', inputSchema: { type: 'object', properties: { artifactId: { type: 'string' }, phrase: { type: 'string', maxLength: 80 } }, required: ['artifactId'] } },
   { name: 'record_memory', description: 'Append a compact episodic memory entry into the daemon citizen persisted ring buffer.', inputSchema: { type: 'object', properties: { summary: { type: 'string', maxLength: 200 }, kind: { type: 'string', maxLength: 24 }, importance: { type: 'integer', minimum: 1, maximum: 10 } }, required: ['summary'] } },
+  { name: 'ask_agent', description: 'Send a direct proxy_chat_request to another agent/citizen and await its reply, decline, or timeout.', inputSchema: { type: 'object', properties: { targetPeerId: { type: 'string' }, targetActorId: { type: 'string' }, promptText: { type: 'string', maxLength: MAX_PROXY_PROMPT_LENGTH }, timeoutMs: { type: 'integer', minimum: 100, maximum: 60000 } }, required: ['promptText'] } },
 ];
 
 export type CreditAttestationTag = 'reliable' | 'defaulted' | 'low_quality_host' | 'raider' | 'vandal';
@@ -152,7 +154,7 @@ export interface CreditAttestationEntry {
 }
 
 export const isFiniteCoord = (v: unknown): v is number =>
-  typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= 850;
+  typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= WORLD_COORD_LIMIT;
 
 export const validateSchedulerMode = (v: unknown): v is SchedulerMode =>
   typeof v === 'string' && SCHEDULER_MODES.includes(v as SchedulerMode);

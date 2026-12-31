@@ -3,7 +3,7 @@
  * Separates a permanent `masterPub` (masterId) from ephemeral per-tab / per-device / per-daemon `devicePub` subkeys.
  */
 import type { PeerId, SignedEnvelope } from '../adapters/index.js';
-import { verifyDetached, verifyEnvelope, type EnvelopeSigner } from '../index.js';
+import { verifyDetached, verifyEnvelope, type EnvelopeSigner } from '../crypto/signing.js';
 import { isPeerId } from './agentCard.js';
 
 export const DEVICE_CERT_DOMAIN = 'tabtown-device-cert-v1';
