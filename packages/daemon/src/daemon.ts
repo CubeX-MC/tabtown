@@ -153,8 +153,9 @@ import {
   toStateRecord,
   TRANSFORM_HZ,
   verifyPow,
-  verifyIncomingChunkUpdate,
+  createChunkFirewall,
   writeCollectionEntry,
+  type ChunkFirewall,
   type ReputationState,
   type Subscription,
   WEAK_HP,
@@ -611,6 +612,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const actorOfPeer = (p: PeerId) =>
     remoteActors.get(`${p.slice(0, 24)}:self`) ?? [...remoteActors.values()].find((a) => a.ownerPeerId === p);
   const chunkDocs = new Map<ChunkKey, Y.Doc>();
+  const chunkFirewalls = new Map<ChunkKey, ChunkFirewall>();
   const chunkRefreshers = new Map<ChunkKey, CoalescedScheduler>();
   const configuredChunkRoot = opts.chunkStoreDir ?? opts.dataDir ?? (opts.storage as { dataDir?: string }).dataDir;
   const transportRoomId = (opts.transport as unknown as { roomId?: string }).roomId;
@@ -1557,6 +1559,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const oldDoc = chunkDocs.get(oldest);
         if (oldDoc) {
           chunkStore.evict(oldest, oldDoc);
+          chunkFirewalls.get(oldest)?.destroy();
+          chunkFirewalls.delete(oldest);
           oldDoc.destroy();
         }
         chunkDocs.delete(oldest);
@@ -1571,6 +1575,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         console.warn('[chunkStore] 无法恢复区块快照', chunk, err);
       }
     }
+    const firewall = createChunkFirewall(doc, { now });
     const refresher = createCoalescedScheduler(CRDT_REFRESH_COALESCE_MS, () => {
       if (chunkDocs.get(chunk) === doc) refreshChunkDocView(chunk, doc);
     });
@@ -1591,6 +1596,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
     });
     chunkDocs.set(chunk, doc);
+    chunkFirewalls.set(chunk, firewall);
     refreshChunkDocView(chunk, doc);
     return doc;
   };
@@ -1610,9 +1616,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
 
   const applyIncomingCrdtBytes = (chunk: ChunkKey, updateBytes: Uint8Array, fromPeerId: PeerId) => {
     const doc = ensureChunkDoc(chunk);
+    const firewall = chunkFirewalls.get(chunk);
     try {
       const beforeSv = Y.encodeStateVector(doc);
-      const verdict = verifyIncomingChunkUpdate(doc, updateBytes, { now, origin: `remote:${fromPeerId}` });
+      const verdict = firewall
+        ? firewall.verify(updateBytes, { origin: `remote:${fromPeerId}` })
+        : { ok: false, reason: 'invalid-update' as const, detail: 'missing_chunk_firewall', changed: 0 };
       if (!verdict.ok) {
         console.warn('[daemon] 拒绝入站 CRDT 更新', verdict.reason, verdict.detail);
         if (!verdict.changed) return;
@@ -5529,6 +5538,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       offInterest?.();
       offLinkDown?.();
       await chunkStore.dispose().catch((err: unknown) => console.warn('[chunkStore] 关闭前落盘失败', err));
+      for (const firewall of chunkFirewalls.values()) firewall.destroy();
+      chunkFirewalls.clear();
       for (const doc of chunkDocs.values()) doc.destroy();
       chunkDocs.clear();
       await opts.transport.stop();

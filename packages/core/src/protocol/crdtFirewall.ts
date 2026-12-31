@@ -1,5 +1,5 @@
 import * as Y from 'yjs';
-import { canonicalJson, isEnvelopeShape, verifyEnvelope } from '../crypto/signing.js';
+import { isEnvelopeShape, verifyEnvelope } from '../crypto/signing.js';
 import type { PeerId, SignedEnvelope } from '../adapters/index.js';
 import { isGenesisCore } from '../native/harness.js';
 import { isAuthentic, isDisputeRecord, isSignedClaim } from './claims.js';
@@ -35,10 +35,11 @@ import { NATIVE_SERVICE_KIND } from './v2_2.js';
 /**
  * Inbound CRDT staging firewall.
  *
- * Incoming Yjs updates are merged into an isolated clone first. Every changed
- * map entry must be a schema-valid, author-signed record; quota violations or
- * malformed records reject the entire batch so dirty data never reaches the
- * live document or IndexedDB.
+ * Runtime paths keep one ChunkFirewall per chunk: inbound deltas are applied to
+ * a persistent shadow document, observed by changed keys, and only those
+ * entries are schema/signature/quota checked before the live merge. The
+ * one-shot verifyIncomingChunkUpdate wrapper builds an ephemeral firewall for
+ * callers/tests that do not keep per-chunk state.
  */
 export { collectionEntryAuthor, collectionEntryTimestamp, writeCollectionEntry };
 export type { CrdtCollectionName, WriteCollectionEntryOptions };
@@ -218,92 +219,244 @@ const validateEntry = (
   return { ok: true, author: raw.senderPeerId, envelope: raw };
 };
 
-const valueLooksEqual = (a: unknown, b: unknown): boolean => {
-  if (a === b) return true;
-  try {
-    return canonicalJson(a) === canonicalJson(b);
-  } catch {
-    return false;
-  }
-};
+const INCOMING_ORIGIN = Symbol('chunk-firewall-incoming');
+const SHADOW_SYNC_ORIGIN = Symbol('chunk-firewall-sync');
+
+interface CollectionIndex {
+  authoredTotal: number;
+  perAuthor: Map<PeerId, number>;
+  keyAuthor: Map<string, PeerId>;
+}
+
+const emptyIndex = (): CollectionIndex => ({
+  authoredTotal: 0,
+  perAuthor: new Map(),
+  keyAuthor: new Map(),
+});
 
 /**
- * Validates an inbound chunk CRDT update against an isolated staging document.
- * Nothing is written to `liveDoc` unless the entire batch passes validation.
+ * Stateful per-chunk firewall backed by a long-lived shadow document.
+ *
+ * The normal inbound path applies only the incoming delta to `shadowDoc`,
+ * obtains the touched keys from `Y.Map.observe`, and validates only those
+ * entries. Local live-document updates are incrementally mirrored unless the
+ * shadow is marked dirty after a rejection; the rebuild from `liveDoc` is
+ * deferred until the next verification attempt.
  */
-export const verifyIncomingChunkUpdate = (
-  liveDoc: Y.Doc,
-  rawUpdateBytes: Uint8Array,
-  verifyOptions: VerifyIncomingChunkUpdateOptions = {},
-): IncomingChunkUpdateResult => {
-  if (!(rawUpdateBytes instanceof Uint8Array) || rawUpdateBytes.length === 0) {
-    return { ok: false, reason: 'invalid-update', detail: 'empty_or_non_binary' };
-  }
-  const now = (verifyOptions.now ?? Date.now)();
-  const maxFutureMs = verifyOptions.maxFutureMs ?? MAX_FUTURE_MS;
-  const staging = new Y.Doc();
-  const accepted: Array<{ collection: CrdtCollectionName; key: string; value: unknown; envelope?: SignedEnvelope<unknown> }> = [];
-  let firstInvalid: { reason: IncomingCrdtRejectReason; detail: string } | null = null;
-  try {
-    Y.applyUpdate(staging, Y.encodeStateAsUpdate(liveDoc));
-    Y.applyUpdate(staging, rawUpdateBytes);
-  } catch {
-    staging.destroy();
-    return { ok: false, reason: 'invalid-update', detail: 'yjs_apply_failed' };
+export class ChunkFirewall {
+  readonly liveDoc: Y.Doc;
+  shadowDoc: Y.Doc;
+  private readonly options: Pick<VerifyIncomingChunkUpdateOptions, 'now' | 'maxFutureMs'>;
+  private readonly indexes = new Map<CrdtCollectionName, CollectionIndex>();
+  private mapObservers: Array<{ map: Y.Map<unknown>; observer: (event: Y.YMapEvent<unknown>) => void }> = [];
+  private collected = new Map<CrdtCollectionName, Set<string>>();
+  private suppressedLiveOrigins: Array<{ origin: unknown }> = [];
+  private dirtyState = true;
+  private collecting = false;
+  private rebuilding = false;
+  private destroyed = false;
+
+  constructor(
+    liveDoc: Y.Doc,
+    options: Pick<VerifyIncomingChunkUpdateOptions, 'now' | 'maxFutureMs'> = {},
+  ) {
+    this.liveDoc = liveDoc;
+    this.options = options;
+    for (const collection of CRDT_COLLECTIONS) this.indexes.set(collection, emptyIndex());
+    this.shadowDoc = new Y.Doc();
+    this.attachObservers(this.shadowDoc);
+    this.liveDoc.on('update', this.onLiveUpdate);
   }
 
-  try {
-    const liveShare = (liveDoc as unknown as { share?: Map<string, unknown> }).share;
-    const stagingShare = (staging as unknown as { share?: Map<string, unknown> }).share;
-    if (stagingShare) {
-      for (const name of stagingShare.keys()) {
-        // Reject newly introduced unknown root maps, while tolerating legacy
-        // unknown maps that already existed in the local document.
+  /** True after a rejected batch, until the next verify() rebuilds the shadow. */
+  get isDirty(): boolean {
+    return this.dirtyState;
+  }
+
+  private readonly onLiveUpdate = (update: Uint8Array, origin: unknown): void => {
+    if (this.destroyed || this.dirtyState) return;
+    const suppressedIndex = this.suppressedLiveOrigins.findIndex((token) => token.origin === origin);
+    if (suppressedIndex >= 0) {
+      this.suppressedLiveOrigins.splice(suppressedIndex, 1);
+      return; // already applied to shadow and verified by verify()
+    }
+    try {
+      Y.applyUpdate(this.shadowDoc, update, SHADOW_SYNC_ORIGIN);
+    } catch {
+      this.dirtyState = true;
+    }
+  };
+
+  private attachObservers(shadow: Y.Doc): void {
+    this.mapObservers = [];
+    for (const collection of CRDT_COLLECTIONS) {
+      const map = shadow.getMap<unknown>(collection);
+      const observer = (event: Y.YMapEvent<unknown>) => {
+        if (this.rebuilding || event.keysChanged.size === 0) return;
+        if (this.collecting && event.transaction.origin === INCOMING_ORIGIN) {
+          let changed = this.collected.get(collection);
+          if (!changed) {
+            changed = new Set<string>();
+            this.collected.set(collection, changed);
+          }
+          for (const key of event.keysChanged) changed.add(key);
+        }
+        this.updateIndexForKeys(collection, event.keysChanged);
+      };
+      map.observe(observer);
+      this.mapObservers.push({ map, observer });
+    }
+  }
+
+  private updateIndexForKeys(collection: CrdtCollectionName, keys: Iterable<string>): void {
+    const index = this.indexes.get(collection);
+    if (!index) return;
+    const map = this.shadowDoc.getMap<unknown>(collection);
+    for (const key of keys) {
+      const previousAuthor = index.keyAuthor.get(key);
+      if (previousAuthor) {
+        index.keyAuthor.delete(key);
+        index.authoredTotal -= 1;
+        const next = (index.perAuthor.get(previousAuthor) ?? 0) - 1;
+        if (next <= 0) index.perAuthor.delete(previousAuthor);
+        else index.perAuthor.set(previousAuthor, next);
+      }
+      const raw = map.get(key);
+      if (raw === undefined) continue;
+      const author = collectionEntryAuthor(collection, raw);
+      if (!author) continue;
+      index.keyAuthor.set(key, author);
+      index.authoredTotal += 1;
+      index.perAuthor.set(author, (index.perAuthor.get(author) ?? 0) + 1);
+    }
+  }
+
+  private rebuildIndexes(): void {
+    for (const collection of CRDT_COLLECTIONS) {
+      const index = emptyIndex();
+      const map = this.shadowDoc.getMap<unknown>(collection);
+      for (const [key, raw] of map.entries()) {
+        const author = collectionEntryAuthor(collection, raw);
+        if (!author) continue;
+        index.keyAuthor.set(key, author);
+        index.authoredTotal += 1;
+        index.perAuthor.set(author, (index.perAuthor.get(author) ?? 0) + 1);
+      }
+      this.indexes.set(collection, index);
+    }
+  }
+
+  private rebuildShadow(): void {
+    this.rebuilding = true;
+    this.mapObservers = [];
+    this.shadowDoc.destroy();
+    const shadow = new Y.Doc();
+    this.attachObservers(shadow);
+    try {
+      Y.applyUpdate(shadow, Y.encodeStateAsUpdate(this.liveDoc), SHADOW_SYNC_ORIGIN);
+      this.shadowDoc = shadow;
+      this.rebuildIndexes();
+      this.dirtyState = false;
+      this.collected.clear();
+    } catch (err) {
+      shadow.destroy();
+      this.dirtyState = true;
+      throw err;
+    } finally {
+      this.rebuilding = false;
+    }
+  }
+
+  verify(rawUpdateBytes: Uint8Array, verifyOptions: VerifyIncomingChunkUpdateOptions = {}): IncomingChunkUpdateResult {
+    if (this.destroyed) return { ok: false, reason: 'invalid-update', detail: 'firewall_destroyed' };
+    if (!(rawUpdateBytes instanceof Uint8Array) || rawUpdateBytes.length === 0) {
+      return { ok: false, reason: 'invalid-update', detail: 'empty_or_non_binary' };
+    }
+    const now = (verifyOptions.now ?? this.options.now ?? Date.now)();
+    const maxFutureMs = verifyOptions.maxFutureMs ?? this.options.maxFutureMs ?? MAX_FUTURE_MS;
+    if (this.dirtyState) {
+      try {
+        this.rebuildShadow();
+      } catch {
+        return { ok: false, reason: 'invalid-update', detail: 'shadow_rebuild_failed' };
+      }
+    }
+
+    this.collected = new Map();
+    this.collecting = true;
+    try {
+      Y.applyUpdate(this.shadowDoc, rawUpdateBytes, INCOMING_ORIGIN);
+    } catch {
+      this.collecting = false;
+      this.collected.clear();
+      this.dirtyState = true;
+      return { ok: false, reason: 'invalid-update', detail: 'yjs_apply_failed' };
+    }
+    this.collecting = false;
+    const changedByCollection = this.collected;
+    this.collected = new Map();
+
+    const liveShare = (this.liveDoc as unknown as { share?: Map<string, unknown> }).share;
+    const shadowShare = (this.shadowDoc as unknown as { share?: Map<string, unknown> }).share;
+    if (shadowShare) {
+      for (const name of shadowShare.keys()) {
         if (!COLLECTION_SET.has(name) && !liveShare?.has(name)) {
+          this.dirtyState = true;
           return { ok: false, reason: 'unknown-collection', detail: `unknown_collection:${name}` };
         }
       }
     }
 
+    const accepted: Array<{
+      collection: CrdtCollectionName;
+      key: string;
+      value: unknown;
+      author: PeerId;
+      envelope?: SignedEnvelope<unknown>;
+    }> = [];
+    let firstInvalid: { reason: IncomingCrdtRejectReason; detail: string } | null = null;
     for (const collection of CRDT_COLLECTIONS) {
-      const liveMap = liveDoc.getMap<unknown>(collection);
-      const stagedMap = staging.getMap<unknown>(collection);
-      for (const [key, value] of stagedMap.entries()) {
-        if (liveMap.has(key) && valueLooksEqual(liveMap.get(key), value)) continue;
+      const changedKeys = changedByCollection.get(collection);
+      if (!changedKeys?.size) continue;
+      const shadowMap = this.shadowDoc.getMap<unknown>(collection);
+      for (const key of changedKeys) {
+        const value = shadowMap.get(key);
+        if (value === undefined) continue; // deletion is allowed and already indexed
         const verdict = validateEntry(collection, key, value, now, maxFutureMs);
         if (!verdict.ok) {
           firstInvalid ??= { reason: verdict.reason, detail: verdict.detail };
           continue;
         }
-        accepted.push({ collection, key, value, envelope: verdict.envelope });
+        accepted.push({ collection, key, value, author: verdict.author, envelope: verdict.envelope });
       }
+    }
 
-      const limit = COLLECTION_LIMITS[collection];
-      let authoredTotal = 0;
-      const perAuthor = new Map<PeerId, number>();
-      for (const raw of stagedMap.values()) {
-        const author = collectionEntryAuthor(collection, raw);
-        if (!author) continue;
-        authoredTotal += 1;
-        const count = (perAuthor.get(author) ?? 0) + 1;
-        if (count > limit.maxPerAuthor) {
-          return { ok: false, reason: 'quota', detail: `${collection}:author:${author.slice(0, 12)}:${count}>${limit.maxPerAuthor}` };
-        }
-        perAuthor.set(author, count);
+    // Quota checks are O(changed entries + touched authors) via incremental indexes,
+    // never a full collection scan on the normal path.
+    for (const entry of accepted) {
+      const limit = COLLECTION_LIMITS[entry.collection];
+      const index = this.indexes.get(entry.collection)!;
+      if (index.authoredTotal > limit.maxTotal) {
+        this.dirtyState = true;
+        return { ok: false, reason: 'quota', detail: `${entry.collection}:total:${index.authoredTotal}>${limit.maxTotal}` };
       }
-      if (authoredTotal > limit.maxTotal) {
-        return { ok: false, reason: 'quota', detail: `${collection}:total:${authoredTotal}>${limit.maxTotal}` };
+      const authored = index.perAuthor.get(entry.author) ?? 0;
+      if (authored > limit.maxPerAuthor) {
+        this.dirtyState = true;
+        return { ok: false, reason: 'quota', detail: `${entry.collection}:author:${entry.author.slice(0, 12)}:${authored}>${limit.maxPerAuthor}` };
       }
     }
 
     for (const entry of accepted) {
       if (entry.envelope) verifyOptions.onAcceptedEntry?.(entry.envelope, entry.collection, entry.key);
     }
+
     if (firstInvalid) {
+      this.dirtyState = true;
       const sanitized = accepted.map(({ collection, key, value }) => ({ collection, key, value }));
       if (verifyOptions.apply !== false && sanitized.length > 0) {
-        liveDoc.transact(() => {
-          for (const entry of sanitized) liveDoc.getMap(entry.collection).set(entry.key, entry.value);
+        this.liveDoc.transact(() => {
+          for (const entry of sanitized) this.liveDoc.getMap(entry.collection).set(entry.key, entry.value);
         }, verifyOptions.origin);
       }
       return {
@@ -315,10 +468,56 @@ export const verifyIncomingChunkUpdate = (
         ...(sanitized.length > 0 ? { accepted: sanitized } : {}),
       };
     }
-  } finally {
-    staging.destroy();
+
+    if (verifyOptions.apply !== false) {
+      const suppression = { origin: verifyOptions.origin };
+      this.suppressedLiveOrigins.push(suppression);
+      try {
+        Y.applyUpdate(this.liveDoc, rawUpdateBytes, verifyOptions.origin);
+      } catch {
+        this.dirtyState = true;
+        return { ok: false, reason: 'invalid-update', detail: 'live_apply_failed' };
+      } finally {
+        const index = this.suppressedLiveOrigins.indexOf(suppression);
+        if (index >= 0) this.suppressedLiveOrigins.splice(index, 1);
+      }
+    }
+    return { ok: true, changed: accepted.length };
   }
 
-  if (verifyOptions.apply !== false) Y.applyUpdate(liveDoc, rawUpdateBytes, verifyOptions.origin);
-  return { ok: true, changed: accepted.length };
+  destroy(): void {
+    if (this.destroyed) return;
+    this.destroyed = true;
+    this.liveDoc.off('update', this.onLiveUpdate);
+    this.mapObservers = [];
+    this.indexes.clear();
+    this.collected.clear();
+    this.suppressedLiveOrigins = [];
+    this.shadowDoc.destroy();
+  }
+}
+
+export const createChunkFirewall = (
+  liveDoc: Y.Doc,
+  options: Pick<VerifyIncomingChunkUpdateOptions, 'now' | 'maxFutureMs'> = {},
+): ChunkFirewall => new ChunkFirewall(liveDoc, options);
+
+/**
+ * One-shot compatibility wrapper. Runtime world/daemon paths use one
+ * long-lived ChunkFirewall per chunk instead of rebuilding a shadow per update.
+ */
+export const verifyIncomingChunkUpdate = (
+  liveDoc: Y.Doc,
+  rawUpdateBytes: Uint8Array,
+  verifyOptions: VerifyIncomingChunkUpdateOptions = {},
+): IncomingChunkUpdateResult => {
+  const firewall = new ChunkFirewall(liveDoc, {
+    ...(verifyOptions.now ? { now: verifyOptions.now } : {}),
+    ...(verifyOptions.maxFutureMs !== undefined ? { maxFutureMs: verifyOptions.maxFutureMs } : {}),
+  });
+  try {
+    return firewall.verify(rawUpdateBytes, verifyOptions);
+  } finally {
+    firewall.destroy();
+  }
 };

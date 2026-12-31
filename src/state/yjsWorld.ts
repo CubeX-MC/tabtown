@@ -23,7 +23,7 @@ import {
 } from '../../packages/core/src/protocol/landmarks';
 import { composeAnimals, isAnimalRecord, MAX_ANIMALS_PER_CHUNK, type AnimalRecord } from '../../packages/core/src/protocol/ecology';
 import { SOFT_CAPS as CORE_SOFT_CAPS } from '../../packages/core/src/protocol/constants';
-import { verifyIncomingChunkUpdate, writeCollectionEntry, type CrdtCollectionName } from '../../packages/core/src/protocol/crdtFirewall';
+import { createChunkFirewall, writeCollectionEntry, type ChunkFirewall } from '../../packages/core/src/protocol/crdtFirewall';
 import { createSyncFrameReassembler, encodeCrdtUpdatePayloads } from '../../packages/core/src/net/syncFrame';
 import { isMediaRelicMeta, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
 import { composeArtifacts, isArtifactStateRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
@@ -77,6 +77,7 @@ export interface ChunkView {
 interface ChunkDoc {
   doc: Y.Doc;
   persistence: IndexeddbPersistence;
+  firewall: ChunkFirewall;
   view: ChunkView;
   openedAt: number;
 }
@@ -251,7 +252,8 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     if (chunks.has(chunk)) return;
     const doc = new Y.Doc();
     const persistence = new IndexeddbPersistence(chunkDbName(chunk, roomId), doc);
-    chunks.set(chunk, { doc, persistence, view: EMPTY_VIEW, openedAt: Date.now() });
+    const firewall = createChunkFirewall(doc);
+    chunks.set(chunk, { doc, persistence, firewall, view: EMPTY_VIEW, openedAt: Date.now() });
     dirtyChunks.add(chunk);
     doc.on('update', (update: Uint8Array, origin: unknown) => {
       dirtyChunks.add(chunk);
@@ -286,6 +288,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
   };
 
   const destroyEntry = async (entry: ChunkDoc) => {
+    entry.firewall.destroy();
     try {
       await entry.persistence.destroy();
     } catch (err) {
@@ -302,6 +305,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         if (!entry) return;
         chunks.delete(chunk);
         dirtyChunks.delete(chunk);
+        entry.firewall.destroy();
         await destroyEntry(entry);
       });
     }
@@ -309,6 +313,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     if (!entry) return Promise.resolve();
     chunks.delete(chunk);
     dirtyChunks.delete(chunk);
+    entry.firewall.destroy();
     return runChunkExclusive(chunk, () => destroyEntry(entry));
   };
 
@@ -331,41 +336,20 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     restoring.set(key, { link, chunk, ids: new Set(added), isCarrier });
     setTimeout(() => settleRestoration(key), RESTORE_SETTLE_MS);
   };
-  const applyFrom = (chunk: ChunkKey, entry: ChunkDoc, update: Uint8Array, link: AuthedLink) => {
-    const metAt = Math.max(link.connectedAt, entry.openedAt);
-    const before = historyKeys(entry.doc, metAt);
-    Y.applyUpdate(entry.doc, update, link);
-    const added = [...historyKeys(entry.doc, metAt)].filter((id) => !before.has(id));
-    trackAddedHistory(chunk, entry, added, link);
-  };
-  const applyAcceptedEntries = (
-    chunk: ChunkKey,
-    entry: ChunkDoc,
-    accepted: Array<{ collection: CrdtCollectionName; key: string; value: unknown }>,
-    link: AuthedLink,
-  ) => {
-    const metAt = Math.max(link.connectedAt, entry.openedAt);
-    const before = historyKeys(entry.doc, metAt);
-    entry.doc.transact(() => {
-      for (const item of accepted) entry.doc.getMap(item.collection).set(item.key, item.value);
-    }, link);
-    const added = [...historyKeys(entry.doc, metAt)].filter((id) => !before.has(id));
-    trackAddedHistory(chunk, entry, added, link);
-  };
   const acceptIncomingUpdate = (chunk: ChunkKey, entry: ChunkDoc, update: Uint8Array, link: AuthedLink) => {
     try {
-      const verdict = verifyIncomingChunkUpdate(entry.doc, update, {
-        apply: false,
+      const metAt = Math.max(link.connectedAt, entry.openedAt);
+      const before = historyKeys(entry.doc, metAt);
+      const verdict = entry.firewall.verify(update, {
+        origin: link,
         onAcceptedEntry: (env) => verifier.trust(env),
       });
-      if (verdict.salvaged && verdict.accepted?.length) {
-        return applyAcceptedEntries(chunk, entry, verdict.accepted, link);
-      }
+      const added = [...historyKeys(entry.doc, metAt)].filter((id) => !before.has(id));
+      trackAddedHistory(chunk, entry, added, link);
       if (!verdict.ok) {
         console.warn('[yjs] 拒绝入站 CRDT 更新', verdict.reason, verdict.detail);
         return;
       }
-      return applyFrom(chunk, entry, update, link);
     } catch (err) {
       console.warn('[yjs] 丢弃无法解析的同步数据', err);
     }
