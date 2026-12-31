@@ -1,8 +1,10 @@
 import { validateMicroGeometry, type MicroGeometrySpec } from './microGeometry.js';
 import type { MediaRelicMeta } from './mediaRelic.js';
 import type { ArtifactPhysics } from './physics.js';
+import type { ArtifactDamageEvent, ArtifactRepairEvent } from './physics.js';
+import type { ArtifactOutputClaim, ArtifactOutputClaimWinner } from './artifactClaims.js';
 import type { ArtifactStationState } from './stations.js';
-import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
+import type { PeerId, Vec3 } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
 import { isCoreClaimAuthentic, holderOfCoreClaim, type CoreSignedClaim } from './claims.js';
 import {
@@ -79,6 +81,14 @@ export interface SemanticArtifact {
   lastWitnessedAt: number;
   recentWitnesses: WitnessReceipt[];     // <= 16
   historyTail: ArtifactHistoryEntry[];   // <= 5
+  /** Monotonic damage receipts; composed durability = max(0, max - Σdamage + Σrepair). */
+  damageDeltas?: ArtifactDamageEvent[];
+  /** Monotonic repair receipts, symmetric with damageDeltas. */
+  repairDeltas?: ArtifactRepairEvent[];
+  /** Raw claim receipts authored by this artifact's holder/state records (bounded). */
+  outputClaims?: ArtifactOutputClaim[];
+  /** Deterministic composed winner per claimed output batch (never trusted from the wire). */
+  claimWinners?: ArtifactOutputClaimWinner[];
   /** Optional workstation slots. Absent on ordinary semantic artifacts. */
   station?: ArtifactStationState;
   /** Optional lightweight Lost Media metadata pointer (NEVER raw file bytes). */
@@ -602,33 +612,3 @@ export const enforceArtifactCaps = <T extends SemanticArtifact>(artifacts: reado
       return true;
     });
 };
-
-export type TownEventPayloadV2_1 =
-  | {
-      type: 'artifact_create';
-      artifact: Omit<SemanticArtifact, 'recentWitnesses' | 'historyTail'>;
-      chunk: ChunkKey;
-    }
-  | {
-      type: 'artifact_mutate';
-      microGeo?: MicroGeometrySpec;
-      activityKind?: string;
-      lastActorName?: string;
-      artifactId: string;
-      actionVerb: string;
-      newStateText: string;
-      attachedClaim?: CoreSignedClaim;
-      /** Optional post-action kernel state so ephemeral listeners stay in sync before CRDT replay. */
-      traits?: ArtifactTrait[];
-      interactionRadius?: number;
-      production?: ArtifactProductionState;
-      chunk: ChunkKey;
-    }
-  | {
-      type: 'artifact_transfer';
-      artifactId: string;
-      targetKind: ArtifactParentKind;
-      targetId: string;
-      pos?: Vec3;
-      chunk: ChunkKey;
-    };

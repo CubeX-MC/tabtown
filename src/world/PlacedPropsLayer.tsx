@@ -7,7 +7,7 @@ import { checkCatalogPlacement } from '../state/ux';
 import { useTownStore } from '../state/useTownStore';
 import { plotOriginOf } from '../state/voxelSync';
 import type { PlacedProp, PortalAnchor } from '../types/protocol';
-import { chunkAt, chunkCenter, PREFABS, RITUAL_PREFABS } from '../types/world';
+import { chunkAt, chunkCenter, PREFABS } from '../types/world';
 import { layoutOf } from './layout';
 import { MicroGeometryMesh } from './MicroGeometryMesh';
 import { VOXEL_PALETTE } from './voxel';
@@ -215,17 +215,9 @@ const gateProp = (a: PortalAnchor): PlacedProp => ({
 
 export const PlacedPropsLayer = () => {
   const placedRaw = useTownStore((s) => s.props);
-  const artifacts = useTownStore((s) => s.artifacts);
-  const migrated = useMemo(
-    () => new Set(
-      artifacts
-        .filter((a) => a.artifactId.startsWith('prop_') && !a.propKind?.match(/^(signpost|portal_gate|lighthouse|sculpture|native_cradle)$/))
-        .map((a) => a.artifactId.slice(5)),
-    ),
-    [artifacts],
-  );
-  void RITUAL_PREFABS;
-  const placed = useMemo(() => placedRaw.filter((p) => !migrated.has(p.id)), [placedRaw, migrated]);
+  // P1.5: the store's prop view is already the single deduplicated projection
+  // (legacy props shadowed by their migrated artifacts + artifact-backed prefabs).
+  const placed = placedRaw;
   const portals = useTownStore((s) => s.portals);
   const visible = useTownStore((s) => s.window);
   const isBuilding = useTownStore((s) => s.isBuilding);

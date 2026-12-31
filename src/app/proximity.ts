@@ -1,7 +1,7 @@
 import { CONTAINER_RANGE_M, GATHER_RANGE_M, heldItemIdOf, PICKUP_RANGE_M, resourceNodesForChunk } from '../../packages/core/src/protocol/items';
 import { CROP_REACH_M, cropTypeForSeed } from '../../packages/core/src/protocol/farming';
 import { FEED_RANGE_M } from '../../packages/core/src/protocol/ecology';
-import { ARTIFACT_REACH_M } from '../../packages/core/src/protocol/v2_1';
+import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import { REVIVE_RANGE_M } from '../../packages/core/src/protocol/vitals';
 import { HAUL_ASSIST_REACH_M, INTERACT_REACH_M, PORTAL_INTERACT_REACH_M, SIGN_REACH_M } from '../../packages/core/src/protocol/world';
 import { isPlantableGround } from '../world/layout';
@@ -19,7 +19,6 @@ import { BELL_REACH_M } from './voice';
 
 const INTERACT_RADIUS = INTERACT_REACH_M;
 const SIGN_RADIUS = SIGN_REACH_M;
-const ARTIFACT_RADIUS = ARTIFACT_REACH_M;
 const PICKUP_RADIUS = PICKUP_RANGE_M;
 const GATHER_RADIUS = GATHER_RANGE_M;
 const CONTAINER_RADIUS = CONTAINER_RANGE_M;
@@ -58,14 +57,14 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
   if (near(livePos('bell', LANDMARKS.bell), BELL_REACH_M)) return { nearby: 'bell', nearbyId: null };
   // Unified v3.6 media stations (Gramophone, Lectern, Bookshelf, Archive Desk) & loose relics take priority over broad 4m landmarks
   const mediaArt = artifacts
-    .filter((a) => (a.station?.kind === 'gramophone' || a.station?.kind === 'lectern' || a.station?.kind === 'bookshelf' || a.station?.kind === 'archive_desk' || a.relic) && a.pos && near(a.pos, ARTIFACT_RADIUS))
+    .filter((a) => (a.station?.kind === 'gramophone' || a.station?.kind === 'lectern' || a.station?.kind === 'bookshelf' || a.station?.kind === 'archive_desk' || a.relic) && a.pos && near(a.pos, resolveInteractionRadius(a)))
     .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) }))
     .sort((x, y) => x.d - y.d)[0]?.a;
   if (mediaArt) return { nearby: 'artifact', nearbyId: mediaArt.artifactId };
   if (near(livePos('stall', LANDMARKS.stall))) return { nearby: 'turing', nearbyId: null };
   if (near(livePos('notebox', LANDMARKS.noteBox))) return { nearby: 'notebox', nearbyId: null };
   const nearestArt = artifacts
-    .filter((a) => a.parentKind === 'chunk_ground' && a.pos && near(a.pos, ARTIFACT_RADIUS))
+    .filter((a) => a.parentKind === 'chunk_ground' && a.pos && near(a.pos, resolveInteractionRadius(a)))
     .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) }))
     .sort((x, y) => x.d - y.d)[0]?.a;
   const stationNear = nearestArt && (nearestArt.station?.kind === 'smelter' || nearestArt.station?.kind === 'workbench' || nearestArt.catalogId === 'cooking_stove' || nearestArt.catalogId === 'craft_workbench');

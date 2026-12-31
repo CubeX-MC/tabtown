@@ -13,6 +13,8 @@ import { isWireMicroGeometry } from './microGeometry.js';
 import { MAX_POSE_CODE } from './pose.js';
 import { ACTIVITY_KINDS, SMALLVILLE_ARENAS } from './smallvilleCatalog.js';
 import { isArtifactStation, recipeById } from './stations.js';
+import { isHaulLease } from './haulLease.js';
+import { isArtifactOutputClaim, isArtifactOutputClaimWinner } from './artifactClaims.js';
 import { isArtifactProductionState, isArtifactTrait, isInteractionRadius, type ArtifactProductionState } from './traits.js';
 import { isCitizenActivity, MAX_BIO_LENGTH } from './agentCard.js';
 import type {
@@ -165,13 +167,58 @@ const isOwnReceipt = (v: unknown, sender: PeerId): boolean => {
 };
 const MAX_NATIVE_STATE = MAX_NATIVE_STATE_B64;
 
+const isArtifactPhysics = (v: unknown): boolean => {
+  const p = v as Record<string, unknown> | null;
+  if (!p || typeof p !== 'object' || Array.isArray(p)) return false;
+  if (!isNum(p.massKg) || (p.massKg as number) < 0 || (p.massKg as number) > 10_000_000) return false;
+  if (!isNum(p.maxDurability) || (p.maxDurability as number) <= 0 || (p.maxDurability as number) > 10_000_000) return false;
+  if (!isNum(p.durability) || (p.durability as number) < 0 || (p.durability as number) > (p.maxDurability as number)) return false;
+  if (!isNum(p.hardness) || (p.hardness as number) < 0 || (p.hardness as number) > 100) return false;
+  if (!isNum(p.footprintRadiusM) || (p.footprintRadiusM as number) <= 0 || (p.footprintRadiusM as number) > 100) return false;
+  return true;
+};
+
+const isDurabilityLedger = (v: unknown, deltaKey: 'damageDelta' | 'repairDelta'): boolean =>
+  Array.isArray(v) && v.length <= 64 && v.every((raw) => {
+    const e = raw as Record<string, unknown> | null;
+    return !!e && typeof e === 'object' && !Array.isArray(e) &&
+      isStr(e.eventId, 160, 1) && isStr(e.actorId, 64, 1) &&
+      isNum(e[deltaKey]) && (e[deltaKey] as number) >= 0 && (e[deltaKey] as number) <= 1_000_000 &&
+      isNum(e.ts);
+  });
+
+const hasValidProductionItems = (p: ArtifactProductionState): boolean => {
+  const stackOk = (s: { itemId: string } | null | undefined) => s === null || s === undefined || isItemId(s.itemId);
+  return stackOk(p.output) && stackOk(p.fuel) && (p.contents ?? []).every(stackOk);
+};
+
+const hasValidTraits = (v: unknown): boolean =>
+  v === undefined || (Array.isArray(v) && v.length <= 8 && v.every(isArtifactTrait) && new Set(v).size === v.length);
+
+/**
+ * Extended SemanticArtifact metadata shared by `isSemanticArtifact` and the wire-level
+ * `artifact_create` payload check. Keeps every optional physics/trait/production/ledger
+ * field in lockstep so wire and CRDT validation cannot drift (Phase P1.5).
+ */
 const isArtifactMeta = (a: Record<string, unknown>): boolean =>
   (a.catalogId === undefined || isStr(a.catalogId, 40, 1)) &&
   (a.arena === undefined || SMALLVILLE_ARENAS.includes(a.arena as typeof SMALLVILLE_ARENAS[number])) &&
   (a.activityKind === undefined || ACTIVITY_KINDS.includes(a.activityKind as typeof ACTIVITY_KINDS[number])) &&
   (a.lastActorName === undefined || isStr(a.lastActorName, 24)) &&
   (a.station === undefined || isArtifactStation(a.station)) &&
-  (a.relic === undefined || isMediaRelicMeta(a.relic));
+  (a.relic === undefined || isMediaRelicMeta(a.relic)) &&
+  (a.physics === undefined || isArtifactPhysics(a.physics)) &&
+  hasValidTraits(a.traits) &&
+  (a.interactionRadius === undefined || isInteractionRadius(a.interactionRadius)) &&
+  (a.production === undefined || (isArtifactProductionState(a.production) && hasValidProductionItems(a.production))) &&
+  (a.propKind === undefined || isStr(a.propKind, 40, 1)) &&
+  (a.buildingKind === undefined || isStr(a.buildingKind, 40, 1)) &&
+  (a.rot === undefined || isNum(a.rot)) &&
+  (a.dismantled === undefined || typeof a.dismantled === 'boolean') &&
+  (a.damageDeltas === undefined || isDurabilityLedger(a.damageDeltas, 'damageDelta')) &&
+  (a.repairDeltas === undefined || isDurabilityLedger(a.repairDeltas, 'repairDelta')) &&
+  (a.outputClaims === undefined || (Array.isArray(a.outputClaims) && a.outputClaims.length <= 64 && a.outputClaims.every(isArtifactOutputClaim))) &&
+  (a.claimWinners === undefined || (Array.isArray(a.claimWinners) && a.claimWinners.length <= 64 && a.claimWinners.every(isArtifactOutputClaimWinner)));
 
 const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) => boolean } = {
   native_lease_bid: (p, s) =>
@@ -264,7 +311,8 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
     (p.attachedClaim === undefined || isSignedClaim(p.attachedClaim)) &&
     (p.traits === undefined || (Array.isArray(p.traits) && p.traits.length <= 8 && p.traits.every(isArtifactTrait) && new Set(p.traits).size === p.traits.length)) &&
     (p.interactionRadius === undefined || isInteractionRadius(p.interactionRadius)) &&
-    (p.production === undefined || (isArtifactProductionState(p.production) && hasValidProductionItems(p.production as ArtifactProductionState))),
+    (p.production === undefined || (isArtifactProductionState(p.production) && hasValidProductionItems(p.production as ArtifactProductionState))) &&
+    (p.station === undefined || isArtifactStation(p.station)),
   artifact_transfer: (p) =>
     isChunkKey(p.chunk) && isId(p.artifactId) &&
     (p.targetKind === 'prop' || p.targetKind === 'chunk_ground' || p.targetKind === 'actor_inventory') &&
@@ -342,17 +390,21 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
     isChunkKey(p.chunk) && isId(p.artifactId) && isIntUpTo(p.backpackSlotIndex, 7) &&
     (p.targetSlotIndex === undefined || isIntUpTo(p.targetSlotIndex, 5)) && isMediaRelicMeta(p.relic),
   shelf_take: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && isIntUpTo(p.sourceSlotIndex, 5),
-  start_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId),
-  assist_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId),
-  leave_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId),
+  start_haul: (p, s) =>
+    isChunkKey(p.chunk) && isId(p.artifactId) &&
+    (p.haulLease === undefined || (isHaulLease(p.haulLease) && p.haulLease.leaderId === s)),
+  assist_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && (p.haulLease === undefined || isHaulLease(p.haulLease)),
+  leave_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && (p.haulLease === undefined || isHaulLease(p.haulLease)),
   finish_haul: (p) =>
     isChunkKey(p.chunk) && isId(p.artifactId) && isNum(p.x) && isNum(p.z) &&
-    Math.abs(p.x as number) <= WORLD_COORD_LIMIT && Math.abs(p.z as number) <= WORLD_COORD_LIMIT && isNum(p.rot),
+    Math.abs(p.x as number) <= WORLD_COORD_LIMIT && Math.abs(p.z as number) <= WORLD_COORD_LIMIT && isNum(p.rot) &&
+    (p.haulLease === undefined || isHaulLease(p.haulLease)),
   haul_pose: (p, s) =>
     isId(p.artifactId) && p.leaderId === s && Array.isArray(p.helperIds) && (p.helperIds as unknown[]).length <= 64 &&
     (p.helperIds as unknown[]).every((id) => isPeerId(id)) && isNum(p.x) && isNum(p.z) &&
     Math.abs(p.x as number) <= WORLD_COORD_LIMIT && Math.abs(p.z as number) <= WORLD_COORD_LIMIT &&
-    isNum(p.rot) && isNum(p.strain01) && (p.strain01 as number) >= 0 && (p.strain01 as number) <= 1,
+    isNum(p.rot) && isNum(p.strain01) && (p.strain01 as number) >= 0 && (p.strain01 as number) <= 1 &&
+    (p.haulLease === undefined || (isHaulLease(p.haulLease) && p.haulLease.leaderId === s)),
   damage_artifact: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && (p.toolItemId === undefined || isStr(p.toolItemId, 32)),
   repair_artifact: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && isStr(p.itemId, 32, 1),
   remove_artifact: (p) => isChunkKey(p.chunk) && isId(p.artifactId),
@@ -411,11 +463,6 @@ export const isHistoryEntry = (v: unknown): boolean => {
   return !!h && isNum(h.ts) && isPeerId(h.actorPeerId) && isStr(h.verb, 24) && isStr(h.statePreview, 80);
 };
 
-const hasValidProductionItems = (p: ArtifactProductionState): boolean => {
-  const stackOk = (s: { itemId: string } | null | undefined) => s === null || s === undefined || isItemId(s.itemId);
-  return stackOk(p.output) && stackOk(p.fuel) && (p.contents ?? []).every(stackOk);
-};
-
 export const isSemanticArtifact = (v: unknown): v is SemanticArtifact => {
   const a = v as Partial<SemanticArtifact> | null;
   return (
@@ -426,9 +473,6 @@ export const isSemanticArtifact = (v: unknown): v is SemanticArtifact => {
     (a.accessRule === 'public' || a.accessRule === 'holder_only' || a.accessRule === 'claim_gated' || a.accessRule === 'trust_gated') &&
     (a.gateIssuerPeerId === undefined || isPeerId(a.gateIssuerPeerId)) &&
     (a.constraint === undefined || isConstraintShape(a.constraint)) &&
-    (a.traits === undefined || (Array.isArray(a.traits) && a.traits.length <= 8 && a.traits.every(isArtifactTrait) && new Set(a.traits).size === a.traits.length)) &&
-    (a.interactionRadius === undefined || isInteractionRadius(a.interactionRadius)) &&
-    (a.production === undefined || (isArtifactProductionState(a.production) && hasValidProductionItems(a.production))) &&
     typeof a.portable === 'boolean' && isNum(a.createdAt) && isNum(a.lastMutatedAt) && isNum(a.lastWitnessedAt) &&
     Array.isArray(a.recentWitnesses) && a.recentWitnesses.length <= 16 && a.recentWitnesses.every(isWitnessReceipt) &&
     Array.isArray(a.historyTail) && a.historyTail.length <= 5 && a.historyTail.every(isHistoryEntry) &&

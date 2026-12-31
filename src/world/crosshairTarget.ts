@@ -2,6 +2,7 @@ import type { AnimalRecord } from '../../packages/core/src/protocol/ecology';
 import type { CropPlotRecord } from '../../packages/core/src/protocol/farming';
 import type { GroundItemRecord, PhysicalContainer, ResourceNode } from '../../packages/core/src/protocol/items';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import type { SemanticArtifact } from '../types/protocol';
 
 export const CROSSHAIR_MAX_REACH_M = 4.5;
@@ -204,7 +205,8 @@ export const resolveCrosshairTarget = (input: {
       continue;
     }
     const { r, midY } = artifactHitRadius(a);
-    if (dPlayer > maxReach + r * 0.5) continue;
+    // Same authoritative gate as validateWorldCommand: `artifact.interactionRadius ?? DEFAULT_REACH_M`.
+    if (dPlayer > resolveInteractionRadius(a)) continue;
     const rayD = raySphereHitDist(input.ray, a.pos.x, h(a.pos.x, a.pos.z) + midY, a.pos.z, r + assist, camMax);
     if (rayD !== null) consider({ kind: 'artifact', id: a.artifactId, artifact: a, dist: dPlayer }, rayD);
   }

@@ -4,12 +4,12 @@ import type { EnvelopeSigner } from '../crypto/signing';
 import type { AuthedLink } from '../net/transport';
 import { isDisputeRecord } from '../net/claimShape';
 import { isActivationRecord, isBulletinNote, isGroundItemRecord, isIncidentEvidence, isPhysicalContainer, isPlacedProp, isPortalAnchor, isPoseRecord, isSemanticArtifact, isVoxelEditRecord, isVoxelTagRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
-import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, GroundItemRecord, IncidentEvidence, LinkPayload, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PoseRecord, SemanticArtifact, SignedClaim, SignedEnvelope, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
-import { chunkAt, chunkDistance } from '../types/world';
+import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, GroundItemRecord, IncidentEvidence, LinkPayload, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PoseRecord, PrefabId, SemanticArtifact, SignedClaim, SignedEnvelope, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
+import { chunkAt, chunkDistance, PREFABS } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
 import { chunkDbName, chunkDbPrefix, DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, ROOM_DB_PREFIX, writeCold } from './coldStore';
 import { migrateLegacyProp, naturalWonderLandmarks } from '../world/worldSeeds';
-import { withResolvedPhysics } from '../../packages/core/src/protocol/physics';
+import { resolveArtifactPhysics, withResolvedPhysics } from '../../packages/core/src/protocol/physics';
 import { composeCropPlots, isCropPlotRecord, type CropPlotRecord } from '../../packages/core/src/protocol/farming';
 import {
   LANDMARKS_MAP_NAME,
@@ -26,7 +26,8 @@ import { SOFT_CAPS as CORE_SOFT_CAPS } from '../../packages/core/src/protocol/co
 import { createChunkFirewall, writeCollectionEntry, type ChunkFirewall } from '../../packages/core/src/protocol/crdtFirewall';
 import { createSyncFrameReassembler, encodeCrdtUpdatePayloads } from '../../packages/core/src/net/syncFrame';
 import { isMediaRelicMeta, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
-import { composeArtifacts, isArtifactStateRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
+import { composeArtifacts, isArtifactStateRecord, toClaimReceiptRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
+import type { ArtifactOutputClaim } from '../../packages/core/src/protocol/artifactClaims';
 import { composeNotes, composePortals, composeProps } from './overlays';
 import { createRecordVerifier, enforceBuildLimits, readRecords, readSignedRecords } from './records';
 import { supersededEdits } from './voxelSync';
@@ -134,8 +135,65 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     const witness = readRecords(entries('witness'), isWitnessRecord, (w) => w.witnessPeerId, verifier);
     const activations = readRecords(entries('activations'), isActivationRecord, (a) => a.activatorPeerId, verifier);
     const poses = readRecords(entries('poses'), isPoseRecord, (p) => p.moverPeerId, verifier);
+    // P1.5: the Yjs `props` map is a read-only legacy migration source. Compose SemanticArtifacts
+    // first, then project artifact-backed prefabs into the SAME PlacedProp view while shadowing
+    // legacy rows that have already been superseded by an artifact (never render both tracks).
+    const rawLegacyProps = readRecords(entries('props'), isPlacedProp, (p) => p.creatorPeerId, verifier);
+    const composedLegacyProps = composeProps(enforceBuildLimits(rawLegacyProps), { witness, activations, poses });
+    const legacySeeds = composedLegacyProps.map((prop) => migrateLegacyProp(prop, chunk));
+    const seedArts = [...cachedSeedArtifacts(chunk)];
+    const knownSeedIds = new Set(seedArts.map((seed) => seed.artifactId));
+    for (const seed of legacySeeds) {
+      if (knownSeedIds.has(seed.artifactId)) continue;
+      seedArts.push(seed);
+      knownSeedIds.add(seed.artifactId);
+    }
+    const originalArtifactRecords = readRecords(
+      entries('artifacts'),
+      (v): v is ArtifactRecord => isSemanticArtifact(v) && typeof (v as { id?: unknown }).id === 'string',
+      (r) => r.creatorPeerId,
+      verifier,
+    );
+    const artifactStateRecords = readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier);
+    const composedArtifacts = (() => {
+      const composed = composeArtifacts(originalArtifactRecords, artifactStateRecords, seedArts, trustedBy)
+        .map((artifact) => (artifact.physics ? artifact : withResolvedPhysics(artifact)));
+      const ids = new Set(composed.map((a) => a.artifactId));
+      const migrated = legacySeeds.filter((artifact) => !ids.has(artifact.artifactId));
+      return [...composed, ...migrated.map((artifact) => withResolvedPhysics(artifact))];
+    })();
+    // Only durable artifacts (or legacy props being migrated) become PlacedProp rows; virtual
+    // town seeds keep their artifact-only representation so the legacy prop view stays stable.
+    const durableArtifactIds = new Set<string>(legacySeeds.map((a) => a.artifactId));
+    for (const original of originalArtifactRecords) durableArtifactIds.add(original.artifactId);
+    for (const state of artifactStateRecords) if (!state.claimOutput) durableArtifactIds.add(state.artifactId);
+    const artifactProps: PlacedProp[] = [];
+    for (const artifact of composedArtifacts) {
+      if (!durableArtifactIds.has(artifact.artifactId)) continue;
+      if (!artifact.propKind || artifact.parentKind !== 'chunk_ground' || !artifact.pos) continue;
+      if (artifact.dismantled || resolveArtifactPhysics(artifact).durability <= 0) continue;
+      const prefabId = artifact.propKind as PrefabId;
+      if (!Object.prototype.hasOwnProperty.call(PREFABS, prefabId)) continue;
+      artifactProps.push({
+        id: artifact.artifactId.startsWith('prop_') ? artifact.artifactId.slice(5) : artifact.artifactId,
+        prefabId,
+        pos: artifact.pos,
+        rotY: artifact.rot ?? 0,
+        colorHex: PREFABS[prefabId].defaultColor,
+        ...(artifact.name ? { label: artifact.name } : {}),
+        ...(prefabId === 'signpost' ? { text: artifact.stateText.slice(0, 80) } : {}),
+        creatorPeerId: artifact.creatorPeerId,
+        createdAt: artifact.createdAt,
+        ...(artifact.accessRule !== 'public' ? { isLocked: true } : {}),
+      });
+    }
+    const artifactPropIds = new Set(artifactProps.map((p) => p.id));
+    const props = composeProps(
+      enforceBuildLimits([...rawLegacyProps.filter((p) => !artifactPropIds.has(p.id)), ...artifactProps]),
+      { witness, activations, poses },
+    );
     return {
-      props: composeProps(enforceBuildLimits(readRecords(entries('props'), isPlacedProp, (p) => p.creatorPeerId, verifier)), { witness, activations, poses }),
+      props,
       notes: composeNotes(notesOf('notes'), witness),
       knowledge: notesOf('knowledge'),
       log: readRecords(entries('log'), isWorldLogEntry, (e) => e.authorPeerId, verifier).sort(byNewest).slice(0, CORE_SOFT_CAPS.log),
@@ -143,27 +201,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       voxels: readRecords(entries('voxels'), isVoxelEditRecord, (r) => r.authorPeerId, verifier),
       voxelTags: readRecords(entries('voxelTags'), isVoxelTagRecord, (r) => r.authorPeerId, verifier),
       disputes: readRecords(entries('disputes'), isDisputeRecord, (d) => d.complainantPeerId, verifier).sort(byNewest).slice(0, MAX_DISPUTES),
-      artifacts: (() => {
-        const composedProps = composeProps(enforceBuildLimits(readRecords(entries('props'), isPlacedProp, (p) => p.creatorPeerId, verifier)), { witness, activations, poses });
-        const legacySeeds = composedProps.map((prop) => migrateLegacyProp(prop, chunk));
-        const seeds = [...cachedSeedArtifacts(chunk)];
-        const seen = new Set(seeds.map((seed) => seed.artifactId));
-        for (const seed of legacySeeds) if (!seen.has(seed.artifactId)) { seeds.push(seed); seen.add(seed.artifactId); }
-        const composed = composeArtifacts(
-          readRecords(
-            entries('artifacts'),
-            (v): v is ArtifactRecord => isSemanticArtifact(v) && typeof (v as { id?: unknown }).id === 'string',
-            (r) => r.creatorPeerId,
-            verifier,
-          ),
-          readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier),
-          seeds,
-          trustedBy,
-        ).map((artifact) => (artifact.physics ? artifact : withResolvedPhysics(artifact)));
-        const ids = new Set(composed.map((a) => a.artifactId));
-        const migrated = legacySeeds.filter((artifact) => !ids.has(artifact.artifactId));
-        return [...composed, ...migrated.map((artifact) => (artifact.physics ? artifact : withResolvedPhysics(artifact)))];
-      })(),
+      artifacts: composedArtifacts,
       groundItems: readRecords(entries('groundItems'), isGroundItemRecord, (g) => g.droppedByPeerId, verifier),
       containers: readSignedRecords(entries('containers'), isPhysicalContainer, (c) => Math.max(c.createdAt, c.lastMutatedAt), verifier),
       incidents: readSignedRecords(
@@ -534,6 +572,43 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         historyTail: artifact.historyTail.slice(-5),
       };
       return write(chunk, 'artifacts', { ...bounded, id: bounded.artifactId, createdAt: bounded.createdAt }, as);
+    },
+    /**
+     * Claim-by-Receipt (P1.2): persist a claim-only `claim_output` state record.
+     * Never touches the actor's state snapshot or the artifact's production fields.
+     */
+    putArtifactClaim: (
+      chunk: ChunkKey,
+      artifact: SemanticArtifact,
+      claim: ArtifactOutputClaim,
+      as: EnvelopeSigner = signer,
+    ): boolean => {
+      if (!claim.batchId || !claim.claimId) return false;
+      const doc = chunks.get(chunk)?.doc;
+      // One live claim receipt per (actor, artifact, batch): replace this actor's earlier receipt.
+      doc?.transact(() => {
+        const states = doc.getMap<unknown>('artifactStates');
+        for (const [key, raw] of states.entries()) {
+          const payload = (raw as { payload?: { artifactId?: string; actorPeerId?: string; claimOutput?: ArtifactOutputClaim } })?.payload;
+          if (payload?.claimOutput && payload.artifactId === artifact.artifactId &&
+            payload.actorPeerId === as.peerId && payload.claimOutput.batchId === claim.batchId) {
+            states.delete(key);
+          }
+        }
+      });
+      return write(chunk, 'artifactStates', toClaimReceiptRecord(artifact, claim), as);
+    },
+    /** Drop redeemed claim receipts for an artifact so the bounded artifactStates map stays clean. */
+    pruneArtifactClaims: (chunk: ChunkKey, artifactId: string) => {
+      const doc = chunks.get(chunk)?.doc;
+      if (!doc) return;
+      doc.transact(() => {
+        const states = doc.getMap<unknown>('artifactStates');
+        for (const [key, raw] of states.entries()) {
+          const payload = (raw as { payload?: { artifactId?: string; claimOutput?: unknown } })?.payload;
+          if (payload?.artifactId === artifactId && payload.claimOutput) states.delete(key);
+        }
+      });
     },
     removeArtifact: (chunk: ChunkKey, artifactId: string) => {
       const doc = chunks.get(chunk)?.doc;

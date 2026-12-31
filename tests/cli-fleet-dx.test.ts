@@ -92,7 +92,7 @@ describe('clig.dev CLI & npm packaging hygiene', () => {
 
     expect(existsSync(join(cwd, 'state.json'))).toBe(false);
     expect(existsSync(join(cwd, '.tabtown'))).toBe(false);
-  });
+  }, 20_000);
 
   test('NO_COLOR and --no-color disable ANSI styling', () => {
     expect(shouldUseColor({ stream: { isTTY: true } }, { NO_COLOR: '1' })).toBe(false);

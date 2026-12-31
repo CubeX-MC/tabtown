@@ -201,7 +201,9 @@ describe('v3.10 dedicated wheel hotbar controller', () => {
 
 describe('v3.10 crosshair raycasting & MC LMB/RMB bindings', () => {
   it('hits slim lamps with aim assist and prioritizes closest target within reach', () => {
-    const lamp = makeArt({ artifactId: 'lamp_1', propKind: 'lamp', pos: { x: 0.2, y: 0, z: -2.8 } });
+    // Unified reach (P1.4 / audit #5): crosshair artifacts are gated by `interactionRadius ?? 2.8m`,
+    // identical to validateWorldCommand, so the slim-lamp aim-assist fixture stays inside 2.8m.
+    const lamp = makeArt({ artifactId: 'lamp_1', propKind: 'lamp', pos: { x: 0.2, y: 0, z: -2.6 } });
     const farArt = makeArt({ artifactId: 'far_1', propKind: 'bench', pos: { x: 0, y: 0, z: -9 } });
     const hit = resolveCrosshairTarget({
       ray: { origin: { x: 0, y: 1.5, z: 0 }, direction: { x: 0, y: 0, z: -1 } },

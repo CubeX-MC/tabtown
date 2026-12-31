@@ -151,6 +151,30 @@ import {
   schedulerToServeMode,
   shouldRequireArtifactPow,
   toStateRecord,
+  artifactClaimReceiptId,
+  isArtifactOutputClaim,
+  resolveOutputClaimWinners,
+  mergeDamageEvents,
+  mergeRepairEvents,
+  composeArtifactDurability,
+  type ArtifactStateRecord,
+  type ArtifactOutputClaim,
+  type ArtifactOutputClaimWinner,
+  evaluateHaulLease,
+  createHaulLease,
+  refreshHaulLease,
+  isHaulLease,
+  HAUL_LEASE_TTL_MS,
+  type HaulLease,
+  executeWorldCommand,
+  validateWorldCommand,
+  isTraitActionId,
+  TRAIT_ACTION_HANDLERS,
+  type TraitActionId,
+  type WorldActorContext,
+  type WorldCommand,
+  type WorldCommandOutcome,
+  type WorldCommandSnapshot,
   TRANSFORM_HZ,
   verifyPow,
   createChunkFirewall,
@@ -189,13 +213,19 @@ import {
   MAX_POISE,
   MAX_STAMINA,
   mutateArtifactIfAllowed,
-  artifactAccessError,
   applyArtifactAction,
+  claimableOutputOf,
+  createOutputClaimCoordinator,
+  OUTPUT_CLAIM_WINDOW_MS,
+  type OutputClaimCoordinator,
+  createOutputClaim,
+  toClaimReceiptRecord,
   artifactProductionView,
   artifactCapabilityTags,
   resolveArtifactTraits,
   resolveInteractionRadius,
   isArtifactActionId,
+  isArtifactStation,
   isArtifactProductionState,
   isInteractionRadius,
   normalizeArtifactTraits,
@@ -719,7 +749,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const incomingLimiter = createRateLimiter(now);
   const incomingSyncFrames = createSyncFrameReassembler({ now });
   const legacySeenSeq = new Map<PeerId, number[]>();
-  const daemonHauls = new Map<string, { artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; canMove: boolean; speedMultiplier: number; totalForce: number; loadRatio: number }>();
+  const daemonHauls = new Map<string, { artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; canMove: boolean; speedMultiplier: number; totalForce: number; loadRatio: number; haulLease?: HaulLease }>();
   let lastArtifactDamageAt = 0;
   const voxels = new Map<string, { material: number; ownerPeerId: PeerId }>();
   const groundItems = new Map<string, GroundItemRecord>();
@@ -1265,6 +1295,96 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
 
   const toArtifactStateRecord = toStateRecord;
 
+  // ---------- P1.2 Claim-by-Receipt: claim_output receipts & deterministic redemption ----------
+  const pruneArtifactClaimReceipts = (chunk: ChunkKey, artifactId: string): boolean => {
+    const doc = ensureChunkDoc(chunk);
+    const states = doc.getMap<unknown>('artifactStates');
+    const doomed: string[] = [];
+    for (const [key, raw] of states.entries()) {
+      const env = raw as SignedEnvelope<ArtifactStateRecord>;
+      if (env?.payload?.artifactId === artifactId && env.payload.claimOutput) doomed.push(key);
+    }
+    if (!doomed.length) return false;
+    doc.transact(() => {
+      for (const key of doomed) states.delete(key);
+    });
+    return true;
+  };
+  /** Persist a claim-only receipt; it never mutates production or the actor's state snapshot. */
+  const writeArtifactClaimReceipt = (chunk: ChunkKey, artifact: SemanticArtifact, batchId: string) => {
+    const claim = createOutputClaim(peerId, batchId, now());
+    const doc = ensureChunkDoc(chunk);
+    const states = doc.getMap<unknown>('artifactStates');
+    const stale: string[] = [];
+    for (const [key, raw] of states.entries()) {
+      const env = raw as SignedEnvelope<ArtifactStateRecord>;
+      const p = env?.payload;
+      if (p?.claimOutput && p.artifactId === artifact.artifactId && p.actorPeerId === peerId && p.claimOutput.batchId === batchId) stale.push(key);
+    }
+    if (stale.length) doc.transact(() => { for (const key of stale) states.delete(key); });
+    writeChunkRecord(chunk, 'artifactStates', toClaimReceiptRecord(artifact, claim));
+    return claim;
+  };
+  const redeemOutputBatchForSelf = (artifact: SemanticArtifact, batchId: string): boolean => {
+    const current = artifacts.get(artifact.artifactId) ?? artifact;
+    const base = withResolvedPhysics(current);
+    const tnow = now();
+    if (claimableOutputOf(base, tnow)?.batchId !== batchId) return false;
+    const result = applyArtifactAction(base, inventory, 'take_output', tnow, {
+      actorPeerId: peerId,
+      actorName: displayName,
+      batchId,
+    });
+    if (!result.ok || !result.changed) return false;
+    inventory = result.inventory;
+    artifacts.set(result.artifact.artifactId, result.artifact);
+    writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(result.artifact, peerId));
+    pruneArtifactClaimReceipts(currentChunk, result.artifact.artifactId);
+    emit({
+      type: 'artifact_mutate',
+      artifactId: result.artifact.artifactId,
+      actionVerb: result.artifact.lastActionVerb ?? 'take',
+      newStateText: result.artifact.stateText,
+      ...(result.artifact.activityKind ? { activityKind: result.artifact.activityKind } : {}),
+      ...(result.artifact.traits?.length ? { traits: result.artifact.traits } : {}),
+      ...(result.artifact.interactionRadius !== undefined ? { interactionRadius: result.artifact.interactionRadius } : {}),
+      ...(result.artifact.production ? { production: result.artifact.production } : {}),
+      ...(result.artifact.station ? { station: result.artifact.station } : {}),
+      lastActorName: displayName,
+      chunk: currentChunk,
+    });
+    scheduleCitizenSave();
+    return true;
+  };
+  // Durable redemption idempotency keys (survive Daemon restarts; stored as state:outputRedeemed).
+  const savedRedeemedOutputs = await opts.storage.get<string[]>('state:outputRedeemed');
+  const redeemedOutputBatches = new Set<string>(
+    Array.isArray(savedRedeemedOutputs)
+      ? savedRedeemedOutputs.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(-1024)
+      : [],
+  );
+  const outputClaimCoordinator: OutputClaimCoordinator = createOutputClaimCoordinator({
+    selfActorId: peerId,
+    windowMs: OUTPUT_CLAIM_WINDOW_MS,
+    initialRedeemed: [...redeemedOutputBatches],
+    onRedeemed: (batchId) => {
+      redeemedOutputBatches.add(batchId);
+      void opts.storage.set('state:outputRedeemed', [...redeemedOutputBatches].slice(-1024));
+    },
+    hasPeers: () => opts.transport.peers().length > 0,
+    now: () => now(),
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    onRedeem: (artifact, batchId) => redeemOutputBatchForSelf(artifact, batchId),
+  });
+  const observeOutputClaimsForChunk = (chunk: ChunkKey) => {
+    for (const artifact of artifacts.values()) {
+      if (!artifact.claimWinners?.some((w) => w.claimedBy === peerId)) continue;
+      if (artifact.pos && chunkAtPos(artifact.pos) !== chunk) continue;
+      outputClaimCoordinator.observe(withResolvedPhysics(artifact));
+    }
+  };
+
   const refreshChunkDocView = (chunk: ChunkKey, doc: Y.Doc) => {
     const witnesses = new Map<string, number>();
     for (const [key, raw] of doc.getMap<unknown>('witness').entries()) {
@@ -1354,28 +1474,29 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         historyTail: Array.isArray(a.historyTail) ? a.historyTail.filter((h) => h.actorPeerId === a.creatorPeerId).slice(-5) : [],
       });
     }
-    const stateRecords: Array<{
-      id: string; artifactId: string; actorPeerId: PeerId; createdAt: number; stateText: string;
-      lastActionVerb?: string; holderPeerId: PeerId; parentKind: ArtifactParentKind; parentId: string;
-      microGeo?: SemanticArtifact['microGeo']; catalogId?: string; arena?: string; activityKind?: string; lastActorName?: string;
-      pos?: Vec3; historyTail: SemanticArtifact['historyTail']; attachedClaim?: CoreSignedClaim;
-      station?: SemanticArtifact['station'];
-      relic?: SemanticArtifact['relic'];
-      physics?: SemanticArtifact['physics'];
-      traits?: SemanticArtifact['traits'];
-      interactionRadius?: SemanticArtifact['interactionRadius'];
-      production?: SemanticArtifact['production'];
-      propKind?: string;
-      buildingKind?: string;
-      rot?: number;
-      dismantled?: boolean;
-    }> = [];
+    const stateRecords: ArtifactStateRecord[] = [];
+    const claimReceipts: Array<{ artifactId: string; claim: ArtifactOutputClaim }> = [];
     for (const [key, raw] of doc.getMap<unknown>('artifactStates').entries()) {
-      const env = raw as SignedEnvelope<typeof stateRecords[number]>;
+      const env = raw as SignedEnvelope<ArtifactStateRecord>;
       const r = env?.payload;
-      if (!r || r.id !== key || r.actorPeerId !== env.senderPeerId || key !== `${r.artifactId}:${r.actorPeerId.slice(0, 12)}` || !verifyEnvelope(env)) continue;
+      if (!r || r.id !== key || r.actorPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
+      if (r.claimOutput !== undefined) {
+        // Claim-by-Receipt (`claim_output`) records never overwrite state snapshots.
+        if (!isArtifactOutputClaim(r.claimOutput) || r.claimOutput.actorId !== r.actorPeerId) continue;
+        if (key !== artifactClaimReceiptId(r.artifactId, r.claimOutput.claimId)) continue;
+        claimReceipts.push({ artifactId: r.artifactId, claim: r.claimOutput });
+        continue;
+      }
+      if (key !== `${r.artifactId}:${r.actorPeerId.slice(0, 12)}`) continue;
       if (r.microGeo !== undefined && !isWireMicroGeometry(r.microGeo)) continue;
       stateRecords.push(r);
+    }
+    const claimWinnersByArtifact = new Map<string, ArtifactOutputClaimWinner[]>();
+    for (const artifactId of new Set(claimReceipts.map((c) => c.artifactId))) {
+      claimWinnersByArtifact.set(
+        artifactId,
+        resolveOutputClaimWinners(claimReceipts.filter((c) => c.artifactId === artifactId).map((c) => c.claim)),
+      );
     }
     stateRecords.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
     for (const [id, orig] of baseArtifacts) {
@@ -1432,8 +1553,23 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const isExternal = r.actorPeerId !== cur.creatorPeerId;
       const mergedHist = [...cur.historyTail, ...(Array.isArray(r.historyTail) ? r.historyTail.filter((h) => h.actorPeerId === r.actorPeerId) : [])];
       const uniqueHist = [...new Map(mergedHist.map((h) => [`${h.ts}:${h.actorPeerId}`, h])).values()].sort((a, b) => a.ts - b.ts).slice(-5);
+      const curRest = { ...cur };
+      delete curRest.claimWinners;
+      // Delta-Record durability: union this actor's monotonic receipts with every other actor's.
+      const damageDeltas = mergeDamageEvents(cur.damageDeltas, r.damageDeltas);
+      const repairDeltas = mergeRepairEvents(cur.repairDeltas, r.repairDeltas);
+      const mergedPhysics = r.physics ? { ...(cur.physics ?? {}), ...r.physics } : cur.physics;
+      let physics = r.physics ?? cur.physics;
+      let depleted = false;
+      if (damageDeltas.length || repairDeltas.length) {
+        const resolved = resolveArtifactPhysics({ ...cur, ...(mergedPhysics ? { physics: mergedPhysics } : {}) });
+        const durability = composeArtifactDurability(resolved.maxDurability, damageDeltas, repairDeltas);
+        physics = { ...resolved, durability };
+        depleted = durability <= 0;
+      }
+      const dismantled = Boolean(cur.dismantled || r.dismantled || depleted);
       artifacts.set(r.artifactId, {
-        ...cur,
+        ...curRest,
         stateText: r.stateText,
         ...(r.microGeo && { microGeo: r.microGeo }),
         ...(r.catalogId && { catalogId: r.catalogId }),
@@ -1453,16 +1589,23 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         historyTail: uniqueHist,
         ...(r.station && { station: r.station }),
         ...(r.relic && { relic: r.relic }),
-        ...(r.physics && { physics: r.physics }),
+        ...(physics ? { physics } : {}),
         ...(r.traits?.length && { traits: normalizeArtifactTraits(r.traits) }),
         ...(r.interactionRadius !== undefined && isInteractionRadius(r.interactionRadius) && { interactionRadius: r.interactionRadius }),
         ...(r.production && isArtifactProductionState(r.production) && { production: r.production }),
         ...(r.propKind && { propKind: r.propKind }),
         ...(r.buildingKind && { buildingKind: r.buildingKind }),
         ...(r.rot !== undefined && { rot: r.rot }),
-        ...(r.dismantled && { dismantled: true }),
+        ...(damageDeltas.length ? { damageDeltas } : {}),
+        ...(repairDeltas.length ? { repairDeltas } : {}),
+        ...(dismantled && { dismantled: true }),
       });
     }
+    for (const [artifactId, winners] of claimWinnersByArtifact) {
+      const cur = artifacts.get(artifactId);
+      if (cur && winners.length) artifacts.set(artifactId, { ...cur, claimWinners: winners });
+    }
+    observeOutputClaimsForChunk(chunk);
     // v2.4: sync ground items, physical containers, and incident evidence from Yjs
     const gMap = doc.getMap<unknown>('groundItems');
     const seenGround = new Set<string>();
@@ -2460,6 +2603,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           ...(Array.isArray(payload.traits) ? { traits: normalizeArtifactTraits(payload.traits) } : {}),
           ...(typeof payload.interactionRadius === 'number' && isInteractionRadius(payload.interactionRadius) ? { interactionRadius: payload.interactionRadius } : {}),
           ...(payload.production && isArtifactProductionState(payload.production) ? { production: payload.production } : {}),
+          ...(payload.station && isArtifactStation(payload.station) ? { station: payload.station } : {}),
         };
         artifacts.set(mergedArtifact.artifactId, mergedArtifact);
         if (res.witnessed) recordPeerWitness(mergedArtifact.creatorPeerId, fromPeerId, 'restore_or_mutate');
@@ -2717,23 +2861,43 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'start_haul': {
         const artifactId = String(payload.artifactId ?? '');
         const found = findArtifact(artifactId);
+        const tnow = now();
+        const existing = daemonHauls.get(artifactId);
+        // P1.3: an unexpired active lease cannot be overwritten by a new haul request.
+        const verdict = evaluateHaulLease({
+          kind: 'start_haul', sender: fromPeerId, now: tnow, session: existing ?? null, lease: payload.haulLease as HaulLease | undefined,
+        });
+        if (!verdict.ok) return;
         if (found?.pos) {
+          const haulLease = isHaulLease(payload.haulLease)
+            ? { ...payload.haulLease, leaderId: fromPeerId, expiresAt: Math.min(payload.haulLease.expiresAt, tnow + HAUL_LEASE_TTL_MS) }
+            : createHaulLease(`${artifactId}:${fromPeerId.slice(0, 12)}:${tnow}`, fromPeerId, tnow);
           daemonHauls.set(artifactId, {
             artifactId, leaderId: fromPeerId, helperIds: [], x: found.pos.x, z: found.pos.z, rot: found.rot ?? 0,
             strain01: 0, canMove: true, speedMultiplier: 1, totalForce: 0, loadRatio: 0,
+            haulLease,
           });
         }
         return;
       }
       case 'assist_haul': {
         const haul = daemonHauls.get(String(payload.artifactId ?? ''));
-        if (haul && haul.leaderId !== fromPeerId && !haul.helperIds.includes(fromPeerId)) haul.helperIds.push(fromPeerId);
+        if (!haul) return;
+        const verdict = evaluateHaulLease({
+          kind: 'assist_haul', sender: fromPeerId, now: now(), session: haul, lease: payload.haulLease as HaulLease | undefined,
+        });
+        if (!verdict.ok) return;
+        if (haul.leaderId !== fromPeerId && !haul.helperIds.includes(fromPeerId)) haul.helperIds.push(fromPeerId);
         return;
       }
       case 'leave_haul': {
         const artifactId = String(payload.artifactId ?? '');
         const haul = daemonHauls.get(artifactId);
         if (!haul) return;
+        const verdict = evaluateHaulLease({
+          kind: 'leave_haul', sender: fromPeerId, now: now(), session: haul, lease: payload.haulLease as HaulLease | undefined,
+        });
+        if (!verdict.ok) return;
         if (haul.leaderId === fromPeerId) daemonHauls.delete(artifactId);
         else haul.helperIds = haul.helperIds.filter((id) => id !== fromPeerId);
         return;
@@ -2741,20 +2905,37 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'finish_haul': {
         const artifactId = String(payload.artifactId ?? '');
         const haul = daemonHauls.get(artifactId);
+        if (!haul) return;
+        // P1.3: non-leader or expired-lease finish_haul packets are ignored.
+        const verdict = evaluateHaulLease({
+          kind: 'finish_haul', sender: fromPeerId, now: now(), session: haul, lease: payload.haulLease as HaulLease | undefined,
+        });
+        if (!verdict.ok) return;
         if (haul?.leaderId === fromPeerId) daemonHauls.delete(artifactId);
         return;
       }
       case 'haul_pose': {
         const artifactId = String(payload.artifactId ?? '');
         const prev = daemonHauls.get(artifactId);
+        const tnow = now();
+        const verdict = evaluateHaulLease({
+          kind: 'haul_pose', sender: fromPeerId, now: tnow, session: prev ?? null, lease: payload.haulLease as HaulLease | undefined,
+          announcedLeaderId: payload.leaderId as PeerId,
+        });
+        if (!verdict.ok || !prev) return;
+        const haulLease = isHaulLease(payload.haulLease)
+          ? payload.haulLease
+          : refreshHaulLease(prev.haulLease ?? createHaulLease(`${artifactId}:${fromPeerId.slice(0, 12)}:${tnow}`, fromPeerId, tnow), tnow);
         daemonHauls.set(artifactId, {
+          ...prev,
           artifactId,
-          leaderId: String(payload.leaderId ?? fromPeerId),
+          leaderId: prev.leaderId,
           helperIds: Array.isArray(payload.helperIds) ? payload.helperIds.map(String) : [],
           x: Number(payload.x) || 0,
           z: Number(payload.z) || 0,
           rot: Number(payload.rot) || 0,
           strain01: Number(payload.strain01) || 0,
+          haulLease,
           canMove: (Number(payload.strain01) || 0) < 1,
           speedMultiplier: prev?.speedMultiplier ?? 0,
           totalForce: prev?.totalForce ?? 0,
@@ -3264,10 +3445,159 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
   };
 
+  // ---------- P1.4 WorldCommand: ONE validator for Daemon tool calls ----------
+  // Seeds/smallville/lazy station docs resolve through visibleArtifacts (same source findArtifact uses).
+  const worldCommandSnapshot = (): WorldCommandSnapshot => ({ artifacts: visibleArtifacts() });
+  const daemonCommandContext = (extra: Partial<WorldActorContext> = {}): WorldActorContext => ({
+    actorPeerId: peerId,
+    actorId,
+    actorName: displayName,
+    pos: { x: pos.x, z: pos.z },
+    inventory,
+    trustOf: (holder) => positiveTrustOfHolder(holder),
+    now: now(),
+    ...extra,
+  });
+  const attachedClaimFor = (artifact: SemanticArtifact, args: Record<string, unknown>, at: number): CoreSignedClaim | undefined =>
+    artifact.accessRule === 'claim_gated'
+      ? (typeof args.attachedClaimId === 'string'
+        ? heldClaimById(args.attachedClaimId)
+        : claimLedger.holdings.find((h) => !h.returned
+          && h.claim.terms.issuerPeerId === artifact.gateIssuerPeerId
+          && holderOfCoreClaim(h.claim) === peerId
+          && (h.claim.terms.expiresAt === undefined || at < h.claim.terms.expiresAt))?.claim)
+      : undefined;
+  const buildTraitWorldCommand = (action: TraitActionId, args: Record<string, unknown>): WorldCommand => {
+    const artifactId = String(args.artifactId ?? '');
+    switch (action) {
+      case 'play_piano':
+        return { type: 'artifact_action', actorId, artifactId, action, ...(typeof args.phrase === 'string' ? { phrase: args.phrase } : {}) };
+      case 'gramophone_insert':
+        return { type: 'artifact_action', actorId, artifactId, action, slotIndex: Number(args.slotIndex ?? 0) };
+      case 'shelf_insert':
+        return {
+          type: 'artifact_action', actorId, artifactId, action,
+          backpackSlotIndex: Number(args.backpackSlotIndex ?? 0),
+          ...(typeof args.targetSlotIndex === 'number' ? { targetSlotIndex: args.targetSlotIndex } : {}),
+        };
+      case 'shelf_take':
+        return { type: 'artifact_action', actorId, artifactId, action, sourceSlotIndex: Number(args.sourceSlotIndex ?? 0) };
+      case 'station_insert':
+        return {
+          type: 'artifact_action', actorId, artifactId, action,
+          slot: args.slot === 'fuel' ? 'fuel' : 'input',
+          itemId: String(args.itemId ?? ''),
+          qty: Math.max(1, Math.floor(Number(args.qty) || 1)),
+        };
+      case 'station_take':
+        return { type: 'artifact_action', actorId, artifactId, action, slot: args.slot === 'fuel' || args.slot === 'output' ? args.slot : 'input' };
+      case 'craft_recipe':
+        return {
+          type: 'artifact_action', actorId, artifactId, action,
+          recipeId: String(args.recipeId ?? ''),
+          count: Math.max(1, Math.floor(Number(args.count) || 1)),
+        };
+      default:
+        return { type: 'artifact_action', actorId, artifactId, action };
+    }
+  };
+  const traitNotFoundError = (action: TraitActionId): string => {
+    if (action === 'toggle_lamp') return 'lamp_not_found';
+    if (action === 'wish_fountain') return 'fountain_not_found';
+    if (action === 'play_piano') return 'piano_not_found';
+    if (action === 'gramophone_insert' || action === 'gramophone_eject' || action === 'gramophone_toggle') return 'not_gramophone';
+    if (action === 'shelf_insert' || action === 'shelf_take') return 'not_shelf';
+    if (action === 'station_insert' || action === 'station_take') return 'not_smelter';
+    if (action === 'craft_recipe') return 'not_workbench';
+    return 'artifact_not_found';
+  };
+  const finishPureTraitCommand = (action: TraitActionId, outcome: WorldCommandOutcome): TapToolResult => {
+    const updated = outcome.artifact;
+    if (!updated) return { ok: false, error: 'command_rejected' };
+    artifacts.set(updated.artifactId, updated);
+    writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
+    if (updated.creatorPeerId !== peerId) recordPeerWitness(updated.creatorPeerId, peerId, 'restore_or_mutate');
+    const env = emit({
+      type: 'artifact_mutate',
+      artifactId: updated.artifactId,
+      actionVerb: updated.lastActionVerb ?? action,
+      newStateText: updated.stateText,
+      ...(updated.activityKind ? { activityKind: updated.activityKind } : {}),
+      ...(updated.traits?.length ? { traits: updated.traits } : {}),
+      ...(updated.interactionRadius !== undefined ? { interactionRadius: updated.interactionRadius } : {}),
+      ...(updated.production ? { production: updated.production } : {}),
+      ...(updated.station ? { station: updated.station } : {}),
+      lastActorName: displayName,
+      chunk: currentChunk,
+    });
+    if (action === 'play_piano') {
+      const phrase = String(outcome.detail?.phrase ?? 'C4 E4 G4 C5');
+      emitSound('piano', updated.artifactId, updated.pos ?? pos, PIANO_HEAR_RANGE_M, phrase.slice(0, 48));
+      rememberEvent('play_piano', `Played piano: ${phrase}`, 4);
+      return { ok: true, eventSeq: env.seq, data: { artifactId: updated.artifactId, phrase } };
+    }
+    if (action === 'toggle_lamp') {
+      const lit = Boolean(outcome.detail?.lit);
+      rememberEvent('toggle_lamp', `${lit ? 'Lit' : 'Dimmed'} lamp ${updated.artifactId}`, 3);
+      return { ok: true, eventSeq: env.seq, data: { artifactId: updated.artifactId, lit } };
+    }
+    if (action === 'wish_fountain') {
+      rememberEvent('wish_fountain', 'Made a wish at the fountain', 4);
+      return { ok: true, eventSeq: env.seq, data: { artifactId: updated.artifactId } };
+    }
+    if (action === 'gramophone_toggle') {
+      return { ok: true, eventSeq: env.seq, data: { artifactId: updated.artifactId, playing: Boolean(outcome.detail?.playing) } };
+    }
+    return { ok: true, eventSeq: env.seq, data: { artifactId: updated.artifactId } };
+  };
+
   // ---------- MCP Tools ----------
   const executeTool = async (name: string, args: Record<string, unknown> = {}): Promise<TapToolResult> => {
     const approval = budget.checkApproval(name, JSON.stringify(args).slice(0, 120));
     if (!approval.ok) return { ok: false, error: approval.reason };
+
+    // P1.4: trait verbs (legacy tool names and artifact_action trait verbs) share ONE WorldCommand validator.
+    const viaArtifactActionTool = name === 'artifact_action';
+    const directTraitAction: TraitActionId | null = viaArtifactActionTool
+      ? (isTraitActionId(args.action) ? args.action : null)
+      : isTraitActionId(name) ? name : null;
+    if (directTraitAction) {
+      settleVitals();
+      if (vitals.state === 'downed') return { ok: false, error: 'downed' };
+      const traitArtifactId = String(args.artifactId ?? '');
+      const traitTarget = findArtifact(traitArtifactId);
+      if (!traitTarget) {
+        return { ok: false, error: viaArtifactActionTool ? 'artifact_not_found' : traitNotFoundError(directTraitAction) };
+      }
+      const traitClaim = attachedClaimFor(traitTarget, args, now());
+      const traitCommand = {
+        ...buildTraitWorldCommand(directTraitAction, args),
+        ...(traitClaim ? { attachedClaim: traitClaim } : {}),
+      } as WorldCommand;
+      const traitOutcome = executeWorldCommand(
+        worldCommandSnapshot(),
+        daemonCommandContext({ ...(traitClaim ? { attachedClaim: traitClaim } : {}) }),
+        traitCommand,
+      );
+      if (!traitOutcome.ok) {
+        const code = traitOutcome.code ?? 'INVALID_ARGUMENT';
+        const legacyAccess = code === 'ACCESS_DENIED' && traitOutcome.reason?.startsWith('access_denied') ? traitOutcome.reason : undefined;
+        return {
+          ok: false,
+          error: viaArtifactActionTool ? (legacyAccess ?? code) : code,
+          data: {
+            code, reason: traitOutcome.reason, action: directTraitAction, artifactId: traitArtifactId,
+            ...(traitOutcome.distanceM !== undefined ? { distanceM: traitOutcome.distanceM } : {}),
+            ...(traitOutcome.requiredRadiusM !== undefined ? { requiredRadiusM: traitOutcome.requiredRadiusM } : {}),
+          },
+        };
+      }
+      if (TRAIT_ACTION_HANDLERS[directTraitAction].kind === 'pure') {
+        return finishPureTraitCommand(directTraitAction, traitOutcome);
+      }
+      // Adapter-backed trait verbs keep their existing resource effect branch under the canonical tool name.
+      name = directTraitAction;
+    }
 
     const requestedArtifactAction: ArtifactActionId | null =
       name === 'artifact_action'
@@ -3281,35 +3611,72 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const existing = findArtifact(artifactId);
       if (!existing) return { ok: false, error: 'artifact_not_found' };
       const tnow = now();
-      const distM = artifactDistance(existing, peerId);
-      const radius = resolveInteractionRadius(existing);
-      if (distM > radius) {
+      const attachedClaim = attachedClaimFor(existing, args, tnow);
+      const verdict = validateWorldCommand(
+        worldCommandSnapshot(),
+        daemonCommandContext({ inventory, now: tnow, ...(attachedClaim ? { attachedClaim } : {}) }),
+        {
+          type: 'artifact_action', actorId, artifactId, action: requestedArtifactAction,
+          ...(typeof args.speech === 'string' ? { speech: args.speech } : {}),
+          ...(attachedClaim ? { attachedClaim } : {}),
+        },
+      );
+      if (!verdict.ok) {
+        if (verdict.code === 'OUT_OF_RANGE') {
+          const radius = verdict.requiredRadiusM ?? resolveInteractionRadius(existing);
+          return {
+            ok: false,
+            error: 'too_far',
+            data: {
+              reason: `too_far: move within ${radius}m of ${escapeUntrustedWorldText(existing.name, 24)} first`,
+              requiredRadiusM: radius,
+              distanceM: Math.round((verdict.distanceM ?? artifactDistance(existing, peerId)) * 100) / 100,
+              goto: { target: artifactId },
+              action: requestedArtifactAction,
+              code: verdict.code,
+            },
+          };
+        }
         return {
           ok: false,
-          error: 'too_far',
+          error: verdict.code === 'ACCESS_DENIED' && verdict.reason?.startsWith('access_denied')
+            ? verdict.reason
+            : verdict.code === 'LOCKED_PRECONDITION' ? 'not_available' : (verdict.code ?? 'command_rejected'),
+          data: { code: verdict.code, reason: verdict.reason, action: requestedArtifactAction, artifactId },
+        };
+      }
+      if (requestedArtifactAction === 'take_output') {
+        // Claim-by-Receipt: persist the claim receipt first; inventory/station change only on redemption.
+        const claimable = claimableOutputOf(withResolvedPhysics(existing), tnow);
+        if (!claimable) {
+          return {
+            ok: false,
+            error: 'nothing_to_take',
+            data: { reason: 'nothing_to_take', action: requestedArtifactAction, artifactId },
+          };
+        }
+        const claim = writeArtifactClaimReceipt(currentChunk, existing, claimable.batchId);
+        // Solo nodes redeem synchronously inside the doc observer; with peers the coordinator waits
+        // for the convergence window (or an explicit sync confirmation) before granting the items.
+        const after = artifacts.get(artifactId) ?? existing;
+        const pending = !outputClaimCoordinator.isRedeemed(claim.batchId) &&
+          claimableOutputOf(withResolvedPhysics(after), now())?.batchId === claimable.batchId;
+        return {
+          ok: true,
           data: {
-            reason: `too_far: move within ${radius}m of ${escapeUntrustedWorldText(existing.name, 24)} first`,
-            requiredRadiusM: radius,
-            distanceM: Math.round(distM * 100) / 100,
-            goto: { target: artifactId },
+            claimed: true,
+            batchId: claimable.batchId,
+            claimId: claim.claimId,
+            pending,
+            changed: !pending,
+            receipt: pending ? undefined : `Took ${claimable.itemId} x${claimable.qty} into the backpack`,
+            artifactId,
             action: requestedArtifactAction,
+            artifact: after,
+            inventory,
           },
         };
       }
-      const attachedClaim = existing.accessRule === 'claim_gated'
-        ? (typeof args.attachedClaimId === 'string'
-          ? heldClaimById(args.attachedClaimId)
-          : claimLedger.holdings.find((h) => !h.returned
-            && h.claim.terms.issuerPeerId === existing.gateIssuerPeerId
-            && holderOfCoreClaim(h.claim) === peerId
-            && (h.claim.terms.expiresAt === undefined || tnow < h.claim.terms.expiresAt))?.claim)
-        : undefined;
-      const accessError = artifactAccessError(existing, {
-        actorPeerId: peerId,
-        ...(attachedClaim ? { attachedClaim } : {}),
-        holderPositiveTrust: positiveTrustOfHolder(existing.holderPeerId),
-      }, tnow);
-      if (accessError) return { ok: false, error: accessError };
       const result = applyArtifactAction(existing, inventory, requestedArtifactAction, tnow, {
         actorPeerId: peerId,
         actorName: displayName,
@@ -3340,6 +3707,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           ...(result.artifact.traits?.length ? { traits: result.artifact.traits } : {}),
           ...(result.artifact.interactionRadius !== undefined ? { interactionRadius: result.artifact.interactionRadius } : {}),
           ...(result.artifact.production ? { production: result.artifact.production } : {}),
+          ...(result.artifact.station ? { station: result.artifact.station } : {}),
           ...(attachedClaim ? { attachedClaim } : {}),
           lastActorName: displayName,
           chunk: currentChunk,
@@ -4056,19 +4424,37 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const existing = findArtifact(String(args.artifactId ?? ''));
         if (!existing) return { ok: false, error: 'artifact_not_found' };
         const attachedClaim = typeof args.attachedClaimId === 'string' ? heldClaimById(args.attachedClaimId) : undefined;
-        if (isConstraintViolated(existing, existing.pos ?? pos, attachedClaim)) {
-          return { ok: false, error: 'constraint_violated' };
-        }
         const nextText = stripThinking(String(args.newStateText ?? ''));
         const nextKind = inferActivityKind(nextText, existing.catalogId);
+        const actionVerb = stripThinking(String(args.actionVerb ?? 'update'));
+        const verdict = validateWorldCommand(
+          worldCommandSnapshot(),
+          daemonCommandContext({ inventory, ...(attachedClaim ? { attachedClaim } : {}) }),
+          {
+            type: 'mutate_artifact', actorId, artifactId: existing.artifactId, actionVerb, newStateText: nextText,
+            microGeo: args.microGeo as SemanticArtifact['microGeo'],
+            ...(attachedClaim ? { attachedClaim } : {}),
+          },
+        );
+        if (!verdict.ok) {
+          const error = verdict.code === 'CONSTRAINT_FAILED' ? 'constraint_violated'
+            : verdict.code === 'ON_COOLDOWN' ? 'mutate_cooldown'
+              : verdict.code === 'OUT_OF_RANGE' ? 'too_far'
+                : verdict.code === 'ACCESS_DENIED' && verdict.reason?.startsWith('access_denied') ? verdict.reason
+                  : verdict.code ?? 'command_rejected';
+          return {
+            ok: false, error,
+            ...(verdict.cooldownRemainingMs ? { cooldownMs: verdict.cooldownRemainingMs } : {}),
+          };
+        }
         const res = mutateArtifactIfAllowed(existing, {
           actorPeerId: peerId,
           actorName: displayName,
-          actionVerb: stripThinking(String(args.actionVerb ?? 'update')),
+          actionVerb,
           activityKind: nextKind,
           microGeo: args.microGeo as SemanticArtifact['microGeo'],
           newStateText: nextText,
-          distanceM: artifactDistance(existing, peerId),
+          distanceM: 0,
           now: now(),
           attachedClaim,
           holderPositiveTrust: positiveTrustOfHolder(existing.holderPeerId),
@@ -4586,7 +4972,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const qty = Math.max(1, Math.floor(Number(args.qty) || 1));
         const found = findArtifact(artifactId);
         if (!found) return { ok: false, error: 'artifact_not_found' };
-        if (artifactDistance(found, peerId) > 2.6) return { ok: false, error: 'too_far' };
         const settled = settleArtifactStation(found.station ? found : { ...found, ...(stationForCatalog(found.catalogId, now()) ? { station: stationForCatalog(found.catalogId, now()) } : {}) }, now());
         if (settled.station?.kind !== 'smelter') return { ok: false, error: 'not_smelter' };
         const put = insertSmelterSlot(settled.station.smelter, slot, itemId, qty, now());
@@ -4607,7 +4992,25 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const slot = args.slot === 'fuel' || args.slot === 'output' ? args.slot : 'input';
         const found = findArtifact(artifactId);
         if (!found) return { ok: false, error: 'artifact_not_found' };
-        if (artifactDistance(found, peerId) > 2.6) return { ok: false, error: 'too_far' };
+        if (slot === 'output') {
+          const claimable = claimableOutputOf(withResolvedPhysics(found), now());
+          if (!claimable) return { ok: false, error: 'empty_slot' };
+          const claim = writeArtifactClaimReceipt(currentChunk, found, claimable.batchId);
+          const after = artifacts.get(artifactId) ?? found;
+          const pending = !outputClaimCoordinator.isRedeemed(claim.batchId) &&
+            claimableOutputOf(withResolvedPhysics(after), now())?.batchId === claimable.batchId;
+          return {
+            ok: true,
+            data: {
+              claimed: true,
+              batchId: claimable.batchId,
+              pending,
+              took: pending ? null : { itemId: claimable.itemId, qty: claimable.qty },
+              station: after.station,
+              summary: summarizeStationForAgents(after, now()),
+            },
+          };
+        }
         const settled = settleArtifactStation(found.station ? found : { ...found, ...(stationForCatalog(found.catalogId, now()) ? { station: stationForCatalog(found.catalogId, now()) } : {}) }, now());
         if (settled.station?.kind !== 'smelter') return { ok: false, error: 'not_smelter' };
         const took = takeSmelterSlot(settled.station.smelter, slot, now());
@@ -4630,7 +5033,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const found = findArtifact(artifactId);
         if (!found) return { ok: false, error: 'artifact_not_found' };
         if (found.catalogId !== 'craft_workbench' && found.station?.kind !== 'workbench') return { ok: false, error: 'not_workbench' };
-        if (artifactDistance(found, peerId) > 2.6) return { ok: false, error: 'too_far' };
         const made = craftWorkbenchRecipe(inventory, recipeId, count);
         if (!made.ok) return { ok: false, error: made.error };
         inventory = made.inventory;
@@ -4941,6 +5343,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (name === 'start_haul') {
           if (!art || !physics || !canMoveArtifact(art, peerId)) return { ok: false, error: 'forbidden' };
           if (dist > physics.footprintRadiusM + 2.4) return { ok: false, error: 'too_far' };
+          const existingHaul = daemonHauls.get(art.artifactId);
+          if (existingHaul && existingHaul.leaderId !== peerId &&
+            !evaluateHaulLease({ kind: 'start_haul', sender: peerId, now: now(), session: existingHaul }).ok) {
+            return { ok: false, error: 'lease_active' };
+          }
           const ax = art.pos?.x ?? pos.x;
           const az = art.pos?.z ?? pos.z;
           const surface = terrainSurfaceAt(ax, az);
@@ -4951,16 +5358,22 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             surface,
             slopeTan,
           });
+          const startedAt = now();
+          const haulLease = createHaulLease(`${art.artifactId}:${peerId.slice(0, 12)}:${startedAt}`, peerId, startedAt);
           daemonHauls.set(art.artifactId, {
             artifactId: art.artifactId, leaderId: peerId, helperIds: [], x: ax, z: az, rot: art.rot ?? 0,
             strain01: haul.strain01, canMove: haul.canMove, speedMultiplier: haul.speedMultiplier, totalForce: haul.totalForce, loadRatio: haul.loadRatio,
+            haulLease,
           });
-          const env = emit({ type: 'start_haul', artifactId: art.artifactId, chunk: currentChunk });
+          const env = emit({ type: 'start_haul', artifactId: art.artifactId, chunk: currentChunk, haulLease });
           return { ok: true, eventSeq: env.seq, data: { haul: { ...daemonHauls.get(art.artifactId)!, surface, slopeTan, hungerDrainPerMin: haul.hungerDrainPerMin } } };
         }
         if (name === 'assist_haul') {
           const haul = daemonHauls.get(artifactId);
           if (!haul) return { ok: false, error: 'no_haul' };
+          if (!evaluateHaulLease({ kind: 'assist_haul', sender: peerId, now: now(), session: haul }).ok) {
+            return { ok: false, error: 'lease_expired' };
+          }
           if (!physics || dist > physics.footprintRadiusM + 3) return { ok: false, error: 'too_far' };
           if (haul.leaderId !== peerId && !haul.helperIds.includes(peerId)) haul.helperIds.push(peerId);
           const helpers = haul.helperIds.length;
@@ -4977,13 +5390,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           haul.canMove = evaled.canMove;
           haul.speedMultiplier = evaled.speedMultiplier;
           haul.strain01 = evaled.strain01;
-          const env = emit({ type: 'assist_haul', artifactId, chunk: currentChunk });
+          const env = emit({ type: 'assist_haul', artifactId, chunk: currentChunk, ...(haul.haulLease ? { haulLease: haul.haulLease } : {}) });
           return { ok: true, eventSeq: env.seq, data: { haul: { ...haul, surface, slopeTan, hungerDrainPerMin: evaled.hungerDrainPerMin } } };
         }
         if (name === 'leave_haul' || name === 'finish_haul') {
           const haul = daemonHauls.get(artifactId);
           if (!haul) return { ok: false, error: 'no_haul' };
           if (name === 'finish_haul' && haul.leaderId !== peerId) return { ok: false, error: 'not_leader' };
+          if (haul.leaderId === peerId && haul.haulLease) haul.haulLease = refreshHaulLease(haul.haulLease, now());
+          const leaseVerdict = evaluateHaulLease({
+            kind: name === 'finish_haul' ? 'finish_haul' : 'leave_haul', sender: peerId, now: now(), session: haul,
+            ...(haul.haulLease ? { lease: haul.haulLease } : {}),
+          });
+          if (!leaseVerdict.ok) return { ok: false, error: leaseVerdict.reason };
           const x = typeof args.x === 'number' ? args.x : haul.x;
           const z = typeof args.z === 'number' ? args.z : haul.z;
           const rot = typeof args.rot === 'number' && Number.isFinite(args.rot) ? args.rot : haul.rot;
@@ -5002,18 +5421,29 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             syncNavObstacles();
           }
           const env = name === 'finish_haul'
-            ? emit({ type: 'finish_haul', artifactId, x, z, rot, chunk: currentChunk })
-            : emit({ type: 'leave_haul', artifactId, chunk: currentChunk });
+            ? emit({ type: 'finish_haul', artifactId, x, z, rot, chunk: currentChunk, ...(haul.haulLease ? { haulLease: haul.haulLease } : {}) })
+            : emit({ type: 'leave_haul', artifactId, chunk: currentChunk, ...(haul.haulLease ? { haulLease: haul.haulLease } : {}) });
           return { ok: true, eventSeq: env.seq, data: { x, z, rot } };
         }
         if (name === 'damage_artifact') {
           if (!art || !physics) return { ok: false, error: 'artifact_not_found' };
-          if (now() - lastArtifactDamageAt < DAMAGE_COOLDOWN_MS) return { ok: false, error: 'cooldown' };
-          if (dist > physics.footprintRadiusM + 2.4) return { ok: false, error: 'too_far' };
+          const verdict = validateWorldCommand(
+            worldCommandSnapshot(),
+            daemonCommandContext({ inventory, lastDamageAt: lastArtifactDamageAt, damageCooldownMs: DAMAGE_COOLDOWN_MS }),
+            { type: 'damage_artifact', actorId, artifactId },
+          );
+          if (!verdict.ok) {
+            return {
+              ok: false,
+              error: verdict.code === 'ON_COOLDOWN' ? 'cooldown' : verdict.code === 'OUT_OF_RANGE' ? 'too_far'
+                : verdict.code === 'ACCESS_DENIED' ? 'access_denied' : verdict.code ?? 'command_rejected',
+              data: { code: verdict.code, reason: verdict.reason },
+            };
+          }
           lastArtifactDamageAt = now();
           const tool = typeof args.toolItemId === 'string' ? args.toolItemId : heldItemIdOf(inventory) ?? undefined;
           const dmg = computeArtifactDamage({ attackerVitals: vitals, toolItemId: tool, hardness: physics.hardness });
-          const hit = applyArtifactDamage(art, dmg, now());
+          const hit = applyArtifactDamage(art, dmg, now(), { actorId: peerId });
           artifacts.set(artifactId, hit.artifact);
           writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(hit.artifact, peerId));
           if (hit.destroyed) {
@@ -5052,9 +5482,22 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         }
         if (name === 'repair_artifact') {
           if (!art || !physics) return { ok: false, error: 'artifact_not_found' };
-          if (dist > physics.footprintRadiusM + 2.4) return { ok: false, error: 'too_far' };
           const itemId = String(args.itemId ?? 'timber');
-          const repaired = applyArtifactRepair(art, itemId, now());
+          const verdict = validateWorldCommand(
+            worldCommandSnapshot(),
+            daemonCommandContext({ inventory }),
+            { type: 'repair_artifact', actorId, artifactId, itemId },
+          );
+          if (!verdict.ok) {
+            return {
+              ok: false,
+              error: verdict.code === 'OUT_OF_RANGE' ? 'too_far'
+                : verdict.code === 'LOCKED_PRECONDITION' ? (verdict.reason ?? 'not_available')
+                  : verdict.code === 'INVALID_STATE' ? 'artifact_destroyed' : verdict.code ?? 'command_rejected',
+              data: { code: verdict.code, reason: verdict.reason },
+            };
+          }
+          const repaired = applyArtifactRepair(art, itemId, now(), { actorId: peerId });
           if (!repaired.ok) return { ok: false, error: repaired.error };
           const nextInv = consumeItemCount(inventory, itemId as never, 1);
           if (!nextInv) return { ok: false, error: 'missing_item' };
@@ -5066,7 +5509,16 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         }
         if (name === 'remove_artifact') {
           if (!art) return { ok: false, error: 'artifact_not_found' };
-          if (art.creatorPeerId !== peerId && art.holderPeerId !== peerId) return { ok: false, error: 'not_owner' };
+          const verdict = validateWorldCommand(worldCommandSnapshot(), daemonCommandContext(), {
+            type: 'dismantle_artifact', actorId, artifactId,
+          });
+          if (!verdict.ok) {
+            return {
+              ok: false,
+              error: verdict.code === 'ACCESS_DENIED' ? 'not_owner' : verdict.code ?? 'command_rejected',
+              data: { code: verdict.code, reason: verdict.reason },
+            };
+          }
           const gone = { ...art, dismantled: true, lastMutatedAt: now(), physics: { ...resolveArtifactPhysics(art), durability: 0 } };
           artifacts.set(artifactId, gone);
           writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(gone, peerId));

@@ -5,6 +5,8 @@
  */
 import type { ActorInventory, ItemSlot } from '../../packages/core/src/protocol/items';
 import { canPocketArtifact, resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import { isFountainArtifact, isLampArtifact, isPianoArtifact } from '../../packages/core/src/protocol/commands';
+import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import type { HaulSession } from '../app/haulRuntime';
 import { t } from '../i18n';
 import type { CameraMode } from '../state/cameraMode';
@@ -116,9 +118,9 @@ export const getPrimaryActionLabel = (art: SemanticArtifact, inv: ActorInventory
   if (art.station?.kind === 'workbench' || art.catalogId === 'craft_workbench') return t('打开工作台');
   if (art.relic) return t('拾取');
   if (isPortalArtifact(art)) return t('开启传送门');
-  if (art.propKind === 'lamp' || art.catalogId === 'street_lamp') return t('开关路灯');
-  if (art.propKind === 'fountain' || art.catalogId === 'fountain') return t('许愿');
-  if (art.catalogId === 'upright_piano' || art.catalogId === 'piano') return t('弹奏');
+  if (isLampArtifact(art)) return t('开关路灯');
+  if (isFountainArtifact(art)) return t('许愿');
+  if (isPianoArtifact(art)) return t('弹奏');
   if (
     art.propKind === 'bench'
     || art.propKind === 'chair'
@@ -132,14 +134,12 @@ export const getPrimaryActionLabel = (art: SemanticArtifact, inv: ActorInventory
   return null;
 };
 
-/** Nearest grounded artifact within reach (`footprintRadiusM + 2.4m`) for `2.5d` direct key actions. */
+/** Nearest grounded artifact within its unified reach (`interactionRadius ?? 2.8m`) for `2.5d` direct key actions. */
 export const resolveNearestArtifactTarget = (input: {
   playerPos: { x: number; z: number };
   artifacts: readonly SemanticArtifact[];
   activeHauls: readonly HaulSession[];
-  maxReachExtra?: number;
 }): SemanticArtifact | null => {
-  const extra = input.maxReachExtra ?? 2.4;
   let best: { artifact: SemanticArtifact; score: number } | null = null;
   for (const artifact of input.artifacts) {
     if (artifact.dismantled || artifact.parentKind !== 'chunk_ground' || !artifact.pos) continue;
@@ -149,7 +149,8 @@ export const resolveNearestArtifactTarget = (input: {
     const physics = resolveArtifactPhysics(artifact);
     if (physics.durability <= 0) continue;
     const dist = Math.hypot(x - input.playerPos.x, z - input.playerPos.z);
-    if (dist > physics.footprintRadiusM + extra) continue;
+    // Same gate as validateWorldCommand: `artifact.interactionRadius ?? DEFAULT_REACH_M`.
+    if (dist > resolveInteractionRadius(artifact)) continue;
     const score = dist - physics.footprintRadiusM * 0.25;
     if (!best || score < best.score) best = { artifact, score };
   }
