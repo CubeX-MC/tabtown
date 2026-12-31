@@ -6,7 +6,7 @@ import { isDisputeRecord } from '../net/claimShape';
 import { evictOverflowGroundItems } from '../../packages/core/src/protocol/items';
 import { isActivationRecord, isBulletinNote, isGroundItemRecord, isIncidentEvidence, isPhysicalContainer, isPlacedProp, isPortalAnchor, isPoseRecord, isSemanticArtifact, isVoxelEditRecord, isVoxelTagRecord, isWitnessRecord, isWorldLogEntry } from '../net/validator';
 import type { ActivationRecord, BulletinNote, ChunkDigest, ChunkKey, DisputeRecord, GroundItemRecord, IncidentEvidence, LinkPayload, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PoseRecord, SemanticArtifact, SignedClaim, VoxelEditRecord, VoxelTagRecord, WitnessRecord, WorldLogEntry } from '../types/protocol';
-import { chunkAt, chunkDistance, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK } from '../types/world';
+import { chunkAt, chunkDistance } from '../types/world';
 import { fromBase64, toBase64 } from './base64';
 import { chunkDbName, chunkDbPrefix, DB_PREFIX, digestDoc, historyKeys, isAheadOf, readCold, ROOM_DB_PREFIX, writeCold } from './coldStore';
 import { seedBuildingArtifacts } from '../world/townBuildings';
@@ -16,10 +16,11 @@ import { generateSeedSmallvilleArtifacts } from '../../packages/core/src/protoco
 import { generateSeedTownArtifacts } from '../../packages/core/src/protocol/townWorldSeeds';
 import { composeCropPlots, isCropPlotRecord, type CropPlotRecord } from '../../packages/core/src/protocol/farming';
 import { composeAnimals, isAnimalRecord, MAX_ANIMALS_PER_CHUNK, type AnimalRecord } from '../../packages/core/src/protocol/ecology';
-import { isMediaRelicMeta, MAX_RELICS_PER_CHUNK, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
+import { SOFT_CAPS as CORE_SOFT_CAPS } from '../../packages/core/src/protocol/constants';
+import { isMediaRelicMeta, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
 import { composeArtifacts, isArtifactStateRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
 import { composeNotes, composePortals, composeProps } from './overlays';
-import { createRecordVerifier, enforceBuildLimits, isFromFuture, readRecords } from './records';
+import { createRecordVerifier, enforceBuildLimits, isFromFuture, readRecords, readSignedRecords } from './records';
 import { supersededEdits } from './voxelSync';
 import { t } from '../i18n';
 
@@ -85,32 +86,15 @@ export interface WorldDeps {
   /** 我补给了对方缺失的数据 */
   onServed?: (link: AuthedLink) => void;
   onCold?: (payload: Extract<LinkPayload, { type: 'crdt_state_vector' | 'crdt_update' }>, link: AuthedLink) => void;
-  /** Optional custom room ID for IndexedDB chunk isolation (default/main preserves `town-v1-chunk-<chunk>`). */
+  /** Optional custom room ID for IndexedDB chunk isolation (default/main/town preserves `town-v1-chunk-<chunk>`). */
   roomId?: string;
+  /** Optional lookup of a holder's positive trust list so `trust_gated` artifact states replay consistently. */
+  trustedBy?: (holder: PeerId) => ReadonlySet<PeerId> | undefined;
 }
 
 const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [], groundItems: [], containers: [], incidents: [], crops: [], animals: [], relics: [] };
-/** 每条举证附带整条签名链，约数 KB，因此上限较低 */
-const MAX_DISPUTES = 40;
-const SOFT_CAPS: Partial<Record<Collection, number>> = {
-  notes: MAX_NOTES_PER_CHUNK,
-  knowledge: MAX_NOTES_PER_CHUNK,
-  log: MAX_LOG_PER_CHUNK,
-  witness: 400,
-  activations: 100,
-  poses: 200,
-  voxels: 4000,
-  voxelTags: 200,
-  disputes: MAX_DISPUTES,
-  artifacts: 160,
-  artifactStates: 200,
-  groundItems: 24,
-  containers: 24,
-  incidents: 24,
-  crops: 32,
-  animals: 32,
-  relics: MAX_RELICS_PER_CHUNK,
-};
+const MAX_DISPUTES = CORE_SOFT_CAPS.disputes;
+const SOFT_CAPS: Partial<Record<Collection, number>> = CORE_SOFT_CAPS;
 /** 编辑记录超过此数时，顺手清掉已被完全覆盖的旧记录 */
 const VOXEL_PRUNE_ABOVE = 600;
 
@@ -125,7 +109,7 @@ const createdAtOf = (env: unknown): number => {
  * 每个区块一份 Y.Doc，经可靠通道做增量同步：
  *   状态向量 → 对方回传缺失的差异；若发现对方领先，再回以自己的状态向量索取。
  */
-export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onServed, onCold, roomId }: WorldDeps) => {
+export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onServed, onCold, roomId, trustedBy }: WorldDeps) => {
   const chunks = new Map<ChunkKey, ChunkDoc>();
   const restoring = new Map<string, { link: AuthedLink; chunk: ChunkKey; ids: Set<string>; isCarrier: boolean }>();
   const asked = new Set<string>(); // 主动向“见闻”持有者索取过的 区块|节点
@@ -133,7 +117,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
   const readView = (doc: Y.Doc, chunk: ChunkKey): ChunkView => {
     const entries = (name: Collection) => doc.getMap<unknown>(name).entries();
     const notesOf = (name: NoteCollection) =>
-      readRecords(entries(name), isBulletinNote, (n) => n.authorPeerId, verifier).sort(byNewest).slice(0, MAX_NOTES_PER_CHUNK);
+      readRecords(entries(name), isBulletinNote, (n) => n.authorPeerId, verifier).sort(byNewest).slice(0, CORE_SOFT_CAPS.notes);
     const witness = readRecords(entries('witness'), isWitnessRecord, (w) => w.witnessPeerId, verifier);
     const activations = readRecords(entries('activations'), isActivationRecord, (a) => a.activatorPeerId, verifier);
     const poses = readRecords(entries('poses'), isPoseRecord, (p) => p.moverPeerId, verifier);
@@ -141,7 +125,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       props: composeProps(enforceBuildLimits(readRecords(entries('props'), isPlacedProp, (p) => p.creatorPeerId, verifier)), { witness, activations, poses }),
       notes: composeNotes(notesOf('notes'), witness),
       knowledge: notesOf('knowledge'),
-      log: readRecords(entries('log'), isWorldLogEntry, (e) => e.authorPeerId, verifier).sort(byNewest).slice(0, MAX_LOG_PER_CHUNK),
+      log: readRecords(entries('log'), isWorldLogEntry, (e) => e.authorPeerId, verifier).sort(byNewest).slice(0, CORE_SOFT_CAPS.log),
       portals: composePortals(readRecords(entries('portals'), isPortalAnchor, (a) => a.creatorPeerId, verifier), activations),
       voxels: readRecords(entries('voxels'), isVoxelEditRecord, (r) => r.authorPeerId, verifier),
       voxelTags: readRecords(entries('voxelTags'), isVoxelTagRecord, (r) => r.authorPeerId, verifier),
@@ -162,19 +146,20 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
           ),
           readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier),
           seeds,
+          trustedBy,
         ).map(withResolvedPhysics);
         const ids = new Set(composed.map((a) => a.artifactId));
         const migrated = legacySeeds.filter((artifact) => !ids.has(artifact.artifactId));
         return [...composed, ...migrated];
       })(),
       groundItems: readRecords(entries('groundItems'), isGroundItemRecord, (g) => g.droppedByPeerId, verifier),
-      containers: readRecords(entries('containers'), isPhysicalContainer, (c) => c.creatorPeerId, verifier),
-      incidents: readRecords(
+      containers: readSignedRecords(entries('containers'), isPhysicalContainer, (c) => Math.max(c.createdAt, c.lastMutatedAt), verifier),
+      incidents: readSignedRecords(
         entries('incidents'),
-        (v): v is IncidentEvidence & { createdAt: number } => isIncidentEvidence(v),
-        (i) => i.perpetratorPeerId,
+        (v): v is IncidentEvidence => isIncidentEvidence(v),
+        (i) => i.ts,
         verifier,
-      ).sort((a, b) => b.ts - a.ts).slice(0, 80),
+      ).sort((a, b) => b.ts - a.ts).slice(0, CORE_SOFT_CAPS.incidents),
       crops: composeCropPlots(readRecords(entries('crops'), isCropPlotRecord, (c) => c.authorPeerId, verifier), chunk),
       animals: composeAnimals(readRecords(entries('animals'), isAnimalRecord, (a) => a.authorPeerId, verifier), chunk),
       relics: readRecords(entries('relics'), isMediaRelicMeta, (r) => r.authorId, verifier),
@@ -406,8 +391,15 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       };
       return write(chunk, 'artifacts', { ...bounded, id: bounded.artifactId, createdAt: bounded.createdAt }, as);
     },
-    removeArtifact: (chunk: ChunkKey, artifactId: string) =>
-      chunks.get(chunk)?.doc.getMap('artifacts').delete(artifactId),
+    removeArtifact: (chunk: ChunkKey, artifactId: string) => {
+      const doc = chunks.get(chunk)?.doc;
+      doc?.transact(() => {
+        doc.getMap('artifacts').delete(artifactId);
+        const states = doc.getMap('artifactStates');
+        const prefix = `${artifactId}:`;
+        [...states.keys()].filter((key) => key.startsWith(prefix)).forEach((key) => states.delete(key));
+      });
+    },
     placeProp: (prop: PlacedProp) => write(chunkAt(prop.pos), 'props', prop),
     removeProp: (prop: PlacedProp) => {
       const doc = chunks.get(chunkAt(prop.pos))?.doc;

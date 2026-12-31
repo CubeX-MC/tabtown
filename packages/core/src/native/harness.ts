@@ -1,7 +1,7 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import type { ChunkKey, Vec3 } from '../adapters/index.js';
-import { canonicalJson } from '../index.js';
+import { canonicalJson } from '../crypto/signing.js';
 import { isPeerId } from '../protocol/agentCard.js';
 import { escapeUntrustedWorldText } from '../protocol/v2_1.js';
 import { PARTITION_BYTES, type NativeGenesisCore, type NativeId, type NativeSwarmHarness } from '../protocol/v2_2.js';

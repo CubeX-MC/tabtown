@@ -4,6 +4,8 @@ import {
 } from '../protocol/v2_2.js';
 import { planChanges } from './diff.js';
 import { cleanText, sha256Hex } from './harness.js';
+import { stripThinking } from '../thinking.js';
+import { UNTRUSTED_FENCE_END, UNTRUSTED_FENCE_START } from '../protocol/v2_1.js';
 
 export interface PromptMessage {
   role: 'system' | 'user';
@@ -50,7 +52,8 @@ export interface TickPlan {
   actionSummary: string;
 }
 
-const fence = (text: string): string => `<<<UNTRUSTED_WORLD_TEXT ${text} UNTRUSTED_WORLD_TEXT>>>`;
+const fence = (text: string): string =>
+  `${UNTRUSTED_FENCE_START} ${String(text ?? '').replace(/UNTRUSTED_WORLD_TEXT/g, 'WORLD_TEXT').replace(/<{2,}|>{2,}/g, ' ')} ${UNTRUSTED_FENCE_END}`;
 const bullet = (lines: readonly string[]): string => (lines.length ? lines.map((l) => `- ${l}`).join('\n') : '（无）');
 
 const describeSenses = (senses?: NativeSensoryContext): string => {
@@ -123,7 +126,7 @@ export const buildConsolidatePrompt = (s: NativeSwarmHarness): PromptMessage[] =
 ];
 
 const parseJson = (raw: string): Record<string, unknown> | null => {
-  const match = raw.replace(/<think>[\s\S]*?(<\/think>|$)/g, '').match(/\{[\s\S]*\}/);
+  const match = stripThinking(raw).match(/\{[\s\S]*\}/);
   if (!match) return null;
   try {
     const parsed = JSON.parse(match[0]) as unknown;

@@ -7,12 +7,15 @@ import {
   DEFAULT_ROOM_ID,
   exportChronicleJson,
   generateSecretKeyHex,
+  normalizeRoomId,
   publicKeyFromSecret,
   type ChunkKey,
   type ChronicleEntry,
 } from 'tabtown-core';
 import { createFileStorage } from './adapters/fileStorage.js';
 import { createLlmGenerate } from './adapters/llm.js';
+import { buildAutonomousSnapshot, buildProxyReplyMessages } from './fleet/agentLoop.js';
+import { createConcurrencyQueue, INFERENCE_PRIORITY } from './fleet/llmQueue.js';
 import { createNostrTransportAdapter } from './adapters/nostrRelay.js';
 import { createLoopbackBus, createWsRelayAdapter } from './adapters/transport.js';
 import {
@@ -202,7 +205,11 @@ const runLegacyDaemon = async (args: readonly string[]) => {
   const chunks = (argOf(args, '--chunks') ?? '0_0').split(',').filter(Boolean) as ChunkKey[];
   const mcpPort = Number(argOf(args, '--mcp-port') ?? 0);
   const transportMode = argOf(args, '--transport') ?? 'webrtc';
-  const roomId = argOf(args, '--room')?.trim() || DEFAULT_ROOM_ID;
+  const rawRoomId = argOf(args, '--room')?.trim();
+  if (rawRoomId && !/^[a-zA-Z0-9_-]{1,64}$/.test(rawRoomId)) {
+    throw new Error('--room must match /^[a-zA-Z0-9_-]{1,64}$/');
+  }
+  const roomId = normalizeRoomId(rawRoomId ?? DEFAULT_ROOM_ID);
   const iceServersArg = argOf(args, '--ice-servers');
   const relayUrl = argOf(args, '--relay');
   const nostrUrls = listArgOf(args, '--nostr');
@@ -215,9 +222,6 @@ const runLegacyDaemon = async (args: readonly string[]) => {
 
   if (transportMode !== 'webrtc' && transportMode !== 'relay') {
     throw new Error('--transport expects webrtc | relay');
-  }
-  if (!/^[a-zA-Z0-9_-]{1,64}$/.test(roomId)) {
-    throw new Error('--room must match /^[a-zA-Z0-9_-]{1,64}$/');
   }
 
   const rentScope = argOf(args, '--rent');
@@ -249,11 +253,31 @@ const runLegacyDaemon = async (args: readonly string[]) => {
     });
   } else {
     transport = nostrUrls?.length
-      ? createNostrTransportAdapter(peerId, nostrUrls)
+      ? createNostrTransportAdapter(peerId, nostrUrls, { roomId })
       : relayUrl
-        ? createWsRelayAdapter(peerId, [relayUrl])
+        ? createWsRelayAdapter(peerId, [relayUrl], { roomId })
         : createLoopbackBus().connect(peerId);
   }
+
+  const llmGenerate = llmUrl && llmModel
+    ? createLlmGenerate(llmUrl, llmModel, process.env.TABTOWN_LLM_KEY)
+    : undefined;
+  const cliLlmQueue = llmGenerate ? createConcurrencyQueue(1) : undefined;
+  let cliCitizenRef: Awaited<ReturnType<typeof createDaemonCitizen>> | undefined;
+  const cliAnswerProxy = llmGenerate && cliLlmQueue
+    ? async (promptText: string, fromName: string, isSwarm: boolean, maxTokens: number, priority: number) => {
+        const snap = cliCitizenRef
+          ? buildAutonomousSnapshot(cliCitizenRef)
+          : {
+              self: { name: identity?.displayName ?? 'Citizen', chunk: chunks[0] ?? '0_0', pos: { x: 0, z: 0 }, hp: 100, hunger: 100, vitalState: 'healthy', pose: 'stand', heldItemId: null },
+              nearbyPeers: [],
+              recentChat: [],
+              salientObjects: [],
+            };
+        const messages = buildProxyReplyMessages(identity?.bio ?? '', cliCitizenRef?.displayName ?? identity?.displayName ?? 'Citizen', fromName, promptText, snap, isSwarm);
+        return cliLlmQueue.run(() => llmGenerate(messages, Math.min(maxTokens, 260)), { priority });
+      }
+    : undefined;
 
   const citizen = await createDaemonCitizen({
     secretKeyHex,
@@ -265,9 +289,17 @@ const runLegacyDaemon = async (args: readonly string[]) => {
     storage,
     transport,
     ...(archiveDir ? { archiveDir: resolve(archiveDir) } : {}),
-    ...(rentScope && llmUrl && llmModel && {
+    ...(cliAnswerProxy ? {
+      onProxyPrompt: (promptText, fromPeerId, claim, maxTokens) =>
+        cliAnswerProxy(promptText, fromPeerId.slice(0, 8), false, maxTokens ?? 220, claim ? INFERENCE_PRIORITY.proxyService : INFERENCE_PRIORITY.humanDirect),
+      onProxyRequest: (req) =>
+        cliAnswerProxy(req.promptText, req.fromName, req.isSwarm, 220, INFERENCE_PRIORITY.humanDirect),
+    } : {
+      mcpOnlyProxyInbox: Boolean(useStdio || mcpPort),
+    }),
+    ...(rentScope && llmGenerate && cliLlmQueue && llmModel && {
       modelLabel: llmModel,
-      generate: createLlmGenerate(llmUrl, llmModel, process.env.TABTOWN_LLM_KEY),
+      generate: (msgs, maxTokens) => cliLlmQueue.run(() => llmGenerate(msgs, maxTokens), { priority: INFERENCE_PRIORITY.autonomous }),
       rental: {
         enabled: true,
         scope: rentScope === 'global' ? 'global_market' as const : 'local_chunk' as const,
@@ -276,6 +308,7 @@ const runLegacyDaemon = async (args: readonly string[]) => {
       },
     }),
   });
+  cliCitizenRef = citizen;
 
   await citizen.start();
   console.error(
@@ -439,7 +472,8 @@ const main = async () => {
       }
       const transportMode = (argOf(rest, '--transport') ?? 'webrtc') as 'webrtc' | 'relay';
       if (transportMode !== 'webrtc' && transportMode !== 'relay') throw new Error('--transport expects webrtc | relay');
-      const room = argOf(rest, '--room')?.trim() || DEFAULT_ROOM_ID;
+      const rawRoom = argOf(rest, '--room')?.trim();
+      const room = normalizeRoomId(rawRoom ?? DEFAULT_ROOM_ID);
       const chunks = (argOf(rest, '--chunks') ?? '0_0').split(',').map((s) => s.trim()).filter(Boolean) as ChunkKey[];
       const mcpPort = argOf(rest, '--mcp-port') ? Number(argOf(rest, '--mcp-port')) : undefined;
       const intervalSec = Number(argOf(rest, '--interval') ?? 18);

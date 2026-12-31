@@ -1,6 +1,6 @@
 import { access, readFile, writeFile } from 'node:fs/promises';
 import { extname, join, resolve } from 'node:path';
-import { DEFAULT_ROOM_ID, type ChunkKey } from 'tabtown-core';
+import { DEFAULT_ROOM_ID, normalizeRoomId, type ChunkKey } from 'tabtown-core';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import type { BudgetConfig } from '../sandbox/budgetGate.js';
 
@@ -14,6 +14,7 @@ const CHUNK_RE = /^-?\d+_-?\d+$/;
 
 export type LlmProvider = 'ollama' | 'openai-compatible';
 export type TransportMode = 'webrtc' | 'relay';
+export type CitizenBrainKind = 'standard';
 
 export interface FleetLlmConfig {
   provider: LlmProvider;
@@ -49,6 +50,7 @@ export interface CitizenManifest {
   rental?: CitizenRentalManifest;
   archiveDir?: string;
   autonomy: boolean;
+  brain?: CitizenBrainKind;
 }
 
 export interface FleetManifest {
@@ -197,8 +199,9 @@ export const validateManifest = (raw: unknown): FleetManifest => {
   if (!isRecord(raw)) throw new Error('Manifest must be a YAML/JSON object.');
   const version = raw.version === undefined ? 1 : Number(raw.version);
   if (version !== 1) throw new Error(`Unsupported manifest version "${String(raw.version)}" (expected 1).`);
-  const room = String(raw.room ?? DEFAULT_ROOM_ID).trim();
-  if (!ROOM_RE.test(room)) throw new Error(`Invalid room "${room}" (expected /^[a-zA-Z0-9_-]{1,64}$/).`);
+  const rawRoom = raw.room === undefined ? DEFAULT_ROOM_ID : String(raw.room).trim();
+  if (!ROOM_RE.test(rawRoom)) throw new Error(`Invalid room "${rawRoom}" (expected /^[a-zA-Z0-9_-]{1,64}$/).`);
+  const room = normalizeRoomId(rawRoom);
   const transport = (raw.transport ?? 'webrtc') as TransportMode;
   if (transport !== 'webrtc' && transport !== 'relay') {
     throw new Error(`Invalid transport "${String(transport)}" (expected "webrtc" | "relay").`);
@@ -268,6 +271,13 @@ export const validateManifest = (raw: unknown): FleetManifest => {
     }
 
     const autonomy = entry.autonomy === undefined ? Boolean(llm) : Boolean(entry.autonomy);
+    let brain: CitizenBrainKind | undefined;
+    if (entry.brain !== undefined) {
+      if (entry.brain !== 'standard') {
+        throw new Error(`Invalid citizens[${idx}].brain "${String(entry.brain)}" (expected "standard").`);
+      }
+      brain = entry.brain;
+    }
     return {
       id,
       name: name.slice(0, 20),
@@ -280,6 +290,7 @@ export const validateManifest = (raw: unknown): FleetManifest => {
       ...(rental ? { rental } : {}),
       ...(typeof entry.archiveDir === 'string' && entry.archiveDir.trim() ? { archiveDir: entry.archiveDir.trim() } : {}),
       autonomy,
+      ...(brain ? { brain } : {}),
     };
   });
 
@@ -323,6 +334,7 @@ export const renderManifestYaml = (manifest: FleetManifest): string => {
       ...(c.mcpPort ? { mcpPort: c.mcpPort } : {}),
       ...(c.rental ? { rental: c.rental } : {}),
       ...(c.budget ? { budget: c.budget } : {}),
+      ...(c.brain ? { brain: c.brain } : {}),
     })),
   };
   return [

@@ -1,6 +1,7 @@
 import * as Y from 'yjs';
 import {
   createNativeRegistry, createRentalEngine, createSponsorDesk, escapeUntrustedWorldText, issueCoreClaim, issueSponsorClaim,
+  MAX_NATIVE_STATE_B64,
   nativeIdOf, pruneMoved, readNativeDoc, roomyChunk, shiftPos, writeNativeDoc, NATIVE_MAP,
   type ChunkKey, type ComputeRentalConfig, type CoreSignedClaim, type EnvelopeSigner, type NativeClaimRedeemPayload,
   type NativeGenesisPayload, type NativeId, type NativeLeaseBidPayload, type NativeRecord, type NativeSwarmHarness, type NativeTickCommitPayload,
@@ -158,7 +159,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
     lastBeaconAt = now();
     for (const chunk of new Set(mine.map((s) => s.chunk))) {
       const natives = mine.filter((s) => s.chunk === chunk).map((s) => ({
-        nativeId: s.nativeId, stateVersion: s.stateVersion, sponsorWeight: Math.max(0, ...registry.sponsorsOf(s.nativeId).map((c) => c.terms.priorityWeight)),
+        nativeId: s.nativeId, stateVersion: s.stateVersion, sponsorWeight: Math.max(0, ...registry.sponsorsOf(s.nativeId).map((c) => c.terms.priorityWeight ?? 0)),
       }));
       send({ type: 'native_lease_beacon', chunk, natives });
     }
@@ -178,6 +179,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
       const p = env.payload as { type: string; chunk?: ChunkKey; natives?: { nativeId: NativeId; stateVersion: number }[]; update?: string; claim?: CoreSignedClaim };
       switch (p.type) {
         case 'native_genesis': {
+          if (opts.isWebRtc) return true;
           const born = registry.found(env as SignedEnvelope<NativeGenesisPayload>);
           if (born.ok) persist(born.record);
           return true;
@@ -204,6 +206,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
           desk.handle(from, p as unknown as NativeClaimRedeemPayload);
           return true;
         case 'native_sponsor':
+          if (opts.isWebRtc) return true;
           if (p.claim && registry.addSponsor(p.claim)) {
             const native = registry.get(p.claim.terms.beneficiaryPeerId as NativeId);
             const record = native && registry.recordOf(native.nativeId);
@@ -211,6 +214,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
           }
           return true;
         case 'native_lease_beacon': {
+          if (opts.isWebRtc) return true;
           const isWanted = opts.rental?.scope === 'global_market' || p.chunk === opts.chunk();
           const isStale = p.natives?.some((n) => (registry.get(n.nativeId)?.stateVersion ?? -1) < n.stateVersion);
           if (p.chunk && isWanted && isStale) requestChunk(p.chunk, from);
@@ -222,7 +226,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
           return true;
         }
         case 'native_doc_state':
-          if (p.chunk && typeof p.update === 'string' && p.update.length < 1_000_000) applyState(p.chunk, p.update);
+          if (p.chunk && typeof p.update === 'string' && p.update.length <= MAX_NATIVE_STATE_B64) applyState(p.chunk, p.update);
           return true;
         case 'claim_transfer':
           if (p.claim?.terms?.claimId?.startsWith(REWARD_PREFIX) && p.claim.terms.beneficiaryPeerId === signer.peerId) engine.noteRedeemed();

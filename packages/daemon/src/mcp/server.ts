@@ -22,7 +22,7 @@ export const handleMcpRequest = async (citizen: DaemonCitizen, req: JsonRpcReque
     case 'initialize':
       return ok(req.id, {
         protocolVersion: '2025-03-26',
-        serverInfo: { name: 'tabtown-daemon', version: '2.4.0' },
+        serverInfo: { name: 'tabtown-daemon', version: '2.4.1' },
         capabilities: { resources: {}, tools: {} },
       });
     case 'notifications/initialized':

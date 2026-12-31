@@ -1,36 +1,17 @@
+import {
+  isTurnServer,
+  isValidStunUrl,
+  isValidTurnEndpoint as isValidEndpoint,
+  MAX_PER_KIND,
+  MAX_TURN_SERVERS,
+  parseTurnServers,
+  type TurnServer,
+} from '../../packages/core/src/net/relays';
+
 /** 可选的 TURN 中继。默认不启用；凭证只来自用户自己的填写或其指定的端点。 */
+export { isTurnServer, isValidEndpoint, MAX_PER_KIND, MAX_TURN_SERVERS, parseTurnServers, type TurnServer };
 
-export interface TurnServer {
-  urls: string;
-  username: string;
-  credential: string;
-}
-
-const TURN_URL_RE = /^turns?:[\w.-]+(:\d{1,5})?(\?transport=(udp|tcp))?$/;
-const MAX_SERVERS = 6;
-const MAX_FIELD = 512;
 const FETCH_TIMEOUT_MS = 4_000;
-
-const isField = (v: unknown): v is string => typeof v === 'string' && v.length > 0 && v.length <= MAX_FIELD;
-export const isTurnServer = (v: unknown): v is TurnServer => {
-  const s = v as Partial<TurnServer> | null;
-  return !!s && isField(s.urls) && TURN_URL_RE.test(s.urls) && isField(s.username) && isField(s.credential);
-};
-
-/** 逐项重建，丢掉多余字段 */
-export const parseTurnServers = (raw: unknown): TurnServer[] =>
-  (Array.isArray(raw) ? raw : []).filter(isTurnServer).slice(0, MAX_SERVERS)
-    .map(({ urls, username, credential }) => ({ urls, username, credential }));
-
-export const isValidEndpoint = (value: unknown): value is string => {
-  if (typeof value !== 'string') return false;
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' || (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname));
-  } catch {
-    return false;
-  }
-};
 
 /** 设置页的文本格式：每行“地址 用户名 密码” */
 export const formatTurnLines = (servers: readonly TurnServer[]): string =>
@@ -54,7 +35,6 @@ const readCredentials = (body: unknown): TurnServer[] => {
 };
 
 export const CUSTOM_ICE_STORAGE_KEY = 'tabtown-custom-ice-servers';
-const STUN_URL_RE = /^stuns?:[\w.-]+(:\d{1,5})?$/;
 
 export interface CustomIceConfig {
   stun: string[];
@@ -87,15 +67,15 @@ export const parseCustomIceJson = (text: string): CustomIceConfig => {
     for (const rawUrl of urls) {
       if (typeof rawUrl !== 'string') continue;
       const u = rawUrl.trim();
-      if (STUN_URL_RE.test(u)) {
+      if (isValidStunUrl(u)) {
         if (!stun.includes(u)) stun.push(u);
       } else {
         const candidate = { urls: u, username: entry.username, credential: entry.credential };
-        if (isTurnServer(candidate) && turn.length < MAX_SERVERS) turn.push(candidate);
+        if (isTurnServer(candidate) && turn.length < MAX_TURN_SERVERS) turn.push(candidate);
       }
     }
   }
-  return { stun: stun.slice(0, MAX_SERVERS), turn };
+  return { stun: stun.slice(0, MAX_PER_KIND), turn };
 };
 
 export const loadCustomIceJson = (): string => {

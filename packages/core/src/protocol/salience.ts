@@ -10,6 +10,7 @@ import type { ActorInventory, ItemId } from './items.js';
 import type { MediaRelicMeta, RelicForm, RelicKind } from './mediaRelic.js';
 import { resolveArtifactPhysics, type HaulSurface } from './physics.js';
 import { evaluateGramophoneState, evaluateSmelterState, summarizeStationForAgents } from './stations.js';
+import { ROAD_HALF_WIDTH } from './world.js';
 import { escapeUntrustedWorldText, wrapUntrustedArtifactText, type SemanticArtifact } from './v2_1.js';
 
 export const CROUCH_STEALTH_RANGE_M = 3.5;
@@ -140,7 +141,7 @@ export const terrainSurfaceAt = (x: number, z: number, chunkSize = 64): HaulSurf
   const lz = z - cz * chunkSize;
   const plazaRadius = cx === 0 && cz === 0 ? TOWN_PLAZA_RADIUS_M : SMALL_PLAZA_RADIUS_M;
   if (Math.hypot(lx, lz) <= plazaRadius) return 'plaza';
-  if (Math.abs(lx) < 2.2 || Math.abs(lz) < 2.2) return 'road';
+  if (Math.abs(lx) < ROAD_HALF_WIDTH || Math.abs(lz) < ROAD_HALF_WIDTH) return 'road';
   return 'grass';
 };
 

@@ -61,8 +61,9 @@ const CAPE_RATE = 5;
 const QUARTER = Math.PI / 2;
 const SINK_M = HIP_Y * FRAME_SCALE - 0.56;
 
+import { WEAK_HP } from '../../packages/core/src/protocol/vitals';
 const isWeakened = (actor: ActorRuntime): boolean =>
-  actor.pose === 'weakened' || actor.vitalState === 'weakened' || (actor.hp !== undefined && actor.hp < 20) || (actor.hunger !== undefined && actor.hunger <= 0);
+  actor.pose === 'weakened' || actor.vitalState === 'weakened' || (actor.hp !== undefined && actor.hp < WEAK_HP) || (actor.hunger !== undefined && actor.hunger <= 0);
 
 /**
  * 每帧从真实世界位移 (dx, dz) / dt 估算水平速度并推进持久化 walkPhase，

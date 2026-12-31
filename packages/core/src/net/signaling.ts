@@ -2,7 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { createTopicStrategy } from '@trystero-p2p/core';
 import type { ChunkKey } from '../adapters/index.js';
-import { DEFAULT_APP_ID, DEFAULT_ROOM_ID } from './relays.js';
+import { DEFAULT_APP_ID, DEFAULT_ROOM_ID, normalizeRoomId } from './relays.js';
 import { parseJson, type RelayClient } from './relaySocket.js';
 
 /**
@@ -14,8 +14,10 @@ const STEADY_ANNOUNCE_MS = 25_000;
 const OFFLINE_RETRY_MS = 1_000;
 const MAX_SIGNAL_BYTES = 32_000;
 
-export const signalScopeFor = (appId: string, roomId: string): string =>
-  roomId === DEFAULT_ROOM_ID ? appId : `${appId}|room:${roomId}`;
+export const signalScopeFor = (appId: string, roomId: string): string => {
+  const norm = normalizeRoomId(roomId);
+  return norm === DEFAULT_ROOM_ID ? appId : `${appId}|room:${norm}`;
+};
 
 export const topicHash = (name: string, scope = DEFAULT_APP_ID): string =>
   bytesToHex(sha256(utf8ToBytes(`${scope}|${name}`)));

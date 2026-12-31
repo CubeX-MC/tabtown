@@ -17,6 +17,8 @@ export interface ArchiveEntryMeta {
 
 export interface DaemonArchiveStore {
   has: (cid: string) => boolean;
+  isBlocked: (cid: string) => boolean;
+  block: (cid: string) => void;
   get: (cid: string) => Uint8Array | null;
   put: (cid: string, bytes: Uint8Array, meta?: { ext?: string; title?: string }) => Promise<{ ok: boolean; error?: string }>;
   remove: (cid: string) => void;
@@ -28,6 +30,7 @@ export const createDaemonArchiveStore = (archiveDir?: string | null): DaemonArch
   const dir = archiveDir ? archiveDir : null;
   const mem = new Map<string, Uint8Array>();
   const index = new Map<string, ArchiveEntryMeta>();
+  const blocked = new Set<string>();
   const indexPath = dir ? join(dir, 'index.json') : null;
 
   const saveIndex = () => {
@@ -118,5 +121,10 @@ export const createDaemonArchiveStore = (archiveDir?: string | null): DaemonArch
 
   const list = (): ArchiveEntryMeta[] => [...index.values()];
 
-  return { has, get, put, remove, list, dir };
+  const isBlocked = (cid: string): boolean => blocked.has(cid);
+  const block = (cid: string): void => {
+    if (isCidHex(cid)) blocked.add(cid);
+  };
+
+  return { has, isBlocked, block, get, put, remove, list, dir };
 };

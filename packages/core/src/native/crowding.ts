@@ -1,6 +1,6 @@
 import type * as Y from 'yjs';
 import type { ChunkKey, Vec3 } from '../adapters/index.js';
-import { verifyDetached, type EnvelopeSigner } from '../index.js';
+import { verifyDetached, type EnvelopeSigner } from '../crypto/signing.js';
 import {
   MAX_NATIVES_PER_CHUNK, NATIVE_CHUNK_SIZE, NATIVE_WORLD_RADIUS,
   type NativeCosign, type NativeGenesisCore, type NativeId, type NativeSwarmHarness,

@@ -4,7 +4,7 @@
  * and supports multi-peer co-signing & state divergence detection.
  */
 import type { ChunkKey, PeerId } from '../adapters/index.js';
-import { canonicalJson, verifyDetached, type EnvelopeSigner } from '../index.js';
+import { canonicalJson, verifyDetached, type EnvelopeSigner } from '../crypto/signing.js';
 import { isPeerId } from './agentCard.js';
 import { sha256HexWebCrypto as sha256Hex } from './commitReveal.js';
 

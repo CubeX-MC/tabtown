@@ -1,5 +1,12 @@
 import type { AgentAction, ArtifactBrief, BlueprintBrief, HeardLine, NoteBrief, Perception, RuinBrief } from '../types';
-import { escapeUntrustedWorldText } from '../../../packages/core/src/protocol/v2_1';
+import {
+  buildCoreAffordances,
+  formatCoreOptionForTrace,
+  MAX_AFFORDANCES,
+  pickSmallvilleArtifact as pickCoreSmallvilleArtifact,
+  type AffordanceLabels,
+  type CoreAffordanceOption,
+} from '../../../packages/core/src/agent/affordances';
 import { getSmallvilleTemplate } from '../../../packages/core/src/protocol/smallvilleCatalog';
 import { ANIMAL_SPECS, isAnimalSpecies } from '../../../packages/core/src/protocol/ecology';
 import { t } from '../../i18n';
@@ -93,66 +100,7 @@ export interface Decision {
 }
 
 /** 有限选项菜单条目（浏览器小模型只需返回 choiceIndex 与可选短发言，享有与人类/MCP 一致的建造与物件创造权能） */
-export interface AffordanceOption {
-  index: number;
-  kind:
-    | 'reply'
-    | 'echo_chat'
-    | 'restore_ruin'
-    | 'restore_relic'
-    | 'join_ritual'
-    | 'consume_item'
-    | 'revive_actor'
-    | 'distress_call'
-    | 'assist_haul'
-    | 'start_haul'
-    | 'finish_haul'
-    | 'repair_artifact'
-    | 'harvest_crop'
-    | 'water_crop'
-    | 'feed_animal'
-    | 'collect_animal_yield'
-    | 'station_insert'
-    | 'station_take'
-    | 'craft_recipe'
-    | 'gramophone_insert'
-    | 'gramophone_eject'
-    | 'gramophone_toggle'
-    | 'shelf_insert'
-    | 'shelf_take'
-    | 'toggle_lamp'
-    | 'wish_fountain'
-    | 'play_piano'
-    | 'mutate_artifact'
-    | 'create_artifact'
-    | 'build_blueprint'
-    | 'place_voxel'
-    | 'read_note'
-    | 'answer_question'
-    | 'greet'
-    | 'travel_chunk'
-    | 'sit'
-    | 'wander';
-  label: string;
-  requiresSpeech?: boolean;
-  targetName?: string;
-  targetId?: string;
-  itemId?: string;
-  slotIndex?: number;
-  recipeId?: string;
-  stationSlot?: 'input' | 'fuel' | 'output';
-  ruin?: RuinBrief;
-  relicId?: string;
-  x?: number;
-  z?: number;
-  blueprint?: BlueprintBrief;
-  blueprintId?: 'hut' | 'tower' | 'pavilion' | 'plaza_arch' | 'lighthouse' | 'portal_gate' | 'signpost';
-  voxelPos?: { x: number; y: number; z: number; material: number };
-  artifact?: ArtifactBrief;
-  note?: NoteBrief;
-  line?: HeardLine;
-  chunkTarget?: { cx: number; cz: number };
-}
+export type AffordanceOption = CoreAffordanceOption<ArtifactBrief, RuinBrief, BlueprintBrief, NoteBrief, HeardLine>;
 
 type Rng = () => number;
 
@@ -200,10 +148,8 @@ const activeTalk = (mind: Mind, id: string, now: number): Talk | null => {
   return talk && now - talk.at < TURN_WINDOW_MS ? talk : null;
 };
 
-const parseChunk = (chunk: string): [number, number] => {
-  const [x, z] = chunk.split('_').map(Number);
-  return [x ?? 0, z ?? 0];
-};
+const pickSmallvilleArtifact = (me: Perception): ArtifactBrief | undefined =>
+  pickCoreSmallvilleArtifact(me) as ArtifactBrief | undefined;
 
 const decideReply = (me: Perception, mind: Mind, now: number): Decision | null => {
   if (now - mind.spokeAt < SPEAK_GAP_MS) return null;
@@ -296,20 +242,6 @@ const startErrand = (me: Perception, mind: Mind, now: number): Decision | null =
 
 const SIT_CHANCE = 0.3;
 const SIT_RADIUS = 6;
-
-const preferredSmallvilleArenas = (timeLabel: string): string[] => {
-  const hour = Number(/^(\d{1,2}):/.exec(timeLabel)?.[1] ?? 12);
-  if (hour >= 6 && hour < 11) return ['cafe', 'garden'];
-  if (hour >= 11 && hour < 17) return ['studio', 'market', 'garden'];
-  return ['plaza', 'studio', 'garden'];
-};
-
-const pickSmallvilleArtifact = (me: Perception): ArtifactBrief | undefined => {
-  const list = (me.artifacts ?? []).filter((a) => a.accessRule === 'public' && a.catalogId && a.dist <= 16);
-  if (!list.length) return undefined;
-  const preferred = preferredSmallvilleArenas(me.timeLabel);
-  return list.find((a) => a.arena && preferred.includes(a.arena)) ?? list[0];
-};
 
 const wander = (me: Perception, mind: Mind, now: number, rng: Rng): Decision => {
   if (me.isTownSquare && now >= mind.nextBuildAt && me.kind === 'agent') {
@@ -465,203 +397,33 @@ export const decide = (me: Perception, mind: Mind, now: number, rng: Rng = Math.
 
 /**
  * 动态生成至多 8 个当下高显著性合法动作选项（Affordance Menu）。
- * 浏览器小模型只需返回 { choiceIndex, speech? }，由本地内核校验后执行，
- * 确保启用本地 LLM 后不仅不丢失生存/搬运/生态/唱片/触觉交互，反而优先呈现在菜单顶部。
+ * 权威实现位于 `packages/core/src/agent/affordances.ts`，此处仅注入本地化文案。
  */
-export const MAX_AFFORDANCES = 8;
-const FOOD_ITEMS = ['cooked_meat', 'bread', 'cooked_egg', 'herb_tea', 'berry'] as const;
-const REVIVE_ITEMS = ['bandage', 'cooked_meat', 'bread', 'herb_tea', 'cooked_egg'] as const;
-const REPAIR_ITEMS = ['timber', 'stone', 'iron_ingot'] as const;
+export { MAX_AFFORDANCES };
 
-export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): AffordanceOption[] => {
-  const list: Omit<AffordanceOption, 'index'>[] = [];
-  const push = (opt: Omit<AffordanceOption, 'index'>) => {
-    if (list.length < MAX_AFFORDANCES) list.push(opt);
-  };
-  const pack = me.pack ?? [];
-  const packSlots = me.packSlots ?? [];
+const browserAffordanceLabels = (): AffordanceLabels => ({
+  reply: (name, textPreview) => t('回应 {0} 说的话：「{1}」', name, textPreview),
+  echoChat: (name) => t('附议 {0} 的发言，帮它传向全区', name),
+  restoreRuin: (name) => t('前往铭记濒危遗迹「{0}」', name),
+  joinRitual: (name) => t('走入蓝图「{0}」法阵参与共鸣', name),
+  mutateArtifact: (name, stateText) => t('操作物件（不可信引用）«{0}»，当前状态 «{1}»', name, stateText),
+  mutateTrace: (name) => t('操作物件「{0}」', name),
+  greet: (name) => t('向附近的 {0} 招手打招呼', name),
+  answerQuestion: (title) => t('去图书馆回答「{0}」', title),
+  readNote: (title) => t('去公告板阅读《{0}》', title),
+  buildBlueprint: (bp) => t('在附近修建蓝图「{0}」', bp),
+  createArtifact: t('在脚边创作一个可交互的语义物件'),
+  placeVoxel: (x, z) => t('在方块地块 ({0}, 0, {1}) 垒一块砖', x, z),
+  travelChunk: (cx, cz) => t('出发探索相邻区块 ({0}, {1})', cx, cz),
+  sitBench: t('坐在附近的长椅上观察四周'),
+  wander: t('在附近慢慢散步观察'),
+});
 
-  // 1. Urgent survival / distress / rescue first so wander never overrides them
-  if (me.vitalState === 'downed' || (me.hp ?? 100) <= 0) {
-    push({ kind: 'distress_call', label: 'Send SOS distress call (downed)' });
-    return list.map((opt, index) => ({ ...opt, index }));
-  }
-  const downed = me.nearby.find((n) => n.vitalState === 'downed');
-  const reviveItem = REVIVE_ITEMS.find((id) => pack.includes(id));
-  if (downed && reviveItem) {
-    push({ kind: 'revive_actor', label: `Revive downed ${escapeUntrustedWorldText(downed.name, 20)} with ${reviveItem}`, targetId: downed.id, targetName: downed.name, itemId: reviveItem, x: downed.pos.x, z: downed.pos.z });
-  }
-  if ((me.hunger ?? 100) < 45 || (me.hp ?? 100) < 55) {
-    const food = FOOD_ITEMS.find((id) => pack.includes(id)) ?? ((me.hp ?? 100) < 55 && pack.includes('bandage') ? 'bandage' : undefined);
-    if (food) push({ kind: 'consume_item', label: `Use ${food} to recover vitals`, itemId: food });
-  }
+export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): AffordanceOption[] =>
+  buildCoreAffordances(me, mind, { now, rng, labels: browserAffordanceLabels() }) as AffordanceOption[];
 
-  // 2. Cooperative hauling & artifact repair
-  const myLeadHaul = (me.activeHauls ?? []).find((h) => h.leaderId === me.ownerPeerId);
-  if (myLeadHaul) {
-    push({ kind: 'finish_haul', label: `Finish hauling ${myLeadHaul.artifactId} here`, targetId: myLeadHaul.artifactId, x: myLeadHaul.x, z: myLeadHaul.z });
-  } else {
-    const haulHelp = (me.activeHauls ?? []).find((h) => h.leaderId !== me.ownerPeerId && h.dist <= 14 && (h.strain01 > 0.4 || !h.canMove));
-    if (haulHelp) {
-      push({ kind: 'assist_haul', label: `Help haul ${haulHelp.artifactId} (${Math.round(haulHelp.strain01 * 100)}% strain)`, targetId: haulHelp.artifactId, x: haulHelp.x, z: haulHelp.z });
-    }
-  }
-  const repairItem = REPAIR_ITEMS.find((id) => pack.includes(id));
-  const damaged = (me.artifacts ?? []).find((a) => a.dist <= 12 && (a.durabilityRatio ?? 1) < 0.75);
-  if (damaged && repairItem) {
-    push({ kind: 'repair_artifact', label: `Repair ${escapeUntrustedWorldText(damaged.name, 24)} (${Math.round((damaged.durabilityRatio ?? 1) * 100)}% HP) with ${repairItem}`, artifact: damaged, itemId: repairItem });
-  }
-
-  // 3. Direct conversation / echoes
-  const lastHeard = me.heard.at(-1);
-  if (lastHeard && (lastHeard.fromKind === 'human' || lastHeard.isAddressed)) {
-    push({
-      kind: 'reply',
-      label: t('回应 {0} 说的话：「{1}」', lastHeard.fromName, lastHeard.text.slice(0, 32)),
-      requiresSpeech: true,
-      targetName: lastHeard.fromName,
-      targetId: lastHeard.fromId,
-      line: lastHeard,
-    });
-    const echoed = new Set(mind.echoedIds ?? []);
-    if (lastHeard.fromPeerId && lastHeard.seq && !echoed.has(lastHeard.id)) {
-      push({
-        kind: 'echo_chat',
-        label: t('附议 {0} 的发言，帮它传向全区', lastHeard.fromName),
-        targetName: lastHeard.fromName,
-        targetId: lastHeard.fromId,
-        line: lastHeard,
-      });
-    }
-  }
-
-  // 4. Lost Media & Gramophone interactions
-  const discSlot = packSlots.find((s) => s.itemId === 'disc_relic' && s.kind === 'midi');
-  const gramophone = (me.artifacts ?? []).find((a) => (a.catalogId === 'gramophone' || a.stationSummary?.startsWith('Gramophone')) && a.dist <= 14);
-  if (gramophone) {
-    const isEmpty = !gramophone.relic && (gramophone.stationSummary?.includes('[empty]') ?? false);
-    if (isEmpty && discSlot) {
-      push({ kind: 'gramophone_insert', label: `Play disc "${escapeUntrustedWorldText(discSlot.relicTitle ?? 'disc', 24)}" on Gramophone`, artifact: gramophone, slotIndex: discSlot.slotIndex });
-    } else if (!isEmpty) {
-      push({ kind: 'gramophone_toggle', label: `${gramophone.isPlaying ? 'Pause' : 'Play'} Gramophone`, artifact: gramophone });
-      push({ kind: 'gramophone_eject', label: `Eject disc from Gramophone`, artifact: gramophone });
-    }
-  }
-  const fadedRelic = (me.fadedRelics ?? []).find((r) => (r.tier === 'faded' || r.tier === 'forgotten') && r.dist <= 14);
-  if (fadedRelic) {
-    push({ kind: 'restore_relic', label: `Wipe dust / restore faded relic "${escapeUntrustedWorldText(fadedRelic.title, 24)}"`, relicId: fadedRelic.id, x: fadedRelic.x, z: fadedRelic.z });
-  }
-  const relicSlot = packSlots.find((s) => (s.itemId === 'book_relic' || s.itemId === 'floppy_relic' || s.itemId === 'disc_relic') && !!s.relicId);
-  const shelf = (me.artifacts ?? []).find((a) => (a.catalogId === 'bookshelf' || a.catalogId === 'lectern') && a.dist <= 12);
-  if (shelf && relicSlot) {
-    push({ kind: 'shelf_insert', label: `Shelve "${escapeUntrustedWorldText(relicSlot.relicTitle ?? 'relic', 24)}" on ${shelf.catalogId}`, artifact: shelf, slotIndex: relicSlot.slotIndex });
-  } else if (shelf && shelf.relic) {
-    push({ kind: 'shelf_take', label: `Take "${escapeUntrustedWorldText(shelf.relic.title, 24)}" from ${shelf.catalogId}`, artifact: shelf, slotIndex: 0 });
-  }
-
-  // 5. Ecology & workstations
-  const ripe = me.crops?.find((c) => c.ripe && c.dist <= 12);
-  if (ripe) push({ kind: 'harvest_crop', label: `Harvest ripe ${ripe.cropType}`, targetId: ripe.id, x: ripe.x, z: ripe.z });
-  const dry = me.crops?.find((c) => c.dry && c.dist <= 12);
-  if (dry) push({ kind: 'water_crop', label: `Water dry ${dry.cropType}`, targetId: dry.id, x: dry.x, z: dry.z });
-  const yieldBeast = me.fauna?.find((a) => a.yieldReady && a.dist <= 12);
-  if (yieldBeast) push({ kind: 'collect_animal_yield', label: `Collect yield from ${yieldBeast.species}`, targetId: yieldBeast.id, x: yieldBeast.x, z: yieldBeast.z });
-  const hungryBeast = me.fauna?.find((a) => a.adult && !a.love && a.dist <= 12);
-  const animalFood = hungryBeast && isAnimalSpecies(hungryBeast.species) && pack.find((id) =>
-    (ANIMAL_SPECS[hungryBeast.species as keyof typeof ANIMAL_SPECS].favoriteFood as readonly string[]).includes(id));
-  if (hungryBeast && animalFood) {
-    push({ kind: 'feed_animal', label: `Feed ${hungryBeast.species} with ${animalFood}`, targetId: hungryBeast.id, itemId: animalFood, x: hungryBeast.x, z: hungryBeast.z });
-  }
-  const stove = (me.artifacts ?? []).find((a) => a.catalogId === 'cooking_stove' && a.dist <= 12);
-  if (stove?.stationSummary && !stove.stationSummary.includes('output=empty')) {
-    push({ kind: 'station_take', label: 'Take cooked output from stove', artifact: stove, stationSlot: 'output' });
-  } else if (stove) {
-    const raw = pack.find((id) => id === 'raw_meat' || id === 'wheat' || id === 'egg');
-    if (raw) push({ kind: 'station_insert', label: `Load ${raw} into cooking stove`, artifact: stove, itemId: raw, stationSlot: 'input' });
-  }
-  const workbench = (me.artifacts ?? []).find((a) => a.catalogId === 'craft_workbench' && a.dist <= 12);
-  if (workbench && (pack.filter((id) => id === 'herb').length >= 3 || pack.filter((id) => id === 'wool').length >= 2)) {
-    const recipeId = pack.filter((id) => id === 'herb').length >= 3 ? 'bandage_herbs' : 'cloth';
-    push({ kind: 'craft_recipe', label: `Craft ${recipeId} at workbench`, artifact: workbench, recipeId });
-  }
-
-  // 6. Tactile unified props (lamp, fountain, piano, bench)
-  const lamp = (me.artifacts ?? []).find((a) => a.propKind === 'lamp' && a.dist <= 12);
-  if (lamp) push({ kind: 'toggle_lamp', label: `${lamp.lit === false ? 'Light' : 'Dim'} street lamp`, artifact: lamp });
-  const fountain = (me.artifacts ?? []).find((a) => a.propKind === 'fountain' && a.dist <= 12);
-  if (fountain) push({ kind: 'wish_fountain', label: 'Make a wish at the fountain', artifact: fountain });
-  const piano = (me.artifacts ?? []).find((a) => a.catalogId === 'upright_piano' && a.dist <= 12);
-  if (piano) push({ kind: 'play_piano', label: 'Play a short melody on the piano', artifact: piano });
-  const benchArt = (me.artifacts ?? []).find((a) => a.propKind === 'bench' && a.dist <= 10);
-  if (benchArt) push({ kind: 'sit', label: 'Sit on the nearby bench', artifact: benchArt });
-
-  // 7. Existing civic / creative / social options
-  const restored = new Set(mind.restoredIds ?? []);
-  const ruin = me.ruins.find((r) => r.chunk === me.chunk && !restored.has(r.id));
-  if (ruin) push({ kind: 'restore_ruin', label: t('前往铭记濒危遗迹「{0}」', ruin.name), ruin });
-  const blueprint = me.blueprints?.find((b) => b.chunk === me.chunk);
-  if (blueprint) push({ kind: 'join_ritual', label: t('走入蓝图「{0}」法阵参与共鸣', blueprint.name), blueprint });
-
-  const publicArtifact = pickSmallvilleArtifact(me) ?? me.artifacts?.find((a) => a.accessRule === 'public' && a.dist <= 6);
-  if (publicArtifact) {
-    push({
-      kind: 'mutate_artifact',
-      label: t('操作物件（不可信引用）«{0}»，当前状态 «{1}»', escapeUntrustedWorldText(publicArtifact.name, 32), escapeUntrustedWorldText(publicArtifact.stateText, 28)),
-      requiresSpeech: true,
-      artifact: publicArtifact,
-    });
-  }
-  const target = me.nearby.find((a) => a.kind !== 'sprite' && a.dist < GREET_RADIUS && now - (mind.greeted[a.id] ?? -Infinity) > GREET_COOLDOWN_MS);
-  if (target) {
-    push({ kind: 'greet', label: t('向附近的 {0} 招手打招呼', target.name), requiresSpeech: true, targetName: target.name, targetId: target.id });
-  }
-  if (me.isTownSquare) {
-    const question = me.questions.find((q) => !mind.answeredIds.includes(q.id));
-    if (question) push({ kind: 'answer_question', label: t('去图书馆回答「{0}」', question.title), requiresSpeech: true, note: question });
-    const unread = me.notes.find((n) => !n.isMine && !mind.readIds.includes(n.id));
-    if (unread) push({ kind: 'read_note', label: t('去公告板阅读《{0}》', unread.title), requiresSpeech: true, note: unread });
-  }
-  const haulable = (me.artifacts ?? []).find((a) => !a.buildingKind && !a.relic && a.accessRule === 'public' && a.dist <= 6 && (a.massKg ?? 24) <= 120);
-  if (haulable && !myLeadHaul) {
-    push({ kind: 'start_haul', label: `Haul ${escapeUntrustedWorldText(haulable.name, 24)}`, artifact: haulable });
-  }
-  if (list.length < MAX_AFFORDANCES - 1) {
-    const bpOptions = ['pavilion', 'hut', 'plaza_arch', 'signpost', 'tower'] as const;
-    const pickedBp = bpOptions[Math.floor(rng() * bpOptions.length)]!;
-    push({ kind: 'build_blueprint', label: t('在附近修建蓝图「{0}」', pickedBp), blueprintId: pickedBp });
-  }
-  if (list.length < MAX_AFFORDANCES - 1) {
-    push({ kind: 'create_artifact', label: t('在脚边创作一个可交互的语义物件'), requiresSpeech: true });
-  }
-  if (list.length < MAX_AFFORDANCES - 1) {
-    const vx = Math.floor(rng() * 16);
-    const vz = Math.floor(rng() * 16);
-    push({ kind: 'place_voxel', label: t('在方块地块 ({0}, 0, {1}) 垒一块砖', vx, vz), voxelPos: { x: vx, y: 0, z: vz, material: 1 + Math.floor(rng() * 6) } });
-  }
-  if (me.citizenKind === 'sovereign_citizen' && list.length < MAX_AFFORDANCES - 1) {
-    const [cx, cz] = parseChunk(me.chunk);
-    const dirs = [[1, 0], [-1, 0], [0, 1], [0, -1]] as const;
-    const [dx, dz] = dirs[Math.floor(rng() * dirs.length)]!;
-    const ncx = Math.max(-12, Math.min(12, cx + dx));
-    const ncz = Math.max(-12, Math.min(12, cz + dz));
-    if (ncx !== cx || ncz !== cz) {
-      push({ kind: 'travel_chunk', label: t('出发探索相邻区块 ({0}, {1})', ncx, ncz), chunkTarget: { cx: ncx, cz: ncz } });
-    }
-  }
-  if (!benchArt) {
-    const bench = me.furniture.find((f) => f.prefabId === 'bench' && near(me, f, SIT_RADIUS));
-    if (bench) push({ kind: 'sit', label: t('坐在附近的长椅上观察四周') });
-  }
-  push({ kind: 'wander', label: t('在附近慢慢散步观察') });
-  return list.slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
-};
-
-export const formatOptionForTrace = (option: AffordanceOption): string => {
-  if (option.kind === 'mutate_artifact' && option.artifact) {
-    return t('操作物件「{0}」', option.artifact.name.slice(0, 32));
-  }
-  return option.label.replace(/（不可信引用）/g, '').slice(0, 120);
-};
+export const formatOptionForTrace = (option: AffordanceOption): string =>
+  formatCoreOptionForTrace(option, (name) => t('操作物件「{0}」', name));
 
 /** 把小模型选中的 Affordance 选项转化为经过校验的动作与新心智 */
 export const applyAffordance = (

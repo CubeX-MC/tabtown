@@ -1,55 +1,18 @@
+import { createPriorityQueue, INFERENCE_PRIORITY, type PriorityQueue, type PriorityRunOptions } from 'tabtown-core';
 import { DEFAULT_OLLAMA_BASE_URL, type FleetLlmConfig } from './manifest.js';
 
-export interface ConcurrencyQueue {
-  run: <T>(fn: () => Promise<T>) => Promise<T>;
-  active: () => number;
-  pending: () => number;
-  maxActiveObserved: () => number;
-}
+export { INFERENCE_PRIORITY };
+export type ConcurrencyQueue = PriorityQueue;
 
 /**
- * FIFO async semaphore used to serialize local GPU LLM inference across multiple
- * in-process citizens (defaults to `maxConcurrent = 1` for 6GB VRAM laptops).
+ * Priority-aware async semaphore used to serialize local GPU LLM inference across
+ * multiple in-process citizens (defaults to `maxConcurrent = 1` for 6GB VRAM laptops).
+ * Reuses `createPriorityQueue` from `tabtown-core` so `humanDirect` / `proxyService`
+ * preempt queued `autonomous` ticks while remaining FIFO within the same priority.
  */
-export const createConcurrencyQueue = (maxConcurrent = 1): ConcurrencyQueue => {
-  const limit = Math.max(1, Math.floor(maxConcurrent));
-  let running = 0;
-  let peak = 0;
-  const waiters: Array<() => void> = [];
-
-  const acquire = async (): Promise<void> => {
-    if (running < limit) {
-      running += 1;
-      if (running > peak) peak = running;
-      return;
-    }
-    await new Promise<void>((resolve) => {
-      waiters.push(resolve);
-    });
-    running += 1;
-    if (running > peak) peak = running;
-  };
-
-  const release = (): void => {
-    running = Math.max(0, running - 1);
-    const next = waiters.shift();
-    if (next) next();
-  };
-
-  return {
-    run: async <T>(fn: () => Promise<T>): Promise<T> => {
-      await acquire();
-      try {
-        return await fn();
-      } finally {
-        release();
-      }
-    },
-    active: () => running,
-    pending: () => waiters.length,
-    maxActiveObserved: () => peak,
-  };
-};
+export const createConcurrencyQueue = (maxConcurrent = 1): ConcurrencyQueue =>
+  createPriorityQueue(maxConcurrent);
+export type { PriorityRunOptions };
 
 export interface LlmProbeResult {
   reachable: boolean;

@@ -37,8 +37,8 @@ symbiotic-town/
 │   │   ├── agent.worker.ts      # Inference mutex + priority queue + heartbeat + IDB persistence
 │   │   ├── agentController.ts   # Main-thread bridge executing AgentAction & puppet motion
 │   │   ├── senses.ts            # Salience-ranked Perception builder (artifacts, packSlots, sounds, vitals)
-│   │   ├── prompt.ts            # Unified context & Affordance Menu prompt assembler
-│   │   ├── memory.ts            # Zero-embedding hybrid retrieval (Recency + Importance + BM25) & working state
+│   │   ├── prompt.ts            # Thin localized wrapper over packages/core/src/agent/affordances.ts
+│   │   ├── memory.ts            # IndexedDB wrappers delegating retrieval math & SocialLedger to core
 │   │   └── planner.ts / residency.ts / sprites.ts / postcard.ts / minutes.ts / hardware.ts / modelCatalog.ts
 │   ├── app/                     # Client assembly & gameplay subsystems
 │   │   ├── townClient.ts        # Central composition root & window.__town QA hook

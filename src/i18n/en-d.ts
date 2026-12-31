@@ -295,4 +295,8 @@ export const EN_4: Record<string, string> = {
   '捡鸡蛋': 'Collect Egg',
   '左键打猎 · 手持爱吃的食物可喂': 'Left-click to hunt · hold favorite food to feed',
   'Bountiful wheat harvest': 'Bountiful wheat harvest',
+  '最近发生的事：': 'Recent events:',
+  '可选行动：': 'Available actions:',
+  '受约束限制（{0}），无法移动到该位置': 'Blocked by constraint ({0}): cannot move here',
+  '受约束限制（{0}），当前无法操作': 'Blocked by constraint ({0}): cannot interact right now',
 };

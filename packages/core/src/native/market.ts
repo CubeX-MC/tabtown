@@ -1,5 +1,6 @@
 import type { PeerId } from '../adapters/index.js';
-import { issueCoreClaim, type CoreSignedClaim, type EnvelopeSigner } from '../index.js';
+import type { EnvelopeSigner } from '../crypto/signing.js';
+import { issueCoreClaim, type CoreSignedClaim } from '../protocol/claims.js';
 import { LEASE_STALE_MS, LEASE_WINDOW_MS, type NativeId, type NativeLeaseBidPayload, type NativeTickReceipt } from '../protocol/v2_2.js';
 import { isReceiptAuthentic } from './commit.js';
 import { sha256Hex } from './harness.js';
@@ -59,7 +60,7 @@ export const verifyRedemption = ({ claim, receipt, presenter, issuer, registry, 
   if (!registry.hasAccepted(receipt.nativeId, receipt.nextVersion, receipt.nextStateHash)) return { ok: false, error: 'tick_not_accepted' };
   if (redeemed.has(redemptionKey(claim, receipt))) return { ok: false, error: 'already_redeemed' };
   const used = [...redeemed].filter((k) => k.startsWith(`${claim.signature}|`)).length;
-  return used < Math.floor(claim.terms.priorityWeight) ? { ok: true } : { ok: false, error: 'claim_exhausted' };
+  return used < Math.floor(claim.terms.priorityWeight ?? 0) ? { ok: true } : { ok: false, error: 'claim_exhausted' };
 };
 
 export const issueSponsorClaim = (
@@ -71,6 +72,7 @@ export const issueSponsorClaim = (
   now: number,
 ): CoreSignedClaim =>
   issueCoreClaim(signer, {
-    claimId, issuerName, beneficiaryPeerId: nativeId, serviceKind: 'native_inference', priorityWeight: ticks,
+    claimId, issuerName, beneficiaryPeerId: nativeId, kind: 'proxy_inference', amount: 1,
+    serviceKind: 'native_inference', priorityWeight: ticks,
     description: `native_inference x${ticks}`, transferable: false, burnOnRedeem: false, issuedAt: now,
   });

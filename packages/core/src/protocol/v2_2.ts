@@ -1,5 +1,5 @@
 import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
-import type { CoreSignedClaim } from '../index.js';
+import type { CoreSignedClaim } from './claims.js';
 
 /**
  * TabTown v2.2 Protocol Addendum: World-Native Agents & the compute rental market.

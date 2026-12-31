@@ -283,14 +283,17 @@ describe('v3.10 room-scoped chunk IndexedDB persistence', () => {
     expect(sanitizeRoomId('')).toBeNull();
     expect(sanitizeRoomId('main')).toBeNull();
     expect(sanitizeRoomId('default')).toBeNull();
+    expect(sanitizeRoomId('town')).toBeNull();
     expect(sanitizeRoomId('qa-lab')).toBe('qa-lab');
-    expect(sanitizeRoomId('bad room/name!')).toBe('bad_room_name_');
-    expect(sanitizeRoomId('a'.repeat(80))?.length).toBe(48);
+    expect(sanitizeRoomId('bad room/name!')).toBeNull();
+    expect(sanitizeRoomId('a'.repeat(80))).toBeNull();
 
     expect(chunkDbPrefix(undefined)).toBe('town-v1-chunk-');
     expect(chunkDbPrefix('main')).toBe('town-v1-chunk-');
     expect(chunkDbPrefix('default')).toBe('town-v1-chunk-');
+    expect(chunkDbPrefix('town')).toBe('town-v1-chunk-');
     expect(chunkDbName('0_0')).toBe('town-v1-chunk-0_0');
+    expect(chunkDbName('0_0', 'town')).toBe('town-v1-chunk-0_0');
     expect(chunkDbName('0_0', 'qa-lab')).toBe('town-v1-room-qa-lab-chunk-0_0');
 
     const sA = newSigner();

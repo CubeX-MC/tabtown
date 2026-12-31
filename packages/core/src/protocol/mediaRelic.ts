@@ -5,6 +5,7 @@
  */
 import type { ChunkKey, PeerId } from '../adapters/index.js';
 import { isMidiHeader } from './midiParser.js';
+import { WORLD_COORD_LIMIT } from './world.js';
 
 export type RelicKind = 'text' | 'midi' | 'pointer';
 /** Canonical physical form: 'disc' replaces legacy 'cassette' (normalized on read). */
@@ -32,6 +33,8 @@ export const MAX_POINTER_URI_LEN = 1_024;
 export const MAX_RELIC_META_JSON_BYTES = 450;
 export const MAX_UNPINNED_BLOB_BYTES = 20 * 1024 * 1024; // 20 MB LRU cap
 export const MEDIA_CHUNK_SLICE_BYTES = 16 * 1024; // 16 KB WebRTC slices
+export const MAX_MEDIA_CHUNKS = Math.ceil(MAX_RELIC_BYTES / MEDIA_CHUNK_SLICE_BYTES) * 2; // 8 slices ceiling matching wire validator
+export const MEDIA_TRANSFER_TIMEOUT_MS = 10_000;
 export const MAX_RELICS_PER_CHUNK = 48;
 
 export interface MediaRelicMeta {
@@ -209,8 +212,8 @@ export const isMediaRelicMeta = (v: unknown): v is MediaRelicMeta => {
   const r = v as Partial<MediaRelicMeta>;
   if (typeof r.id !== 'string' || !r.id || r.id.length > 64) return false;
   if (typeof r.chunkKey !== 'string' || !/^-?\d+_-?\d+$/.test(r.chunkKey)) return false;
-  if (typeof r.x !== 'number' || !Number.isFinite(r.x) || Math.abs(r.x) > 900) return false;
-  if (typeof r.z !== 'number' || !Number.isFinite(r.z) || Math.abs(r.z) > 900) return false;
+  if (typeof r.x !== 'number' || !Number.isFinite(r.x) || Math.abs(r.x) > WORLD_COORD_LIMIT) return false;
+  if (typeof r.z !== 'number' || !Number.isFinite(r.z) || Math.abs(r.z) > WORLD_COORD_LIMIT) return false;
   if (typeof r.title !== 'string' || r.title.trim().length < 1 || r.title.length > MAX_RELIC_TITLE_LEN) return false;
   if (r.kind !== 'text' && r.kind !== 'midi' && r.kind !== 'pointer') return false;
   if (r.form !== 'book' && r.form !== 'disc' && (r.form as string) !== 'cassette' && r.form !== 'floppy') return false;

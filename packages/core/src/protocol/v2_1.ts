@@ -4,7 +4,7 @@ import type { ArtifactPhysics } from './physics.js';
 import type { ArtifactStationState } from './stations.js';
 import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
-import { isCoreClaimAuthentic, holderOfCoreClaim, type CoreSignedClaim } from '../index.js';
+import { isCoreClaimAuthentic, holderOfCoreClaim, type CoreSignedClaim } from './claims.js';
 
 /**
  * TabTown v2.1 Protocol Addendum:
@@ -202,6 +202,15 @@ export const escapeUntrustedWorldText = (raw: string, maxChars: number): string 
     .replace(/\s+/g, ' ')
     .trim()
     .slice(0, maxChars);
+
+export const UNTRUSTED_FENCE_START = '<<<UNTRUSTED_WORLD_TEXT';
+export const UNTRUSTED_FENCE_END = 'UNTRUSTED_WORLD_TEXT>>>';
+
+export const fenceWorldText = (label: string, raw: unknown, maxLen = 160): string => {
+  const safeLabel = escapeUntrustedWorldText(label, 32).replace(/UNTRUSTED_WORLD_TEXT/g, 'WORLD_TEXT') || 'data';
+  const safeBody = escapeUntrustedWorldText(String(raw ?? ''), maxLen).replace(/UNTRUSTED_WORLD_TEXT/g, 'WORLD_TEXT');
+  return `${UNTRUSTED_FENCE_START} (${safeLabel}): ${safeBody} ${UNTRUSTED_FENCE_END}`;
+};
 
 export interface FencedArtifactText {
   untrustedWorldText: true;

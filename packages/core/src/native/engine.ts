@@ -1,5 +1,6 @@
 import type { ChunkKey, PeerId, SignedEnvelope } from '../adapters/index.js';
-import { verifyEnvelope, type CoreSignedClaim, type EnvelopeSigner } from '../index.js';
+import { verifyEnvelope, type EnvelopeSigner } from '../crypto/signing.js';
+import type { CoreSignedClaim } from '../protocol/claims.js';
 import {
   BID_REFRESH_MS, BID_SETTLE_MS, CONSOLIDATE_AT, MIN_TICK_GAP_MS, TICK_INTERVAL_MS,
   type ComputeRentalConfig, type NativeClaimRedeemPayload, type NativeId, type NativeLeaseBidPayload, type NativeSwarmHarness,
@@ -81,7 +82,7 @@ export const createRentalEngine = (deps: RentalEngineDeps) => {
     });
     const preference = (s: NativeSwarmHarness): number => {
       if (config.pricingMode === 'witness_barter') return Number(s.workingWorkspace.openObligations.some((o) => !o.fulfilled && o.counterpartyPeerId === signer.peerId));
-      if (config.pricingMode === 'claim_backed') return Math.max(0, ...registry.sponsorsOf(s.nativeId).map((c) => c.terms.priorityWeight));
+      if (config.pricingMode === 'claim_backed') return Math.max(0, ...registry.sponsorsOf(s.nativeId).map((c) => c.terms.priorityWeight ?? 0));
       return Number(config.preferredNativeIds?.includes(s.nativeId) ?? false);
     };
     return eligible.sort((a, b) => preference(b) - preference(a) || a.lastTickAt - b.lastTickAt);

@@ -1,5 +1,6 @@
 import type { ChunkKey, PeerId } from '../adapters/index.js';
 import type { ItemId } from './items.js';
+import { WORLD_COORD_LIMIT } from './world.js';
 
 /**
  * Pure-timestamp crop farming. Growth is never ticked onto the wire:
@@ -152,7 +153,7 @@ export const evaluateCropStage = (plot: CropPlotRecord, nowMs: number): CropStag
 };
 
 export const isCorePlantable = (chunkKey: ChunkKey, x: number, z: number): boolean => {
-  if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 850 || Math.abs(z) > 850) return false;
+  if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > WORLD_COORD_LIMIT || Math.abs(z) > WORLD_COORD_LIMIT) return false;
   if (chunkKey === '0_0' && Math.hypot(x, z) < FOUNTAIN_BLOCK_R) return false;
   return true;
 };

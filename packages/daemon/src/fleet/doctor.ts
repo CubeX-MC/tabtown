@@ -185,12 +185,13 @@ export const runDoctor = async (opts: DoctorOptions = {}): Promise<DoctorReport>
   }
 
   if (!opts.skipNetwork) {
-    // 5. Signaling relays (China-friendly MQTT + Nostr sample)
+    // 5. Signaling relays (China-friendly MQTT + Nostr + WebTorrent tracker sample)
     const relaySample = opts.relays ?? [
       DEFAULT_RELAYS.mqtt[0]!,
       DEFAULT_RELAYS.mqtt[1]!,
       DEFAULT_RELAYS.nostr[0]!,
       DEFAULT_RELAYS.nostr[1]!,
+      DEFAULT_RELAYS.torrent[0]!,
     ].filter(Boolean);
     const relayResults = await Promise.all(relaySample.map(async (url) => ({ url, ...(await probeWsRelay(url, timeoutMs)) })));
     const aliveRelays = relayResults.filter((r) => r.ok);
@@ -202,8 +203,8 @@ export const runDoctor = async (opts: DoctorOptions = {}): Promise<DoctorReport>
       ...(aliveRelays.length === 0 ? { fix: 'Check firewall/proxy or configure custom relays in tabtown.yaml.' } : {}),
     });
 
-    // 6. STUN connectivity
-    const stunSample = opts.stunUrls ?? DEFAULT_RELAYS.stun.slice(0, 3);
+    // 6. STUN connectivity (always include Google STUN alongside domestic defaults)
+    const stunSample = opts.stunUrls ?? [...new Set([...DEFAULT_RELAYS.stun.slice(0, 3), 'stun:stun.l.google.com:19302'])];
     const stunResults = await Promise.all(stunSample.map(async (url) => ({ url, ...(await probeStunServer(url, Math.min(timeoutMs, 3_000))) })));
     const aliveStun = stunResults.filter((r) => r.ok);
     checks.push({

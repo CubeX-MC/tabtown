@@ -332,15 +332,16 @@ export const isAnyHudPanelOpen = (s: HudPanelOpenState): boolean =>
   || s.isCraftOpen
   || !!s.postcard;
 
-const SMELTER_FUEL_ITEMS = new Set(['timber', 'charcoal', 'stick']);
-const SMELTER_INPUT_ITEMS = new Set(['raw_meat', 'wheat', 'timber', 'iron_ore', 'egg']);
+import { isSmelterFuelItem, isSmelterInputItem } from '../../packages/core/src/protocol/stations';
 
 export const classifySmelterInsert = (
   itemId: string,
   opts?: { altKey?: boolean },
 ): 'input' | 'fuel' | null => {
-  if (SMELTER_FUEL_ITEMS.has(itemId) && !SMELTER_INPUT_ITEMS.has(itemId)) return 'fuel';
-  if (SMELTER_INPUT_ITEMS.has(itemId) && itemId !== 'timber') return 'input';
+  const fuel = isSmelterFuelItem(itemId);
+  const input = isSmelterInputItem(itemId);
+  if (fuel && !input) return 'fuel';
+  if (input && itemId !== 'timber') return 'input';
   if (itemId === 'timber') return opts?.altKey ? 'input' : 'fuel';
   return null;
 };

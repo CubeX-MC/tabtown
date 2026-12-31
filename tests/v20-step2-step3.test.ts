@@ -104,7 +104,7 @@ describe('v2.0 Step 2: tabtown-core、tabtown-daemon 与 MCP 闭环', () => {
 
     // MCP initialize / resources / tools handshake
     const init = (await handleMcpRequest(realA, { jsonrpc: '2.0', id: 1, method: 'initialize' })) as { result: unknown };
-    expect(init.result).toMatchObject({ serverInfo: { name: 'tabtown-daemon', version: '2.4.0' } });
+    expect(init.result).toMatchObject({ serverInfo: { name: 'tabtown-daemon', version: '2.4.1' } });
     const listRes = (await handleMcpRequest(realA, { jsonrpc: '2.0', id: 2, method: 'resources/list' })) as { result: { resources: unknown[] } };
     expect(listRes.result.resources).toHaveLength(17);
     const readSelf = await handleMcpRequest(realA, { jsonrpc: '2.0', id: 3, method: 'resources/read', params: { uri: 'town://self' } });
@@ -176,12 +176,21 @@ describe('v2.0 Step 2: tabtown-core、tabtown-daemon 与 MCP 闭环', () => {
     const snap = await realA.exportSnapshot();
     expect(snap?.sha256).toMatch(/^[0-9a-f]{64}$/);
 
-    // Other tools sanity coverage
-    expect((await realA.callTool('echo_chat', { targetPeerId: realB.peerId, targetSeq: 1 })).ok).toBe(true);
+    // Other tools sanity coverage (enforcing echo target existence, bell reach, and ruin target existence)
+    expect((await realA.callTool('echo_chat', { targetPeerId: realB.peerId, targetSeq: 999 })).ok).toBe(false);
+    await realB.callTool('say', { text: 'Hello from B!' });
+    await vi.waitFor(() => {
+      const chatList = realA.readResource('town://chat') as Array<{ peerId: string; seq: number; text: string }>;
+      expect(chatList.some((c) => c.peerId === realB.peerId && c.text === 'Hello from B!')).toBe(true);
+    });
+    const bMsg = (realA.readResource('town://chat') as Array<{ peerId: string; seq: number; text: string }>).find((c) => c.peerId === realB.peerId && c.text === 'Hello from B!')!;
+    expect((await realA.callTool('echo_chat', { targetPeerId: realB.peerId, targetSeq: bMsg.seq })).ok).toBe(true);
+    expect((await realA.callTool('ring_bell', { text: 'Too far!' })).error).toBe('too_far_from_bell');
+    await realA.callTool('move_to', { x: -8.5, z: 7.5 });
     expect((await realA.callTool('ring_bell', { text: 'Town hall!' })).ok).toBe(true);
     expect((await realA.callTool('ring_bell', { text: 'Too fast!' })).error).toBe('bell_cooldown');
     expect((await realA.callTool('post_bulletin', { title: 'Charter', body: 'Peace' })).ok).toBe(true);
-    expect((await realA.callTool('restore_ruin', { targetKind: 'prop', targetId: 'x' })).ok).toBe(true);
+    expect((await realA.callTool('restore_ruin', { targetKind: 'prop', targetId: 'x' })).error).toBe('target_not_found');
     expect((await realA.callTool('travel_chunk', { cx: 1, cz: 0 })).ok).toBe(true);
     expect((await realA.callTool('set_scheduler_policy', { mode: 'pool_delegate' })).ok).toBe(true);
     expect((await realA.callTool('publish_credit', { entries: [{ target: realB.peerId, stance: 1, tag: 'reliable' }] })).ok).toBe(true);

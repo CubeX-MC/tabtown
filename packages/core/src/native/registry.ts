@@ -1,6 +1,7 @@
 import type * as Y from 'yjs';
 import type { ChunkKey, SignedEnvelope } from '../adapters/index.js';
-import { isCoreClaimAuthentic, verifyEnvelope, type CoreSignedClaim } from '../index.js';
+import { verifyEnvelope } from '../crypto/signing.js';
+import { isCoreClaimAuthentic, type CoreSignedClaim } from '../protocol/claims.js';
 import {
   DORMANT_AFTER_MS, MAX_NATIVE_BYTES, MAX_NATIVES_PER_CHUNK, MAX_SPONSOR_CLAIMS, NATIVE_SERVICE_KIND,
   type NativeGenesisPayload, type NativeId, type NativeSwarmHarness, type NativeTickCommitPayload,
@@ -29,7 +30,7 @@ export interface NativeRecord {
 export const isSponsorClaimFor = (claim: CoreSignedClaim, nativeId: NativeId, now: number): boolean => {
   const t = claim?.terms;
   return !!t && t.beneficiaryPeerId === nativeId && t.serviceKind === NATIVE_SERVICE_KIND && claim.endorsements.length === 0 &&
-    t.priorityWeight > 0 && (t.expiresAt === undefined || now < t.expiresAt) && isCoreClaimAuthentic(claim);
+    t.priorityWeight !== undefined && t.priorityWeight > 0 && (t.expiresAt === undefined || now < t.expiresAt) && isCoreClaimAuthentic(claim);
 };
 
 /** Spec 5: three resonating founders, or one founder who endows real compute. */
@@ -127,7 +128,7 @@ export const createNativeRegistry = (now: () => number = Date.now) => {
 
   const sponsorsOf = (nativeId: NativeId): CoreSignedClaim[] =>
     [...claims.values()].filter((c) => isSponsorClaimFor(c, nativeId, now()))
-      .sort((a, b) => b.terms.priorityWeight - a.terms.priorityWeight || (a.signature < b.signature ? -1 : 1))
+      .sort((a, b) => (b.terms.priorityWeight ?? 0) - (a.terms.priorityWeight ?? 0) || (a.signature < b.signature ? -1 : 1))
       .slice(0, MAX_SPONSOR_CLAIMS);
 
   const view = (entry: Entry): NativeSwarmHarness => {

@@ -62,8 +62,7 @@ export const isAgentCard = (v: unknown): v is AgentCard => {
     isStr(c.actorId, 64, 1) &&
     c.actorId.startsWith(`${c.peerId.slice(0, 24)}:`) &&
     isStr(c.displayName, 20, 1) &&
-    // 旧版节点仍会发 ephemeral_filler：照收，免得把它们当成违规
-    (c.citizenKind === 'sovereign_citizen' || (c.citizenKind as string) === 'ephemeral_filler' || c.citizenKind === 'human') &&
+    (c.citizenKind === 'sovereign_citizen' || c.citizenKind === 'human') &&
     (c.runtime === 'browser_webgpu' || c.runtime === 'bridge_api' || c.runtime === 'headless_mcp' || c.runtime === 'human_client') &&
     (c.modelLabel === undefined || isStr(c.modelLabel, 64)) &&
     isStr(c.bio, MAX_BIO_LENGTH) &&

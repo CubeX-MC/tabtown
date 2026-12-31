@@ -4,11 +4,16 @@ import {
   addSlotToInventory,
   applyConsume,
   applyDamage,
+  canReviveItem,
   computeDecayedVitals,
   consumeItemCount,
   craftWorkbenchRecipe,
   defaultVitals,
+  escapeUntrustedWorldText,
+  evaluateConstraint,
+  fenceWorldText,
   insertSmelterSlot,
+  REVIVE_RANGE_SLACK_M,
   settleArtifactStation,
   stationForCatalog,
   summarizeStationForAgents,
@@ -47,7 +52,99 @@ import {
   heldItemIdOf,
   holderOfCoreClaim,
   isAgentCard,
+  appraise,
+  ACTOR_TIMEOUT_MS,
+  ANTI_ENTROPY_MS,
+  BELL_COOLDOWN_MS,
+  chunkDistance,
+  chunkStateHash,
+  CRDT_REFRESH_COALESCE_MS,
+  createCoalescedScheduler,
+  isAheadOf,
+  retrieveMemories,
+  touchSocialLedger,
+  type CoalescedScheduler,
+  type CoreEpisode,
+  type SocialLedger,
+  BELL_LANDMARK_POS,
+  BELL_REACH_M,
+  BELL_SLACK_M,
+  BUILD_QUOTA,
+  BUILDS_PER_MINUTE,
+  burn,
+  canAcceptBallotCommit,
+  canAcceptBallotReveal,
+  CHUNK_SIZE,
+  clarityAt,
+  COLLECT_RANGE_M,
+  createEchoLedger,
+  createEnvelopeGate,
+  createRateLimiter,
+  createReputation,
+  createRitualTracker,
+  createTrustNetwork,
+  CROP_REACH_M,
+  dropHolding,
+  ECHO_WINDOW_MS,
+  EMPTY_LEDGER,
+  encodeVoxelDeltaRle,
+  FEED_RANGE_M,
+  garble,
+  give,
+  HEARING_LIMIT,
+  HUNT_RANGE_M,
+  INTERACT_REACH_M,
+  isDisputeRecord,
+  isExpired,
+  isItemId,
+  isPortalAnchor,
+  type ItemId,
+  isValidTransit,
+  type Ledger,
+  LIGHTHOUSE_BUILD_QUOTA,
+  MAX_NAME_LENGTH,
+  opinionOf,
+  parseLedger,
+  patchHolding,
+  PLANT_RANGE_M,
+  powChallengeForArtifact,
+  priorityFor,
+  RATE_RULES,
+  rateRuleFor,
+  receive,
+  recordIssued,
+  RESONATORS,
+  resolveArtifactCollider,
+  resolveCircleVsCircle,
+  resolveCircleVsOBB,
+  RITUAL_HOLD_MS,
+  RITUAL_POSITION_SLACK_M,
+  RITUAL_RADIUS,
+  RITUAL_REMOTE_TTL_MS,
+  schedulerToServeMode,
+  shouldRequireArtifactPow,
+  toStateRecord,
+  TRANSFORM_HZ,
+  verifyPow,
+  type ReputationState,
+  type Subscription,
+  WEAK_HP,
+  SPRINT_LOCK,
+  WORLD_LIMIT,
+  type DisputeRecord,
+  type LinkPayload,
+  type PortalAnchor,
   MAX_BIO_LENGTH,
+  MAX_CHAT_LENGTH,
+  MAX_CRDT_STATE_VECTOR_B64,
+  MAX_CRDT_UPDATE_B64,
+  MAX_MEDIA_CHUNKS,
+  MAX_PROXY_PROMPT_LENGTH,
+  MAX_RELIC_BYTES,
+  MAX_REQUEST_ID_LENGTH,
+  MEDIA_TRANSFER_TIMEOUT_MS,
+  poseCode,
+  poseFrom,
   isBlueprintId,
   isCoreClaimAuthentic,
   isCraftableItemId,
@@ -218,9 +315,38 @@ import type { ExtendedTransportAdapter } from './adapters/webrtc.js';
 import { createNativeHost } from './native.js';
 import { createBudgetGate, type BudgetConfig, type BudgetGate, type BudgetUsage } from './sandbox/budgetGate.js';
 
-interface DaemonEventPayload {
-  type: string;
-  [k: string]: unknown;
+type LoopbackLegacyPayload =
+  | { type: 'move'; actorId: string; pos: Vec3 }
+  | { type: 'blueprint_placed'; prop: { id: string; kind: string; label: string; pos: Vec3; chunk: ChunkKey; activationState: 'active' | 'blueprint' }; cellCount: number }
+  | { type: 'place_voxel'; chunk: ChunkKey; x: number; y: number; z: number; material: number };
+
+type DaemonEventPayload = LinkPayload | LoopbackLegacyPayload;
+
+const LOOPBACK_LEGACY_TYPES = new Set(['move', 'blueprint_placed', 'place_voxel']);
+const LEGACY_NATIVE_TYPES = new Set(['native_genesis', 'native_sponsor', 'native_lease_beacon']);
+
+export interface DaemonChatEvent {
+  peerId: PeerId;
+  actorId: string;
+  name: string;
+  kind: string;
+  text: string;
+  channel: 'proximity' | 'chunk';
+  seq: number;
+  ts: number;
+  pos?: Vec3;
+  replyToEventId?: string;
+  isDirectQuestion?: boolean;
+  requestId?: string;
+}
+
+export interface DaemonProxyRequest {
+  requestId: string;
+  fromPeerId: PeerId;
+  fromName: string;
+  promptText: string;
+  isSwarm: boolean;
+  targetActorId: string;
 }
 
 export interface DaemonOptions {
@@ -235,7 +361,15 @@ export interface DaemonOptions {
   storage: StorageAdapter;
   transport: TransportAdapter;
   onProxyPrompt?: (prompt: string, fromPeerId: PeerId, claim?: CoreSignedClaim, maxTokens?: number) => Promise<string>;
+  onProxyRequest?: (req: DaemonProxyRequest) => Promise<string | null>;
+  /** When true (headless --mcp-only), keep unanswered proxy_chat_request questions in town://chat instead of auto-declining. */
+  mcpOnlyProxyInbox?: boolean;
+  /** Mark outgoing chat messages as quizzable for the opt-in Turing stall. */
+  isQuizzable?: boolean;
+  onChat?: (event: DaemonChatEvent) => void;
   onApprovalNeeded?: (tool: string, summary: string) => boolean;
+  /** Optional override for periodic CRDT anti-entropy & stale-actor eviction cadence (default `ANTI_ENTROPY_MS = 20_000`). */
+  antiEntropyMs?: number;
   /** Compute rental for world natives; needs `generate` to take any work */
   rental?: Partial<ComputeRentalConfig>;
   generate?: (messages: PromptMessage[], maxTokens: number) => Promise<string>;
@@ -252,12 +386,16 @@ interface ChatRecord {
   peerId: PeerId;
   actorId: string;
   name: string;
+  kind?: string;
   text: string;
   channel: 'proximity' | 'chunk';
   seq: number;
   ts: number;
   echoCount: number;
   echoedBy: Set<PeerId>;
+  pos?: Vec3;
+  replyToEventId?: string;
+  isDirectQuestion?: boolean;
 }
 
 interface PropRecord {
@@ -283,51 +421,19 @@ interface NoteRecord {
   answers: Array<{ id: string; body: string; authorPeerId: PeerId; ts: number }>;
 }
 
-const CHUNK_SIZE = 64;
-const BELL_COOLDOWN_MS = 60_000;
 const DAY_FRESH_MS = 24 * 3_600_000;
-const TRANSFORM_HZ = 15;
 const TRANSFORM_INTERVAL_MS = Math.round(1000 / TRANSFORM_HZ);
 const MAX_TRANSFORM_STEP_SPEED = 12; // safely below browser's 15 m/s anti-cheat cap
 const EMPTY_UPDATE_BYTES = 2;
-const MAX_NAME_LEN = 20;
+const MAX_NAME_LEN = MAX_NAME_LENGTH;
 const MAX_VOXEL_CELLS_PER_EDIT = 64;
+const MAX_UNTRACKED_CHUNK_DOCS = 16;
+const MAX_MEDIA_SLICE_B64 = Math.ceil((MEDIA_CHUNK_SLICE_BYTES * 4) / 3) + 8;
 
-const isAheadOfVector = (remote: Map<number, number>, local: Map<number, number>): boolean =>
-  [...remote].some(([client, clock]) => clock > (local.get(client) ?? 0));
-
-const writeVarint = (out: number[], value: number) => {
-  let v = value;
-  do {
-    const b = v & 0x7f;
-    v >>>= 7;
-    out.push(v ? b | 0x80 : b);
-  } while (v);
-};
-
-/** Encodes sparse voxel entries into the exact RLE format decoded by `src/world/voxel.ts`. */
-const encodeVoxelDeltaRle = (entries: ReadonlyArray<{ x: number; y: number; z: number; material: number }>): string => {
-  const byIndex = new Map<number, number>();
-  for (const e of entries) {
-    if (e.x >= 0 && e.x < 16 && e.y >= 0 && e.y < 16 && e.z >= 0 && e.z < 16 && e.material >= 0 && e.material < 16) {
-      byIndex.set((e.y << 8) | (e.z << 4) | e.x, e.material);
-    }
-  }
-  const sorted = [...byIndex.entries()].sort((a, b) => a[0] - b[0]);
-  const out: number[] = [];
-  writeVarint(out, sorted.length);
-  let prevEnd = -1;
-  for (let i = 0; i < sorted.length;) {
-    const [index, material] = sorted[i]!;
-    let run = 1;
-    while (i + run < sorted.length && sorted[i + run]![0] === index + run && sorted[i + run]![1] === material) run += 1;
-    writeVarint(out, index - prevEnd - 1);
-    writeVarint(out, run);
-    out.push(material);
-    prevEnd = index + run - 1;
-    i += run;
-  }
-  return bytesToBase64(Uint8Array.from(out));
+const isBoundedChunkKey = (value: unknown): value is ChunkKey => {
+  if (typeof value !== 'string' || !/^-?\d{1,3}_-?\d{1,3}$/.test(value)) return false;
+  const [cx, cz] = value.split('_').map(Number);
+  return Math.abs(cx!) <= 12 && Math.abs(cz!) <= 12;
 };
 
 const chunkAtPos = (p: Pick<Vec3, 'x' | 'z'>): ChunkKey =>
@@ -358,10 +464,48 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   let pose: 'stand' | 'crouch' | 'sit' | 'down' = 'stand';
   let lastTransformStepAt = now() - TRANSFORM_INTERVAL_MS;
   let materials = (await opts.storage.get<number>('state:materials')) ?? 256;
+  let isQuizzableNow = Boolean(opts.isQuizzable);
   let schedulerMode: SchedulerMode = 'claim_priority';
   let whitelistPeerIds: PeerId[] = [];
   let delegatedPolicyPeers: Array<{ peerId: PeerId; weight: number }> = [];
+  const savedPolicy = await opts.storage.get<{ schedulerMode?: SchedulerMode; whitelistPeerIds?: PeerId[]; delegatedPolicyPeers?: Array<{ peerId: PeerId; weight: number }> }>('state:policy');
+  if (savedPolicy?.schedulerMode && validateSchedulerMode(savedPolicy.schedulerMode)) schedulerMode = savedPolicy.schedulerMode;
+  if (Array.isArray(savedPolicy?.whitelistPeerIds)) whitelistPeerIds = savedPolicy.whitelistPeerIds.filter(isPeerId);
+  if (Array.isArray(savedPolicy?.delegatedPolicyPeers)) {
+    delegatedPolicyPeers = savedPolicy.delegatedPolicyPeers.filter((p) => p && isPeerId(p.peerId) && typeof p.weight === 'number' && Number.isFinite(p.weight));
+  }
+  const savedMutes = (await opts.storage.get<PeerId[]>('state:mutes'))?.filter(isPeerId) ?? [];
+  const savedRep = await opts.storage.get<Partial<ReputationState>>('state:reputation');
+  const savedClaimLedger = await opts.storage.get<unknown>('state:claimLedger');
   let lastBellAt = 0;
+  let lastPoiseCheckAt = now();
+  const WITNESS_INTERVAL_MS = 10 * 60_000;
+  const BUILD_REACH_M = 12;
+  const peerJoinedAt = new Map<PeerId, number>();
+  const artifactBurstByPeer = new Map<PeerId, number[]>();
+  const echoLedger = createEchoLedger<ChatRecord>();
+  const ritualTracker = createRitualTracker();
+  const trustNet = createTrustNetwork(savedMutes);
+  const reputation = createReputation({
+    self: peerId,
+    isMuted: (id) => trustNet.isMuted(id),
+    presenceMs: (id) => {
+      const joined = peerJoinedAt.get(id);
+      return joined === undefined ? 0 : Math.max(0, now() - joined);
+    },
+    now,
+  }, savedRep ?? {});
+  const pendingProxies = new Map<string, {
+    provider: PeerId;
+    at: number;
+    timer: ReturnType<typeof setTimeout>;
+    resolve: (res: { ok: boolean; reply?: string; reason?: string }) => void;
+  }>();
+  const isConstraintViolated = (art: SemanticArtifact, targetPos: Vec3 | undefined, bailClaim?: CoreSignedClaim): boolean => {
+    if (!art.constraint || art.constraint.kind === 'none' || !targetPos) return false;
+    const holderPos = art.holderPeerId === peerId ? pos : actorPos.get(art.holderPeerId);
+    return evaluateConstraint(art.constraint, targetPos, holderPos, now(), bailClaim).status === 'violated';
+  };
 
   interface DaemonMemoryEntry {
     id: string;
@@ -369,9 +513,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     kind: string;
     summary: string;
     importance: number;
+    entities?: PeerId[];
     chunk?: ChunkKey;
   }
   const MAX_DAEMON_MEMORY = 120;
+  const savedSocialLedger = await opts.storage.get<SocialLedger>('state:socialLedger');
+  let socialLedger: SocialLedger = savedSocialLedger && typeof savedSocialLedger === 'object' ? { ...savedSocialLedger } : {};
+  const touchPeerSocial = (target: PeerId, patch: { note?: string; fulfilledDelta?: number; defaultedDelta?: number; bump?: boolean }) => {
+    if (!isPeerId(target) || target === peerId) return;
+    socialLedger = touchSocialLedger(socialLedger, target, { at: now(), ...patch });
+    scheduleCitizenSave();
+  };
   const savedCitizen = await opts.storage.get<{
     pos?: Vec3;
     chunkKey?: ChunkKey;
@@ -395,22 +547,90 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const episodicMemory: DaemonMemoryEntry[] = Array.isArray(savedMemory) ? savedMemory.slice(-MAX_DAEMON_MEMORY) : [];
   let saveCitizenTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const cards = new Map<PeerId, AgentCard>();
+  const cards = new Map<string, AgentCard>();
   const actorPos = new Map<PeerId, Vec3>();
-  const remoteActors = new Map<PeerId, { actorId: string; displayName: string; kind: string; pos: Vec3; anim: string; pose: string; lastSeen: number; hp?: number; hunger?: number; vitalState?: 'healthy' | 'weakened' | 'downed' }>();
+  const remoteActors = new Map<string, { actorId: string; ownerPeerId: PeerId; displayName: string; kind: string; pos: Vec3; anim: string; pose: string; lastSeen: number; hp?: number; hunger?: number; vitalState?: 'healthy' | 'weakened' | 'downed' }>();
+  const cardOfPeer = (p: PeerId): AgentCard | undefined =>
+    cards.get(`${p.slice(0, 24)}:self`) ?? [...cards.values()].find((c) => c.peerId === p);
+  const actorOfPeer = (p: PeerId) =>
+    remoteActors.get(`${p.slice(0, 24)}:self`) ?? [...remoteActors.values()].find((a) => a.ownerPeerId === p);
   const chunkDocs = new Map<ChunkKey, Y.Doc>();
+  const chunkRefreshers = new Map<ChunkKey, CoalescedScheduler>();
+  const flushPendingChunkViews = () => {
+    for (const r of chunkRefreshers.values()) {
+      if (r.isPending()) r.flush();
+    }
+  };
+  let antiEntropyTimer: ReturnType<typeof setInterval> | undefined;
+  const evictStaleActors = (tnow = now()): number => {
+    let evicted = 0;
+    for (const [id, a] of remoteActors) {
+      if (tnow - a.lastSeen > ACTOR_TIMEOUT_MS) {
+        remoteActors.delete(id);
+        if (a.actorId.endsWith(':self')) actorPos.delete(a.ownerPeerId);
+        evicted += 1;
+      }
+    }
+    return evicted;
+  };
   const chat: ChatRecord[] = [];
+  const chatListeners = new Set<(event: DaemonChatEvent) => void>();
+  if (opts.onChat) chatListeners.add(opts.onChat);
+  const notifyChatListeners = (event: DaemonChatEvent) => {
+    for (const fn of chatListeners) {
+      try { fn(event); } catch { /* listener failure must not break transport */ }
+    }
+  };
+  const NATIVE_EARSHOT_M = 14;
+  const emitReplyChat = (rawText: string, replyToEventId: string, channel: 'proximity' | 'chunk' = 'proximity') => {
+    const clean = stripThinking(rawText).trim().slice(0, MAX_CHAT_LENGTH);
+    if (!clean) return null;
+    const env = emit({ type: 'chat', actorId, channel, text: clean, pos, replyToEventId });
+    chat.push({
+      peerId,
+      actorId,
+      name: displayName,
+      kind: 'agent',
+      text: clean,
+      channel,
+      seq: env.seq,
+      ts: env.timestamp,
+      echoCount: 0,
+      echoedBy: new Set(),
+      pos: { ...pos },
+      replyToEventId,
+    });
+    if (chat.length > 100) chat.shift();
+    return env;
+  };
   const board: NoteRecord[] = [];
   const props = new Map<string, PropRecord>();
+  const portals = new Map<string, PortalAnchor>();
   const creditLists = new Map<PeerId, CreditAttestationEntry[]>(Array.isArray(savedCreditLists) ? savedCreditLists : []);
-  const disputes: Array<Record<string, unknown>> = [];
+  const disputes: DisputeRecord[] = [];
   const thoughts: ThoughtTracePayload[] = [];
-  const heldClaims = new Map<string, CoreSignedClaim>();
-  const issuedClaims = new Map<string, { claim: CoreSignedClaim; burned?: CoreSignedClaim }>();
+  let claimLedger: Ledger = savedClaimLedger ? parseLedger(savedClaimLedger) : EMPTY_LEDGER;
+  const heldClaimById = (claimId: string): CoreSignedClaim | undefined =>
+    claimLedger.holdings.find((h) => h.claim.terms.claimId === claimId)?.claim;
+  const issuedById = (claimId: string) =>
+    claimLedger.issued.find((i) => i.claim.terms.claimId === claimId);
+  const subscriptionsNow = (): Subscription[] => {
+    const out: Subscription[] = [];
+    for (const d of delegatedPolicyPeers) {
+      const entries = creditLists.get(d.peerId);
+      if (entries) out.push({ weight: d.weight, list: { name: d.peerId.slice(0, 8), entries, at: now() } });
+    }
+    const ownEntries = creditLists.get(peerId);
+    if (ownEntries?.length) out.push({ weight: 1, list: { name: displayName, entries: ownEntries, at: now() } });
+    return out;
+  };
+  const isLighthouseNow = (): boolean => Boolean(opts.lighthouse) || reputation.standing(peerId).isLighthouse;
   const pendingRedeems = new Map<string, { resolve: (r: TapToolResult) => void; timer: ReturnType<typeof setTimeout> }>();
   const artifacts = new Map<string, SemanticArtifact>();
   const starterMediaArtifacts: SemanticArtifact[] = [];
-  const seenSeq = new Map<PeerId, Set<number>>();
+  const incomingGate = createEnvelopeGate(now);
+  const incomingLimiter = createRateLimiter(now);
+  const legacySeenSeq = new Map<PeerId, number[]>();
   const daemonHauls = new Map<string, { artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; canMove: boolean; speedMultiplier: number; totalForce: number; loadRatio: number }>();
   let lastArtifactDamageAt = 0;
   const voxels = new Map<string, { material: number; ownerPeerId: PeerId }>();
@@ -420,18 +640,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const animals = new Map<string, AnimalRecord>();
   const archiveStore = createDaemonArchiveStore(opts.archiveDir ?? null);
   const relics = new Map<string, MediaRelicMeta>();
-  const pendingMedia = new Map<string, { cid: string; total: number; slices: Map<number, Uint8Array> }>();
+  const pendingMedia = new Map<string, { cid: string; fromPeerId: PeerId; total: number; slices: Map<number, Uint8Array>; timer: ReturnType<typeof setTimeout> }>();
   const syncRelicsFromDoc = (doc: Y.Doc) => {
     const map = doc.getMap<unknown>('relics');
-    for (const [, raw] of map.entries()) {
+    for (const [key, raw] of map.entries()) {
       const env = raw as SignedEnvelope<unknown> | undefined;
-      const candidate = (env && typeof env === 'object' && 'payload' in env ? env.payload : raw);
-      if (!isMediaRelicMeta(candidate)) continue;
+      if (!env || typeof env !== 'object' || !('payload' in env) || typeof env.senderPeerId !== 'string' || typeof env.signature !== 'string' || !verifyEnvelope(env)) continue;
+      const candidate = env.payload;
+      if (!isMediaRelicMeta(candidate) || candidate.id !== key || candidate.authorId !== env.senderPeerId) continue;
       const prev = relics.get(candidate.id);
       if (!prev || candidate.lastTouchedAt >= prev.lastTouchedAt) {
         relics.set(candidate.id, candidate);
       }
-      if (candidate.cid && !archiveStore.has(candidate.cid)) {
+      if (candidate.cid && !archiveStore.isBlocked(candidate.cid) && !archiveStore.has(candidate.cid)) {
         for (const p of opts.transport.peers()) {
           opts.transport.send(p, signer.sign({ type: 'media_probe', cid: candidate.cid }));
         }
@@ -538,12 +759,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     });
     await opts.storage.set('state:creditLists', [...creditLists.entries()]);
     await opts.storage.set('state:episodicMemory', episodicMemory.slice(-MAX_DAEMON_MEMORY));
+    await opts.storage.set('state:socialLedger', socialLedger);
+    await opts.storage.set('state:claimLedger', claimLedger);
+    await opts.storage.set('state:mutes', trustNet.mutedList());
+    await opts.storage.set('state:reputation', reputation.snapshot());
+    await opts.storage.set('state:policy', { schedulerMode, whitelistPeerIds, delegatedPolicyPeers });
   };
   const scheduleCitizenSave = () => {
     if (saveCitizenTimer) clearTimeout(saveCitizenTimer);
     saveCitizenTimer = setTimeout(() => { void flushCitizenState().catch(() => {}); }, 250);
   };
-  const rememberEvent = (kind: string, summary: string, importance = 4) => {
+  const rememberEvent = (kind: string, summary: string, importance = 4, entities?: PeerId[]) => {
     episodicMemory.push({
       id: `mem_${now().toString(36)}_${randomUUID().slice(0, 6)}`,
       ts: now(),
@@ -551,25 +777,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       summary: summary.slice(0, 200),
       importance: Math.max(1, Math.min(10, Math.round(importance))),
       chunk: currentChunk,
+      ...(entities?.length ? { entities: entities.slice(0, 8) } : {}),
     });
     if (episodicMemory.length > MAX_DAEMON_MEMORY) episodicMemory.splice(0, episodicMemory.length - MAX_DAEMON_MEMORY);
     scheduleCitizenSave();
   };
   const poseNameFromPacket = (code?: number): string => {
-    switch (code) {
-      case 1: return 'run';
-      case 2: return 'crouch';
-      case 4: return 'sit';
-      case 5: return 'stagger';
-      case 11: return 'down';
-      default: return 'stand';
-    }
+    const decoded = poseFrom(code);
+    return decoded === 'none' ? 'stand' : decoded;
   };
   const packetPoseCode = (): number | undefined => {
-    if (vitals.state === 'downed') return 11;
-    if (isStaggered()) return 5;
-    if (pose === 'crouch') return 2;
-    if (pose === 'sit') return 4;
+    if (vitals.state === 'downed') return poseCode('down');
+    if (pose === 'crouch') return poseCode('crouch');
+    if (pose === 'sit') return poseCode('sit');
     return undefined;
   };
   const settleVitals = (motion?: { isMoving?: boolean; isSprinting?: boolean; isCrouching?: boolean }) => {
@@ -633,7 +853,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     if (incidents.some((x) => x.id === inc.id)) return;
     incidents.push(inc);
     if (incidents.length > 80) incidents.shift();
-    if (isWebRtc) writeChunkRecord(inc.chunk, 'incidents', inc);
+    if (isWebRtc) writeChunkRecord(inc.chunk, 'incidents', { ...inc, createdAt: inc.ts });
   };
   const emitSound = (kind: string, targetId: string | undefined, atPos: Vec3, radiusM: number, label?: string) => {
     const evt = { kind, actorPeerId: peerId, actorName: displayName, ...(targetId && { targetId }), ...(label && { label }), pos: { ...atPos }, radiusM, ts: now() };
@@ -817,31 +1037,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const syncingNativesChunks = new Set<ChunkKey>();
   let nativeHostRef: Awaited<ReturnType<typeof createNativeHost>> | undefined;
 
-  const toArtifactStateRecord = (a: SemanticArtifact, actor: PeerId, attachedClaim?: CoreSignedClaim) => ({
-    id: `${a.artifactId}:${actor.slice(0, 12)}`,
-    artifactId: a.artifactId,
-    actorPeerId: actor,
-    createdAt: a.lastMutatedAt,
-    stateText: a.stateText,
-    ...(a.microGeo && { microGeo: a.microGeo }),
-    ...(a.catalogId && { catalogId: a.catalogId }),
-    ...(a.arena && { arena: a.arena }),
-    ...(a.activityKind && { activityKind: a.activityKind }),
-    ...(a.lastActorName && { lastActorName: a.lastActorName }),
-    ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }),
-    holderPeerId: a.holderPeerId,
-    parentKind: a.parentKind,
-    parentId: a.parentId,
-    ...(a.pos && { pos: a.pos }),
-    ...(a.station && { station: a.station }),
-    ...(a.physics && { physics: a.physics }),
-    ...(a.propKind && { propKind: a.propKind }),
-    ...(a.buildingKind && { buildingKind: a.buildingKind }),
-    ...(a.rot !== undefined && { rot: a.rot }),
-    ...(a.dismantled && { dismantled: true }),
-    historyTail: a.historyTail.filter((h) => h.actorPeerId === actor).slice(-5),
-    ...(attachedClaim && { attachedClaim }),
-  });
+  const toArtifactStateRecord = toStateRecord;
 
   const refreshChunkDocView = (chunk: ChunkKey, doc: Y.Doc) => {
     const witnesses = new Map<string, number>();
@@ -857,6 +1053,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const env = raw as SignedEnvelope<{ id?: string; activatorPeerId?: PeerId; resonators?: string[] }>;
       if (!env?.payload || env.payload.id !== key || env.payload.activatorPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
       if (Array.isArray(env.payload.resonators)) activations.set(key, new Set(env.payload.resonators.map(String)));
+    }
+    for (const [key, raw] of doc.getMap<unknown>('portals').entries()) {
+      const env = raw as SignedEnvelope<PortalAnchor>;
+      const anchor = env?.payload;
+      if (!anchor || anchor.id !== key || anchor.creatorPeerId !== env.senderPeerId || !isPortalAnchor(anchor) || !verifyEnvelope(env)) continue;
+      portals.set(key, activations.has(key) || (anchor.propId && activations.has(anchor.propId)) ? { ...anchor, activationState: 'active' } : anchor);
     }
     const propsMap = doc.getMap<unknown>('props');
     for (const [key, raw] of propsMap.entries()) {
@@ -905,9 +1107,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     // v2.1: sync signed disputes from Yjs
     for (const [key, raw] of doc.getMap<unknown>('disputes').entries()) {
-      const env = raw as SignedEnvelope<Record<string, unknown>>;
+      const env = raw as SignedEnvelope<unknown>;
       const d = env?.payload;
-      if (!d || d.id !== key || d.complainantPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
+      if (!isDisputeRecord(d) || d.id !== key || d.complainantPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
       if (!disputes.some((x) => x.id === key)) {
         disputes.push(d);
         if (disputes.length > 50) disputes.shift();
@@ -932,6 +1134,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       microGeo?: SemanticArtifact['microGeo']; catalogId?: string; arena?: string; activityKind?: string; lastActorName?: string;
       pos?: Vec3; historyTail: SemanticArtifact['historyTail']; attachedClaim?: CoreSignedClaim;
       station?: SemanticArtifact['station'];
+      relic?: SemanticArtifact['relic'];
       physics?: SemanticArtifact['physics'];
       propKind?: string;
       buildingKind?: string;
@@ -992,7 +1195,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         holderOfCoreClaim(r.attachedClaim) === r.actorPeerId &&
         (r.attachedClaim.terms.expiresAt === undefined || r.createdAt < r.attachedClaim.terms.expiresAt) &&
         isCoreClaimAuthentic(r.attachedClaim);
-      const isAllowed = cur.accessRule === 'public' || r.actorPeerId === cur.holderPeerId || isClaimOk;
+      const isTrustOk =
+        cur.accessRule === 'trust_gated' && !isMoved && positiveTrustOfHolder(cur.holderPeerId).has(r.actorPeerId);
+      const isAllowed = cur.accessRule === 'public' || r.actorPeerId === cur.holderPeerId || isClaimOk || isTrustOk;
       if (!isAllowed) continue;
       const isExternal = r.actorPeerId !== cur.creatorPeerId;
       const mergedHist = [...cur.historyTail, ...(Array.isArray(r.historyTail) ? r.historyTail.filter((h) => h.actorPeerId === r.actorPeerId) : [])];
@@ -1017,6 +1222,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           : cur.recentWitnesses,
         historyTail: uniqueHist,
         ...(r.station && { station: r.station }),
+        ...(r.relic && { relic: r.relic }),
         ...(r.physics && { physics: r.physics }),
         ...(r.propKind && { propKind: r.propKind }),
         ...(r.buildingKind && { buildingKind: r.buildingKind }),
@@ -1100,10 +1306,27 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const ensureChunkDoc = (chunk: ChunkKey): Y.Doc => {
     const existing = chunkDocs.get(chunk);
     if (existing) return existing;
+    if (!chunks.includes(chunk)) {
+      const untracked = [...chunkDocs.keys()].filter((k) => !chunks.includes(k));
+      while (untracked.length >= MAX_UNTRACKED_CHUNK_DOCS) {
+        const oldest = untracked.shift()!;
+        chunkRefreshers.get(oldest)?.cancel();
+        chunkRefreshers.delete(oldest);
+        chunkDocs.get(oldest)?.destroy();
+        chunkDocs.delete(oldest);
+      }
+    }
     const doc = new Y.Doc();
+    const refresher = createCoalescedScheduler(CRDT_REFRESH_COALESCE_MS, () => {
+      if (chunkDocs.get(chunk) === doc) refreshChunkDocView(chunk, doc);
+    });
+    chunkRefreshers.set(chunk, refresher);
     doc.on('update', (update: Uint8Array, origin: unknown) => {
-      refreshChunkDocView(chunk, doc);
-      if (typeof origin === 'string' && origin.startsWith('remote:')) return;
+      if (typeof origin === 'string' && origin.startsWith('remote:')) {
+        refresher.schedule();
+        return;
+      }
+      refresher.flush();
       if (!isWebRtc) return;
       const env = signer.sign({ type: 'crdt_update', chunk, update: bytesToBase64(update) });
       for (const peer of peersInterestedIn(chunk)) {
@@ -1141,7 +1364,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     capabilities,
     schedulerMode,
     transparency: opts.transparency ?? 'open_mind',
-    updatedAt: Date.now(),
+    updatedAt: now(),
   });
 
   const emit = (payload: DaemonEventPayload, toPeerId?: PeerId): SignedEnvelope<DaemonEventPayload> => {
@@ -1184,21 +1407,40 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
 
   const handleIncoming = async (env: SignedEnvelope<unknown>, fromPeerId: PeerId) => {
-    if (!verifyEnvelope(env) || env.senderPeerId !== fromPeerId) return;
-    noteFirstSeen(fromPeerId);
-    const seen = seenSeq.get(fromPeerId) ?? new Set<number>();
-    if (seen.has(env.seq)) return;
-    seen.add(env.seq);
-    if (seen.size > 1024) seen.delete(seen.values().next().value!);
-    seenSeq.set(fromPeerId, seen);
+    const rawType = (env?.payload as { type?: unknown } | null)?.type;
+    if (typeof rawType !== 'string') return;
+    if (!incomingLimiter.allow(`${fromPeerId}|flood`, RATE_RULES.linkFlood)) return;
+    const rule = rateRuleFor(rawType);
+    if (!incomingLimiter.allow(`${fromPeerId}|${rule.limit}/${rule.windowMs}`, rule)) return;
 
+    const isLegacyAllowed = !isWebRtc && (LOOPBACK_LEGACY_TYPES.has(rawType) || LEGACY_NATIVE_TYPES.has(rawType));
+    if (isLegacyAllowed) {
+      if (env.senderPeerId !== fromPeerId || !Number.isSafeInteger(env.seq) || !Number.isSafeInteger(env.timestamp)) return;
+      if (Math.abs(now() - env.timestamp) > 10 * 60_000) return;
+      const hist = legacySeenSeq.get(fromPeerId) ?? [];
+      if ((hist.length >= 1024 && env.seq < Math.min(...hist)) || hist.includes(env.seq)) return;
+      if (!verifyEnvelope(env)) return;
+      legacySeenSeq.set(fromPeerId, [...hist, env.seq].slice(-1024));
+    } else {
+      const verdict = incomingGate(env, fromPeerId);
+      if (!verdict.ok) return;
+    }
+
+    noteFirstSeen(fromPeerId);
+    if (!peerJoinedAt.has(fromPeerId)) peerJoinedAt.set(fromPeerId, now());
     const payload = env.payload as Record<string, unknown>;
-    if (!payload || typeof payload.type !== 'string') return;
+    if (payload.type !== 'mute_signal' && trustNet.isMuted(fromPeerId)) return;
     if (natives.handle(env, fromPeerId)) return;
 
     switch (payload.type) {
+      case 'mute_signal': {
+        if (isPeerId(payload.targetPeerId) && payload.targetPeerId !== peerId && typeof payload.isMuted === 'boolean') {
+          trustNet.recordSignal(fromPeerId, payload.targetPeerId, payload.isMuted);
+        }
+        return;
+      }
       case 'agent_card':
-        if (isAgentCard(payload.card) && payload.card.peerId === fromPeerId) cards.set(fromPeerId, payload.card);
+        if (isAgentCard(payload.card) && payload.card.peerId === fromPeerId) cards.set(payload.card.actorId, payload.card);
         return;
       case 'thought_trace':
         if (isThoughtTrace(payload)) thoughts.push(payload);
@@ -1206,26 +1448,261 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return;
       case 'chat': {
         if (typeof payload.text !== 'string') return;
-        const card = cards.get(fromPeerId);
-        const actor = remoteActors.get(fromPeerId);
-        chat.push({
+        const card = cardOfPeer(fromPeerId);
+        const actor = actorOfPeer(fromPeerId);
+        const speakerName = card?.displayName ?? actor?.displayName ?? fromPeerId.slice(0, 8);
+        const speakerKind = actor?.kind ?? (card?.citizenKind === 'human' ? 'human' : 'agent');
+        const msgPos = (payload.pos && typeof payload.pos === 'object' ? payload.pos : actorPos.get(fromPeerId)) as Vec3 | undefined;
+        const validPos = msgPos && isFiniteCoord(msgPos.x) && isFiniteCoord(msgPos.z)
+          ? { x: msgPos.x, y: Number(msgPos.y) || 0, z: msgPos.z }
+          : undefined;
+        const channel = payload.channel === 'chunk' ? 'chunk' : 'proximity';
+        let heardText = payload.text;
+        if (channel === 'proximity' && validPos) {
+          const dist = Math.hypot(validPos.x - pos.x, validPos.z - pos.z);
+          const clarity = clarityAt(dist);
+          if (clarity <= 0) return;
+          if (clarity < 1) heardText = garble(payload.text, clarity);
+        }
+        const replyToEventId = typeof payload.replyToEventId === 'string' && payload.replyToEventId.trim()
+          ? payload.replyToEventId.trim().slice(0, MAX_REQUEST_ID_LENGTH)
+          : undefined;
+        if (replyToEventId && pendingProxies.has(replyToEventId)) {
+          const pending = pendingProxies.get(replyToEventId)!;
+          if (pending.provider === fromPeerId) {
+            pendingProxies.delete(replyToEventId);
+            clearTimeout(pending.timer);
+            emit({ type: 'service_vouch', providerPeerId: fromPeerId, serviceKind: 'proxy_inference', chunk: currentChunk }, fromPeerId);
+            pending.resolve({ ok: true, reply: heardText });
+          }
+        }
+        const rec: ChatRecord = {
           peerId: fromPeerId,
           actorId: String(payload.actorId ?? actor?.actorId ?? fromPeerId),
-          name: card?.displayName ?? actor?.displayName ?? fromPeerId.slice(0, 8),
-          text: payload.text,
-          channel: payload.channel === 'chunk' ? 'chunk' : 'proximity',
+          name: speakerName,
+          kind: speakerKind,
+          text: heardText,
+          channel,
           seq: env.seq,
           ts: env.timestamp,
           echoCount: 0,
           echoedBy: new Set(),
-        });
+          ...(validPos ? { pos: validPos } : {}),
+          ...(replyToEventId ? { replyToEventId } : {}),
+        };
+        chat.push(rec);
         if (chat.length > 100) chat.shift();
+        if (rec.pos) echoLedger.record(fromPeerId, env.seq, { entry: rec, pos: rec.pos, at: env.timestamp || now() });
+        touchPeerSocial(fromPeerId, { note: heardText.slice(0, 60) });
+
+        // Mirror browser hearNatives(): wake hosted Mode 4 natives when addressed or spoken to closely by a human.
+        if (nativeHostRef) {
+          for (const native of nativeHostRef.registry.list(currentChunk)) {
+            if (rec.actorId === native.nativeId) continue;
+            const isNamed = heardText.includes(native.genesisCore.name);
+            const dist = rec.pos ? Math.hypot(rec.pos.x - native.pos.x, rec.pos.z - native.pos.z) : Infinity;
+            const isClose = speakerKind === 'human' && dist <= NATIVE_EARSHOT_M;
+            if (isNamed || isClose) {
+              nativeHostRef.engine.address(native.nativeId, {
+                actorId: fromPeerId,
+                name: speakerName,
+                text: heardText,
+                ts: env.timestamp || now(),
+              });
+            }
+          }
+        }
+
+        notifyChatListeners({
+          peerId: rec.peerId,
+          actorId: rec.actorId,
+          name: rec.name,
+          kind: speakerKind,
+          text: rec.text,
+          channel: rec.channel,
+          seq: rec.seq,
+          ts: rec.ts,
+          ...(rec.pos ? { pos: rec.pos } : {}),
+          ...(replyToEventId ? { replyToEventId } : {}),
+        });
+        return;
+      }
+      case 'proxy_chat_request': {
+        const requestId = typeof payload.requestId === 'string' ? payload.requestId.trim().slice(0, MAX_REQUEST_ID_LENGTH) : '';
+        const promptText = typeof payload.promptText === 'string' ? payload.promptText.trim().slice(0, MAX_PROXY_PROMPT_LENGTH) : '';
+        if (!requestId || !promptText) return;
+        const card = cardOfPeer(fromPeerId);
+        const actor = actorOfPeer(fromPeerId);
+        const fromName = card?.displayName ?? actor?.displayName ?? fromPeerId.slice(0, 8);
+        const fromKind = actor?.kind ?? (card?.citizenKind === 'human' ? 'human' : 'agent');
+        const fromPos = actor?.pos ?? actorPos.get(fromPeerId);
+        const targetActorId = typeof payload.targetAgentActorId === 'string' ? payload.targetAgentActorId : actorId;
+
+        // Handle /summon sentinel gracefully by steering smoothly via sendTransformNow() instead of teleporting.
+        if (promptText === '/summon') {
+          if (fromPos && isFiniteCoord(fromPos.x) && isFiniteCoord(fromPos.z)) {
+            const tx = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, fromPos.x + 1.4));
+            const tz = Math.max(-WORLD_LIMIT, Math.min(WORLD_LIMIT, fromPos.z + 0.6));
+            const dx = tx - pos.x;
+            const dz = tz - pos.z;
+            if (Math.hypot(dx, dz) > 0.01) rotY = Math.atan2(dx, dz);
+            pos = { x: tx, y: 0, z: tz };
+            if (pose === 'sit') pose = 'stand';
+            sendTransformNow();
+            currentChunk = chunkAtPos(visualPos);
+          }
+          rememberEvent('summon', `Summoned by ${escapeUntrustedWorldText(fromName, 24)}`, 5);
+          return;
+        }
+
+        const hasClaim = claimLedger.holdings.some((h) => h.claim.terms.issuerPeerId === fromPeerId && !isExpired(h.claim, now()));
+        const isRequesterTrusted = whitelistPeerIds.includes(fromPeerId) || reputation.isTrusted(fromPeerId);
+        const opinion = opinionOf(fromPeerId, subscriptionsNow(), now(), 'all');
+        if (priorityFor(schedulerToServeMode(schedulerMode), { score: reputation.standing(fromPeerId).score, isTrusted: isRequesterTrusted, opinion, hasClaim }) === null) {
+          emit({ type: 'proxy_decline', requestId }, fromPeerId);
+          return;
+        }
+        const proxyCheck = budget.consumeProxyRequest();
+        if (!proxyCheck.ok) {
+          emit({ type: 'proxy_decline', requestId }, fromPeerId);
+          return;
+        }
+
+        const isSwarm = requestId.startsWith('swarm:');
+        const qRec: ChatRecord = {
+          peerId: fromPeerId,
+          actorId: actor?.actorId ?? fromPeerId,
+          name: fromName,
+          kind: fromKind,
+          text: promptText,
+          channel: 'proximity',
+          seq: env.seq,
+          ts: env.timestamp || now(),
+          echoCount: 0,
+          echoedBy: new Set(),
+          ...(fromPos ? { pos: { ...fromPos } } : {}),
+          replyToEventId: requestId,
+          isDirectQuestion: true,
+        };
+        chat.push(qRec);
+        if (chat.length > 100) chat.shift();
+        rememberEvent('direct_question', `Question from ${escapeUntrustedWorldText(fromName, 24)}: ${escapeUntrustedWorldText(promptText, 80)}`, 6, [fromPeerId]);
+        touchPeerSocial(fromPeerId, { note: promptText.slice(0, 60) });
+
+        notifyChatListeners({
+          peerId: fromPeerId,
+          actorId: qRec.actorId,
+          name: fromName,
+          kind: fromKind,
+          text: promptText,
+          channel: 'proximity',
+          seq: qRec.seq,
+          ts: qRec.ts,
+          ...(fromPos ? { pos: { ...fromPos } } : {}),
+          replyToEventId: requestId,
+          isDirectQuestion: true,
+          requestId,
+        });
+
+        const hasHandler = Boolean(opts.onProxyRequest || opts.onProxyPrompt);
+        if (!hasHandler) {
+          if (!opts.mcpOnlyProxyInbox) {
+            emit({ type: 'proxy_decline', requestId, reason: 'failed' }, fromPeerId);
+          }
+          return;
+        }
+
+        try {
+          const answer = opts.onProxyRequest
+            ? await opts.onProxyRequest({ requestId, fromPeerId, fromName, promptText, isSwarm, targetActorId })
+            : await opts.onProxyPrompt!(promptText, fromPeerId, undefined, budget.config().maxTokensPerProxy);
+          if (answer === null) {
+            emit({ type: 'proxy_decline', requestId }, fromPeerId);
+            return;
+          }
+          const clean = stripThinking(answer).trim().slice(0, MAX_CHAT_LENGTH);
+          if (!clean) {
+            emit({ type: 'proxy_decline', requestId, reason: 'failed' }, fromPeerId);
+            return;
+          }
+          reputation.noteServed(fromPeerId);
+          emitReplyChat(clean, requestId, 'proximity');
+        } catch {
+          emit({ type: 'proxy_decline', requestId, reason: 'failed' }, fromPeerId);
+        }
+        return;
+      }
+      case 'proxy_decline': {
+        const reqId = typeof payload.requestId === 'string' ? payload.requestId.trim() : '';
+        const pending = reqId ? pendingProxies.get(reqId) : undefined;
+        if (pending && pending.provider === fromPeerId) {
+          pendingProxies.delete(reqId);
+          clearTimeout(pending.timer);
+          pending.resolve({ ok: false, reason: typeof payload.reason === 'string' ? payload.reason : 'declined' });
+        }
+        return;
+      }
+      case 'melody_play': {
+        const code = typeof payload.code === 'string' ? escapeUntrustedWorldText(payload.code, 160) : '';
+        if (!code) return;
+        const senderActor = (typeof payload.actorId === 'string' ? remoteActors.get(payload.actorId) : undefined) ?? actorOfPeer(fromPeerId);
+        const sPos = senderActor?.pos ?? actorPos.get(fromPeerId);
+        if (!sPos || !isFiniteCoord(sPos.x) || !isFiniteCoord(sPos.z)) return;
+        if (Math.hypot(sPos.x - pos.x, sPos.z - pos.z) > 22) return;
+        const actorName = cardOfPeer(fromPeerId)?.displayName ?? senderActor?.displayName ?? fromPeerId.slice(0, 8);
+        recentSounds.push({
+          kind: 'melody',
+          actorPeerId: fromPeerId,
+          actorName,
+          label: code.slice(0, 32),
+          pos: { x: sPos.x, y: Number(sPos.y) || 0, z: sPos.z },
+          radiusM: 22,
+          ts: env.timestamp || now(),
+        });
+        if (recentSounds.length > 60) recentSounds.shift();
+        return;
+      }
+      case 'bell_broadcast': {
+        const bellText = typeof payload.text === 'string' ? escapeUntrustedWorldText(payload.text, 80) : '';
+        if (!bellText) return;
+        const senderActor = (typeof payload.actorId === 'string' ? remoteActors.get(payload.actorId) : undefined) ?? actorOfPeer(fromPeerId);
+        const senderPos = senderActor?.pos ?? actorPos.get(fromPeerId);
+        if (senderPos && Math.hypot(senderPos.x - BELL_LANDMARK_POS.x, senderPos.z - BELL_LANDMARK_POS.z) > BELL_REACH_M + BELL_SLACK_M) return;
+        if (now() < lastBellAt + BELL_COOLDOWN_MS - 2_000) return;
+        lastBellAt = now();
+        const actorName = cardOfPeer(fromPeerId)?.displayName ?? actorOfPeer(fromPeerId)?.displayName ?? fromPeerId.slice(0, 8);
+        recentSounds.push({
+          kind: 'bell',
+          actorPeerId: fromPeerId,
+          actorName,
+          label: bellText,
+          pos: { x: BELL_LANDMARK_POS.x, y: 0, z: BELL_LANDMARK_POS.z },
+          radiusM: 64,
+          ts: env.timestamp || now(),
+        });
+        if (recentSounds.length > 60) recentSounds.shift();
+        return;
+      }
+      case 'gesture_beckon': {
+        const bPos = payload.pos as Vec3 | undefined;
+        if (!bPos || !isFiniteCoord(bPos.x) || !isFiniteCoord(bPos.z)) return;
+        const actorName = cardOfPeer(fromPeerId)?.displayName ?? actorOfPeer(fromPeerId)?.displayName ?? fromPeerId.slice(0, 8);
+        recentSounds.push({
+          kind: 'beckon',
+          actorPeerId: fromPeerId,
+          actorName,
+          label: String(payload.intent ?? 'follow_me').slice(0, 24),
+          pos: { x: bPos.x, y: Number(bPos.y) || 0, z: bPos.z },
+          radiusM: 30,
+          ts: env.timestamp || now(),
+        });
+        if (recentSounds.length > 60) recentSounds.shift();
         return;
       }
       case 'crdt_state_vector': {
-        const chunk = payload.chunk as ChunkKey | undefined;
+        const chunk = payload.chunk;
         const vector = payload.vector;
-        if (!chunk || typeof vector !== 'string') return;
+        if (!isBoundedChunkKey(chunk) || typeof vector !== 'string' || vector.length > MAX_CRDT_STATE_VECTOR_B64) return;
         const doc = ensureChunkDoc(chunk);
         try {
           const remoteVec = base64ToBytes(vector);
@@ -1234,26 +1711,52 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             emit({ type: 'crdt_update', chunk, update: bytesToBase64(diff) }, fromPeerId);
           }
           const localMap = Y.decodeStateVector(Y.encodeStateVector(doc));
-          if (isAheadOfVector(Y.decodeStateVector(remoteVec), localMap)) {
+          if (isAheadOf(Y.decodeStateVector(remoteVec), localMap)) {
             sendStateVector(chunk, fromPeerId);
           }
         } catch { /* drop malformed sync frame */ }
         return;
       }
+      case 'chunk_digest_gossip': {
+        const chunk = payload.chunk;
+        const remoteHash = payload.stateHash;
+        if (!isBoundedChunkKey(chunk) || typeof remoteHash !== 'string' || !/^[0-9a-f]{32}$/.test(remoteHash)) return;
+        const doc = ensureChunkDoc(chunk);
+        if (remoteHash !== chunkStateHash(doc)) {
+          sendStateVector(chunk, fromPeerId);
+        }
+        return;
+      }
       case 'crdt_update': {
-        const chunk = payload.chunk as ChunkKey | undefined;
+        const chunk = payload.chunk;
         const update = payload.update;
-        if (!chunk || typeof update !== 'string') return;
+        if (!isBoundedChunkKey(chunk) || typeof update !== 'string' || update.length > MAX_CRDT_UPDATE_B64) return;
         const doc = ensureChunkDoc(chunk);
         try {
+          const beforeSv = Y.encodeStateVector(doc);
           Y.applyUpdate(doc, base64ToBytes(update), `remote:${fromPeerId}`);
+          // Flush relic metadata synchronously for callers reading right after applyUpdate; view refresh is coalesced.
           syncRelicsFromDoc(doc);
+          const delta = Y.encodeStateAsUpdate(doc, beforeSv);
+          if (delta.length > EMPTY_UPDATE_BYTES) {
+            const fromPos = actorPos.get(fromPeerId);
+            const fromChunk = fromPos ? chunkAtPos(fromPos) : undefined;
+            const relayEnv = signer.sign({ type: 'crdt_update', chunk, update: bytesToBase64(delta) });
+            for (const peer of peersInterestedIn(chunk)) {
+              if (peer === fromPeerId) continue;
+              const targetPos = actorPos.get(peer);
+              const targetChunk = targetPos ? chunkAtPos(targetPos) : undefined;
+              if (!fromChunk || !targetChunk || chunkDistance(fromChunk, targetChunk) > 1) {
+                opts.transport.send(peer, relayEnv);
+              }
+            }
+          }
         } catch { /* drop malformed CRDT update */ }
         return;
       }
       case 'media_probe': {
         const cid = payload.cid;
-        if (!isCidHex(cid)) return;
+        if (!isCidHex(cid) || archiveStore.isBlocked(cid)) return;
         const bytes = archiveStore.get(cid);
         if (!bytes) return;
         opts.transport.send(fromPeerId, signer.sign({ type: 'media_have', cid, byteLength: bytes.byteLength }));
@@ -1261,7 +1764,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       case 'media_have': {
         const cid = payload.cid;
-        if (!isCidHex(cid)) return;
+        if (!isCidHex(cid) || archiveStore.isBlocked(cid)) return;
         if (!archiveStore.has(cid)) {
           const requestId = `arch_${randomUUID().slice(0, 8)}`;
           opts.transport.send(fromPeerId, signer.sign({ type: 'media_want', cid, requestId }));
@@ -1271,9 +1774,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'media_want': {
         const cid = payload.cid;
         const requestId = payload.requestId;
-        if (!isCidHex(cid) || typeof requestId !== 'string') return;
+        if (!isCidHex(cid) || archiveStore.isBlocked(cid) || typeof requestId !== 'string' || requestId.length < 1 || requestId.length > MAX_REQUEST_ID_LENGTH) return;
         const bytes = archiveStore.get(cid);
-        if (!bytes) return;
+        if (!bytes || bytes.byteLength > MAX_RELIC_BYTES) return;
         const total = Math.max(1, Math.ceil(bytes.byteLength / MEDIA_CHUNK_SLICE_BYTES));
         for (let index = 0; index < total; index += 1) {
           const start = index * MEDIA_CHUNK_SLICE_BYTES;
@@ -1295,19 +1798,38 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const index = payload.index;
         const total = payload.total;
         const dataBase64 = payload.dataBase64;
-        if (!isCidHex(cid) || typeof requestId !== 'string' || typeof index !== 'number' || typeof total !== 'number' || typeof dataBase64 !== 'string') return;
+        if (
+          !isCidHex(cid) ||
+          archiveStore.isBlocked(cid) ||
+          typeof requestId !== 'string' || requestId.length < 1 || requestId.length > MAX_REQUEST_ID_LENGTH ||
+          !Number.isInteger(index) || !Number.isInteger(total) ||
+          (total as number) < 1 || (total as number) > MAX_MEDIA_CHUNKS ||
+          (index as number) < 0 || (index as number) >= (total as number) ||
+          typeof dataBase64 !== 'string' || dataBase64.length < 1 || dataBase64.length > MAX_MEDIA_SLICE_B64
+        ) return;
         let tx = pendingMedia.get(requestId);
+        if (tx && (tx.cid !== cid || tx.total !== total || tx.fromPeerId !== fromPeerId)) return;
         if (!tx) {
-          tx = { cid, total, slices: new Map() };
+          const timer = setTimeout(() => { pendingMedia.delete(requestId); }, MEDIA_TRANSFER_TIMEOUT_MS);
+          timer.unref?.();
+          tx = { cid, fromPeerId, total: total as number, slices: new Map(), timer };
           pendingMedia.set(requestId, tx);
         }
         try {
-          tx.slices.set(index, base64ToBytes(dataBase64));
+          const decoded = base64ToBytes(dataBase64);
+          if (decoded.byteLength > MEDIA_CHUNK_SLICE_BYTES) {
+            clearTimeout(tx.timer);
+            pendingMedia.delete(requestId);
+            return;
+          }
+          tx.slices.set(index as number, decoded);
         } catch {
+          clearTimeout(tx.timer);
           pendingMedia.delete(requestId);
           return;
         }
         if (tx.slices.size < tx.total) return;
+        clearTimeout(tx.timer);
         pendingMedia.delete(requestId);
         let len = 0;
         const parts: Uint8Array[] = [];
@@ -1316,12 +1838,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!p) return;
           parts.push(p);
           len += p.byteLength;
+          if (len > MAX_RELIC_BYTES) return;
         }
         const joined = new Uint8Array(len);
         let off = 0;
         for (const p of parts) { joined.set(p, off); off += p.byteLength; }
         const rel = [...relics.values()].find((r) => r.cid === cid);
-        void archiveStore.put(cid, joined, { ext: rel?.ext, title: rel?.title });
+        try {
+          const res = await archiveStore.put(cid, joined, { ext: rel?.ext, title: rel?.title });
+          if (!res.ok) return;
+        } catch {
+          return;
+        }
         return;
       }
       case 'mint_relic': {
@@ -1356,20 +1884,28 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return;
       }
       case 'chat_echo': {
+        if (!isPeerId(payload.targetPeerId) || payload.targetPeerId === fromPeerId || !Number.isSafeInteger(payload.targetEventSeq)) return;
+        const isNear = (uPos: Vec3) => {
+          const ePos = actorPos.get(fromPeerId);
+          return !ePos || Math.hypot(ePos.x - uPos.x, ePos.z - uPos.z) <= HEARING_LIMIT;
+        };
+        const upgraded = echoLedger.echo(payload.targetPeerId, payload.targetEventSeq as number, fromPeerId, now(), isNear);
         const target = chat.find((c) => c.peerId === payload.targetPeerId && c.seq === payload.targetEventSeq);
-        if (target && !target.echoedBy.has(fromPeerId)) {
+        if (target && now() - target.ts <= ECHO_WINDOW_MS && !target.echoedBy.has(fromPeerId)) {
           target.echoedBy.add(fromPeerId);
           target.echoCount = target.echoedBy.size;
-          if (target.echoCount >= 2) target.channel = 'chunk';
+          if (upgraded || target.echoCount >= 2) target.channel = 'chunk';
           recordPeerWitness(target.peerId, fromPeerId, 'chat_echo');
         }
         return;
       }
       case 'claim_transfer': {
         const claim = payload.claim as CoreSignedClaim | undefined;
-        if (!claim || !isCoreClaimAuthentic(claim)) return;
-        if (holderOfCoreClaim(claim) === peerId) {
-          heldClaims.set(claim.terms.claimId, claim);
+        if (!claim) return;
+        const res = receive(claimLedger, claim, peerId, fromPeerId, now());
+        if (res.receipt === 'added' || res.receipt === 'returned') {
+          claimLedger = res.ledger;
+          scheduleCitizenSave();
         }
         return;
       }
@@ -1377,23 +1913,45 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const claim = payload.claim as CoreSignedClaim | undefined;
         const requestId = String(payload.requestId ?? '');
         if (!claim || claim.terms.issuerPeerId !== peerId) return;
-        const last = claim.endorsements.at(-1);
-        const presentedOk = claim.terms.burnOnRedeem ? last?.to === peerId && last.from === fromPeerId : holderOfCoreClaim(claim) === fromPeerId;
-        if (!presentedOk || !isCoreClaimAuthentic(claim)) {
-          emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: false, rejectReason: 'invalid_chain' }, fromPeerId);
+        const appraisal = appraise(claimLedger, claim, peerId, fromPeerId, now());
+        if (!appraisal.ok) {
+          emit({
+            type: 'claim_redeem_ack',
+            claimId: claim.terms.claimId,
+            requestId,
+            accepted: false,
+            rejectReason: appraisal.reason,
+            ...(appraisal.counter ? { counter: appraisal.counter } : {}),
+          }, fromPeerId);
           return;
         }
-        const entry = issuedClaims.get(claim.terms.claimId);
-        if (!entry) {
+        if (appraisal.isRepeat) {
+          emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: true }, fromPeerId);
+          return;
+        }
+        if (claim.terms.kind === 'materials') {
+          if (materials < claim.terms.amount) {
+            emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: false, rejectReason: 'insufficient' }, fromPeerId);
+            return;
+          }
+          materials -= claim.terms.amount;
+          await saveMaterials();
+          if (claim.terms.burnOnRedeem) claimLedger = burn(claimLedger, claim);
+          scheduleCitizenSave();
+          touchPeerSocial(fromPeerId, { fulfilledDelta: 1 });
+          recordPeerWitness(peerId, fromPeerId, 'claim_redeem');
+          recordPeerWitness(fromPeerId, peerId, 'claim_redeem');
+          emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: true }, fromPeerId);
+          return;
+        }
+        if (claim.terms.kind === 'custom_pact' && !opts.onProxyPrompt) {
           emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: false, rejectReason: 'unavailable' }, fromPeerId);
           return;
         }
-        if (entry.burned) {
-          emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: false, rejectReason: 'already_burned', counter: entry.burned }, fromPeerId);
-          return;
-        }
-        if (claim.terms.expiresAt !== undefined && Date.now() >= claim.terms.expiresAt) {
-          emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: false, rejectReason: 'expired' }, fromPeerId);
+        const isRequesterTrusted = whitelistPeerIds.includes(fromPeerId) || reputation.isTrusted(fromPeerId);
+        const opinion = opinionOf(fromPeerId, subscriptionsNow(), now(), 'all');
+        if (priorityFor(schedulerToServeMode(schedulerMode), { score: reputation.standing(fromPeerId).score, isTrusted: isRequesterTrusted, opinion, hasClaim: true }) === null) {
+          emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: false, rejectReason: 'declined' }, fromPeerId);
           return;
         }
         const proxyCheck = budget.consumeProxyRequest();
@@ -1401,43 +1959,92 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: false, rejectReason: 'unavailable' }, fromPeerId);
           return;
         }
-        if (claim.terms.burnOnRedeem) entry.burned = claim;
+        const promptText = typeof payload.promptText === 'string' ? payload.promptText : '';
+        let answer: string | undefined;
+        if (claim.terms.kind === 'proxy_inference' || promptText) {
+          if (!opts.onProxyPrompt) {
+            emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: false, rejectReason: 'unavailable' }, fromPeerId);
+            return;
+          }
+          try {
+            const raw = await opts.onProxyPrompt(promptText, fromPeerId, claim, budget.config().maxTokensPerProxy);
+            const clean = stripThinking(raw).trim().slice(0, MAX_CHAT_LENGTH);
+            if (!clean) {
+              emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: false, rejectReason: 'unavailable' }, fromPeerId);
+              return;
+            }
+            answer = clean;
+          } catch {
+            emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: false, rejectReason: 'unavailable' }, fromPeerId);
+            return;
+          }
+        }
+        if (claim.terms.burnOnRedeem) claimLedger = burn(claimLedger, claim);
+        scheduleCitizenSave();
+        reputation.noteServed(fromPeerId);
+        touchPeerSocial(fromPeerId, { fulfilledDelta: 1 });
         recordPeerWitness(peerId, fromPeerId, 'claim_redeem');
         recordPeerWitness(fromPeerId, peerId, 'claim_redeem');
-        const promptText = typeof payload.promptText === 'string' ? payload.promptText : '';
-        const answer = promptText
-          ? (await (opts.onProxyPrompt?.(promptText, fromPeerId, claim, budget.config().maxTokensPerProxy) ?? Promise.resolve(`[${displayName}] Accepted claim ${claim.terms.claimId} for: ${promptText.slice(0, 80)}`)))
-          : undefined;
+        if (answer && requestId) emitReplyChat(answer, requestId, 'proximity');
         emit({ type: 'claim_redeem_ack', claimId: claim.terms.claimId, requestId, accepted: true, ...(answer && { responseText: answer }) }, fromPeerId);
         return;
       }
       case 'claim_redeem_ack': {
         const requestId = String(payload.requestId ?? '');
         const waiter = pendingRedeems.get(requestId);
-        if (!waiter) return;
-        clearTimeout(waiter.timer);
-        pendingRedeems.delete(requestId);
+        const held = heldClaimById(String(payload.claimId));
         if (payload.accepted) {
-          const held = heldClaims.get(String(payload.claimId));
-          if (held?.terms.burnOnRedeem) heldClaims.delete(held.terms.claimId);
-          waiter.resolve({ ok: true, data: { claimId: payload.claimId, accepted: true, responseText: payload.responseText } });
+          if (held?.terms.burnOnRedeem) {
+            claimLedger = dropHolding(claimLedger, held);
+            scheduleCitizenSave();
+          }
+          if (held?.terms.kind === 'materials') {
+            materials = Math.min(1024, materials + held.terms.amount);
+            void saveMaterials();
+          }
+          if (waiter) {
+            clearTimeout(waiter.timer);
+            pendingRedeems.delete(requestId);
+            waiter.resolve({ ok: true, data: { claimId: payload.claimId, accepted: true, responseText: payload.responseText } });
+          }
         } else {
-          waiter.resolve({
-            ok: false,
-            error: String(payload.rejectReason ?? 'declined'),
-            data: payload.counter ? { counter: payload.counter } : undefined,
-          });
+          const rawCounter = payload.counter as CoreSignedClaim | undefined;
+          const validCounter = held && rawCounter && findCoreClaimConflict(rawCounter, held) && isCoreClaimAuthentic(rawCounter)
+            ? rawCounter
+            : undefined;
+          if (held && (validCounter || payload.rejectReason)) {
+            claimLedger = patchHolding(claimLedger, held, {
+              ...(payload.rejectReason ? { rejected: payload.rejectReason as never } : {}),
+              ...(validCounter ? { counter: validCounter } : {}),
+            });
+            touchPeerSocial(fromPeerId, { defaultedDelta: 1, bump: false });
+            scheduleCitizenSave();
+          }
+          if (waiter) {
+            clearTimeout(waiter.timer);
+            pendingRedeems.delete(requestId);
+            waiter.resolve({
+              ok: false,
+              error: String(payload.rejectReason ?? 'declined'),
+              data: validCounter ? { counter: validCounter } : (payload.counter ? { counter: payload.counter } : undefined),
+            });
+          }
         }
         return;
       }
-      case 'trust_list':
-        if (Array.isArray(payload.entries)) creditLists.set(fromPeerId, payload.entries as CreditAttestationEntry[]);
+      case 'trust_list': {
+        if (!Array.isArray(payload.entries)) return;
+        const cleanEntries = (payload.entries as CreditAttestationEntry[])
+          .slice(0, 100)
+          .filter((e) =>
+            !!e && isPeerId(e.target) && e.target !== fromPeerId && (e.stance === 1 || e.stance === -1) &&
+            (e.tag === undefined || (e.stance === 1 ? e.tag === 'reliable' : e.tag === 'defaulted' || e.tag === 'low_quality_host' || e.tag === 'raider' || e.tag === 'vandal')));
+        creditLists.set(fromPeerId, cleanEntries);
+        scheduleCitizenSave();
         return;
-      case 'dispute':
-        disputes.push(payload);
-        if (disputes.length > 50) disputes.shift();
-        return;
+      }
       case 'blueprint_placed': {
+        if (isWebRtc) return;
         const prop = payload.prop as Partial<PropRecord> | undefined;
         if (!prop?.id || !prop.pos || !prop.chunk) return;
         props.set(prop.id, {
@@ -1447,14 +2054,15 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           pos: prop.pos,
           chunk: prop.chunk,
           activationState: prop.activationState === 'blueprint' ? 'blueprint' : 'active',
-          lastWitnessedAt: Date.now(),
-          createdAt: Date.now(),
+          lastWitnessedAt: now(),
+          createdAt: now(),
           creatorPeerId: fromPeerId,
           resonators: new Set([fromPeerId]),
         });
         return;
       }
       case 'place_voxel': {
+        if (isWebRtc) return;
         const [vx, vy, vz, mat] = [Number(payload.x), Number(payload.y), Number(payload.z), Number(payload.material)];
         if ([vx, vy, vz, mat].every((n) => Number.isInteger(n) && n >= 0 && n <= 15)) {
           const key = `${String(payload.chunk ?? currentChunk)}:${vx}:${vy}:${vz}`;
@@ -1473,23 +2081,47 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return;
       }
       case 'service_vouch': {
-        if (isPeerId(payload.providerPeerId)) recordPeerWitness(payload.providerPeerId, fromPeerId, 'service_vouch');
+        if (isPeerId(payload.providerPeerId)) {
+          const svcKind = payload.serviceKind === 'chunk_seed' ? 'chunk_seed' : 'proxy_inference';
+          reputation.record({
+            voucher: fromPeerId,
+            provider: payload.providerPeerId,
+            kind: svcKind,
+            seq: env.seq,
+            at: now(),
+          });
+          recordPeerWitness(payload.providerPeerId, fromPeerId, 'service_vouch');
+          touchPeerSocial(fromPeerId, { bump: false, fulfilledDelta: 1 });
+          scheduleCitizenSave();
+        }
         return;
       }
       case 'artifact_create': {
         const raw = payload.artifact as Omit<SemanticArtifact, 'recentWitnesses' | 'historyTail'> | undefined;
         if (!raw || raw.creatorPeerId !== fromPeerId) return;
-        const created = validateAndCreateArtifact({ ...raw, now: now() }, artifacts.values());
-        if (created.ok) artifacts.set(created.artifact.artifactId, created.artifact);
+        const tnow = now();
+        const recent = (artifactBurstByPeer.get(fromPeerId) ?? []).filter((ts) => tnow - ts < 5 * 60_000);
+        const created = validateAndCreateArtifact({ ...raw, now: tnow }, artifacts.values());
+        if (!created.ok) return;
+        const powBits = resolvePowBits();
+        if (shouldRequireArtifactPow(recent, tnow) && powBits > 0) {
+          const pow = payload.pow as { nonce?: string; bits?: number } | undefined;
+          if (!pow?.nonce || (pow.bits ?? 0) < powBits) return;
+          if (!(await verifyPow(powChallengeForArtifact(created.artifact.artifactId, fromPeerId), pow.nonce, powBits))) return;
+        }
+        artifactBurstByPeer.set(fromPeerId, [...recent, tnow]);
+        artifacts.set(created.artifact.artifactId, created.artifact);
         return;
       }
       case 'artifact_mutate': {
         const existing = findArtifact(String(payload.artifactId ?? ''));
         if (!existing) return;
+        const bailClaim = payload.attachedClaim as CoreSignedClaim | undefined;
+        if (isConstraintViolated(existing, existing.pos ?? actorPos.get(fromPeerId), bailClaim)) return;
         const nextText = String(payload.newStateText ?? '');
         const res = mutateArtifactIfAllowed(existing, {
           actorPeerId: fromPeerId,
-          actorName: typeof payload.lastActorName === 'string' ? payload.lastActorName : cards.get(fromPeerId)?.displayName,
+          actorName: typeof payload.lastActorName === 'string' ? payload.lastActorName : cardOfPeer(fromPeerId)?.displayName,
           actionVerb: String(payload.actionVerb ?? 'update'),
           activityKind: typeof payload.activityKind === 'string' ? payload.activityKind : inferActivityKind(nextText, existing.catalogId),
           microGeo: payload.microGeo as SemanticArtifact['microGeo'],
@@ -1509,6 +2141,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!existing) return;
         const targetKind = payload.targetKind as ArtifactParentKind;
         const targetId = String(payload.targetId ?? '');
+        if (targetKind === 'chunk_ground' && isConstraintViolated(existing, payload.pos as Vec3 | undefined)) return;
         const res = transferArtifactIfAllowed(existing, targetKind, targetId, payload.pos as Vec3 | undefined, artifactDistance(existing, fromPeerId), artifacts.values(), now(), fromPeerId);
         if (res.ok) {
           artifacts.set(res.artifact.artifactId, res.artifact);
@@ -1530,7 +2163,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const sPos = payload.pos as Vec3 | undefined;
         const radiusM = Number(payload.radiusM) || 16;
         if (!sPos || Math.hypot(sPos.x - pos.x, sPos.z - pos.z) > radiusM) return;
-        const actorName = cards.get(fromPeerId)?.displayName ?? remoteActors.get(fromPeerId)?.displayName ?? fromPeerId.slice(0, 8);
+        const actorName = cardOfPeer(fromPeerId)?.displayName ?? actorOfPeer(fromPeerId)?.displayName ?? fromPeerId.slice(0, 8);
         recentSounds.push({
           kind: String(payload.kind ?? 'noise'),
           actorPeerId: fromPeerId,
@@ -1546,7 +2179,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       case 'distress_call': {
         const sPos = (payload.pos as Vec3 | undefined) ?? actorPos.get(fromPeerId) ?? pos;
-        const actorName = cards.get(fromPeerId)?.displayName ?? remoteActors.get(fromPeerId)?.displayName ?? fromPeerId.slice(0, 8);
+        const actorName = cardOfPeer(fromPeerId)?.displayName ?? actorOfPeer(fromPeerId)?.displayName ?? fromPeerId.slice(0, 8);
         recentSounds.push({
           kind: 'distress',
           actorPeerId: fromPeerId,
@@ -1599,8 +2232,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       case 'revive_actor': {
         if (String(payload.targetActorId ?? '') !== actorId) return;
-        if (vitals.state !== 'downed' && vitals.hp > 0) return;
         const itemId = String(payload.itemId ?? '');
+        if (!canReviveItem(itemId)) return;
+        const rPos = payload.pos as Vec3 | undefined;
+        if (!rPos || !isFiniteCoord(rPos.x) || !isFiniteCoord(rPos.z)) return;
+        if (Math.hypot(rPos.x - pos.x, rPos.z - pos.z) > REVIVE_RANGE_SLACK_M) return;
+        if (vitals.state !== 'downed' && vitals.hp > 0) return;
         vitals = {
           hp: itemId === 'bandage' ? 40 : 25,
           hunger: Math.max(vitals.hunger, itemId === 'bandage' ? 20 : 35),
@@ -1670,11 +2307,28 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       case 'ritual_pulse': {
         const prop = props.get(String(payload.blueprintPropId ?? ''));
-        if (prop) {
-          prop.resonators.add(fromPeerId);
-          if (prop.resonators.size >= 3) {
-            prop.activationState = 'active';
-            for (const member of prop.resonators) recordPeerWitness(member, fromPeerId, 'ritual');
+        if (!prop || prop.activationState === 'active') return;
+        const pulseActorId = typeof payload.actorId === 'string' && payload.actorId ? payload.actorId : `${fromPeerId.slice(0, 24)}:self`;
+        const senderPos = remoteActors.get(pulseActorId)?.pos ?? actorPos.get(fromPeerId);
+        if (senderPos && Math.hypot(senderPos.x - prop.pos.x, senderPos.z - prop.pos.z) > RITUAL_RADIUS + RITUAL_POSITION_SLACK_M) return;
+        const tnow = now();
+        ritualTracker.pulse(prop.id, pulseActorId, tnow + RITUAL_REMOTE_TTL_MS);
+        const { present, heldMs } = ritualTracker.read(prop.id, RESONATORS, tnow);
+        prop.resonators = new Set(present);
+        if (present.length >= RESONATORS && heldMs >= RITUAL_HOLD_MS) {
+          prop.activationState = 'active';
+          ritualTracker.forget(prop.id);
+          for (const member of present) {
+            const mp = remoteActors.get(member)?.ownerPeerId ?? fromPeerId;
+            recordPeerWitness(mp, fromPeerId, 'ritual');
+          }
+          if (isWebRtc) {
+            writeChunkRecord(prop.chunk, 'activations', {
+              id: prop.id,
+              resonators: present.slice(0, 12),
+              activatorPeerId: peerId,
+              createdAt: tnow,
+            });
           }
         }
         return;
@@ -1684,25 +2338,51 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return;
       case 'ballot_create': {
         const poll = payload.poll as BallotPoll | undefined;
-        if (poll && poll.pollId) ballotPolls.set(poll.pollId, poll);
+        if (!poll?.pollId) return;
+        const bits = resolvePowBits();
+        if (bits > 0) {
+          if (!poll.pow || poll.pow.bits < bits) return;
+          if (!(await verifyPow(powChallengeForBallot(poll.pollId, poll.creatorMasterId), poll.pow.nonce, bits))) return;
+        }
+        ballotPolls.set(poll.pollId, poll);
         return;
       }
       case 'ballot_commit': {
         const commit = payload.commit as BallotCommit | undefined;
-        if (commit && commit.pollId && commit.masterId) ballotCommits.set(`${commit.pollId}:${commit.masterId}`, commit);
+        if (!commit?.pollId || !commit.masterId) return;
+        const poll = ballotPolls.get(commit.pollId);
+        const key = `${commit.pollId}:${commit.masterId}`;
+        if (!canAcceptBallotCommit(poll, commit, ballotCommits.get(key), now())) return;
+        const bits = resolvePowBits();
+        if (bits > 0) {
+          if (!commit.pow || commit.pow.bits < bits) return;
+          if (!(await verifyPow(powChallengeForVote(commit.pollId, commit.masterId), commit.pow.nonce, bits))) return;
+        }
+        ballotCommits.set(key, commit);
         return;
       }
       case 'ballot_reveal': {
         const reveal = payload.reveal as BallotReveal | undefined;
-        if (reveal && reveal.pollId && reveal.masterId) ballotReveals.set(`${reveal.pollId}:${reveal.masterId}`, reveal);
+        if (!reveal?.pollId || !reveal.masterId) return;
+        const poll = ballotPolls.get(reveal.pollId);
+        if (!canAcceptBallotReveal(poll, reveal, now())) return;
+        ballotReveals.set(`${reveal.pollId}:${reveal.masterId}`, reveal);
         return;
       }
       case 'checkpoint_publish': {
         const cp = payload.checkpoint as ChunkCheckpoint | undefined;
-        if (cp && verifyCheckpoint(cp).ok) {
-          checkpoints.push(cp);
-          if (checkpoints.length > 16) checkpoints.shift();
-        }
+        if (!cp || !verifyCheckpoint(cp).ok) return;
+        const tallies = await Promise.all([...ballotPolls.values()].map((p) => tallyBallot(p, [...ballotCommits.values()], [...ballotReveals.values()])));
+        const { merkleRoot } = await computeChunkMerkleRoot({
+          chunkKey: cp.chunkKey,
+          artifacts: [...artifacts.values()].filter((a) => !a.pos || chunkAtPos(a.pos) === cp.chunkKey),
+          props: [...props.values()].filter((p) => chunkAtPos(p.pos) === cp.chunkKey).map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
+          containers: [...containers.values()].filter((c) => c.chunk === cp.chunkKey),
+          ballotTallies: tallies,
+        });
+        if (!verifyCheckpoint(cp, merkleRoot).ok) return;
+        checkpoints.push(cp);
+        if (checkpoints.length > 16) checkpoints.shift();
         return;
       }
       case 'start_haul': {
@@ -1721,9 +2401,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (haul && haul.leaderId !== fromPeerId && !haul.helperIds.includes(fromPeerId)) haul.helperIds.push(fromPeerId);
         return;
       }
-      case 'leave_haul':
+      case 'leave_haul': {
+        const artifactId = String(payload.artifactId ?? '');
+        const haul = daemonHauls.get(artifactId);
+        if (!haul) return;
+        if (haul.leaderId === fromPeerId) daemonHauls.delete(artifactId);
+        else haul.helperIds = haul.helperIds.filter((id) => id !== fromPeerId);
+        return;
+      }
       case 'finish_haul': {
-        daemonHauls.delete(String(payload.artifactId ?? ''));
+        const artifactId = String(payload.artifactId ?? '');
+        const haul = daemonHauls.get(artifactId);
+        if (haul?.leaderId === fromPeerId) daemonHauls.delete(artifactId);
         return;
       }
       case 'haul_pose': {
@@ -1826,21 +2515,43 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     noteFirstSeen(fromPeerId);
     presenceScores.set(fromPeerId, (presenceScores.get(fromPeerId) ?? 0) + 1);
     if (packet.isStaggered) poiseTracker.observeStagger(packet.actorId, true);
-    const prevRemote = remoteActors.get(fromPeerId);
-    // Resident agents and sprites share the owner peerId. Keep nearby/vitals pinned to `:self`.
-    if (prevRemote?.actorId.endsWith(':self') && !packet.actorId.endsWith(':self')) return;
+    const tnow = now();
+    if (tnow - lastPoiseCheckAt >= 1_000) {
+      lastPoiseCheckAt = tnow;
+      const desynced = poiseTracker.checkDesyncs(tnow);
+      for (const violatorActorId of desynced) {
+        const va = remoteActors.get(violatorActorId);
+        const violatorPeer = va?.ownerPeerId ?? fromPeerId;
+        incidents.push(buildIncidentEvidence({
+          id: `desync_${violatorActorId}_${tnow}`,
+          kind: 'combat_desync',
+          perpetratorPeerId: violatorPeer,
+          targetId: violatorActorId,
+          chunk: currentChunk,
+          pos: va?.pos ?? { x: 0, y: 0, z: 0 },
+          eventSeq: 0,
+          eventSignature: 'poise_witness',
+          detail: `${violatorActorId} missed expected stagger window`,
+          ts: tnow,
+        }));
+        if (incidents.length > 60) incidents.shift();
+        trustNet.recordSignal(peerId, violatorPeer, true);
+      }
+    }
+    const prevRemote = remoteActors.get(packet.actorId);
     const downed = packet.vitalState === 'downed' || packet.hp === 0;
     const illegalDownedMove = !!prevRemote && downed && Math.hypot(packet.pos.x - prevRemote.pos.x, packet.pos.z - prevRemote.pos.z) > 0.45;
     const keptPos = illegalDownedMove && prevRemote ? prevRemote.pos : packet.pos;
-    if (!illegalDownedMove) actorPos.set(fromPeerId, { ...packet.pos });
-    remoteActors.set(fromPeerId, {
+    if (!illegalDownedMove && packet.actorId.endsWith(':self')) actorPos.set(fromPeerId, { ...packet.pos });
+    remoteActors.set(packet.actorId, {
       actorId: packet.actorId,
+      ownerPeerId: fromPeerId,
       displayName: packet.displayName,
       kind: packet.kind,
       pos: { ...keptPos },
       anim: packet.anim,
       pose: poseNameFromPacket(packet.pose),
-      lastSeen: now(),
+      lastSeen: tnow,
       hp: packet.hp,
       hunger: packet.hunger,
       vitalState: packet.vitalState ?? (packet.hp === 0 ? 'downed' : 'healthy'),
@@ -1848,6 +2559,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   });
   const offLinkUp = extTransport.onLinkUp?.((remotePeerId, meta) => {
     noteFirstSeen(remotePeerId);
+    if (!peerJoinedAt.has(remotePeerId)) peerJoinedAt.set(remotePeerId, now());
     emit({ type: 'agent_card', card: myCard() }, remotePeerId);
     if (extTransport.sendTransform) extTransport.sendTransform(myTransform());
     for (const chunk of chunks) {
@@ -1860,19 +2572,23 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
   });
   const offLinkDown = extTransport.onLinkDown?.((remotePeerId) => {
-    remoteActors.delete(remotePeerId);
+    for (const [k, a] of remoteActors) {
+      if (a.ownerPeerId === remotePeerId) remoteActors.delete(k);
+    }
     actorPos.delete(remotePeerId);
+    peerJoinedAt.delete(remotePeerId);
   });
 
   // ---------- MCP Resources ----------
   const readResource = (uri: string): unknown => {
+    flushPendingChunkViews();
     const clean = uri.split('?')[0];
     switch (clean) {
       case 'town://self': {
         regenVitals();
         const myHaul = [...daemonHauls.values()].find((h) => h.leaderId === peerId || h.helperIds.includes(peerId));
-        const weakened = vitals.state === 'weakened' || vitals.hp < 20 || vitals.hunger <= 0;
-        const canSprint = vitals.state !== 'downed' && vitals.hp >= 30 && vitals.hunger >= 30;
+        const weakened = vitals.state === 'weakened' || vitals.hp < WEAK_HP || vitals.hunger <= 0;
+        const canSprint = vitals.state !== 'downed' && vitals.hp >= SPRINT_LOCK && vitals.hunger >= SPRINT_LOCK;
         const haulEval = myHaul && findArtifact(myHaul.artifactId)
           ? evaluateHaulPhysics({
             massKg: resolveArtifactPhysics(findArtifact(myHaul.artifactId)!).massKg,
@@ -1882,7 +2598,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           })
           : null;
         return {
-          peerId, actorId, displayName, chunk: currentChunk, pos, materials, schedulerMode, isLighthouse: !!opts.lighthouse,
+          peerId, actorId, displayName, chunk: currentChunk, pos, materials, schedulerMode, isLighthouse: isLighthouseNow(), isQuizzable: isQuizzableNow,
           budget: budget.remaining(), metabolism: metabolismOf(peerId),
           inventory, heldItemId: heldItemIdOf(inventory) ?? null, poise: Math.round(poise), stamina: Math.round(stamina), isStaggered: isStaggered(),
           vitals,
@@ -1966,16 +2682,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           selfPeerId: peerId,
           limit: 8,
         });
+        evictStaleActors();
         return opts.transport.peers()
           .map((id) => {
-            const ra = remoteActors.get(id);
+            const ra = actorOfPeer(id);
+            const card = cardOfPeer(id);
             const dist = ra?.pos ? Math.hypot(ra.pos.x - pos.x, ra.pos.z - pos.z) : null;
             return {
               peerId: id,
-              actorId: ra?.actorId ?? cards.get(id)?.actorId ?? null,
-              displayName: cards.get(id)?.displayName ?? ra?.displayName ?? null,
+              actorId: ra?.actorId ?? card?.actorId ?? null,
+              displayName: card?.displayName ?? ra?.displayName ?? null,
               kind: ra?.kind ?? null,
-              card: cards.get(id) ?? null,
+              card: card ?? null,
               pos: actorPos.get(id) ?? null,
               anim: ra?.anim ?? null,
               pose: ra?.pose ?? 'stand',
@@ -2055,16 +2773,20 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'town://chat': {
         const limitMatch = /limit=(\d+)/.exec(uri);
         const limit = Math.min(100, Math.max(1, Number(limitMatch?.[1] ?? 30)));
-        return chat.slice(-limit).map((c) => ({ ...c, echoedBy: undefined }));
+        return chat.slice(-limit).map((c) => ({
+          ...c,
+          echoedBy: undefined,
+          untrustedWorldText: fenceWorldText('chat', c.text, 200),
+        }));
       }
       case 'town://board':
         return board.slice(-30);
       case 'town://ruins':
-        return [...props.values()].filter((p) => Date.now() - p.lastWitnessedAt >= DAY_FRESH_MS);
+        return [...props.values()].filter((p) => now() - p.lastWitnessedAt >= DAY_FRESH_MS);
       case 'town://claims':
         return {
-          held: [...heldClaims.values()],
-          issued: [...issuedClaims.values()].map((i) => ({ claimId: i.claim.terms.claimId, burned: !!i.burned, terms: i.claim.terms })),
+          held: claimLedger.holdings.map((h) => h.claim),
+          issued: claimLedger.issued.map((i) => ({ claimId: i.claim.terms.claimId, burned: !!i.burned, terms: i.claim.terms })),
         };
       case 'town://credit':
         return {
@@ -2108,7 +2830,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const chunkAnimals = [...animals.values()].filter((a) => a.chunkKey === currentChunk);
         const online = [
           { peerId, isDaemon: true },
-          ...opts.transport.peers().map((id) => ({ peerId: id, isDaemon: cards.get(id)?.runtime === 'headless_mcp' })),
+          ...opts.transport.peers().map((id) => ({ peerId: id, isDaemon: cardOfPeer(id)?.runtime === 'headless_mcp' })),
         ];
         return {
           chunk: currentChunk,
@@ -2141,11 +2863,32 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           }),
         };
       }
-      case 'town://memory':
+      case 'town://memory': {
+        const qs = uri.includes('?') ? new URLSearchParams(uri.slice(uri.indexOf('?') + 1)) : null;
+        const q = qs?.get('q')?.trim() ?? '';
+        const limit = Math.max(1, Math.min(MAX_DAEMON_MEMORY, Number(qs?.get('limit')) || MAX_DAEMON_MEMORY));
+        const nearbyPeerIds = [...new Set([...remoteActors.values()].map((a) => a.ownerPeerId))];
+        const entries = q
+          ? retrieveMemories<CoreEpisode & { raw: DaemonMemoryEntry }>(
+              episodicMemory.map((m) => ({
+                id: m.id,
+                at: m.ts,
+                kind: m.kind,
+                entities: m.entities ?? [],
+                ...(m.chunk ? { chunk: m.chunk } : {}),
+                importance: m.importance,
+                text: m.summary,
+                raw: m,
+              })),
+              { text: q, nearbyPeerIds, chunk: currentChunk, now: now(), limit },
+            ).map((s) => s.episode.raw)
+          : episodicMemory.slice(-limit);
         return {
           count: episodicMemory.length,
-          entries: episodicMemory.slice(-MAX_DAEMON_MEMORY),
+          entries,
+          socialLedger,
         };
+      }
       default:
         return null;
     }
@@ -2188,40 +2931,83 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, eventSeq: env.seq, data: { chunk: currentChunk, pos } };
       }
       case 'use_portal': {
+        flushPendingChunkViews();
+        settleVitals();
+        if (vitals.state === 'downed') return { ok: false, error: 'downed' };
         const portalId = String(args.portalId ?? '');
         if (!portalId) return { ok: false, error: 'invalid_portal_id' };
-        const env = emit({ type: 'portal_transit', actorId, portalId, fromPos: pos, toPos: { x: 0, y: 0, z: -16 } });
-        pos = { x: 0, y: 0, z: -16 };
-        currentChunk = '0_0';
-        return { ok: true, eventSeq: env.seq };
+        const anchor = portals.get(portalId);
+        if (!anchor || anchor.activationState === 'blueprint') return { ok: false, error: 'portal_not_found' };
+        const dSrc = Math.hypot(pos.x - anchor.sourcePos.x, pos.z - anchor.sourcePos.z);
+        const dTgt = Math.hypot(pos.x - anchor.targetPos.x, pos.z - anchor.targetPos.z);
+        const fromPos = dSrc <= dTgt ? anchor.sourcePos : anchor.targetPos;
+        const toPos = dSrc <= dTgt ? anchor.targetPos : anchor.sourcePos;
+        if (!isValidTransit({ fromPos, toPos }, anchor, pos)) return { ok: false, error: 'invalid_transit' };
+        const env = emit({ type: 'portal_transit', actorId, portalId, fromPos: { ...fromPos }, toPos: { ...toPos } });
+        pos = { ...toPos };
+        visualPos = { ...toPos };
+        currentChunk = chunkAtPos(toPos);
+        return { ok: true, eventSeq: env.seq, data: { chunk: currentChunk, pos } };
       }
       case 'say': {
-        const text = typeof args.text === 'string' ? stripThinking(args.text).trim().slice(0, 200) : '';
+        const text = typeof args.text === 'string' ? stripThinking(args.text).trim().slice(0, MAX_CHAT_LENGTH) : '';
         if (!text) return { ok: false, error: 'empty_text' };
         const onMic = isNearActiveMic(pos, visibleArtifacts());
         if (args.channel === 'chunk' && !onMic) {
           return { ok: false, error: 'direct_chunk_chat_disabled: stand near plaza_microphone, ring_bell, or use echo_chat' };
         }
         const channel = onMic ? 'chunk' as const : 'proximity' as const;
-        const finalText = onMic && !text.startsWith('🎙') ? `🎙 ${text}`.slice(0, 200) : text;
-        const env = emit({ type: 'chat', actorId, channel, text: finalText, pos, ...(args.replyToSeq ? { replyToEventId: String(args.replyToSeq) } : {}) });
-        chat.push({ peerId, actorId, name: displayName, text: finalText, channel, seq: env.seq, ts: env.timestamp, echoCount: 0, echoedBy: new Set() });
+        const finalText = onMic && !text.startsWith('🎙') ? `🎙 ${text}`.slice(0, MAX_CHAT_LENGTH) : text;
+        const replyToEventId = typeof args.replyToEventId === 'string' && args.replyToEventId.trim()
+          ? args.replyToEventId.trim().slice(0, MAX_REQUEST_ID_LENGTH)
+          : (args.replyToSeq !== undefined && args.replyToSeq !== null && args.replyToSeq !== '' ? String(args.replyToSeq) : undefined);
+        const env = emit({
+          type: 'chat',
+          actorId,
+          channel,
+          text: finalText,
+          pos,
+          ...(replyToEventId ? { replyToEventId } : {}),
+          ...(isQuizzableNow ? { isQuizzable: true as const } : {}),
+        });
+        chat.push({
+          peerId,
+          actorId,
+          name: displayName,
+          kind: 'agent',
+          text: finalText,
+          channel,
+          seq: env.seq,
+          ts: env.timestamp,
+          echoCount: 0,
+          echoedBy: new Set(),
+          pos: { ...pos },
+          ...(replyToEventId ? { replyToEventId } : {}),
+        });
+        if (chat.length > 100) chat.shift();
         return { ok: true, eventSeq: env.seq };
       }
       case 'echo_chat': {
         if (!isPeerId(args.targetPeerId) || args.targetPeerId === peerId || !Number.isSafeInteger(args.targetSeq)) {
           return { ok: false, error: 'invalid_echo_target' };
         }
+        const target = chat.find((c) => c.peerId === args.targetPeerId && c.seq === args.targetSeq);
+        if (!target || now() - target.ts > ECHO_WINDOW_MS) {
+          return { ok: false, error: 'echo_target_not_found_or_expired' };
+        }
         recordPeerWitness(args.targetPeerId, peerId, 'chat_echo');
-        const env = emit({ type: 'chat_echo', targetPeerId: args.targetPeerId, targetEventSeq: args.targetSeq });
+        const env = emit({ type: 'chat_echo', targetPeerId: args.targetPeerId, targetEventSeq: args.targetSeq as number });
         return { ok: true, eventSeq: env.seq };
       }
       case 'ring_bell': {
-        const waitMs = Math.max(0, lastBellAt + BELL_COOLDOWN_MS - Date.now());
+        if (Math.hypot(pos.x - BELL_LANDMARK_POS.x, pos.z - BELL_LANDMARK_POS.z) > BELL_REACH_M + BELL_SLACK_M) {
+          return { ok: false, error: 'too_far_from_bell' };
+        }
+        const waitMs = Math.max(0, lastBellAt + BELL_COOLDOWN_MS - now());
         if (waitMs > 0) return { ok: false, error: 'bell_cooldown', cooldownMs: waitMs };
         const text = typeof args.text === 'string' ? stripThinking(args.text).trim().slice(0, 80) : '';
         if (!text) return { ok: false, error: 'empty_text' };
-        lastBellAt = Date.now();
+        lastBellAt = now();
         const env = emit({ type: 'bell_broadcast', actorId, text, chunk: '0_0' });
         return { ok: true, eventSeq: env.seq };
       }
@@ -2244,8 +3030,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           });
           return { ok: true, eventSeq: env.seq, data: { noteId: note.id } };
         }
-        const env = emit({ type: 'bulletin_post', note });
-        return { ok: true, eventSeq: env.seq, data: { noteId: note.id } };
+        return { ok: true, data: { noteId: note.id } };
       }
       case 'answer_library': {
         const questionId = String(args.questionId ?? '');
@@ -2269,40 +3054,64 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           });
           return { ok: true, eventSeq: env.seq };
         }
-        const env = emit({ type: 'library_answer', questionId, answer });
-        return { ok: true, eventSeq: env.seq };
+        return { ok: true, data: { answerId } };
       }
       case 'restore_ruin': {
         const targetId = String(args.targetId ?? '');
         const targetKind = args.targetKind === 'note' ? 'note' : 'prop';
         if (!targetId) return { ok: false, error: 'invalid_target_id' };
-        const prop = props.get(targetId);
+        const prop = targetKind === 'prop' ? props.get(targetId) : undefined;
+        const note = targetKind === 'note' ? board.find((n) => n.id === targetId) : undefined;
+        if (!prop && !note) return { ok: false, error: 'target_not_found' };
+        if (prop && Math.hypot(pos.x - prop.pos.x, pos.z - prop.pos.z) > INTERACT_REACH_M + 2) {
+          return { ok: false, error: 'too_far' };
+        }
+        const tnow = now();
+        if (prop && tnow - prop.lastWitnessedAt < WITNESS_INTERVAL_MS) {
+          return { ok: false, error: 'witness_cooldown' };
+        }
         let stage = 'fresh';
         if (prop) {
           const isCreator = prop.creatorPeerId === peerId;
-          prop.lastWitnessedAt = computeSelfRestoreTimestamp(prop.lastWitnessedAt, now(), isCreator);
+          prop.lastWitnessedAt = computeSelfRestoreTimestamp(prop.lastWitnessedAt, tnow, isCreator);
           if (!isCreator) recordPeerWitness(prop.creatorPeerId, peerId, 'restore_or_mutate');
           stage = decayStageOf(prop.lastWitnessedAt, prop.creatorPeerId);
         }
         materials = Math.min(1024, materials + 16);
         await saveMaterials();
         if (isWebRtc) {
-          writeChunkRecord(currentChunk, 'witness', {
+          writeChunkRecord(prop?.chunk ?? currentChunk, 'witness', {
             id: `${targetId}:${peerId.slice(0, 12)}`,
             targetId,
             targetKind,
             witnessPeerId: peerId,
-            createdAt: now(),
+            createdAt: tnow,
           });
         }
-        const env = emit({ type: 'restore_memory', targetKind, targetId, chunk: currentChunk });
+        const env = emit({ type: 'restore_memory', targetKind, targetId, chunk: prop?.chunk ?? currentChunk });
         return { ok: true, eventSeq: env.seq, data: { materials, stage, lastWitnessedAt: prop?.lastWitnessedAt } };
       }
       case 'build_blueprint': {
         if (!isBlueprintId(args.blueprintId) || !isFiniteCoord(args.x) || !isFiniteCoord(args.z)) {
           return { ok: false, error: 'invalid_blueprint_args' };
         }
+        const rotY = typeof args.rotY === 'number' && Number.isFinite(args.rotY) ? args.rotY : 0;
         const spec = BLUEPRINT_SPECS[args.blueprintId];
+        const targetPos = { x: args.x, y: 0, z: args.z };
+        const targetChunk = chunkAtPos(targetPos);
+        if (Math.hypot(pos.x - args.x, pos.z - args.z) > BUILD_REACH_M) return { ok: false, error: 'too_far' };
+        const ownProps = [...props.values()].filter((p) => p.creatorPeerId === peerId);
+        const tnow = now();
+        const quota = isLighthouseNow() ? LIGHTHOUSE_BUILD_QUOTA : BUILD_QUOTA;
+        if (ownProps.length >= quota) return { ok: false, error: 'build_quota_exceeded' };
+        if (ownProps.filter((p) => tnow - p.createdAt < 60_000).length >= BUILDS_PER_MINUTE) {
+          return { ok: false, error: 'build_rate_limited' };
+        }
+        const bx = args.x as number;
+        const bz = args.z as number;
+        if (spec.kind === 'prefab' && [...props.values()].some((p) => p.chunk === targetChunk && Math.hypot(p.pos.x - bx, p.pos.z - bz) < 0.75)) {
+          return { ok: false, error: 'spot_occupied' };
+        }
         if (materials < spec.materialCost) return { ok: false, error: 'insufficient_materials' };
         materials -= spec.materialCost;
         await saveMaterials();
@@ -2311,11 +3120,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           id,
           kind: spec.id,
           label: typeof args.label === 'string' ? args.label.slice(0, 24) : spec.label,
-          pos: { x: args.x, y: 0, z: args.z },
-          chunk: currentChunk,
+          pos: targetPos,
+          chunk: targetChunk,
           activationState: spec.requiresRitual ? 'blueprint' : 'active',
-          lastWitnessedAt: now(),
-          createdAt: now(),
+          lastWitnessedAt: tnow,
+          createdAt: tnow,
           creatorPeerId: peerId,
           resonators: new Set([peerId]),
         };
@@ -2323,23 +3132,23 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const cells = spec.kind === 'voxel' ? blueprintCells(spec.id, typeof args.palette === 'string' ? args.palette : undefined) : [];
         if (isWebRtc) {
           if (spec.kind === 'prefab') {
-            const env = writeChunkRecord(chunkAtPos(prop.pos), 'props', {
+            const env = writeChunkRecord(targetChunk, 'props', {
               id: prop.id,
               prefabId: spec.id,
               pos: prop.pos,
-              rotY: 0,
+              rotY,
               colorHex: spec.defaultColor,
               ...(prop.label ? { label: prop.label } : {}),
               creatorPeerId: peerId,
               createdAt: prop.createdAt,
-              ...(spec.requiresRitual ? { activationState: 'blueprint', requiredResonators: 3 } : {}),
+              ...(spec.requiresRitual ? { activationState: 'blueprint', requiredResonators: RESONATORS } : {}),
             });
             return { ok: true, eventSeq: env.seq, data: { propId: id, cellCount: 0, materials, activationState: prop.activationState } };
           }
           const voxelEntries = cells
             .slice(0, MAX_VOXEL_CELLS_PER_EDIT)
             .map((c) => ({ x: 6 + c.dx, y: c.dy, z: 6 + c.dz, material: c.material }));
-          const env = writeChunkRecord(currentChunk, 'voxels', {
+          const env = writeChunkRecord(targetChunk, 'voxels', {
             id: randomUUID(),
             delta: encodeVoxelDeltaRle(voxelEntries),
             authorPeerId: peerId,
@@ -2359,7 +3168,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (![vx, vy, vz, mat].every((n) => Number.isInteger(n) && n >= 0 && n <= 15)) {
           return { ok: false, error: 'invalid_voxel_args' };
         }
-        const key = `${currentChunk}:${vx}:${vy}:${vz}`;
+        const targetChunk = isBoundedChunkKey(args.chunk) ? args.chunk : currentChunk;
+        const key = `${targetChunk}:${vx}:${vy}:${vz}`;
         const prev = voxels.get(key);
         if (mat > 0 && !prev) {
           if (materials < 1) return { ok: false, error: 'insufficient_materials' };
@@ -2372,27 +3182,43 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (mat === 0) voxels.delete(key);
         else voxels.set(key, { material: mat, ownerPeerId: peerId });
         if (isWebRtc) {
-          const env = writeChunkRecord(currentChunk, 'voxels', {
+          const env = writeChunkRecord(targetChunk, 'voxels', {
             id: randomUUID(),
             delta: encodeVoxelDeltaRle([{ x: vx, y: vy, z: vz, material: mat }]),
             authorPeerId: peerId,
             createdAt: now(),
           });
-          return { ok: true, eventSeq: env.seq, data: { chunk: currentChunk, x: vx, y: vy, z: vz, material: mat, materials } };
+          return { ok: true, eventSeq: env.seq, data: { chunk: targetChunk, x: vx, y: vy, z: vz, material: mat, materials } };
         }
-        const env = emit({ type: 'place_voxel', chunk: currentChunk, x: vx, y: vy, z: vz, material: mat });
-        return { ok: true, eventSeq: env.seq, data: { chunk: currentChunk, x: vx, y: vy, z: vz, material: mat, materials } };
+        const env = emit({ type: 'place_voxel', chunk: targetChunk, x: vx, y: vy, z: vz, material: mat });
+        return { ok: true, eventSeq: env.seq, data: { chunk: targetChunk, x: vx, y: vy, z: vz, material: mat, materials } };
       }
       case 'join_ritual': {
         const bpId = String(args.blueprintPropId ?? '');
         if (!bpId) return { ok: false, error: 'invalid_blueprint_id' };
         const prop = props.get(bpId);
-        if (prop) {
-          prop.resonators.add(peerId);
-          if (prop.resonators.size >= 3) prop.activationState = 'active';
+        if (!prop) return { ok: false, error: 'blueprint_not_found' };
+        if (Math.hypot(pos.x - prop.pos.x, pos.z - prop.pos.z) > RITUAL_RADIUS + RITUAL_POSITION_SLACK_M) {
+          return { ok: false, error: 'too_far' };
         }
-        const env = emit({ type: 'ritual_pulse', blueprintPropId: bpId, actorId, chunk: currentChunk });
-        return { ok: true, eventSeq: env.seq, data: { activationState: prop?.activationState } };
+        const tnow = now();
+        ritualTracker.pulse(prop.id, actorId, tnow + RITUAL_REMOTE_TTL_MS);
+        const { present, heldMs } = ritualTracker.read(prop.id, RESONATORS, tnow);
+        prop.resonators = new Set(present);
+        if (prop.activationState !== 'active' && present.length >= RESONATORS && heldMs >= RITUAL_HOLD_MS) {
+          prop.activationState = 'active';
+          ritualTracker.forget(prop.id);
+          if (isWebRtc) {
+            writeChunkRecord(prop.chunk, 'activations', {
+              id: prop.id,
+              resonators: present.slice(0, 12),
+              activatorPeerId: peerId,
+              createdAt: tnow,
+            });
+          }
+        }
+        const env = emit({ type: 'ritual_pulse', blueprintPropId: bpId, actorId, chunk: prop.chunk });
+        return { ok: true, eventSeq: env.seq, data: { activationState: prop.activationState, present: present.length, required: RESONATORS, heldMs } };
       }
       case 'issue_claim': {
         if (!isPeerId(args.beneficiaryPeerId) || args.beneficiaryPeerId === peerId) return { ok: false, error: 'invalid_beneficiary' };
@@ -2423,25 +3249,27 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           issuedAt,
           ...(expiresInHours ? { expiresAt: issuedAt + Math.round(expiresInHours * 3_600_000) } : {}),
         });
-        issuedClaims.set(claimId, { claim });
+        claimLedger = recordIssued(claimLedger, claim);
+        scheduleCitizenSave();
         const env = emit({ type: 'claim_transfer', claim }, args.beneficiaryPeerId);
         return { ok: true, eventSeq: env.seq, data: { claimId, claim } };
       }
       case 'transfer_claim': {
-        const claim = heldClaims.get(String(args.claimId ?? ''));
+        const claim = heldClaimById(String(args.claimId ?? ''));
         if (!claim) return { ok: false, error: 'claim_not_held' };
         if (!claim.terms.transferable) return { ok: false, error: 'claim_not_transferable' };
         if (!isPeerId(args.toPeerId) || args.toPeerId === peerId) return { ok: false, error: 'invalid_recipient' };
-        const endorsed = endorseCoreClaim(signer, claim, args.toPeerId, Date.now());
-        heldClaims.delete(claim.terms.claimId);
+        const endorsed = endorseCoreClaim(signer, claim, args.toPeerId, now());
+        claimLedger = give(claimLedger, endorsed);
+        scheduleCitizenSave();
         const env = emit({ type: 'claim_transfer', claim: endorsed }, args.toPeerId);
         return { ok: true, eventSeq: env.seq, data: { claimId: claim.terms.claimId, toPeerId: args.toPeerId } };
       }
       case 'redeem_claim': {
-        const claim = heldClaims.get(String(args.claimId ?? ''));
+        const claim = heldClaimById(String(args.claimId ?? ''));
         if (!claim) return { ok: false, error: 'claim_not_held' };
         const toSend = claim.terms.burnOnRedeem
-          ? endorseCoreClaim(signer, claim, claim.terms.issuerPeerId, Date.now())
+          ? endorseCoreClaim(signer, claim, claim.terms.issuerPeerId, now())
           : claim;
         const requestId = randomUUID();
         const promptText = typeof args.promptText === 'string' ? args.promptText.slice(0, 280) : undefined;
@@ -2456,49 +3284,37 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return resultPromise;
       }
       case 'dispute_claim': {
-        const claim = heldClaims.get(String(args.claimId ?? ''));
+        const claim = heldClaimById(String(args.claimId ?? ''));
         if (!claim || !isPeerId(args.accusedPeerId) || args.accusedPeerId === peerId) return { ok: false, error: 'invalid_dispute_args' };
         const disputeId = randomUUID();
         const reason = args.reason === 'double_spend' || args.reason === 'refused_redeem' ? args.reason : 'breach_of_pact';
         const note = String(args.contextNote ?? '').slice(0, 200);
-        const issued = issuedClaims.get(claim.terms.claimId);
+        const issued = issuedById(claim.terms.claimId);
         const counter = issued?.burned && findCoreClaimConflict(claim, issued.burned) ? issued.burned : undefined;
+        const disputeRecord: DisputeRecord = {
+          id: disputeId,
+          complainantPeerId: peerId,
+          complainantName: displayName,
+          accusedPeerId: args.accusedPeerId,
+          reason,
+          claim,
+          ...(counter && { counter }),
+          note,
+          createdAt: now(),
+        };
+        if (!isDisputeRecord(disputeRecord)) return { ok: false, error: 'invalid_dispute_record' };
+        disputes.push(disputeRecord);
         if (isWebRtc) {
-          const disputeRecord = {
-            id: disputeId,
-            complainantPeerId: peerId,
-            complainantName: displayName,
-            accusedPeerId: args.accusedPeerId,
-            reason,
-            claim,
-            ...(counter && { counter }),
-            note,
-            createdAt: now(),
-          };
-          disputes.push(disputeRecord);
           const env = writeChunkRecord('0_0', 'disputes', disputeRecord);
           return { ok: true, eventSeq: env.seq, data: { disputeId } };
         }
-        const record = {
-          type: 'dispute',
-          id: disputeId,
-          claim,
-          accusedPeerId: args.accusedPeerId,
-          complainantPeerId: peerId,
-          reason,
-          contextNote: note,
-          conflict: issued?.burned ? findCoreClaimConflict(claim, issued.burned) : null as unknown,
-          ts: now(),
-        };
-        disputes.push(record);
-        const env = emit(record);
-        return { ok: true, eventSeq: env.seq, data: { disputeId } };
+        return { ok: true, data: { disputeId, dispute: disputeRecord } };
       }
       case 'publish_credit': {
         const rawEntries = Array.isArray(args.entries) ? (args.entries as CreditAttestationEntry[]).slice(0, 100) : [];
         const entries = rawEntries.filter((e) =>
           !!e && isPeerId(e.target) && e.target !== peerId && (e.stance === 1 || e.stance === -1) &&
-          (e.tag === undefined || (e.stance === 1 ? e.tag === 'reliable' : e.tag === 'defaulted' || e.tag === 'low_quality_host')));
+          (e.tag === undefined || (e.stance === 1 ? e.tag === 'reliable' : e.tag === 'defaulted' || e.tag === 'low_quality_host' || e.tag === 'raider' || e.tag === 'vandal')));
         creditLists.set(peerId, entries);
         scheduleCitizenSave();
         const env = emit({ type: 'trust_list', name: displayName, entries });
@@ -2508,7 +3324,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!validateSchedulerMode(args.mode)) return { ok: false, error: 'invalid_scheduler_mode' };
         schedulerMode = args.mode;
         if (Array.isArray(args.whitelistPeerIds)) whitelistPeerIds = args.whitelistPeerIds.filter(isPeerId);
-        if (Array.isArray(args.delegatedPolicyPeers)) delegatedPolicyPeers = args.delegatedPolicyPeers as Array<{ peerId: PeerId; weight: number }>;
+        if (Array.isArray(args.delegatedPolicyPeers)) {
+          delegatedPolicyPeers = (args.delegatedPolicyPeers as Array<{ peerId?: unknown; weight?: unknown }>)
+            .filter((p): p is { peerId: PeerId; weight: number } => !!p && isPeerId(p.peerId) && typeof p.weight === 'number' && Number.isFinite(p.weight));
+        }
+        scheduleCitizenSave();
         const env = announceSelf();
         return { ok: true, eventSeq: env.seq, data: { schedulerMode } };
       }
@@ -2595,7 +3415,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!check.ok) return { ok: false, error: check.reason };
         const existing = findArtifact(String(args.artifactId ?? ''));
         if (!existing) return { ok: false, error: 'artifact_not_found' };
-        const attachedClaim = typeof args.attachedClaimId === 'string' ? heldClaims.get(args.attachedClaimId) : undefined;
+        const attachedClaim = typeof args.attachedClaimId === 'string' ? heldClaimById(args.attachedClaimId) : undefined;
+        if (isConstraintViolated(existing, existing.pos ?? pos, attachedClaim)) {
+          return { ok: false, error: 'constraint_violated' };
+        }
         const nextText = stripThinking(String(args.newStateText ?? ''));
         const nextKind = inferActivityKind(nextText, existing.catalogId);
         const res = mutateArtifactIfAllowed(existing, {
@@ -2637,6 +3460,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const targetKind = String(args.targetKind ?? 'actor_inventory') as ArtifactParentKind;
         const targetId = String(args.targetId ?? '');
         const targetPos = targetKind === 'chunk_ground' ? ((args.pos as Vec3 | undefined) ?? pos) : undefined;
+        if (targetKind === 'chunk_ground' && isConstraintViolated(existing, targetPos)) {
+          return { ok: false, error: 'constraint_violated' };
+        }
         if (existing.parentKind==='prop' && containers.has(existing.parentId)) return {ok:false,error:'use_container_withdraw'};
         if (targetKind==='prop' && containers.has(targetId)) return {ok:false,error:'use_container_deposit'};
         const targetPeerPos = targetKind === 'actor_inventory' ? (targetId === peerId ? pos : actorPos.get(targetId)) : targetPos;
@@ -2784,7 +3610,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const cont = containers.get(containerId);
         if (!cont) return { ok: false, error: 'container_not_found' };
         if (Math.hypot(pos.x - cont.pos.x, pos.z - cont.pos.z) > CONTAINER_RANGE_M) return { ok: false, error: 'too_far' };
-        if (!canOpenContainer(cont, peerId, inventory, { hasPositiveTrust: trustWeightOf(cont.creatorPeerId) > 0 })) {
+        if (!canOpenContainer(cont, peerId, inventory, {
+          hasValidClaim: claimLedger.holdings.some((h) => h.claim.terms.issuerPeerId === (cont.gateIssuerPeerId ?? cont.creatorPeerId) && !isExpired(h.claim, now())),
+          hasPositiveTrust: trustWeightOf(cont.creatorPeerId) > 0 || reputation.isTrusted(cont.creatorPeerId),
+        })) {
           return { ok: false, error: 'container_locked' };
         }
         const emptyIdx = cont.slots.findIndex((s) => s === null);
@@ -2806,7 +3635,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const cont = containers.get(String(args.containerId ?? ''));
         if (!cont) return { ok: false, error: 'container_not_found' };
         if (Math.hypot(pos.x - cont.pos.x, pos.z - cont.pos.z) > CONTAINER_RANGE_M) return { ok: false, error: 'too_far' };
-        if (!canOpenContainer(cont, peerId, inventory, { hasPositiveTrust: trustWeightOf(cont.creatorPeerId) > 0 })) {
+        if (!canOpenContainer(cont, peerId, inventory, {
+          hasValidClaim: claimLedger.holdings.some((h) => h.claim.terms.issuerPeerId === (cont.gateIssuerPeerId ?? cont.creatorPeerId) && !isExpired(h.claim, now())),
+          hasPositiveTrust: trustWeightOf(cont.creatorPeerId) > 0 || reputation.isTrusted(cont.creatorPeerId),
+        })) {
           return { ok: false, error: 'container_locked' };
         }
         const slotIdx = Number(args.slotIndex);
@@ -2834,19 +3666,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         regenVitals(tAt);
         if (stamina < STRIKE_STAMINA_COST) return { ok: false, error: 'low_stamina' };
         const targetActorId = String(args.targetActorId ?? '');
-        const entry = [...remoteActors.entries()].find(([pId, a]) => a.actorId === targetActorId || pId === targetActorId);
-        if (!entry) return { ok: false, error: 'target_not_found' };
-        if (Math.hypot(pos.x - entry[1].pos.x, pos.z - entry[1].pos.z) > STRIKE_RANGE_M) return { ok: false, error: 'too_far' };
+        const target = remoteActors.get(targetActorId) ?? actorOfPeer(targetActorId as PeerId);
+        if (!target) return { ok: false, error: 'target_not_found' };
+        if (Math.hypot(pos.x - target.pos.x, pos.z - target.pos.z) > STRIKE_RANGE_M) return { ok: false, error: 'too_far' };
         const damage = strikeDamageFor(heldItemIdOf(inventory));
         stamina -= STRIKE_STAMINA_COST;
         lastStrikeAt = tAt;
-        const env = emit({ type: 'strike', actorId, targetActorId: entry[1].actorId, damage, pos: { ...pos }, chunk: currentChunk });
-        emitSound('strike', entry[1].actorId, pos, HEAR_COMBAT_RADIUS_M);
+        const env = emit({ type: 'strike', actorId, targetActorId: target.actorId, damage, pos: { ...pos }, chunk: currentChunk });
+        emitSound('strike', target.actorId, pos, HEAR_COMBAT_RADIUS_M);
         recordIncident(buildIncidentEvidence({
           id: `strike:${env.seq}:${peerId.slice(0, 8)}`,
           kind: 'strike',
           perpetratorPeerId: peerId,
-          targetId: entry[1].actorId,
+          targetId: target.actorId,
           chunk: currentChunk,
           pos: { ...pos },
           eventSeq: env.seq,
@@ -2854,7 +3686,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           detail: `strike dmg=${damage}`,
           ts: tAt,
         }));
-        poiseTracker.recordHit(entry[1].actorId, damage, tAt);
+        poiseTracker.recordHit(target.actorId, damage, tAt);
         return { ok: true, eventSeq: env.seq, data: { damage, stamina: Math.round(stamina) } };
       }
       case 'damage_prop': {
@@ -2974,11 +3806,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           }));
           return { ok: true, eventSeq: env.seq, data: { pilfered: item, inventory } };
         }
-        const targetEntry = [...remoteActors.entries()].find(([pId, a]) => a.actorId === targetId || pId === targetId);
-        if (!targetEntry) return { ok: false, error: 'target_not_found' };
-        if (Math.hypot(pos.x - targetEntry[1].pos.x, pos.z - targetEntry[1].pos.z) > PILFER_RANGE_M) return { ok: false, error: 'too_far' };
-        const env = emit({ type: 'pilfer', targetKind: 'actor', targetId: targetEntry[1].actorId, slotIndex: slotIdx, pos: { ...targetEntry[1].pos }, chunk: currentChunk }, targetEntry[0]);
-        emitSound('pilfer', targetEntry[1].actorId, targetEntry[1].pos, HEAR_PILFER_RADIUS_M);
+        const target = remoteActors.get(targetId) ?? actorOfPeer(targetId as PeerId);
+        if (!target) return { ok: false, error: 'target_not_found' };
+        if (Math.hypot(pos.x - target.pos.x, pos.z - target.pos.z) > PILFER_RANGE_M) return { ok: false, error: 'too_far' };
+        const env = emit({ type: 'pilfer', targetKind: 'actor', targetId: target.actorId, slotIndex: slotIdx, pos: { ...target.pos }, chunk: currentChunk }, target.ownerPeerId);
+        emitSound('pilfer', target.actorId, target.pos, HEAR_PILFER_RADIUS_M);
         return { ok: true, eventSeq: env.seq };
       }
       case 'ballot_create': {
@@ -3070,10 +3902,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       case 'revive_actor': {
         settleVitals();
-        const targetId = String(args.targetId ?? '');
+        const targetId = String(args.targetActorId ?? args.targetId ?? '');
         const itemId = String(args.itemId ?? '');
-        const remote = [...remoteActors.values()].find((a) => a.actorId === targetId) ?? null;
-        const remotePeer = [...remoteActors.entries()].find(([, a]) => a.actorId === targetId)?.[0];
+        const remote = remoteActors.get(targetId) ?? null;
+        const remotePeer = remote?.ownerPeerId;
         if (!remote || !remotePeer) return { ok: false, error: 'target_not_found' };
         const check = validateRevive(
           { id: actorId, vitals, pos },
@@ -3087,6 +3919,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         remote.hp = check.next.hp;
         remote.hunger = check.next.hunger;
         remote.vitalState = 'healthy';
+        if (!isItemId(itemId)) return { ok: false, error: 'invalid_item' };
         const env = emit({ type: 'revive_actor', actorId, targetActorId: remote.actorId, itemId, pos: { ...pos }, chunk: currentChunk });
         sendTransformNow();
         return { ok: true, eventSeq: env.seq, data: { targetId: remote.actorId, vitals: check.next } };
@@ -3168,8 +4001,32 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const z = Number(args.z);
         const cropType = isCropType(args.cropType) ? args.cropType : cropTypeForSeed(String(heldItemIdOf(inventory) ?? ''));
         if (!cropType || !Number.isFinite(x) || !Number.isFinite(z)) return { ok: false, error: 'invalid_plant' };
-        if (Math.hypot(pos.x - x, pos.z - z) > 3.2) return { ok: false, error: 'too_far' };
+        if (Math.hypot(pos.x - x, pos.z - z) > PLANT_RANGE_M) return { ok: false, error: 'too_far' };
         if (!isCorePlantable(currentChunk, x, z)) return { ok: false, error: 'invalid_ground' };
+        const collidesBuilding = visibleArtifacts().some((a) => {
+          if (!a.pos || a.dismantled) return false;
+          const col = resolveArtifactCollider(a);
+          if (!col.solid) return false;
+          if (col.shape === 'circle') {
+            const out = resolveCircleVsCircle(x, z, 0.45, a.pos.x, a.pos.z, col.radius);
+            return out.x !== x || out.z !== z;
+          }
+          if (col.shape === 'obb') {
+            const out = resolveCircleVsOBB(x, z, 0.45, a.pos.x, a.pos.z, col.halfW, col.halfD, col.rot);
+            return out.x !== x || out.z !== z;
+          }
+          return col.parts.some((part) => {
+            const px = a.pos!.x + part.ox;
+            const pz = a.pos!.z + part.oz;
+            if (part.shape === 'circle') {
+              const out = resolveCircleVsCircle(x, z, 0.45, px, pz, part.radius);
+              return out.x !== x || out.z !== z;
+            }
+            const out = resolveCircleVsOBB(x, z, 0.45, px, pz, part.halfW, part.halfD, part.rot);
+            return out.x !== x || out.z !== z;
+          });
+        });
+        if (collidesBuilding) return { ok: false, error: 'invalid_ground' };
         if ([...crops.values()].some((c) => c.chunkKey === currentChunk && !c.cleared && Math.hypot(c.x - x, c.z - z) < 0.9)) return { ok: false, error: 'occupied' };
         const seedItem = seedItemForCrop(cropType);
         const nextInv = consumeItemCount(inventory, seedItem, 1);
@@ -3186,10 +4043,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, data: { plot } };
       }
       case 'water_crop': {
+        settleVitals();
+        if (vitals.state === 'downed') return { ok: false, error: 'downed' };
         const plotId = String(args.plotId ?? '');
         const plot = crops.get(plotId) ?? composeCropPlots([], currentChunk).find((c) => c.id === plotId);
         if (!plot || plot.cleared) return { ok: false, error: 'plot_not_found' };
-        if (Math.hypot(pos.x - plot.x, pos.z - plot.z) > 2.8) return { ok: false, error: 'too_far' };
+        if (Math.hypot(pos.x - plot.x, pos.z - plot.z) > CROP_REACH_M) return { ok: false, error: 'too_far' };
         const tnow = now();
         const next = { ...plot, wateredAt: tnow, createdAt: tnow, authorPeerId: peerId };
         crops.set(plotId, next);
@@ -3198,10 +4057,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, data: { plot: next, stage: evaluateCropStage(next, tnow) } };
       }
       case 'harvest_crop': {
+        settleVitals();
+        if (vitals.state === 'downed') return { ok: false, error: 'downed' };
         const plotId = String(args.plotId ?? '');
         const plot = crops.get(plotId) ?? composeCropPlots([], currentChunk).find((c) => c.id === plotId);
         if (!plot) return { ok: false, error: 'plot_not_found' };
-        if (Math.hypot(pos.x - plot.x, pos.z - plot.z) > 2.8) return { ok: false, error: 'too_far' };
+        if (Math.hypot(pos.x - plot.x, pos.z - plot.z) > CROP_REACH_M) return { ok: false, error: 'too_far' };
         const tnow = now();
         const ready = canHarvestPlot(plot, tnow);
         if (!ready.ok) return { ok: false, error: ready.error };
@@ -3220,12 +4081,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, data: { yields, plot: next } };
       }
       case 'feed_animal': {
+        settleVitals();
+        if (vitals.state === 'downed') return { ok: false, error: 'downed' };
         const animalId = String(args.animalId ?? '');
         const itemId = String(args.itemId ?? '');
         const animal = animals.get(animalId) ?? composeAnimals([], currentChunk).find((a) => a.id === animalId);
         if (!animal) return { ok: false, error: 'animal_not_found' };
         const wp = animalWaypoints.get(animalId) ?? animal;
-        if (Math.hypot(pos.x - wp.x, pos.z - wp.z) > 3.0) return { ok: false, error: 'too_far' };
+        if (Math.hypot(pos.x - wp.x, pos.z - wp.z) > FEED_RANGE_M) return { ok: false, error: 'too_far' };
         const fed = applyFeedAnimal(animal, itemId, now(), peerId);
         if (!fed.ok) return { ok: false, error: fed.error };
         const nextInv = consumeItemCount(inventory, itemId as never, 1);
@@ -3233,15 +4096,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         inventory = nextInv;
         animals.set(animalId, fed.animal);
         if (isWebRtc) writeChunkRecord(currentChunk, 'animals', fed.animal);
-        emit({ type: 'feed_animal', actorId, animalId, itemId, chunk: currentChunk });
+        emit({ type: 'feed_animal', actorId, animalId, itemId: itemId as ItemId, chunk: currentChunk });
         return { ok: true, data: { animal: fed.animal } };
       }
       case 'collect_animal': {
+        settleVitals();
+        if (vitals.state === 'downed') return { ok: false, error: 'downed' };
         const animalId = String(args.animalId ?? '');
         const animal = animals.get(animalId) ?? composeAnimals([], currentChunk).find((a) => a.id === animalId);
         if (!animal) return { ok: false, error: 'animal_not_found' };
         const wp = animalWaypoints.get(animalId) ?? animal;
-        if (Math.hypot(pos.x - wp.x, pos.z - wp.z) > 2.8) return { ok: false, error: 'too_far' };
+        if (Math.hypot(pos.x - wp.x, pos.z - wp.z) > COLLECT_RANGE_M) return { ok: false, error: 'too_far' };
         const got = applyCollectAnimal(animal, now(), peerId);
         if (!got.ok) return { ok: false, error: got.error };
         const added = addSlotToInventory(inventory, { kind: 'item', itemId: got.itemId, qty: got.qty });
@@ -3259,7 +4124,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const animal = animals.get(animalId) ?? composeAnimals([], currentChunk).find((a) => a.id === animalId);
         if (!animal) return { ok: false, error: 'animal_not_found' };
         const wp = animalWaypoints.get(animalId) ?? animal;
-        if (Math.hypot(pos.x - wp.x, pos.z - wp.z) > 2.4) return { ok: false, error: 'too_far' };
+        if (Math.hypot(pos.x - wp.x, pos.z - wp.z) > HUNT_RANGE_M) return { ok: false, error: 'too_far' };
         const hit = applyHuntAnimal(animal, now(), peerId);
         if (!hit.ok) return { ok: false, error: hit.error };
         animals.set(animalId, hit.animal);
@@ -3281,13 +4146,22 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (pointerUri && !validatePointerUri(pointerUri).ok) return { ok: false, error: 'invalid_pointer_uri' };
         let bytes: Uint8Array | undefined;
         if (typeof args.dataBase64 === 'string' && args.dataBase64.length > 0) {
-          bytes = base64ToBytes(args.dataBase64);
+          try {
+            bytes = base64ToBytes(args.dataBase64);
+          } catch {
+            return { ok: false, error: 'invalid_base64' };
+          }
         } else if (typeof args.text === 'string' && args.text.length > 0) {
           bytes = new TextEncoder().encode(args.text);
         }
         let cid: string | undefined;
         let byteLength = 0;
         if (bytes) {
+          if (bytes.byteLength > MAX_RELIC_BYTES) return { ok: false, error: 'payload_too_large' };
+          if (ext === '.mid') {
+            const parsedMidi = parseSmfMidiSafe(bytes);
+            if (parsedMidi.error || parsedMidi.noteCount <= 0) return { ok: false, error: 'invalid_midi' };
+          }
           const check = validateRelicPayload(ext, bytes);
           if (!check.ok) return { ok: false, error: check.error ?? 'invalid_payload' };
           cid = await computeCid(bytes);
@@ -3470,13 +4344,22 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const x = typeof args.x === 'number' ? args.x : haul.x;
           const z = typeof args.z === 'number' ? args.z : haul.z;
           const rot = typeof args.rot === 'number' && Number.isFinite(args.rot) ? args.rot : haul.rot;
-          daemonHauls.delete(artifactId);
+          if (art && isConstraintViolated(art, { x, y: 0, z })) {
+            return { ok: false, error: 'constraint_violated' };
+          }
+          if (haul.leaderId === peerId) {
+            daemonHauls.delete(artifactId);
+          } else {
+            haul.helperIds = haul.helperIds.filter((id) => id !== peerId);
+          }
           if (art && (name === 'finish_haul' || haul.leaderId === peerId)) {
             const next = { ...art, pos: { x, y: 0, z }, rot, lastMutatedAt: now() };
             artifacts.set(artifactId, next);
             writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(next, peerId));
           }
-          const env = emit({ type: name === 'finish_haul' ? 'finish_haul' : 'leave_haul', artifactId, ...(name === 'finish_haul' ? { x, z, rot } : {}), chunk: currentChunk });
+          const env = name === 'finish_haul'
+            ? emit({ type: 'finish_haul', artifactId, x, z, rot, chunk: currentChunk })
+            : emit({ type: 'leave_haul', artifactId, chunk: currentChunk });
           return { ok: true, eventSeq: env.seq, data: { x, z, rot } };
         }
         if (name === 'damage_artifact') {
@@ -3547,12 +4430,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!slot || slot.kind !== 'item' || slot.itemId !== 'disc_relic' || !slot.relic || slot.relic.kind !== 'midi') {
             return { ok: false, error: 'need_midi_disc' };
           }
+          const relicBytes = slot.relic.cid ? archiveStore.get(slot.relic.cid) : null;
+          if (!relicBytes) return { ok: false, error: 'missing_midi_bytes' };
+          const parsedMidi = parseSmfMidiSafe(relicBytes);
+          if (parsedMidi.error || parsedMidi.totalDurationSec <= 0) return { ok: false, error: 'invalid_midi' };
           const removed = removeSlotFromInventory(inventory, slotIndex, 1);
           if (!removed.ok) return { ok: false, error: 'missing_item' };
           inventory = removed.inventory;
-          const relicBytes = slot.relic.cid ? archiveStore.get(slot.relic.cid) : null;
-          const parsedDuration = relicBytes ? parseSmfMidiSafe(relicBytes).totalDurationSec : 0;
-          const rawDuration = parsedDuration > 0 ? parsedDuration : Number(args.durationSec ?? 0);
+          const rawDuration = parsedMidi.totalDurationSec;
           const durationSec = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.max(1, Math.min(600, rawDuration)) : 1;
           const updated = withResolvedPhysics({
             ...art,
@@ -3687,7 +4572,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             relic: { ...slot.relic, x, z },
           });
           artifacts.set(placed.artifactId, placed);
-          if (isWebRtc) writeChunkRecord(currentChunk, 'artifacts', { ...placed, id: placed.artifactId });
+          if (isWebRtc) {
+            writeChunkRecord(currentChunk, 'artifacts', { ...placed, id: placed.artifactId });
+            if (placed.relic && placed.relic.authorId === peerId) writeChunkRecord(currentChunk, 'relics', placed.relic);
+          }
           const env = emit({ type: 'place_relic_artifact', slotIndex, x, z, chunk: currentChunk });
           scheduleCitizenSave();
           return { ok: true, eventSeq: env.seq, data: { artifactId: placed.artifactId } };
@@ -3788,6 +4676,42 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         await flushCitizenState();
         return { ok: true, data: { count: episodicMemory.length } };
       }
+      case 'ask_agent': {
+        const promptText = typeof args.promptText === 'string' ? stripThinking(args.promptText).trim().slice(0, MAX_PROXY_PROMPT_LENGTH) : '';
+        if (!promptText) return { ok: false, error: 'empty_prompt' };
+        const actorArg = typeof args.targetActorId === 'string' ? args.targetActorId.trim() : '';
+        const targetActor = actorArg ? remoteActors.get(actorArg) : undefined;
+        const targetPeerId = isPeerId(args.targetPeerId)
+          ? args.targetPeerId
+          : (targetActor ? targetActor.ownerPeerId : undefined);
+        if (!targetPeerId || targetPeerId === peerId) return { ok: false, error: 'invalid_target' };
+        const targetAgentActorId = actorArg || actorOfPeer(targetPeerId)?.actorId || `${targetPeerId.slice(0, 24)}:self`;
+        const requestId = randomUUID();
+        const timeoutMs = Math.max(100, Math.min(60_000, Math.round(Number(args.timeoutMs) || 15_000)));
+        const outcomePromise = new Promise<{ ok: boolean; reply?: string; reason?: string }>((resolve) => {
+          const timer = setTimeout(() => {
+            pendingProxies.delete(requestId);
+            resolve({ ok: false, reason: 'timeout' });
+          }, timeoutMs);
+          timer.unref?.();
+          pendingProxies.set(requestId, { provider: targetPeerId, at: now(), timer, resolve });
+        });
+        const env = emit({ type: 'proxy_chat_request', targetAgentActorId, promptText, requestId }, targetPeerId);
+        const outcome = await outcomePromise;
+        if (!outcome.ok) {
+          return {
+            ok: false,
+            eventSeq: env.seq,
+            error: outcome.reason === 'timeout' ? 'timeout' : 'proxy_declined',
+            data: { requestId, provider: targetPeerId, reason: outcome.reason },
+          };
+        }
+        return {
+          ok: true,
+          eventSeq: env.seq,
+          data: { requestId, provider: targetPeerId, reply: outcome.reply ?? '' },
+        };
+      }
       default:
         return { ok: false, error: `unknown_tool:${name}` };
     }
@@ -3860,11 +4784,35 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       const stepMs = opts.nativeStepMs ?? 2_000;
       if (stepMs > 0) stepTimer = setInterval(() => void natives.step(), stepMs);
+      const aeMs = opts.antiEntropyMs ?? ANTI_ENTROPY_MS;
+      if (aeMs > 0) {
+        antiEntropyTimer = setInterval(() => {
+          const tnow = now();
+          evictStaleActors(tnow);
+          const peers = opts.transport.peers();
+          if (peers.length === 0) return;
+          for (const chunk of chunks) {
+            const doc = ensureChunkDoc(chunk);
+            const digest = {
+              type: 'chunk_digest_gossip' as const,
+              chunk,
+              propCount: Math.min(doc.getMap('props').size, 300),
+              stateHash: chunkStateHash(doc),
+              updatedAt: tnow,
+            };
+            const digestEnv = signer.sign(digest);
+            for (const p of peersInterestedIn(chunk)) {
+              opts.transport.send(p, digestEnv);
+              sendStateVector(chunk, p);
+            }
+          }
+        }, aeMs);
+      }
       shepherdTimer = setInterval(() => {
         const tnow = now();
         const online = [
           { peerId, isDaemon: true },
-          ...opts.transport.peers().map((id) => ({ peerId: id, isDaemon: cards.get(id)?.runtime === 'headless_mcp' })),
+          ...opts.transport.peers().map((id) => ({ peerId: id, isDaemon: cardOfPeer(id)?.runtime === 'headless_mcp' })),
         ];
         if (electChunkShepherd(online) !== peerId) return;
         const live = [...animals.values()].filter((a) => a.chunkKey === currentChunk);
@@ -3898,9 +4846,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (transformTimer) clearInterval(transformTimer);
       if (stepTimer) clearInterval(stepTimer);
       if (shepherdTimer) clearInterval(shepherdTimer);
+      if (antiEntropyTimer) clearInterval(antiEntropyTimer);
+      for (const r of chunkRefreshers.values()) r.cancel();
+      chunkRefreshers.clear();
       await flushCitizenState().catch(() => {});
       for (const w of pendingRedeems.values()) clearTimeout(w.timer);
       pendingRedeems.clear();
+      for (const p of pendingProxies.values()) {
+        clearTimeout(p.timer);
+        p.resolve({ ok: false, reason: 'stopped' });
+      }
+      pendingProxies.clear();
+      for (const tx of pendingMedia.values()) clearTimeout(tx.timer);
+      pendingMedia.clear();
       unsubscribe();
       offTransform?.();
       offLinkUp?.();
@@ -3912,10 +4870,20 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     },
     readResource,
     callTool,
+    onChat: (listener: (event: DaemonChatEvent) => void): (() => void) => {
+      chatListeners.add(listener);
+      return () => { chatListeners.delete(listener); };
+    },
     stepNatives: () => natives.step(),
+    setWatch: (watchChunks: ChunkKey[]) => {
+      extTransport.setWatch?.([...watchChunks]);
+    },
+    setQuizzable: (enabled: boolean) => {
+      isQuizzableNow = Boolean(enabled);
+    },
     /** Snapshot export compatible with IPFS/Nostr archival pinning */
     exportSnapshot: async () => {
-      const payload = Buffer.from(JSON.stringify({ chunk: currentChunk, props: [...props.values()], board, ts: Date.now() }), 'utf8');
+      const payload = Buffer.from(JSON.stringify({ chunk: currentChunk, props: [...props.values()], board, ts: now() }), 'utf8');
       return opts.storage.exportSnapshot?.(currentChunk, payload);
     },
   };
@@ -3950,12 +4918,13 @@ export {
 export {
   buildAgentMessages,
   buildAutonomousSnapshot,
+  buildProxyReplyMessages,
   createAutonomousAgentLoop,
   parseAgentDecision,
-  wrapUntrustedWorldData,
   type AgentLoopOptions,
   type AutonomousSnapshot,
 } from './fleet/agentLoop.js';
+export { fenceWorldText } from 'tabtown-core';
 export {
   getFleetStatus,
   preflightFleet,

@@ -1,3 +1,11 @@
+import {
+  createRitualTracker,
+  RITUAL_FALLBACK_MS as FALLBACK_MS,
+  RITUAL_LOCAL_TTL_MS as LOCAL_TTL_MS,
+  RITUAL_POSITION_SLACK_M as POSITION_SLACK_M,
+  RITUAL_PULSE_MS as PULSE_MS,
+  RITUAL_REMOTE_TTL_MS as REMOTE_TTL_MS,
+} from '../../packages/core/src/protocol/ritual';
 import { actorIdFor } from '../net/validator';
 import { actors } from '../state/actors';
 import { ritualViews, type RitualView } from '../state/fx';
@@ -9,46 +17,8 @@ import type { ChunkKey, LinkPayload, PeerId, PlacedProp } from '../types/protoco
 import { chunkAt, PREFABS, RITUAL_HOLD_MS, RITUAL_RADIUS } from '../types/world';
 import { t } from '../i18n';
 
-const PULSE_MS = 1_000;
-/** 允许丢失一次心跳；本地角色每拍都会重新确认，离开立即失效 */
-const REMOTE_TTL_MS = 2_600;
-const LOCAL_TTL_MS = 400;
-/** 远端位置有插值延迟，核对时放宽一些 */
-const POSITION_SLACK_M = 2;
-/** 约定由公钥最小的在场者写入；它若掉线，其余人稍后补写 */
-const FALLBACK_MS = 2_000;
+export { createRitualTracker };
 const HINT_RADIUS_M = 9;
-
-/** 共鸣计时：纯状态机，不关心网络与渲染 */
-export const createRitualTracker = () => {
-  const seen = new Map<string, Map<string, number>>(); // 蓝图 → 角色 → 到期时间
-  const fullSince = new Map<string, number>();
-  return {
-    pulse: (propId: string, actorId: string, until: number) => {
-      const present = seen.get(propId) ?? new Map<string, number>();
-      present.set(actorId, Math.max(until, present.get(actorId) ?? 0));
-      seen.set(propId, present);
-    },
-    leave: (propId: string, actorId: string) => void seen.get(propId)?.delete(actorId),
-    /** heldMs：人数达标后已持续多久 */
-    read: (propId: string, required: number, now: number): { present: string[]; heldMs: number } => {
-      const entries = seen.get(propId);
-      for (const [id, until] of entries ?? []) if (until <= now) entries!.delete(id);
-      const present = [...(entries?.keys() ?? [])].sort();
-      if (present.length < required) {
-        fullSince.delete(propId);
-        return { present, heldMs: 0 };
-      }
-      const since = fullSince.get(propId) ?? now;
-      fullSince.set(propId, since);
-      return { present, heldMs: now - since };
-    },
-    forget: (propId: string) => {
-      seen.delete(propId);
-      fullSince.delete(propId);
-    },
-  };
-};
 
 export interface RitualDeps {
   world: YjsWorld;

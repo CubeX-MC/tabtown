@@ -1,7 +1,7 @@
-// 探测公开中介：验证 Nostr 临时事件、Tracker 隧道转发与 MQTT 收发是否真的可用。
+// 探测公开中介：验证 Nostr 临时事件（kind 25127）、Tracker 隧道转发与 MQTT 收发是否真的可用。
 import { schnorr } from '@noble/secp256k1';
-import { defaultRelayUrls as nostrUrls } from '@trystero-p2p/nostr';
-import { defaultRelayUrls as trackerUrls } from '@trystero-p2p/torrent';
+import { DEFAULT_RELAYS, NOSTR_SIGNAL_EVENT_KIND } from '../packages/core/dist/index.js';
+
 const hex = (b) => Buffer.from(b).toString('hex');
 const rand = (n) => hex(crypto.getRandomValues(new Uint8Array(n))).slice(0, n);
 const LIMIT = 12000;
@@ -13,7 +13,7 @@ const withTimeout = (url, run) => new Promise((resolve) => {
   run(open, done);
 });
 const nostr = (url) => withTimeout(url, (open, done) => {
-  const topic = rand(40), kind = 25123;
+  const topic = rand(40), kind = NOSTR_SIGNAL_EVENT_KIND;
   const a = open(), b = open();
   a.onopen = () => a.send(JSON.stringify(['REQ', 's1', { kinds: [kind], '#x': [topic] }]));
   a.onmessage = async (e) => {
@@ -41,7 +41,6 @@ const tracker = (url) => withTimeout(url, (open, done) => {
     if (b.readyState === 1) send(); else b.onopen = send;
   };
 });
-const MQTT_URLS = ['wss://broker.emqx.io:8084/mqtt', 'wss://broker-cn.emqx.io:8084/mqtt', 'wss://broker.hivemq.com:8884/mqtt', 'wss://test.mosquitto.org:8081/mqtt'];
 /** 完整走一遍：握手、订阅、发布、收到自己的消息 */
 const mqtt = (url) => withTimeout(url, (_open, done) => {
   const s = new WebSocket(url, 'mqtt'); s.binaryType = 'arraybuffer'; s.onerror = () => done('error');
@@ -56,6 +55,10 @@ const mqtt = (url) => withTimeout(url, (_open, done) => {
     if (type === 3) { s.close(); done('ok'); }
   };
 });
-const out = await Promise.all([...nostrUrls.map(nostr), ...trackerUrls.map(tracker), ...MQTT_URLS.map(mqtt)]);
+const out = await Promise.all([
+  ...DEFAULT_RELAYS.nostr.map(nostr),
+  ...DEFAULT_RELAYS.torrent.map(tracker),
+  ...DEFAULT_RELAYS.mqtt.map(mqtt),
+]);
 out.sort((x, y) => (x.status === 'ok' ? 0 : 1) - (y.status === 'ok' ? 0 : 1) || x.ms - y.ms).forEach((r) => console.log(r.status.slice(0, 60).padEnd(12), String(r.ms).padStart(6), r.url));
 process.exit(0);

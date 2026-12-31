@@ -1,45 +1,15 @@
+import { createEchoLedger, ECHO_WINDOW_MS } from '../../packages/core/src/protocol/voice';
 import { actors, selvesOf } from '../state/actors';
 import { bell } from '../state/fx';
 import { patchTown, pushChat, useTownStore, type ChatEntry } from '../state/useTownStore';
 import type { LinkPayload, PeerId, Vec3 } from '../types/protocol';
-import { BELL_COOLDOWN_MS, HEARING_LIMIT } from '../types/world';
+import { BELL_COOLDOWN_MS, BELL_REACH_M, BELL_SLACK_M, HEARING_LIMIT } from '../types/world';
 import { LANDMARKS } from '../world/layout';
 import { t } from '../i18n';
 
-const ECHO_WINDOW_MS = 10_000;
-const ECHOES_NEEDED = 2;
-export const BELL_REACH_M = 4;
-/** 远端位置有延迟，敲钟距离放宽核对 */
-const BELL_SLACK_M = 4;
+export { BELL_REACH_M, createEchoLedger };
 const CLOCK_SLACK_MS = 2_000;
 const BANNER_MS = 9_000;
-
-interface Utterance {
-  entry: ChatEntry;
-  pos: Vec3;
-  at: number;
-  echoers: Set<PeerId>;
-}
-
-const keyOf = (peerId: PeerId, seq: number) => `${peerId}|${seq}`;
-
-/** 附议计数：每个客户端各自统计，10 秒内有两位不同的邻居附议即升级 */
-export const createEchoLedger = () => {
-  const recent = new Map<string, Utterance>();
-  return {
-    record: (peerId: PeerId, seq: number, utterance: Omit<Utterance, 'echoers'>) => {
-      for (const [key, u] of recent) if (utterance.at - u.at > ECHO_WINDOW_MS) recent.delete(key);
-      recent.set(keyOf(peerId, seq), { ...utterance, echoers: new Set() });
-    },
-    /** 恰好凑满人数的那一次返回原发言，其余返回 null */
-    echo: (peerId: PeerId, seq: number, by: PeerId, now: number, isNear: (pos: Vec3) => boolean): ChatEntry | null => {
-      const utterance = recent.get(keyOf(peerId, seq));
-      if (!utterance || by === peerId || now - utterance.at > ECHO_WINDOW_MS || utterance.echoers.has(by) || !isNear(utterance.pos)) return null;
-      utterance.echoers.add(by);
-      return utterance.echoers.size === ECHOES_NEEDED ? utterance.entry : null;
-    },
-  };
-};
 
 export interface VoiceDeps {
   peerId: PeerId;
@@ -48,7 +18,7 @@ export interface VoiceDeps {
 
 /** 突破近场的两种方式：广场钟楼，以及邻居附议 */
 export const createVoice = ({ peerId, broadcast }: VoiceDeps) => {
-  const ledger = createEchoLedger();
+  const ledger = createEchoLedger<ChatEntry>();
   let rungAt = 0;
   let bannerTimer: ReturnType<typeof setTimeout> | undefined;
 

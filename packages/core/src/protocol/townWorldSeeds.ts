@@ -1,10 +1,31 @@
-import { resolveArtifactPhysics } from './physics.js';
+import { resolveArtifactPhysics, withResolvedPhysics, type ArtifactPhysics } from './physics.js';
 import { STARTER_ARCHIVE_POS, STARTER_MEDIA_IDS } from './mediaRelic.js';
 import { emptyBookshelf, emptyGramophone, emptyLectern, stationForCatalog } from './stations.js';
 import type { SemanticArtifact } from './v2_1.js';
+import type { PlacedProp } from './types.js';
 import type { ChunkKey } from '../adapters/index.js';
 
-const SYSTEM = '0'.repeat(64);
+import { SYSTEM_PEER } from './world.js';
+const SYSTEM = SYSTEM_PEER;
+
+/** Canonical buildingKind mapping shared across browser and daemon. */
+export const canonicalBuildingKind = (role: string): string => (role === 'hall' ? 'town_hall' : role);
+
+/** Canonical continuous physics for chunk buildings shared across browser and daemon. */
+export const buildingPhysicsForRole = (role: string, w: number, d: number): ArtifactPhysics => {
+  const massKg = role === 'hall' ? 35_000
+    : role === 'library' ? 28_000
+      : role === 'cafe' || role === 'workshop' ? 12_000
+        : 8_000 + Math.round(w * d * 40);
+  const maxDurability = role === 'hall' ? 8_000 : role === 'library' ? 7_200 : 3_000;
+  return {
+    massKg,
+    durability: maxDurability,
+    maxDurability,
+    hardness: 3.8,
+    footprintRadiusM: Math.max(w, d) / 2,
+  };
+};
 
 const seed = (
   artifactId: string,
@@ -43,10 +64,10 @@ export const generateSeedTownArtifacts = (
   if (chunk !== '0_0') return [];
   const buildings: Array<{ id: string; name: string; kind: string; x: number; z: number; mass: number; hp: number; r: number }> = [
     { id: '0_0:b2:library', name: 'Library', kind: 'library', x: -19, z: -17.5, mass: 28_000, hp: 7_200, r: 6 },
-    { id: '0_0:b7:cafe', name: 'Cafe', kind: 'cafe', x: 14, z: -24, mass: 12_000, hp: 3_600, r: 3.6 },
-    { id: '0_0:b8:market', name: 'Market', kind: 'cottage', x: 25, z: -15, mass: 9_000, hp: 3_000, r: 3.9 },
-    { id: '0_0:b9:workshop', name: 'Workshop', kind: 'cottage', x: -14, z: 20, mass: 12_000, hp: 3_000, r: 3.3 },
-    { id: '0_0:b10:canteen', name: 'Canteen', kind: 'cottage', x: -24.5, z: 12, mass: 9_000, hp: 3_000, r: 3.2 },
+    { id: '0_0:b7:cafe', name: 'Cafe', kind: 'cafe', x: 14, z: -24, mass: 12_000, hp: 3_000, r: 3.6 },
+    { id: '0_0:b8:market', name: 'Market', kind: 'market', x: 25, z: -15, mass: 9_000, hp: 3_000, r: 3.9 },
+    { id: '0_0:b9:workshop', name: 'Workshop', kind: 'workshop', x: -14, z: 20, mass: 12_000, hp: 3_000, r: 3.3 },
+    { id: '0_0:b10:canteen', name: 'Canteen', kind: 'canteen', x: -24.5, z: 12, mass: 9_000, hp: 3_000, r: 3.2 },
     { id: '0_0:b11:hall', name: 'Town Hall', kind: 'town_hall', x: -25, z: 24, mass: 35_000, hp: 8_000, r: 3.2 },
   ];
   const furniture: Array<{ id: string; name: string; kind: string; x: number; z: number; rot?: number; activityKind?: string }> = [
@@ -117,4 +138,50 @@ export const generateSeedTownArtifacts = (
     bookshelf: emptyBookshelf(),
   }));
   return out;
+};
+
+export const migrateLegacyProp = (prop: PlacedProp, chunk: ChunkKey): SemanticArtifact =>
+  withResolvedPhysics({
+    artifactId: `prop_${prop.id}`.slice(0, 64),
+    name: (prop.label || prop.prefabId).slice(0, 32),
+    parentKind: 'chunk_ground',
+    parentId: chunk,
+    pos: { ...prop.pos },
+    creatorPeerId: prop.creatorPeerId,
+    holderPeerId: prop.creatorPeerId,
+    stateText: (prop.text || prop.label || prop.prefabId).slice(0, 120),
+    accessRule: prop.isLocked ? 'holder_only' : 'public',
+    portable: false,
+    createdAt: prop.createdAt,
+    lastMutatedAt: prop.createdAt,
+    lastWitnessedAt: prop.lastWitnessedAt ?? prop.createdAt,
+    recentWitnesses: [],
+    historyTail: [],
+    propKind: prop.prefabId,
+    rot: prop.rotY,
+    physics: resolveArtifactPhysics({
+      artifactId: prop.id,
+      name: prop.prefabId,
+      parentKind: 'chunk_ground',
+      parentId: chunk,
+      creatorPeerId: prop.creatorPeerId,
+      holderPeerId: prop.creatorPeerId,
+      stateText: prop.prefabId,
+      accessRule: 'public',
+      portable: false,
+      createdAt: prop.createdAt,
+      lastMutatedAt: prop.createdAt,
+      lastWitnessedAt: prop.createdAt,
+      recentWitnesses: [],
+      historyTail: [],
+      propKind: prop.prefabId,
+    }),
+  });
+
+export const migratedPropIds = (artifacts: readonly SemanticArtifact[]): Set<string> => {
+  const ids = new Set<string>();
+  for (const artifact of artifacts) {
+    if (artifact.artifactId.startsWith('prop_')) ids.add(artifact.artifactId.slice(5));
+  }
+  return ids;
 };

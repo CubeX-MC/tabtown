@@ -8,7 +8,8 @@ import { createSigner, generateSecretKeyHex, rankArtifactsBySalience, TAP_TOOLS 
 
 ## Key Modules
 
-- **`protocol/tap.ts`** — Canonical `17` `town://` resources and `76` `TAP_TOOLS`
+- **`agent/`** — CIF-ready three-space `AgentBrain` (`createStandardBrain`), pure `planner.ts`, `affordances.ts` (`MAX_AFFORDANCES = 8` + TAP mapper), hybrid `memory.ts` + `SocialLedger`, `noiseBudget.ts`, `priorityQueue.ts`, and `toolParser.ts`
+- **`protocol/tap.ts`** — Canonical `17` `town://` resources and `77` `TAP_TOOLS`
 - **`protocol/salience.ts`** — Salience artifact ranking, `packSlots`, `collectHeardSounds`, terrain friction/slope
 - **`protocol/collision.ts`** — Dynamic `circle` / `obb` / `multi` colliders & MTV slide resolution
 - **`protocol/physics.ts`** — Continuous mass/force/slope hauling, damage, salvage & repair
