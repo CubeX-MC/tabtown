@@ -15,6 +15,16 @@ import { withResolvedPhysics } from '../../packages/core/src/protocol/physics';
 import { generateSeedSmallvilleArtifacts } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { generateSeedTownArtifacts } from '../../packages/core/src/protocol/townWorldSeeds';
 import { composeCropPlots, isCropPlotRecord, type CropPlotRecord } from '../../packages/core/src/protocol/farming';
+import {
+  LANDMARKS_MAP_NAME,
+  destroyLandmarkInDoc,
+  proposeLandmarkNameInDoc,
+  readLandmarksFromDoc,
+  seedLandmarksFromArtifacts,
+  syncLandmarkToDoc,
+  type LandmarkBaseEntry,
+  type SemanticLandmark,
+} from '../../packages/core/src/protocol/landmarks';
 import { composeAnimals, isAnimalRecord, MAX_ANIMALS_PER_CHUNK, type AnimalRecord } from '../../packages/core/src/protocol/ecology';
 import { SOFT_CAPS as CORE_SOFT_CAPS } from '../../packages/core/src/protocol/constants';
 import { isMediaRelicMeta, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
@@ -33,7 +43,7 @@ const RESTORE_SETTLE_MS = 800;
 const CARRIER_LEAD_MS = 4_000;
 const IMPORT_ORIGIN = 'memory-slice';
 
-type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels' | 'voxelTags' | 'disputes' | 'artifacts' | 'artifactStates' | 'groundItems' | 'containers' | 'incidents' | 'crops' | 'animals' | 'relics';
+type Collection = 'props' | 'notes' | 'knowledge' | 'log' | 'portals' | 'witness' | 'activations' | 'poses' | 'voxels' | 'voxelTags' | 'disputes' | 'artifacts' | 'artifactStates' | 'groundItems' | 'containers' | 'incidents' | 'crops' | 'animals' | 'relics' | 'landmarks';
 /** 依附于某个摆件的记录，拆除时一并清理 */
 const ATTACHED: readonly Collection[] = ['witness', 'activations', 'poses'];
 export type NoteCollection = 'notes' | 'knowledge';
@@ -58,6 +68,7 @@ export interface ChunkView {
   crops: CropPlotRecord[];
   animals: AnimalRecord[];
   relics: MediaRelicMeta[];
+  landmarks: SemanticLandmark[];
 }
 
 interface ChunkDoc {
@@ -92,7 +103,7 @@ export interface WorldDeps {
   trustedBy?: (holder: PeerId) => ReadonlySet<PeerId> | undefined;
 }
 
-const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [], groundItems: [], containers: [], incidents: [], crops: [], animals: [], relics: [] };
+const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [], groundItems: [], containers: [], incidents: [], crops: [], animals: [], relics: [], landmarks: [] };
 const MAX_DISPUTES = CORE_SOFT_CAPS.disputes;
 const SOFT_CAPS: Partial<Record<Collection, number>> = CORE_SOFT_CAPS;
 /** 编辑记录超过此数时，顺手清掉已被完全覆盖的旧记录 */
@@ -163,6 +174,15 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       crops: composeCropPlots(readRecords(entries('crops'), isCropPlotRecord, (c) => c.authorPeerId, verifier), chunk),
       animals: composeAnimals(readRecords(entries('animals'), isAnimalRecord, (a) => a.authorPeerId, verifier), chunk),
       relics: readRecords(entries('relics'), isMediaRelicMeta, (r) => r.authorId, verifier),
+      landmarks: (() => {
+        const seedArts = [...seedBuildingArtifacts(chunk, new Set()), ...generateSeedSmallvilleArtifacts(chunk, new Set()), ...generateSeedWorldArtifacts(chunk)];
+        const seen = new Set(seedArts.map((s) => s.artifactId));
+        for (const seed of generateSeedTownArtifacts(chunk)) if (!seen.has(seed.artifactId)) { seedArts.push(seed); seen.add(seed.artifactId); }
+        return readLandmarksFromDoc(doc, {
+          seeds: seedLandmarksFromArtifacts(seedArts, chunk),
+          verifyEnv: (env) => verifier.check(env) === true,
+        });
+      })(),
     };
   };
 
@@ -347,6 +367,55 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         }
       }
       return [...merged.values()];
+    },
+    allLandmarks: (): SemanticLandmark[] => {
+      const merged = new Map<string, SemanticLandmark>();
+      for (const c of chunks.values()) {
+        for (const lm of c.view.landmarks) {
+          const prev = merged.get(lm.id);
+          if (!prev || lm.status === 'destroyed' || (prev.status !== 'destroyed' && lm.updated_at >= prev.updated_at)) {
+            merged.set(lm.id, lm);
+          }
+        }
+      }
+      return [...merged.values()];
+    },
+    putLandmark: (chunk: ChunkKey, entry: LandmarkBaseEntry, as: EnvelopeSigner = signer): boolean => {
+      const target = chunks.get(chunk);
+      if (!target) return false;
+      if (target.doc.getMap(LANDMARKS_MAP_NAME).has(entry.id)) return true;
+      syncLandmarkToDoc(target.doc, entry, (payload) => {
+        const env = as.sign(payload);
+        verifier.trust(env);
+        return env;
+      });
+      return true;
+    },
+    proposeLandmarkName: (
+      chunk: ChunkKey,
+      input: { landmarkId: string; name: string; namedBy: string; namedAt: number },
+      as: EnvelopeSigner = signer,
+    ) => {
+      const target = chunks.get(chunk);
+      if (!target) return null;
+      return proposeLandmarkNameInDoc(target.doc, { ...input, peerId: as.peerId }, (payload) => {
+        const env = as.sign(payload);
+        verifier.trust(env);
+        return env;
+      });
+    },
+    destroyLandmark: (
+      chunk: ChunkKey,
+      input: { landmarkId: string; destroyedAt: number; ruinPos?: { x: number; y: number; z: number } },
+      as: EnvelopeSigner = signer,
+    ) => {
+      const target = chunks.get(chunk);
+      if (!target) return null;
+      return destroyLandmarkInDoc(target.doc, { ...input, destroyedBy: as.peerId }, (payload) => {
+        const env = as.sign(payload);
+        verifier.trust(env);
+        return env;
+      });
     },
     putRelic: (chunk: ChunkKey, record: MediaRelicMeta, as: EnvelopeSigner = signer): boolean => {
       if (!isMediaRelicMeta(record)) return false;

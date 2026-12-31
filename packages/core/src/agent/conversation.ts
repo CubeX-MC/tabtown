@@ -46,7 +46,7 @@ export const addressedTo = (self: Citizen, line: ChatTurn, peers: readonly Citiz
     recipient = peer;
   }
   if (recipient) return recipient.id === self.id ? 'self' : 'other';
-  return /[@＠]\S/.test(text) ? 'other' : 'public';
+  return /(?:^|[\s，,。！!？?;；(（])[@＠][^\s@＠]+/.test(text) ? 'other' : 'public';
 };
 
 /** Never pass overheard dialogue to retrieval, the social ledger or a generation prompt. */
@@ -108,7 +108,7 @@ export class ConversationManager {
     const dist = distance(self.pos, line.pos);
     if (line.isDirectQuestion || line.kind === 'human') {
       if (!line.isDirectQuestion && !(dist <= CHAT_PROXIMITY_RADIUS_M)) return false;
-      this.end(now);
+      this.session = undefined;
       return true;
     }
     if (working || !(dist <= FACE_TO_FACE_M)) return false;

@@ -65,6 +65,8 @@ export interface ChatEntry {
   /** 对应信封的序号，附议时用来指认这句话 */
   seq: number;
   actorId: string;
+  targetActorId?: string;
+  targetName?: string;
   peerId: PeerId;
   name: string;
   kind: ActorKind;

@@ -105,6 +105,7 @@ export const buildPrompt = (
         JSON.stringify(groundedObservation(me)),
         ...formatCorePerceptionExtras(me),
         ...(me.crops?.length ? [`Crops: ${me.crops.slice(0, 4).map(c => `${c.cropType} ${Math.round(c.progress01 * 100)}% ${c.dist.toFixed(1)}m`).join(', ')}`] : []),
+        ...(me.knownLandmarks?.length ? [`Landmarks: ${me.knownLandmarks.slice(0, 8).map(l => `${l.name}(${l.id},${l.dist}m)`).join(', ')}`] : []),
         ...(me.fauna?.length ? [`Animals: ${me.fauna.slice(0, 4).map((a) => `${a.species}${a.adult ? '' : ' baby'}${a.love ? ' love' : ''}${a.yieldReady ? ' yield' : ''} ${a.dist.toFixed(1)}m`).join(', ')}`] : []),
         ...me.nearby.filter((n) => n.vitalState === 'downed').slice(0, 3).map((n) => `DOWNED ${n.dist.toFixed(1)}m away: ${fenceWorldText('name', n.name, 24)}`),
         ...(me.activity ? [t('你此刻正{0}，说话时优先提到手上的事。', fenceWorldText('activity', me.activity, 80))] : []),

@@ -58,10 +58,13 @@ export const extractFirstBalancedJson = (text: string): string | null =>
 export const extractFirstBalancedJsonArray = (text: string): string | null =>
   extractFirstBalancedSpan(text, '[', ']');
 
+const SPEECH_JSON_KEYS = 'tool|args|text|speech|choiceIndex|thought|episode|importance|predictionError';
+const SPEECH_JSON_LEAK_RE = new RegExp(`^[{\\[]|[{}\\[\\]]\\s*["“”]?(?:${SPEECH_JSON_KEYS})|["“”]?(?:${SPEECH_JSON_KEYS})["“”]\\s*[:：]`, 'i');
+
 /** Public speech can be prose or a parsed text field, never a partial tool envelope. */
 export const cleanAgentSpeech = (raw: string, limit = 200): string => {
   const text = stripThinking(raw).replace(/```[\s\S]*?```/g, ' ').trim();
-  if (/^[{\[]|[{}\[\]]\s*["“”]?(?:tool|args|text|speech)|["“”]?(?:tool|args|text|speech|choiceIndex)["“”]\s*[:：]/i.test(text)) return '';
+  if (SPEECH_JSON_LEAK_RE.test(text)) return '';
   // Retain ordinary balanced punctuation ("ok {fine}") inside a valid text field.
   const prose = text.replace(/["”]\s*[}\]][\s"”}\],]*$/g, '').replace(/^[\s"“「『]+|[\s"”」』]+$/g, '').replace(/\s+/g, ' ').trim();
   const unmatched = prose.replace(/\{[^{}]*\}|\[[^\[\]]*\]/g, '');

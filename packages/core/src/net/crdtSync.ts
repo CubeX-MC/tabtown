@@ -48,3 +48,31 @@ export const createCoalescedScheduler = (
   };
   return { schedule, flush, cancel, isPending: () => timer !== undefined };
 };
+
+export {
+  LANDMARKS_MAP_NAME,
+  MAX_LANDMARK_NAME,
+  MAX_LANDMARKS_PER_CHUNK,
+  artifactToLandmarkBase,
+  composeLandmarks,
+  createBuiltLandmarkId,
+  destroyLandmarkInDoc,
+  isLandmarkCrdtEntry,
+  isLandmarkEligible,
+  isLandmarkKindEligible,
+  landmarkBaseKey,
+  landmarkNameKey,
+  landmarkTombstoneKey,
+  naturalLandmarkId,
+  proposeLandmarkNameInDoc,
+  readLandmarksFromDoc,
+  seedLandmarksFromArtifacts,
+  syncLandmarkToDoc,
+  type LandmarkBaseEntry,
+  type LandmarkCrdtEntry,
+  type LandmarkNameClaim,
+  type LandmarkSource,
+  type LandmarkStatus,
+  type LandmarkTombstone,
+  type SemanticLandmark,
+} from '../protocol/landmarks.js';

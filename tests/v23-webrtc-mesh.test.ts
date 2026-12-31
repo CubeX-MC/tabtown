@@ -508,8 +508,8 @@ describe('v2.3 daemon WebRTC wire compatibility (fast transform + Yjs CRDT)', ()
     }, { timeout: 1_500 });
     expect(sentToBrowser.some((e) => e.payload.type === 'move')).toBe(false);
 
-    // Prefab blueprint writes signed PlacedProp into Yjs and emits crdt_update
-    const bpRes = await daemon.callTool('build_blueprint', { blueprintId: 'signpost', x: 5, z: 5, label: 'Hi' });
+    // Prefab blueprint writes signed PlacedProp into Yjs and emits crdt_update (open spot respecting passage clearance)
+    const bpRes = await daemon.callTool('build_blueprint', { blueprintId: 'signpost', x: 0, z: 10, label: 'Hi' });
     expect(bpRes.ok).toBe(true);
     expect(sentToBrowser.some((e) => e.payload.type === 'blueprint_placed')).toBe(false);
     const crdtProp = sentToBrowser.find((e) => e.payload.type === 'crdt_update');
