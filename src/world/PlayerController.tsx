@@ -140,6 +140,19 @@ export const PlayerController = () => {
     };
   }, [camera, canvas, town]);
 
+  // 正常帧仍是一帧一步；低帧率大间隔时按 ≤0.1s 切片追加最多 2 步追赶，避免 <10fps 时模拟减速
+  const stepSim = (dtRaw: number) => {
+    let remaining = Math.min(Math.max(dtRaw, 0), 0.3);
+    let steps = 0;
+    while (remaining > 1e-4 && steps < 3) {
+      const slice = Math.min(remaining, 0.1);
+      town.tick(slice);
+      remaining -= slice;
+      steps += 1;
+      if (remaining < 0.016) break;
+    }
+  };
+
   useFrame((_, dt) => {
     const { isLocked, isBuilding, cameraMode } = useTownStore.getState();
     const isFp = cameraMode === '1p';
@@ -173,7 +186,7 @@ export const PlayerController = () => {
       rig.dist = observerPos.current.y / 0.85;
       town.input.x = 0;
       town.input.z = 0;
-      town.tick(dt);
+      stepSim(dt);
       rig.pitch = clampOverviewPitch(rig.pitch);
       const flat = Math.cos(rig.pitch);
       const rise = Math.sin(rig.pitch);
@@ -206,7 +219,7 @@ export const PlayerController = () => {
       town.input.z = -right * Math.sin(isoYaw) - forward * Math.cos(isoYaw);
       body.controls.isRunning = isRunning;
       body.controls.facing = null;
-      town.tick(dt);
+      stepSim(dt);
       const targetX = self.pos.x;
       const targetY = self.pos.y + heightAt(self.pos.x, self.pos.z) + 1.1;
       const targetZ = self.pos.z;
@@ -230,7 +243,7 @@ export const PlayerController = () => {
     town.input.z = -right * Math.sin(yaw) - forward * Math.cos(yaw);
     body.controls.isRunning = isRunning;
     body.controls.facing = isFp || (isLocked && isBuilding) ? facingOf(yaw) : null;
-    town.tick(dt);
+    stepSim(dt);
     if (wasAirborne.current !== body.isAirborne()) {
       wasAirborne.current = !wasAirborne.current;
       playEffect(wasAirborne.current ? 'jump' : 'land');

@@ -25,6 +25,13 @@ const duration = Math.max(1000, Number(args.get('duration') ?? 2500));
 const settle = Math.max(1000, Number(args.get('settle') ?? 3000));
 const jsonOut = args.has('json');
 const outFile = args.get('out');
+// 可选 draw-call 预算门禁：--max-draws "0:200,100:260"（只检查不节流的行）
+const maxDraws = new Map();
+for (const part of (args.get('max-draws') ?? '').split(',')) {
+  if (!part) continue;
+  const [agentsKey, limit] = part.split(':');
+  if (agentsKey !== undefined && limit !== undefined) maxDraws.set(agentsKey, Number(limit));
+}
 const viewport = { width: 1280, height: 760 };
 const offlineRelays = { nostr: ['wss://127.0.0.1:65534'], torrent: [], mqtt: [], stun: ['stun:127.0.0.1:65533'] };
 
@@ -130,8 +137,22 @@ try {
   if (slopes.length) {
     console.log('marginal cost:', JSON.stringify(slopes));
   }
-  if (outFile) writeFileSync(outFile, JSON.stringify({ rows, slopes }, null, 2));
-  if (jsonOut) console.log(JSON.stringify({ rows, slopes }, null, 2));
+  let violations = 0;
+  if (maxDraws.size) {
+    for (const row of rows) {
+      if (row.throttle !== 1) continue;
+      const limit = maxDraws.get(String(row.agents));
+      if (limit === undefined) continue;
+      if (row.drawCalls > limit) {
+        console.error(`[perf] draw-call budget exceeded at ${row.agents} agents: ${row.drawCalls} > ${limit}`);
+        violations += 1;
+      }
+    }
+    if (!violations) console.log('[perf] draw-call budgets OK');
+  }
+  if (outFile) writeFileSync(outFile, JSON.stringify({ rows, slopes, violations }, null, 2));
+  if (jsonOut) console.log(JSON.stringify({ rows, slopes, violations }, null, 2));
+  if (violations) process.exitCode = 1;
 } catch (err) {
   console.error('[perf] failed:', err?.stack ?? err);
   process.exitCode = 1;

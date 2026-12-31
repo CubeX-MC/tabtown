@@ -161,6 +161,10 @@ const ActorFrameDriver = memo(() => {
     shared.nowMs = nowMs;
     shared.cameraPos.copy(camera.position);
     const profile = PROFILES[state.quality.level];
+    const perf = state.perf;
+    const nearCap = Math.max(2, Math.round(profile.nearActors * (perf?.lodScale ?? 1)));
+    const nearDist = profile.nearDist * (0.72 + 0.28 * (perf?.lodScale ?? 1));
+    const farDist = profile.farDist * (0.7 + 0.3 * (perf?.lodScale ?? 1)) * (perf?.decor === false ? 0.85 : 1);
     const strain = shared.haulStrainByPeer;
     strain.clear();
     for (const haul of state.activeHauls) {
@@ -182,18 +186,18 @@ const ActorFrameDriver = memo(() => {
       if (isSelf && selfHidden) continue;
       const dist = Math.hypot(actor.pos.x - camera.position.x, actor.pos.z - camera.position.z);
       if (isSelf) { lodPicked.push({ id: actor.id, dist: -1 }); continue; }
-      if (shared.prevNear.has(actor.id) ? dist <= profile.nearDist + NEAR_EXIT_MARGIN_M : dist <= profile.nearDist) lodPicked.push({ id: actor.id, dist });
-      else if (dist <= profile.farDist) lodRest.push({ id: actor.id, dist });
+      if (shared.prevNear.has(actor.id) ? dist <= nearDist + NEAR_EXIT_MARGIN_M : dist <= nearDist) lodPicked.push({ id: actor.id, dist });
+      else if (dist <= farDist) lodRest.push({ id: actor.id, dist });
     }
-    if (lodPicked.length > profile.nearActors) {
+    if (lodPicked.length > nearCap) {
       lodPicked.sort((a, b) => a.dist - b.dist);
-      for (const overflow of lodPicked.splice(profile.nearActors)) {
-        if (overflow.dist <= profile.farDist) lodRest.push(overflow);
+      for (const overflow of lodPicked.splice(nearCap)) {
+        if (overflow.dist <= farDist) lodRest.push(overflow);
       }
     }
-    if (lodPicked.length < profile.nearActors && lodRest.length > 0) {
+    if (lodPicked.length < nearCap && lodRest.length > 0) {
       lodRest.sort((a, b) => a.dist - b.dist);
-      for (let i = 0; i < lodRest.length && lodPicked.length < profile.nearActors; i += 1) lodPicked.push(lodRest[i]!);
+      for (let i = 0; i < lodRest.length && lodPicked.length < nearCap; i += 1) lodPicked.push(lodRest[i]!);
     }
     for (const item of lodPicked) near.add(item.id);
     for (const id of near) if (!shared.prevNear.has(id)) setActorNear(id, true);
@@ -202,7 +206,7 @@ const ActorFrameDriver = memo(() => {
     for (const id of near) shared.prevNear.add(id);
 
     // ---------- 标签候选 + 远景实例 ----------
-    labelBatch.setBudget(profile.labelBudget);
+    labelBatch.setBudget(Math.round(profile.labelBudget * (perf?.labelBudgetScale ?? 1)));
     labelBatch.begin();
     farBatch.begin();
     const time = clock.elapsedTime;
@@ -213,7 +217,7 @@ const ActorFrameDriver = memo(() => {
       const baseY = actor.pos.y + heightAt(actor.pos.x, actor.pos.z);
       if (!near.has(actor.id)) {
         const camDist = Math.hypot(actor.pos.x - camera.position.x, actor.pos.z - camera.position.z);
-        if (camDist <= profile.farDist) {
+        if (camDist <= farDist) {
           farBatch.push(mbtiForSeed(actor.avatarSeed), actor.pos.x, baseY, actor.pos.z, actor.rotY, 1, actor.anim === 'walk', time);
         }
       }

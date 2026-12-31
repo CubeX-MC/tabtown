@@ -16,7 +16,8 @@
     "test:coverage": "npm run build:packages && vitest run --coverage",
     "e2e": "node e2e/phase1.mjs && node e2e/phase2.mjs && node e2e/phase3.mjs && node e2e/phase4.mjs && node e2e/v11.mjs && node e2e/v11-render.mjs && node e2e/v12.mjs && node e2e/v13.mjs && node e2e/v14.mjs && node e2e/v15.mjs && node e2e/v16.mjs && node e2e/v17.mjs && node e2e/v18.mjs && node e2e/v33-hosting.mjs && node e2e/extra.mjs",
     "probe": "node scripts/probe-relays.mjs",
-    "perf": "node scripts/perf-agent-scaling.mjs --agents 0,30,60,100,150 --throttle 1,6 --duration 2500"
+    "perf": "node scripts/perf-agent-scaling.mjs --agents 0,30,60,100,150 --throttle 1,6 --duration 2500",
+    "perf:check": "node scripts/perf-agent-scaling.mjs --agents 0,100 --throttle 1 --duration 2000 --settle 4500 --max-draws 0:200,100:260"
   },
   "dependencies": {
     "@huggingface/transformers": "^4.3.2",

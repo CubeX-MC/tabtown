@@ -24,6 +24,7 @@ import type { AnimalRecord } from '../../packages/core/src/protocol/ecology';
 import type { MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
 import type { SemanticLandmark } from '../../packages/core/src/protocol/landmarks';
 import { levelFor, loadQuality, saveQuality, type QualityChoice, type QualityLevel } from '../world/quality';
+import { initialPerfRuntime, type PerfRuntime } from '../world/perfQuality';
 import { loadControls, saveControls, type ControlScheme } from './controls';
 import { BUILD_QUOTA } from '../types/world';
 
@@ -234,6 +235,8 @@ export interface TownState {
   turnServers: number;
   /** 用户选的画质；level 是当前实际使用的一档 */
   quality: { choice: QualityChoice; level: QualityLevel };
+  /** 自适应性能降载状态（由 PerformanceGovernor 维护，叠加在 quality 档位之上） */
+  perf: PerfRuntime;
   /** 点画面后锁定鼠标直接转视角（mc），或按住拖动转视角（drag） */
   controls: ControlScheme;
   /** 鼠标已锁定在画面里 */
@@ -306,6 +309,7 @@ const TOAST_MS = 3_200;
 
 export const useTownStore = create<TownState>(() => ({
   quality: initialQuality(),
+  perf: initialPerfRuntime(),
   status: 'loading',
   error: null,
   identity: null,
@@ -499,7 +503,7 @@ export const chooseFog = (isTuring: boolean): void => {
 
 export const chooseQuality = (choice: QualityChoice): void => {
   saveQuality(choice);
-  patchTown({ quality: { choice, level: levelFor(choice, isCoarse()) } });
+  patchTown({ quality: { choice, level: levelFor(choice, isCoarse()) }, perf: initialPerfRuntime() });
 };
 
 export const chooseControls = (controls: ControlScheme): void => {
