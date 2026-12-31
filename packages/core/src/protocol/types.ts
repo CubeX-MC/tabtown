@@ -163,7 +163,7 @@ export type TownEventPayloadV2_5 =
 
 export type TownEventPayloadV2_1 =
   | { type: 'artifact_create'; artifact: Omit<SemanticArtifact, 'recentWitnesses' | 'historyTail'>; chunk: ChunkKey }
-  | { type: 'artifact_mutate'; microGeo?: SemanticArtifact['microGeo']; activityKind?: string; lastActorName?: string; artifactId: string; actionVerb: string; newStateText: string; attachedClaim?: SignedClaim; chunk: ChunkKey }
+  | { type: 'artifact_mutate'; microGeo?: SemanticArtifact['microGeo']; activityKind?: string; lastActorName?: string; artifactId: string; actionVerb: string; newStateText: string; attachedClaim?: SignedClaim; traits?: SemanticArtifact['traits']; interactionRadius?: SemanticArtifact['interactionRadius']; production?: SemanticArtifact['production']; chunk: ChunkKey }
   | { type: 'artifact_transfer'; artifactId: string; targetKind: ArtifactParentKind; targetId: string; pos?: Vec3; chunk: ChunkKey };
 
 export type ClaimKind = 'proxy_inference' | 'materials' | 'custom_pact';

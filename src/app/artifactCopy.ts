@@ -35,6 +35,8 @@ export const humanArtifactState = (
   if (tpl && live === tpl.defaultState && DEFAULT_LOOK[tpl.id]) return DEFAULT_LOOK[tpl.id]!;
   const action = tpl?.quickActions.find((qa) => qa.stateText === live);
   if (action) return lang === 'en' ? action.labelEn : action.labelZh;
+  const bread = /^(?:刚出炉 热面包|Fresh (?:hot )?bread) x(\d+) ?(?:（台面）|\(surface\))$/i.exec(live);
+  if (bread) return t('热面包 ×{0} 已出炉', Number(bread[1]));
   const played = /^Played on the street piano:\s*(.+)$/.exec(live);
   if (played) return t('刚弹了 {0}', played[1]!);
   return live;

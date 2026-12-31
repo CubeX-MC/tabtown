@@ -19,6 +19,9 @@ import {
   type ActivityKind,
 } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { evaluateGramophoneState, evaluateSmelterState, stationForCatalog } from '../../packages/core/src/protocol/stations';
+import { artifactProductionView, BAKE_BREAD_RECIPE } from '../../packages/core/src/protocol/production';
+import { resolveArtifactTraits } from '../../packages/core/src/protocol/traits';
+import { t } from '../i18n';
 import { artifactTitle, humanArtifactState } from '../app/artifactCopy';
 import { lerpAngle } from '../app/haulRuntime';
 import { patchTown, useTownStore } from '../state/useTownStore';
@@ -26,6 +29,7 @@ import type { ArtifactAccessRule, SemanticArtifact } from '../types/protocol';
 import {
   buildArchiveDeskModel,
   buildBookModel,
+  buildBreadModel,
   buildBookshelfModel,
   buildCatalogHeroModel,
   buildDiscModel,
@@ -447,6 +451,183 @@ const ArtifactStatusPill = ({ text, visible }: { text: string; visible: boolean 
   return <primitive object={sprite.sprite} position={[0, 1.92, 0]} renderOrder={4} />;
 };
 
+const BREAD_SPOTS: ReadonlyArray<readonly [number, number, number]> = [
+  [0.12, 0, -0.08],
+  [0.26, 0, 0.12],
+  [0.08, 0, 0.16],
+  [0.28, 0, -0.12],
+];
+
+/** Up to four procedural loaves sitting on a cooking surface when the kernel reports bread output. */
+const BreadCluster = memo(({ count, position }: { count: number; position: readonly [number, number, number] }) => {
+  const model = useMemo(() => buildBreadModel(), []);
+  useEffect(() => () => model.dispose(), [model]);
+  return (
+    <group position={position}>
+      {BREAD_SPOTS.slice(0, Math.max(0, Math.min(4, count))).map((spot, i) => (
+        <group key={i} position={spot} rotation={[0, i * 0.75, 0]} scale={0.95}>
+          <mesh geometry={model.solid} material={MATTE_MAT} castShadow receiveShadow dispose={null} />
+        </group>
+      ))}
+    </group>
+  );
+});
+
+/**
+ * Reactive cooking feedback: pulsing ember light, small stove flames, rising steam,
+ * a live percentage pill while baking, and permanent hot-bread meshes on the surface.
+ * Uses pure timestamp state; zero Yjs tick writes.
+ */
+const CookingFeedback = memo(({
+  artifact,
+  isCookingSurface,
+  allowBread,
+}: {
+  artifact: SemanticArtifact;
+  isCookingSurface: boolean;
+  allowBread: boolean;
+}) => {
+  const puffs = useRef<(THREE.Mesh | null)[]>([]);
+  const flameOuter = useRef<THREE.Mesh>(null);
+  const flameInner = useRef<THREE.Mesh>(null);
+  const glow = useRef<THREE.PointLight>(null);
+  const sprite = useMemo(() => createTextSprite(BUBBLE_STYLE), []);
+  const lastText = useRef('');
+  useEffect(() => () => sprite.dispose(), [sprite]);
+  const initial = artifactProductionView(artifact, Date.now());
+  const breadCount = allowBread && initial.output?.itemId === 'bread' ? initial.output.qty : 0;
+  const breadPosition: readonly [number, number, number] = artifact.catalogId === 'cooking_stove'
+    ? [0, 0.84, 0]
+    : [-0.2, 0.72, 0];
+
+  useFrame(({ clock }) => {
+    const now = Date.now();
+    const production = artifactProductionView(artifact, now);
+    const bakeAge = production.lastBakedAt !== undefined ? now - production.lastBakedAt : Infinity;
+    const bakingBread = bakeAge >= 0 && bakeAge < BAKE_BREAD_RECIPE.workMs;
+    const hotSurface = (production.burning || production.baking || bakingBread) && isCookingSurface;
+    const elapsed = clock.elapsedTime;
+
+    if (glow.current) {
+      glow.current.intensity = hotSurface ? 2.3 + Math.sin(elapsed * 10) * 0.35 + Math.cos(elapsed * 16) * 0.15 : (production.burning ? 0.8 : 0);
+    }
+    if (flameOuter.current) {
+      flameOuter.current.visible = hotSurface;
+      flameOuter.current.scale.set(1 + Math.sin(elapsed * 11) * 0.09, 1 + Math.sin(elapsed * 14) * 0.18, 1 + Math.cos(elapsed * 10) * 0.09);
+      flameOuter.current.rotation.y = elapsed * 1.8;
+    }
+    if (flameInner.current) {
+      flameInner.current.visible = hotSurface;
+      flameInner.current.scale.set(1 + Math.cos(elapsed * 15) * 0.09, 1 + Math.sin(elapsed * 18) * 0.2, 1);
+      flameInner.current.rotation.y = -elapsed * 2.4;
+    }
+    puffs.current.forEach((m, i) => {
+      if (!m) return;
+      m.visible = hotSurface;
+      if (!hotSurface) return;
+      const p = (elapsed * 0.62 + i * 0.27) % 1;
+      m.position.set(Math.sin(elapsed * 2.2 + i * 1.8) * 0.12, 1.08 + p * 0.72, Math.cos(elapsed * 1.7 + i) * 0.1);
+      m.scale.setScalar(0.6 + p * 0.9);
+      (m.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.55;
+    });
+
+    // While the 6s bread work-window is active, show live baking progress even though
+    // `production.output` is written immediately (deterministic settlement); afterwards
+    // fall back to the persistent "hot bread ready" state.
+    const progress = bakingBread
+      ? Math.max(0, Math.min(1, bakeAge / BAKE_BREAD_RECIPE.workMs))
+      : production.progress01;
+    const output = production.output;
+    let text = '';
+    if (bakingBread) {
+      text = t('烘焙中 {0}%', Math.round(progress * 100));
+    } else if (output) {
+      text = output.itemId === 'bread'
+        ? t('热面包 ×{0} 已出炉', output.qty)
+        : t('台面有成品 ×{0}', output.qty);
+    } else if (production.burning && isCookingSurface) {
+      text = t('炉火工作中 {0}%', Math.round(progress * 100));
+    } else if (production.burning) {
+      text = t('炉火正旺');
+    }
+    if (text !== lastText.current) {
+      sprite.set(text);
+      lastText.current = text;
+    }
+    sprite.sprite.visible = !!text;
+    sprite.setScale(useTownStore.getState().viewMode === 'iso25d' ? 0.36 : 0.52);
+  });
+
+  return (
+    <group>
+      <pointLight ref={glow} color="#ff9d4a" intensity={0} distance={5.2} decay={2} position={[0, 0.42, 0.42]} />
+      {isCookingSurface && (
+        <>
+          <mesh ref={flameOuter} geometry={FLAME_OUTER_GEO} position={[0, 0.2, 0.38]} scale={[0.52, 0.52, 0.52]} visible={false} dispose={null}>
+            <meshBasicMaterial color="#ff7f32" transparent opacity={0.85} depthWrite={false} toneMapped={false} />
+          </mesh>
+          <mesh ref={flameInner} geometry={FLAME_INNER_GEO} position={[0.01, 0.17, 0.39]} scale={[0.5, 0.5, 0.5]} visible={false} dispose={null}>
+            <meshBasicMaterial color="#ffd96a" transparent opacity={0.95} depthWrite={false} toneMapped={false} />
+          </mesh>
+          {[0, 1, 2, 3].map((i) => (
+            <mesh key={i} ref={(m) => { puffs.current[i] = m; }} geometry={STEAM_GEO} visible={false} dispose={null}>
+              <meshBasicMaterial color="#fbf8f1" transparent opacity={0.42} depthWrite={false} />
+            </mesh>
+          ))}
+        </>
+      )}
+      <primitive object={sprite.sprite} position={[0, 2.02, 0]} visible={false} renderOrder={5} />
+      {breadCount > 0 && <BreadCluster count={breadCount} position={breadPosition} />}
+    </group>
+  );
+});
+
+/** Procedural fallback fixture for player-built SemanticArtifacts that carry traits but no curated model. */
+const TraitFixtureNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
+  const [hovered, setHovered] = useState(false);
+  const isSelected = useTownStore((s) => s.inspectedArtifactId === artifact.artifactId);
+  const { groupRef, x: liveX, z: liveZ, rot } = useHaulTransform(artifact, x, z);
+  const traits = resolveArtifactTraits(artifact);
+  const heat = traits.includes('heat_source');
+  const cooking = traits.includes('cooking_surface');
+  const container = traits.includes('container');
+  const bodyColor = heat ? '#b8684b' : container ? '#8f6a45' : '#b89c7a';
+  const y = heightAt(liveX, liveZ);
+  return (
+    <group
+      ref={groupRef}
+      name={`trait:${artifact.artifactId}`}
+      position={[liveX, y, liveZ]}
+      rotation={[0, rot, 0]}
+      onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
+      onPointerOut={() => setHovered(false)}
+      onClick={(e) => {
+        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        e.stopPropagation();
+        patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
+      }}
+    >
+      <mesh position={[0, 0.38, 0]} castShadow receiveShadow>
+        <boxGeometry args={[0.9, 0.76, 0.78]} />
+        <meshStandardMaterial color={bodyColor} roughness={0.85} metalness={0.05} />
+      </mesh>
+      {heat && (
+        <mesh position={[0, 0.79, 0]} castShadow receiveShadow>
+          <boxGeometry args={[0.92, 0.075, 0.8]} />
+          <meshStandardMaterial color="#3f3d3c" roughness={0.85} metalness={0.05} />
+        </mesh>
+      )}
+      {(hovered || isSelected) && (
+        <mesh position={[0, 0.025, 0]} rotation-x={-Math.PI / 2}>
+          <ringGeometry args={[0.62, 0.7, 32]} />
+          <meshBasicMaterial color="#ffd26a" transparent opacity={0.75} depthWrite={false} />
+        </mesh>
+      )}
+      {heat && <CookingFeedback artifact={artifact} isCookingSurface={cooking} allowBread={cooking} />}
+    </group>
+  );
+});
+
 const MicroArtifactNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
   const [hovered, setHovered] = useState(false);
   const isSelected = useTownStore((s) => s.inspectedArtifactId === artifact.artifactId);
@@ -465,6 +646,9 @@ const MicroArtifactNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact
   const station = artifact.station ?? stationForCatalog(artifact.catalogId, now);
   const stoveBurning = station?.kind === 'smelter' && evaluateSmelterState(station.smelter, now).isBurning;
   const isCampfire = artifact.catalogId === 'campfire_hearth';
+  const traits = resolveArtifactTraits(artifact);
+  const isHeatSource = traits.includes('heat_source');
+  const isCookingSurface = traits.includes('cooking_surface');
   const showFireFx = isCampfire || stoveBurning;
   const showPill = hovered || isSelected || (isActive && !showFireFx && kind !== 'idle' && artifact.lastMutatedAt > 0);
   const shown = humanArtifactState(artifact, now);
@@ -497,16 +681,14 @@ const MicroArtifactNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact
       ) : (
         <MicroGeometryMesh spec={artifact.microGeo!} />
       )}
-      {stoveBurning && !isCampfire && (
-        <pointLight color="#ff9d4a" intensity={1.8} distance={4.5} decay={2} position={[0, 0.35, 0.5]} />
-      )}
       {(hovered || isSelected) && (
         <mesh position={[0, 0.025, 0]} rotation-x={-Math.PI / 2} renderOrder={1}>
           <ringGeometry args={[0.62, 0.7, 32]} />
           <meshBasicMaterial color={isSelected ? '#ffd26a' : '#fff8e8'} transparent opacity={isSelected ? 0.85 : 0.6} depthWrite={false} toneMapped={false} />
         </mesh>
       )}
-      {(isActive || isCampfire) && <ArtifactActivityFx kind={kind} isCampfire={isCampfire} />}
+      {((isActive && !isCookingSurface) || isCampfire) && <ArtifactActivityFx kind={kind} isCampfire={isCampfire} />}
+      {isHeatSource && <CookingFeedback artifact={artifact} isCookingSurface={isCookingSurface} allowBread={isCookingSurface} />}
       <ArtifactStatusPill text={pillText} visible={showPill} />
     </group>
   );
@@ -604,6 +786,9 @@ export const ArtifactsLayer = () => {
         if (a.buildingKind || a.propKind) return null;
         if (a.microGeo || hasCatalogHeroModel(a.catalogId)) {
           return <MicroArtifactNode key={a.artifactId} artifact={a} x={x} z={z} />;
+        }
+        if (resolveArtifactTraits(a).length > 0) {
+          return <TraitFixtureNode key={a.artifactId} artifact={a} x={x} z={z} />;
         }
         return <ArtifactTotem key={a.artifactId} artifact={a} x={x} z={z} />;
       })}

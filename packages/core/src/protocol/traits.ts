@@ -1,0 +1,151 @@
+import type { ItemId } from './items.js';
+
+/**
+ * Built-in SemanticArtifact traits that drive dynamic Affordance menus.
+ * Traits are either declared explicitly on an artifact or inferred from its
+ * catalogId / propKind / station. They are pure protocol data shared by browser
+ * and daemon runtimes and are persisted in Yjs `artifactStates`.
+ */
+export const ARTIFACT_TRAIT_IDS = [
+  'heat_source',
+  'cooking_surface',
+  'container',
+  'signboard',
+] as const;
+
+export type ArtifactTrait = (typeof ARTIFACT_TRAIT_IDS)[number];
+
+export interface ArtifactTraitStack {
+  itemId: ItemId;
+  qty: number;
+}
+
+/** Small deterministic production/container/sign state attached to an artifact. */
+export interface ArtifactProductionState {
+  /** Surface product, e.g. a hot bread stack waiting to be taken. */
+  output?: ArtifactTraitStack | null;
+  /** Fuel stored by non-station heat sources (campfire etc.). */
+  fuel?: ArtifactTraitStack | null;
+  /** Timestamp until which a non-station heat source stays hot. */
+  burningUntil?: number;
+  /** Container contents. */
+  contents?: ArtifactTraitStack[];
+  /** Last signboard message. */
+  message?: string;
+  /** Last time a production action succeeded. */
+  lastBakedAt?: number;
+  updatedAt?: number;
+}
+
+export const DEFAULT_INTERACTION_RADIUS_M = 2.8;
+export const MIN_INTERACTION_RADIUS_M = 2.0;
+export const MAX_INTERACTION_RADIUS_M = 6.0;
+
+const CATALOG_TRAITS: Readonly<Record<string, readonly ArtifactTrait[]>> = {
+  cooking_stove: ['cooking_surface', 'heat_source'],
+  campfire_hearth: ['heat_source'],
+  icebox_cooler: ['container'],
+  crate: ['container'],
+  lockbox: ['container'],
+  public_chalkboard: ['signboard'],
+  signpost: ['signboard'],
+  board: ['signboard'],
+  notebox: ['signboard'],
+};
+
+const PROP_TRAITS: Readonly<Record<string, readonly ArtifactTrait[]>> = {
+  campfire_hearth: ['heat_source'],
+  campfire: ['heat_source'],
+  cooking_stove: ['cooking_surface', 'heat_source'],
+  stove: ['cooking_surface', 'heat_source'],
+  icebox_cooler: ['container'],
+  crate: ['container'],
+  lockbox: ['container'],
+  signpost: ['signboard'],
+  board: ['signboard'],
+  notebox: ['signboard'],
+};
+
+const STATION_TRAITS: Readonly<Record<string, readonly ArtifactTrait[]>> = {
+  smelter: ['cooking_surface', 'heat_source'],
+};
+
+export const isArtifactTrait = (v: unknown): v is ArtifactTrait =>
+  typeof v === 'string' && (ARTIFACT_TRAIT_IDS as readonly string[]).includes(v);
+
+export const normalizeArtifactTraits = (raw: unknown): ArtifactTrait[] => {
+  if (!Array.isArray(raw)) return [];
+  const out: ArtifactTrait[] = [];
+  for (const value of raw.slice(0, 8)) {
+    if (isArtifactTrait(value) && !out.includes(value)) out.push(value);
+  }
+  return out;
+};
+
+export const isArtifactProductionState = (v: unknown): v is ArtifactProductionState => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const p = v as Record<string, unknown>;
+  const stack = (s: unknown): boolean => {
+    if (s === null || s === undefined) return true;
+    if (!s || typeof s !== 'object') return false;
+    const st = s as Record<string, unknown>;
+    return typeof st.itemId === 'string' && st.itemId.length <= 40 &&
+      typeof st.qty === 'number' && Number.isInteger(st.qty) && st.qty >= 1 && st.qty <= 999;
+  };
+  if (!stack(p.output) || !stack(p.fuel)) return false;
+  if (p.contents !== undefined) {
+    if (!Array.isArray(p.contents) || p.contents.length > 48 || !p.contents.every(stack)) return false;
+  }
+  if (p.burningUntil !== undefined && (typeof p.burningUntil !== 'number' || !Number.isFinite(p.burningUntil))) return false;
+  if (p.message !== undefined && (typeof p.message !== 'string' || p.message.length > 120)) return false;
+  if (p.updatedAt !== undefined && (typeof p.updatedAt !== 'number' || !Number.isFinite(p.updatedAt))) return false;
+  if (p.lastBakedAt !== undefined && (typeof p.lastBakedAt !== 'number' || !Number.isFinite(p.lastBakedAt))) return false;
+  return true;
+};
+
+export const isInteractionRadius = (v: unknown): v is number =>
+  typeof v === 'number' && Number.isFinite(v) && v >= MIN_INTERACTION_RADIUS_M && v <= MAX_INTERACTION_RADIUS_M;
+
+type TraitSource = {
+  catalogId?: string;
+  propKind?: string;
+  buildingKind?: string;
+  station?: { kind: string };
+  traits?: readonly ArtifactTrait[];
+};
+
+export const inferArtifactTraits = (a: TraitSource): ArtifactTrait[] => {
+  const out: ArtifactTrait[] = [];
+  const add = (list: readonly ArtifactTrait[] | undefined) => {
+    for (const t of list ?? []) if (!out.includes(t)) out.push(t);
+  };
+  if (a.catalogId) add(CATALOG_TRAITS[a.catalogId]);
+  if (a.propKind) add(PROP_TRAITS[a.propKind]);
+  if (a.station) add(STATION_TRAITS[a.station.kind]);
+  return out;
+};
+
+/** Explicit traits plus built-in trait inference. Never trusts arbitrary strings. */
+export const resolveArtifactTraits = (a: TraitSource): ArtifactTrait[] => {
+  const out = inferArtifactTraits(a);
+  for (const t of normalizeArtifactTraits(a.traits)) if (!out.includes(t)) out.push(t);
+  return out;
+};
+
+export const resolveInteractionRadius = (a: { interactionRadius?: number }): number =>
+  isInteractionRadius(a.interactionRadius) ? a.interactionRadius! : DEFAULT_INTERACTION_RADIUS_M;
+
+/**
+ * Minimal capability tags advertised at planning distance.
+ * `cooking_surface + heat_source` is required for `bake_bread`.
+ */
+export const artifactCapabilityTags = (a: TraitSource): string[] => {
+  const traits = resolveArtifactTraits(a);
+  const tags: string[] = [];
+  const add = (tag: string) => { if (!tags.includes(tag)) tags.push(tag); };
+  if (traits.includes('cooking_surface') && traits.includes('heat_source')) add('bake_bread');
+  if (traits.includes('heat_source')) { add('warm_up'); add('add_fuel'); }
+  if (traits.includes('container')) { add('store_item'); add('take_item'); }
+  if (traits.includes('signboard')) { add('read_sign'); add('leave_message'); }
+  return tags.slice(0, 6);
+};

@@ -2,6 +2,8 @@ import type { ActorAnim, ActorKind, ChunkKey, CitizenKind, Emote, EpisodicHighli
 import type { HaulSurface } from '../../packages/core/src/protocol/physics';
 import type { HeardSoundBrief, PackSlotBrief } from '../../packages/core/src/protocol/salience';
 import type { RelicForm, RelicKind } from '../../packages/core/src/protocol/mediaRelic';
+import type { ArtifactProductionState, ArtifactTrait } from '../../packages/core/src/protocol/traits';
+import type { ArtifactActionId } from '../../packages/core/src/protocol/production';
 
 /** 主线程每秒送给 Worker 的感知快照（纯数据，可结构化克隆） */
 export interface NearbyActor {
@@ -93,6 +95,10 @@ export interface ArtifactBrief {
   isPlaying?: boolean;
   isBurning?: boolean;
   stationSummary?: string;
+  traits?: readonly ArtifactTrait[];
+  tags?: readonly string[];
+  interactionRadius?: number;
+  production?: ArtifactProductionState;
   durabilityRatio?: number;
   relic?: {
     id: string;
@@ -195,7 +201,8 @@ export type AgentAction =
   | { type: 'join_ritual'; blueprintPropId: string; x: number; z: number }
   | { type: 'travel_chunk'; cx: number; cz: number }
   | { type: 'mutate_artifact'; artifactId: string; actionVerb: string; newStateText: string }
-  | { type: 'create_artifact'; name: string; stateText: string; accessRule: 'public' | 'holder_only' | 'claim_gated' | 'trust_gated'; portable?: boolean; gateIssuerPeerId?: string }
+  | { type: 'artifact_action'; artifactId: string; action: ArtifactActionId; speech?: string; x?: number; z?: number }
+  | { type: 'create_artifact'; name: string; stateText: string; accessRule: 'public' | 'holder_only' | 'claim_gated' | 'trust_gated'; portable?: boolean; gateIssuerPeerId?: string; traits?: readonly ArtifactTrait[]; interactionRadius?: number }
   | { type: 'build_blueprint'; blueprintId: 'hut' | 'tower' | 'pavilion' | 'plaza_arch' | 'lighthouse' | 'portal_gate' | 'signpost'; x: number; z: number; palette?: string; label?: string }
   | { type: 'place_voxel'; x: number; y: number; z: number; material: number }
   | { type: 'thought_trace'; summary: string; activeGoal: string; recalledMemoryIds?: string[]; choices?: string[] }
@@ -237,7 +244,7 @@ export type HighlightEvent = Pick<EpisodicHighlight, 'kind' | 'chunk' | 'pos' | 
 export interface Episode {
   id?: string;
   at: number;
-  kind: 'said' | 'heard' | 'read' | 'answered' | 'posted' | 'built' | 'restored' | 'echoed' | 'reflection' | 'summary';
+  kind: 'said' | 'heard' | 'read' | 'answered' | 'posted' | 'built' | 'restored' | 'echoed' | 'reflection' | 'summary' | 'blocked';
   who?: string;
   entities?: string[];
   tags?: string[];

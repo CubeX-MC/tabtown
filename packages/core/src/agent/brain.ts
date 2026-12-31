@@ -4,8 +4,11 @@ import { escapeUntrustedWorldText, fenceWorldText, UNTRUSTED_FENCE_END, UNTRUSTE
 import { stripThinking } from '../thinking.js';
 import {
   buildCoreAffordancePrompt,
+  artifactAffordanceTags,
+  gateArtifactInteraction,
   HEADLESS_AFFORDANCE_TAP_TOOLS,
   mapAffordanceToTapTool,
+  silentWorkFallback,
   type AffordanceArtifact,
   type AffordanceCrop,
   type AffordanceFadedRelic,
@@ -15,6 +18,7 @@ import {
   type AffordancePackSlot,
   type AffordancePerception,
   type CoreAffordanceOption,
+  type ArrivalReason,
 } from './affordances.js';
 import type { CoreEpisode, SocialLedger } from './memory.js';
 import {
@@ -103,6 +107,8 @@ export interface BrainRepertoireSlice {
   socialSummary: string;
   activePlanBlock: DailyPlanBlock | null;
   affordances: readonly CoreAffordanceOption[];
+  /** Present only when core emitted an edge-triggered arrival/state-change event. */
+  arrival?: { artifactId: string; reason: ArrivalReason };
 }
 
 export interface BrainTickInput {
@@ -135,7 +141,7 @@ export interface BrainEpistemicUpdate {
 /** Dual-exit decision: external world action decoupled from internal epistemic/memory update. */
 export interface BrainDecision {
   action?: BrainExternalAction;
-  errand?: Omit<Errand, 'steps' | 'maxSteps' | 'reach'>;
+  errand?: Omit<Errand, 'steps' | 'maxSteps' | 'reach'> & { reach?: number };
   epistemicUpdate?: BrainEpistemicUpdate;
   fallbackUsed?: boolean;
   rawReason?: string;
@@ -255,6 +261,7 @@ const buildStandardTickPrompt = (
         allowEpistemicUpdate: true,
         maxArtifacts: 3,
         urgentSpeaker: input.urgentSpeaker,
+        ...(repertoire.arrival ? { arrivalReason: repertoire.arrival.reason } : {}),
       },
     );
     return base;
@@ -299,6 +306,27 @@ const buildStandardTickPrompt = (
   ];
 };
 
+const hasTaggedArtifactWork = (input: BrainTickInput): boolean =>
+  input.worldState.salientArtifacts.some((a) => artifactAffordanceTags(a).length > 0);
+
+/**
+ * When a real model only narrates, or stays silent at an arrived artifact, prefer
+ * one safe executable work option instead of emitting chat or idling.
+ */
+const workFallback = (
+  input: BrainTickInput,
+  allowedTools: ReadonlySet<string>,
+): BrainDecision | null => {
+  const option = silentWorkFallback(input.repertoire.affordances);
+  if (!option) return null;
+  const mapped = mapAffordanceToTapTool(option, '', input.worldState.self.pos, {
+    home: input.home,
+    rng: input.rng,
+  });
+  if (!mapped || !allowedTools.has(mapped.tool)) return null;
+  return { action: mapped, fallbackUsed: true };
+};
+
 /**
  * Default lightweight single-pass `AgentBrain` for `2.4.0`.
  * Supports both numbered Affordance Menu choices and direct TAP tool JSON,
@@ -312,10 +340,17 @@ export const createStandardBrain = (opts: StandardBrainOptions = {}): AgentBrain
   return {
     id,
     tick: async (input, ctx): Promise<BrainDecision> => {
+      const arrival = input.repertoire.arrival;
       const messages = buildStandardTickPrompt(input, allowedTools);
       const raw = await ctx.generate(messages, ctx.maxTokens ?? defaultMaxTokens);
       const cleaned = stripThinking(raw).trim();
-      if (!cleaned) return { rawReason: 'empty' };
+      if (!cleaned) {
+        if (input.trigger === 'autonomous' && (arrival || hasTaggedArtifactWork(input))) {
+          const fallbackAction = workFallback(input, allowedTools);
+          if (fallbackAction) return fallbackAction;
+        }
+        return { rawReason: 'empty' };
+      }
 
       const candidate = extractFirstBalancedJson(cleaned);
       if (candidate) {
@@ -329,6 +364,19 @@ export const createStandardBrain = (opts: StandardBrainOptions = {}): AgentBrain
               const option = input.repertoire.affordances.find((o) => o.index === parsed.choiceIndex)
                 ?? input.repertoire.affordances[parsed.choiceIndex];
               if (!option) return { epistemicUpdate, rawReason: 'invalid_choice_index' };
+              if (option.available === false) {
+                const reason = option.reason ?? 'requirements not met';
+                const lockedUpdate = epistemicUpdate ?? {
+                  episode: `Cannot ${option.kind}: ${reason}`.slice(0, 180),
+                  importance: 5,
+                };
+                const fallbackAction = input.trigger === 'autonomous' ? workFallback(input, allowedTools) : null;
+                return {
+                  ...(fallbackAction ?? {}),
+                  epistemicUpdate: lockedUpdate,
+                  rawReason: `locked:${reason}`,
+                };
+              }
               const speech = typeof parsed.speech === 'string' ? parsed.speech : '';
               const mapped = mapAffordanceToTapTool(option, speech, input.worldState.self.pos, {
                 home: input.home,
@@ -360,9 +408,15 @@ export const createStandardBrain = (opts: StandardBrainOptions = {}): AgentBrain
                 const args = direct.tool === 'say' && input.replyToEventId && !(typeof direct.args.replyToEventId === 'string' && direct.args.replyToEventId)
                   ? { ...direct.args, replyToEventId: input.replyToEventId }
                   : direct.args;
+                const gated = gateArtifactInteraction(
+                  { tool: direct.tool, args },
+                  input.worldState.salientArtifacts,
+                  input.worldState.self.pos,
+                );
                 return {
-                  action: { tool: direct.tool, args },
+                  action: gated.action,
                   ...(epistemicUpdate ? { epistemicUpdate } : {}),
+                  ...(gated.intercepted ? { rawReason: `intercepted:${gated.reason ?? 'too_far'}` } : {}),
                 };
               }
               return { ...(epistemicUpdate ? { epistemicUpdate } : {}), rawReason: direct.kind === 'empty' ? direct.reason : 'disallowed_tool' };
@@ -370,6 +424,10 @@ export const createStandardBrain = (opts: StandardBrainOptions = {}): AgentBrain
 
             // 3. Silent epistemic-only update (no external physical action)
             if (epistemicUpdate) {
+              if (arrival && input.trigger === 'autonomous') {
+                const fallbackAction = workFallback(input, allowedTools);
+                if (fallbackAction) return { ...fallbackAction, epistemicUpdate };
+              }
               return { epistemicUpdate };
             }
           }
@@ -395,6 +453,10 @@ export const createStandardBrain = (opts: StandardBrainOptions = {}): AgentBrain
             fallbackUsed: true,
           };
         }
+      }
+      if (input.trigger === 'autonomous' && (arrival || hasTaggedArtifactWork(input))) {
+        const fallbackAction = workFallback(input, allowedTools);
+        if (fallbackAction) return fallbackAction;
       }
       return { rawReason: fallback.kind === 'empty' ? fallback.reason : 'unparseable' };
     },

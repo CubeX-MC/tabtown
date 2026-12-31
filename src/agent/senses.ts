@@ -1,6 +1,8 @@
 import { summarizeMicroGeometry } from '../../packages/core/src/protocol/microGeometry';
 import { gardenStateAt } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { summarizeStationForAgents } from '../../packages/core/src/protocol/stations';
+import { artifactProductionView } from '../../packages/core/src/protocol/production';
+import { resolveArtifactTraits, resolveInteractionRadius, artifactCapabilityTags } from '../../packages/core/src/protocol/traits';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { evaluateCropStage } from '../../packages/core/src/protocol/farming';
 import { isAnimalAdult, yieldReady } from '../../packages/core/src/protocol/ecology';
@@ -120,11 +122,21 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
       fallbackPos: (a) => (a.parentKind === 'prop' ? props.find((p) => p.id === a.parentId)?.pos : undefined),
       isBlobAvailable,
     });
-    return ranked.slice(0, MAX_ARTIFACTS).map((r) => {
+    const briefs = ranked.map((r) => {
       const a = r.artifact;
       const physics = resolveArtifactPhysics(a);
       const stateText = a.catalogId === 'garden_bed' ? gardenStateAt(a.stateText, a.lastMutatedAt, nowMs) : a.stateText;
       const stationSummary = summarizeStationForAgents(a, nowMs);
+      const traits = resolveArtifactTraits(a);
+      const tags = artifactCapabilityTags({ ...a, traits });
+      const productionView = artifactProductionView(a, nowMs);
+      const production = {
+        ...(a.production ?? {}),
+        ...(productionView.output ? { output: productionView.output } : {}),
+        ...(productionView.fuel ? { fuel: productionView.fuel } : {}),
+        ...(productionView.contents.length ? { contents: productionView.contents } : {}),
+        ...(productionView.message !== undefined ? { message: productionView.message } : {}),
+      };
       const relicMeta = a.relic
         ?? (a.station?.kind === 'gramophone' ? a.station.gramophone.disc : null)
         ?? (a.station?.kind === 'lectern' ? a.station.lectern.relic : null)
@@ -155,6 +167,11 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
         ...(r.isPlaying && { isPlaying: true }),
         ...(r.isBurning && { isBurning: true }),
         ...(stationSummary && { stationSummary }),
+        ...(traits.length && { traits }),
+        ...(tags.length && { tags }),
+        interactionRadius: resolveInteractionRadius(a),
+        ...(Object.keys(production).length && { production }),
+        ...(a.station && { station: a.station }),
         ...(relicMeta && {
           relic: {
             id: relicMeta.id,
@@ -168,6 +185,11 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
         }),
       };
     });
+    const tagged = briefs.filter((a) => (a.tags?.length ?? 0) > 0 && a.dist <= 22).slice(0, 8);
+    return [
+      ...tagged,
+      ...briefs.filter((a) => !tagged.includes(a)),
+    ].slice(0, MAX_ARTIFACTS);
   };
 
   const perceive = ({ actor, persona, home, isMoving, activity, citizenKind }: Sensed, around: Surroundings, heard: HeardLine[] = []): Perception => {

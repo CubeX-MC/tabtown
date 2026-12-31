@@ -529,6 +529,17 @@ export const buildStoolModel = (woodHex = '#9c6e46'): SplitArtifactModel =>
     cylinder(0.028, 0.036, 0.46, 5, '#6b472b', { at: [0.14, 0.22, 0.14], rot: [0.12, 0, -0.12] }),
   ]);
 
+/** Small warm loaf used for visible deterministic bread output on cooking surfaces. */
+export const buildBreadModel = (): SplitArtifactModel =>
+  wrap([
+    pebble(0.18, 8, 6, '#c98a45', { at: [0, 0.11, 0], scale: [1.35, 0.72, 1.0] }),
+    pebble(0.15, 8, 6, '#e0a55a', { at: [0, 0.17, 0], scale: [1.2, 0.52, 0.88] }),
+    pebble(0.07, 6, 4, '#f0c987', { at: [-0.08, 0.225, 0.02], scale: [1.1, 0.35, 0.8] }),
+    box(0.03, 0.02, 0.2, '#9e6430', { at: [0, 0.252, 0], rot: [0, 0.3, 0] }),
+    box(0.03, 0.02, 0.18, '#9e6430', { at: [0.08, 0.225, 0.02], rot: [0, 0.55, 0] }),
+    box(0.03, 0.02, 0.16, '#9e6430', { at: [-0.08, 0.225, 0.02], rot: [0, -0.1, 0] }),
+  ]);
+
 const HERO_CATALOG_IDS = new Set([
   'upright_piano', 'piano',
   'cooking_stove', 'smelter',

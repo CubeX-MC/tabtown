@@ -1,5 +1,6 @@
 import { extractThinking, type ThinkingResult } from '../thinking.js';
 import type { PromptMessage } from '../native/prompt.js';
+import { extractFirstBalancedJson } from '../agent/toolParser.js';
 
 /**
  * Pure OpenAI-compatible HTTP chat-completions client (zero DOM, zero Node-only imports).
@@ -61,6 +62,34 @@ export const normalizeOpenAiBaseUrl = (raw: string): string => {
 export const pickReasoningText = (msg: { reasoning_content?: unknown; reasoning?: unknown } | undefined): string => {
   if (typeof msg?.reasoning_content === 'string' && msg.reasoning_content.trim()) return msg.reasoning_content;
   if (typeof msg?.reasoning === 'string' && msg.reasoning.trim()) return msg.reasoning;
+  return '';
+};
+
+/**
+ * Some CoT models end up spending the whole budget in `reasoning_content` and
+ * return an empty `content`, even though the final structured decision is the
+ * trailing JSON object inside the reasoning. Recover only a complete trailing
+ * action object, never arbitrary prose or mid-thought fragments.
+ */
+export const recoverTrailingActionFromThought = (thought: string): string => {
+  const trimmed = thought.trim().replace(/```(?:json)?\s*$/i, '').trim();
+  if (!trimmed.endsWith('}')) return '';
+  let cursor = trimmed.lastIndexOf('{');
+  for (let guard = 0; cursor >= 0 && guard < 12; guard += 1) {
+    const tail = trimmed.slice(cursor).trim();
+    const candidate = extractFirstBalancedJson(tail);
+    if (candidate && candidate === tail) {
+      try {
+        const parsed = JSON.parse(candidate) as { choiceIndex?: unknown; tool?: unknown };
+        const hasChoice = typeof parsed.choiceIndex === 'number' && Number.isInteger(parsed.choiceIndex);
+        const hasTool = typeof parsed.tool === 'string' && parsed.tool.length > 0;
+        if (hasChoice || hasTool) return candidate;
+      } catch {
+        /* try an earlier opening brace */
+      }
+    }
+    cursor = cursor > 0 ? trimmed.lastIndexOf('{', cursor - 1) : -1;
+  }
   return '';
 };
 
@@ -203,6 +232,10 @@ export const createOpenAiChatClient = (opts: OpenAiClientOptions) => {
       if (!result.answer && maxTokens < THINKING_MIN_TOKENS) {
         result = await requestOnce(messages, THINKING_MIN_TOKENS, options);
       }
+    }
+    if (!result.answer && result.thought) {
+      const recovered = recoverTrailingActionFromThought(result.thought);
+      if (recovered) return { thought: result.thought, answer: recovered };
     }
     return result;
   };

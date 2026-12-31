@@ -1,6 +1,7 @@
 import { DAY_LENGTH_S } from '../protocol/world.js';
 import { fenceWorldText } from '../protocol/v2_1.js';
 import type { AffordancePerception } from './affordances.js';
+import { artifactCapabilityTags } from '../protocol/traits.js';
 
 export const townTimeLabel = (worldSeconds: number): string => {
   const minutes = Math.floor(((worldSeconds % DAY_LENGTH_S) / DAY_LENGTH_S) * 1440 + 360) % 1440;
@@ -39,6 +40,9 @@ export const groundedObservation = (me: Observation) => {
       ...(me.artifacts ?? []).slice(0, 14).map(a => ({
         id: a.artifactId, kind: a.catalogId ?? a.propKind ?? a.buildingKind ?? 'artifact',
         x: a.x, z: a.z,
+        ...(a.tags?.length || artifactCapabilityTags(a).length
+          ? { tags: a.tags?.length ? a.tags : artifactCapabilityTags(a) }
+          : {}),
         state: [a.lit === undefined ? '' : a.lit ? 'lit' : 'off', a.occupied ? 'occupied' : '',
           a.isBurning ? 'burning' : '', a.isPlaying ? 'playing' : '',
           a.durabilityRatio !== undefined && a.durabilityRatio < 0.75 ? `damaged:${Math.round(a.durabilityRatio * 100)}%` : '',
@@ -58,7 +62,9 @@ export const activityForTool = (tool: string): string | undefined => {
     case 'water_crop': return 'watering';
     case 'harvest_crop': case 'plant_crop': case 'feed_animal': case 'collect_animal': case 'hunt_animal': return 'farming';
     case 'gather_node': case 'gather_resource': return 'gathering';
-    case 'station_take': case 'station_insert': return 'cooking';
+    case 'station_take': case 'station_insert': case 'bake_bread': case 'add_fuel': case 'warm_up': case 'take_output': case 'artifact_action': return 'cooking';
+    case 'store_item': case 'take_item': case 'leave_message': return 'working';
+    case 'read_sign': return 'reading';
     case 'build': case 'craft_item': case 'craft_recipe': case 'create_artifact': case 'build_blueprint': case 'place_voxel': return 'crafting';
     case 'sit': case 'sit_artifact': return 'resting';
     case 'play_piano': case 'gramophone_insert': case 'gramophone_toggle': case 'gramophone_eject': return 'music';

@@ -3,6 +3,7 @@ import { createErrandTracker, reachFor } from '../../packages/core/src/agent/err
 import { activityForTool, matchGreetingToClock, townTimeLabel } from '../../packages/core/src/agent/grounding';
 import { createKnownLandmarkStore, type KnownLandmarkStore } from '../../packages/core/src/agent/landmarkCognition';
 import { checkActiveNavigationTarget } from '../../packages/core/src/agent/pathfinding';
+import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import type { SemanticLandmark } from '../../packages/core/src/protocol/landmarks';
 import { cleanAgentSpeech } from '../../packages/core/src/agent/toolParser';
 import type { Builder } from '../app/builder';
@@ -378,6 +379,7 @@ export const createAgentController = (deps: AgentDeps) => {
       case 'station_insert':
       case 'station_take':
       case 'craft_recipe':
+      case 'artifact_action':
       case 'distress_call':
       case 'plant_crop':
       case 'water_crop':
@@ -470,12 +472,21 @@ export const createAgentController = (deps: AgentDeps) => {
     const walk = actions.find(a => a.type === 'goto');
     const tool = actions.find(a => a.type !== 'finish_haul' && actionTarget(a));
     const destination = tool && 'x' in tool && 'z' in tool && tool.x !== undefined ? tool : walk;
+    // Object actions must walk within the artifact's own interaction radius (2.8m default, up to 6m custom).
+    const reach = tool
+      ? reachFor(
+          tool.type,
+          tool.type === 'artifact_action' && 'artifactId' in tool
+            ? resolveInteractionRadius(useTownStore.getState().artifacts.find((a) => a.artifactId === tool.artifactId) ?? {})
+            : undefined,
+        )
+      : 0;
     if (tool && destination?.x !== undefined && destination.z !== undefined &&
-        distance(p.actor.pos, { x: destination.x, z: destination.z }) > reachFor(tool.type)) {
+        distance(p.actor.pos, { x: destination.x, z: destination.z }) > reach) {
       if (p.errands.current()) return;
       const { type, ...args } = tool;
       p.errands.commit({ affordanceKind: type, tool: type, args, targetId: actionTarget(tool)!,
-        targetPos: { x: destination.x, z: destination.z }, startedAt: Date.now() });
+        targetPos: { x: destination.x, z: destination.z }, startedAt: Date.now(), reach });
       // A recipe can insert both food and fuel. Defer both operations on the same station.
       p.deferred = actions.filter(a => actionTarget(a) === actionTarget(tool));
       for (const action of actions) if (action !== walk && !p.deferred.includes(action)) perform(p, action);

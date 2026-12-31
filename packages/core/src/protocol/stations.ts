@@ -132,6 +132,7 @@ export interface SmeltRecipe {
 
 export const WORKBENCH_RECIPES: readonly WorkbenchRecipe[] = [
   { id: 'sticks', output: 'stick', outputQty: 4, shapeless: { timber: 2 } },
+  { id: 'flour', output: 'flour', outputQty: 1, shapeless: { wheat: 2 } },
   { id: 'bandage_herbs', output: 'bandage', outputQty: 1, shapeless: { herb: 3 } },
   { id: 'bandage_cloth', output: 'bandage', outputQty: 1, shapeless: { herb: 2, cloth: 1 } },
   { id: 'bread', output: 'bread', outputQty: 1, shaped: ['wheat', 'wheat', 'wheat', null, null, null, null, null, null] },

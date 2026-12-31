@@ -1,8 +1,8 @@
-import { silentWorkFallback } from '../../packages/core/src/agent/affordances';
+import { createArrivalTracker, silentWorkFallback } from '../../packages/core/src/agent/affordances';
 import { bindPlanAnchors } from '../../packages/core/src/agent/planner';
 import { matchGreetingToClock } from '../../packages/core/src/agent/grounding';
 import { createBridgeEngine } from './engines/bridgeEngine';
-import { applyAffordance, buildAffordances, createMind, decide, formatOptionForTrace, shouldAttend, type Decision, type Mind } from './engines/fsmEngine';
+import { applyAffordance, buildRuntimeAffordances, createMind, decide, formatOptionForTrace, shouldAttend, type Decision, type Mind } from './engines/fsmEngine';
 import { createPriorityQueue, INFERENCE_PRIORITY } from '../../packages/core/src/agent/priorityQueue';
 import { extractThinking } from '../../packages/core/src/thinking';
 import { createTransformersEngine } from './engines/transformersEngine';
@@ -61,6 +61,7 @@ interface Agent {
   inbox: { line: HeardLine; at: number }[];
   minutesAt: number;
   lastAffordanceAt: number;
+  arrival: ReturnType<typeof createArrivalTracker>;
   plan: DailyPlanBlock[];
   planAt: number;
   lastReflectedAt: number;
@@ -190,6 +191,7 @@ const agentOf = (id: string): Agent => {
     inbox: [],
     minutesAt: 0,
     lastAffordanceAt: 0,
+    arrival: createArrivalTracker(),
     plan: [],
     planAt: 0,
     lastReflectedAt: Date.now(),
@@ -343,7 +345,15 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
   if (!active || me.isMoving || now < agent.mind.restUntil) return false;
   if (now - agent.lastAffordanceAt < AFFORDANCE_MIN_GAP_MS) return false;
   if (!computeBudget.canThink(me.agentId, now)) return false;
-  const options = buildAffordances({ ...me, heard: [] }, agent.mind, now);
+  const arrival = agent.arrival.observe(me.artifacts ?? [], me.pos, now);
+  const options = buildRuntimeAffordances(
+    { ...me, heard: [] },
+    agent.mind,
+    now,
+    arrival
+      ? { arrivedArtifact: arrival.artifact, arrivalReason: arrival.reason }
+      : { planning: true },
+  );
   if (!options.length) return false;
   const activeGoal = plannerEnabled ? activePlanBlock(agent.plan, me.timeLabel) : null;
   if (activeGoal) {
@@ -356,7 +366,12 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
   try {
     post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'think' }] });
     const focused = activeGoal ? { ...me, activity: me.activity || activeGoal.goal } : me;
-    const messages = buildAffordancePrompt(focused, agent.memory, options, { social: agent.social, peerNames: peerNamesOf(me), now });
+    const messages = buildAffordancePrompt(focused, agent.memory, options, {
+      social: agent.social,
+      peerNames: peerNamesOf(me),
+      now,
+      ...(arrival ? { arrivalReason: arrival.reason } : {}),
+    } as Parameters<typeof buildAffordancePrompt>[3]);
     const result = await enqueueGenerateResult(
       INFERENCE_PRIORITY.autonomous,
       `affordance:${me.agentId}`,
@@ -368,7 +383,18 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
     if (!agents.has(me.agentId)) return true;
     const picked = parseAffordanceOutput(result.answer, options.length - 1);
     if (agent.pendingHuman) return true;
-    const option = picked ? options[picked.choiceIndex] : silentWorkFallback(options);
+    let option = picked ? options[picked.choiceIndex] : silentWorkFallback(options);
+    if (option?.available === false) {
+      // Keep the causal missing-prerequisite as memory even though execution falls back.
+      record(me.agentId, agent, {
+        kind: 'blocked',
+        text: t('无法执行 {0}：{1}', option.label, option.reason ?? t('条件不足')).slice(0, 180),
+        chunk: me.chunk,
+        pos: { ...me.pos },
+        importance: 5,
+      });
+      option = silentWorkFallback(options) ?? options.find((o) => o.kind === 'leave' && o.available !== false);
+    }
     if (!option) return true;
     const words = picked?.speech ?? '';
     const speech = option.kind === 'greet' ? matchGreetingToClock(words, me.timeLabel) : words;

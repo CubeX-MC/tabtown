@@ -47,6 +47,7 @@ export const DEFAULT_EPISODE_IMPORTANCE: Readonly<Record<string, number>> = {
   said: 4,
   heard: 4,
   read: 3,
+  blocked: 5,
 };
 
 const unique = (list: (string | undefined)[]): string[] => [...new Set(list.filter((v): v is string => !!v))];

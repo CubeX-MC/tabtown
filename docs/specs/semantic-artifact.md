@@ -90,3 +90,19 @@ At `rot = 0`, every object's front faces **`+Z`**, matching `(Math.sin(rot), Mat
   2. `src/agent/senses.ts` + `src/agent/engines/fsmEngine.ts` (`buildAffordances()`) + `src/agent/agentController.ts`
   3. Mode 4 resident sensory snapshots (`packages/core/src/native/prompt.ts`) when applicable
   4. Daemon MCP (`town://artifacts`, `town://spatial-context`, and `TAP_TOOLS` in `packages/core/src/protocol/tap.ts` + `packages/daemon/src/daemon.ts`)
+
+## 7. Trait-Driven Affordances & Deterministic Production State
+
+- Every `SemanticArtifact` may persist optional `traits` (`heat_source`, `cooking_surface`, `container`, `signboard`), `interactionRadius` (2–6 m, default 2.8 m) and `production` (`output/fuel/burningUntil/contents/message/...`). `artifactStates` records preserve them through [`artifactSync.ts`](../../packages/core/src/protocol/artifactSync.ts).
+- Built-in traits are inferred from `catalogId`/`propKind`/`station` when not explicitly provided; explicit traits and `interactionRadius` are accepted by `create_artifact`.
+- Default trait → action rules live in [`production.ts`](../../packages/core/src/protocol/production.ts) and [`affordances.ts`](../../packages/core/src/agent/affordances.ts):
+  - `heat_source`: `warm_up`, `add_fuel`
+  - `cooking_surface + heat_source`: `bake_bread`, `warm_up`, `add_fuel`, `take_output`
+  - `container`: `store_item`, `take_item`
+  - `signboard`: `read_sign`, `leave_message`
+- `bake_bread` consumes `flour x1` from the acting inventory and writes `bread x1` to the artifact's production output + smelter output atomically. `flour` is crafted from `wheat x2` at a workbench and its recipe is advertised by workbench affordances (including planning view). Failures (missing flour, full counter, cooldown, full backpack) leave both inventory and artifact unchanged and return an exact reason. Baking never resets an existing smelter's burn/cook timers, and is locked while the smelter is processing input; `add_fuel` writes the real stacked fuel quantity; stacking bread updates `stateText` to the real total.
+- Kernel text is language-neutral by default (`DEFAULT_PRODUCTION_COPY`, English) and accepts an injected `ProductionCopy`; browser Chinese/English copy is built with `t()` in `src/agent/artifactText.ts` and mapped in `src/i18n/en.ts`. `leave_message` runs `cleanAgentSpeech` before `escapeUntrustedWorldText`.
+- Browser `townClient` and daemon `executeTool` MUST call the same `applyArtifactAction()` kernel and the same `artifactAccessError()` check (public / holder / claim_gated with a valid claim / trust_gated with holder trust); chat text can never substitute for a production action.
+- Out-of-radius object calls are rejected with `too_far` (daemon includes `goto: { target: artifactId }`) or rewritten to `goto(artifact_id)` by `gateArtifactInteraction()`. Pathfinding/errand guards use the artifact's own `interactionRadius` (2.8 m default, 2–6 m custom).
+- Daemon `refreshChunkDocView` replays `artifactStates` with the same `traits / interactionRadius / production` fields as `artifactSync.ts`; `artifact_mutate` broadcasts carry them optionally and both runtimes merge validated values.
+- 3D rendering reads the Yjs-projected artifact: cooking shows pulsing light/flames/steam + live progress text, and produced bread is rendered as procedural meshes on the counter. See [`ArtifactsLayer.tsx`](../../src/world/ArtifactsLayer.tsx).

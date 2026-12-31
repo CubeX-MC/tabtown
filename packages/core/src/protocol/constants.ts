@@ -1,8 +1,10 @@
-import { MAX_ANIMALS_PER_CHUNK } from './ecology.js';
-import { MAX_GROUND_ITEMS_PER_CHUNK } from './items.js';
-import { MAX_LANDMARKS_PER_CHUNK } from './landmarks.js';
-import { MAX_RELICS_PER_CHUNK } from './mediaRelic.js';
-import { MAX_ARTIFACTS_PER_CHUNK } from './v2_1.js';
+import {
+  MAX_ANIMALS_PER_CHUNK,
+  MAX_ARTIFACTS_PER_CHUNK,
+  MAX_GROUND_ITEMS_PER_CHUNK,
+  MAX_LANDMARKS_PER_CHUNK,
+  MAX_RELICS_PER_CHUNK,
+} from './limits.js';
 
 /**
  * Canonical wire limits and Yjs CRDT soft caps shared across browser and daemon.

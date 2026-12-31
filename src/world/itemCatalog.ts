@@ -32,6 +32,7 @@ export const ITEM_VISUALS: Record<ItemId, ItemVisualSpec> = {
   bearer_token: { id: 'bearer_token', label: 'Bearer Token', primary: accent.bearerToken, secondary: '#ffebb0', outline: outline.warmUmber, silhouette: 'token', emissive: true, glow: '#ffe082', ringColor: '#f5c762' },
   berry: { id: 'berry', label: 'Berry', primary: '#c4495a', secondary: '#f0a0aa', outline: outline.deepPlum, silhouette: 'food', ringColor: '#e07a86' },
   wheat: { id: 'wheat', label: 'Wheat', primary: '#e0b153', secondary: '#f3dd9a', outline: outline.warmUmber, silhouette: 'leaf', ringColor: '#e6c56e' },
+  flour: { id: 'flour', label: 'Flour', primary: '#efe6d2', secondary: '#fffaf0', outline: outline.warmUmber, silhouette: 'pouch', ringColor: '#e6dcc8' },
   wheat_seed: { id: 'wheat_seed', label: 'Wheat Seed', primary: '#c9a15a', secondary: '#ead7a0', outline: outline.warmUmber, silhouette: 'leaf', ringColor: '#d4b46a' },
   herb: { id: 'herb', label: 'Herb', primary: '#5f9a62', secondary: '#b7ddb4', outline: outline.deepForest, silhouette: 'leaf', ringColor: '#7fb882' },
   herb_seed: { id: 'herb_seed', label: 'Herb Seed', primary: '#6b8a58', secondary: '#c5ddb0', outline: outline.deepForest, silhouette: 'leaf', ringColor: '#88a874' },
