@@ -21,6 +21,7 @@ import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { AmbientSound } from './ui/AmbientSound';
 import { CradleInviteCard } from './ui/CradleInviteCard';
 import { HudOverlay } from './ui/HudOverlay';
+import { PerfHud, perfEnabled } from './ui/PerfHud';
 import { TabLeaseModal } from './ui/TabLeaseModal';
 import { TownCanvas } from './world/TownCanvas';
 import { t } from './i18n';
@@ -138,6 +139,7 @@ export const App = () => {
     <TownContext.Provider value={town}>
       <TownCanvas />
       <HudOverlay />
+      {perfEnabled() && <PerfHud />}
       <TabLeaseModal
         onTakeOver={() => leaseRef.current?.takeOver()}
         onWatchObserver={() => leaseRef.current?.release()}

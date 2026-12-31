@@ -2,6 +2,7 @@ import { Canvas } from '@react-three/fiber';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { patchTown, useTownStore } from '../state/useTownStore';
+import { PerfSampler } from '../ui/PerfHud';
 import { AmbientAudioDriver } from './AmbientAudioDriver';
 import { AmbientMotes } from './AmbientMotes';
 import { AnimalsLayer } from './AnimalsLayer';
@@ -69,6 +70,7 @@ export const TownCanvas = () => {
       onContextMenu={(e) => e.preventDefault()}
     >
       <GpuGuard onUnrecoverable={remount} />
+      <PerfSampler />
       {isInferring ? <FrameGovernor /> : <AdaptiveResolution onSlow={onSlow} />}
       <PlayerController />
       <FirstPersonHand />

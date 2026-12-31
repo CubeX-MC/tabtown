@@ -458,6 +458,18 @@ const EN_ARTIFACT: Readonly<Record<string, string>> = {
   // Blocked menu choice remembered by the browser worker
   '无法执行 {0}：{1}': 'Cannot do {0}: {1}',
   '条件不足': 'requirements not met',
+  // Perf overlay (?perf=1)
+  '性能统计': 'Performance stats',
+  '帧率': 'Frame rate',
+  '帧时间': 'Frame time',
+  '最慢帧': 'Worst frame',
+  '绘制调用': 'Draw calls',
+  '三角形': 'Triangles',
+  '着色器': 'Shader programs',
+  '几何体': 'Geometries',
+  '纹理': 'Textures',
+  '角色': 'Actors',
+  '场景物件': 'World objects',
 };
 
 export const EN: Readonly<Record<string, string>> = {
