@@ -494,11 +494,11 @@ describe('Wave 4 fleet loop, constraints, melody perception, ask_agent, setWatch
       [PEER_A]: { lastSeenAt: 1000, interactionCount: 3, impressionSummary: 'kind', fulfilledClaims: 0, defaultedClaims: 0 },
     };
     const bpPerception = makeBrowserPerception({
-      blueprints: [{ id: 'bp1', name: 'Arch', chunk: '0_0', x: 1, z: 1 }],
+      blueprints: [{ id: 'bp1', name: 'Arch', chunk: '0_0', x: 1, z: 1, required: 3 }],
       questions: [],
       ruins: [],
       artifacts: [],
-      knowledge: [{ id: 'k1', title: 'Bell', body: 'Rings when neighbors gather.' }],
+      knowledge: [{ id: 'k1', title: 'Bell', body: 'Rings when neighbors gather.', author: 'Ana', isMine: false }],
       nearby: [{ id: 'b:self', peerId: PEER_A, name: 'Bob', kind: 'human', dist: 2, pos: { x: 2, y: 0, z: 0 } }],
     });
     const plan = buildBrowserDayPlan(bpPerception, social);
