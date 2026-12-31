@@ -19,7 +19,8 @@
 | 2 | `e5fe6fb` | 修复 GLTF 节点名 sanitize 导致 MBTI 模型从未加载的 bug；按材质合并蒙皮网格（平均 6.25→2.9 个、最差 18→8 个）；远景顶点色代理按类型 `InstancedMesh`；近景 LOD 人数/距离预算；标签图集 + 实例化单 draw call；骨架懒构建、`Skeleton.dispose()` 修复、角色不再投影 |
 | 3 | `2e31641` | 资源点/静态道具/建筑按材质或磨损档实例化或合并；特征摆件与图腾共享几何/材质；移除 4 类点光源改用加色光斑；阴影手工失效 + 按需重绘；ultra 后处理 MSAA 4→2、bloom 6→4 级；动物不投影 |
 | 4 | `5404b66` | 分级 `PerformanceGovernor`（标签→LOD→DPR→装饰，带滞回与缓慢回升，不重建 Canvas）；运行时 `perf` 阶梯写入 store；低帧率按 0.1s 切片追赶模拟；`perf:check` 门禁与 `tests/perf-runtime.test.ts` |
-| 5 | 本次提交 | 碰撞查询按「artifacts/containers 引用 + 搬运/就座状态」缓存每个区块的 live collider patch，静止世界不再每次碰撞检测全量重扫 artifact |
+| 5 | `630ace4` | 碰撞查询按「artifacts/containers 引用 + 搬运/就座状态」缓存每个区块的 live collider patch，静止世界不再每次碰撞检测全量重扫 artifact |
+| 6 | 本次提交 | 自建微雕按材质合并 part（同一材质只占 1 个网格，幽灵预览并为 1 个网格），按 spec 内容缓存并带引用计数淘汰；自定义雕塑与手持微雕的绘制/投影调用显著减少 |
 
 最终基线（相同环境与方法：RTX 4070、1280×760、DPR 1、normal 档、headless Chromium D3D11、合成 agent）：
 
@@ -37,7 +38,7 @@
 - 75–150 个 agent 时 draw calls 基本不随人数增长（近景完整骨架 12 个封顶 + 远景按 16 种 MBTI 类型实例化 + 标签 1 次绘制）。
 - `npm run perf:check` 当前输出：0 agents ≈132–149 draws、100 agents ≈168–171 draws（预算 200 / 260）。
 - 注意：阶段 2 同时修复了 MBTI 模板从未匹配成功（GLTFLoader 将空格 sanitize 为下划线）的历史 bug，因此近景角色现在真正显示 16Personalities 模型（此前一直是程序化回退模型）。
-- 未覆盖/后续可做：真实集显/移动端矩阵、ultra 4K 实机、真实 WebLLM 推理与 WebGL 的 GPU 竞争实测、`resolveCollisions` 内部分配与空间索引、`ArtifactsLayer` 剩余逐节点微雕与 totem 的完全实例化、更多交互拾取的自动化覆盖。
+- 未覆盖/后续可做：真实集显/移动端矩阵、ultra 4K 实机、真实 WebLLM 推理与 WebGL 的 GPU 竞争实测、`resolveCollisions` 内部分配与空间索引、`ArtifactTotem` 的完全实例化、更多交互拾取的自动化覆盖。
 
 ---
 
