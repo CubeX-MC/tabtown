@@ -4,7 +4,7 @@ import * as THREE from 'three';
 
 const SCALE = 2;
 export const FONT = '"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif';
-const WORLD_PER_PX = 0.0125;
+export const WORLD_PER_PX = 0.0125;
 
 export interface TextStyle {
   size: number;
@@ -42,6 +42,72 @@ export const wrap = (ctx: CanvasRenderingContext2D, text: string, { maxWidth, ma
   return [...lines.slice(0, -1), `${lines.at(-1)!.slice(0, -1)}…`];
 };
 
+export interface LabelLayout {
+  boxW: number;
+  boxH: number;
+  width: number;
+  height: number;
+  lines: string[];
+  lineHeight: number;
+  dot: number;
+  tail: number;
+  margin: number;
+  font: string;
+}
+
+const fontOf = (style: TextStyle): string => `${style.weight} ${style.size}px ${FONT}`;
+
+/** 量出一块标签的尺寸与换行结果（CSS 像素；调用方负责设置画布缩放）。 */
+export const layoutLabel = (ctx: CanvasRenderingContext2D, style: TextStyle, text: string, badgeColor?: string): LabelLayout => {
+  const font = fontOf(style);
+  ctx.font = font;
+  const lines = wrap(ctx, text, style);
+  const lineHeight = style.size * 1.35;
+  const dot = badgeColor ? style.size * 0.78 : 0;
+  const tail = style.hasTail ? 9 : 0;
+  const margin = 4;
+  const boxW = Math.ceil(Math.max(...lines.map((l) => ctx.measureText(l).width)) + style.padding * 2 + dot);
+  const boxH = Math.ceil(lines.length * lineHeight + style.padding * 1.15);
+  return { boxW, boxH, width: boxW + margin * 2, height: boxH + tail + margin * 2, lines, lineHeight, dot, tail, margin, font };
+};
+
+/** 在给定画布上下文中绘制一块标签，原点在标签外框左上角（单位与当前上下文变换一致）。 */
+export const paintLabel = (ctx: CanvasRenderingContext2D, style: TextStyle, layout: LabelLayout, badgeColor?: string): void => {
+  const { boxW, boxH, width, lines, lineHeight, dot, tail, margin, font } = layout;
+  ctx.save();
+  ctx.font = font;
+  ctx.shadowColor = 'rgba(42, 30, 18, 0.18)';
+  ctx.shadowBlur = 5;
+  ctx.shadowOffsetY = 2;
+  ctx.fillStyle = style.background;
+  ctx.beginPath();
+  ctx.roundRect(margin, margin, boxW, boxH, style.hasTail ? 12 : 999);
+  if (tail) {
+    ctx.moveTo(width / 2 - 7, margin + boxH - 1);
+    ctx.lineTo(width / 2, margin + boxH + tail);
+    ctx.lineTo(width / 2 + 7, margin + boxH - 1);
+  }
+  ctx.fill();
+  ctx.restore();
+  ctx.save();
+  ctx.font = font;
+  ctx.strokeStyle = 'rgba(170, 145, 110, 0.42)';
+  ctx.lineWidth = 1.25;
+  ctx.beginPath();
+  ctx.roundRect(margin, margin, boxW, boxH, style.hasTail ? 12 : 999);
+  ctx.stroke();
+  if (badgeColor) {
+    ctx.fillStyle = badgeColor;
+    ctx.beginPath();
+    ctx.arc(margin + style.padding + dot * 0.28, margin + boxH / 2, style.size * 0.24, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = style.color;
+  ctx.textBaseline = 'middle';
+  lines.forEach((line, i) => ctx.fillText(line, margin + style.padding + dot, margin + style.padding * 0.58 + lineHeight * (i + 0.5)));
+  ctx.restore();
+};
+
 export interface TextSprite {
   readonly sprite: THREE.Sprite;
   set: (text: string, badge?: string) => void;
@@ -62,56 +128,20 @@ export const createTextSprite = (style: TextStyle): TextSprite => {
   let scaleMul = 1;
 
   const draw = (text: string, badgeColor?: string) => {
-    const font = `${style.weight} ${style.size}px ${FONT}`;
-    ctx.font = font;
-    const lines = wrap(ctx, text, style);
-    const lineHeight = style.size * 1.35;
-    const dot = badgeColor ? style.size * 0.78 : 0;
-    const tail = style.hasTail ? 9 : 0;
-    const margin = 4;
-    const boxW = Math.ceil(Math.max(...lines.map((l) => ctx.measureText(l).width)) + style.padding * 2 + dot);
-    const boxH = Math.ceil(lines.length * lineHeight + style.padding * 1.15);
-    const width = boxW + margin * 2;
-    const height = boxH + tail + margin * 2;
-    canvas.width = width * SCALE;
-    canvas.height = height * SCALE;
-    ctx.scale(SCALE, SCALE);
-    ctx.save();
-    ctx.shadowColor = 'rgba(42, 30, 18, 0.18)';
-    ctx.shadowBlur = 5;
-    ctx.shadowOffsetY = 2;
-    ctx.fillStyle = style.background;
-    ctx.beginPath();
-    ctx.roundRect(margin, margin, boxW, boxH, style.hasTail ? 12 : 999);
-    if (tail) {
-      ctx.moveTo(width / 2 - 7, margin + boxH - 1);
-      ctx.lineTo(width / 2, margin + boxH + tail);
-      ctx.lineTo(width / 2 + 7, margin + boxH - 1);
-    }
-    ctx.fill();
-    ctx.restore();
-    ctx.strokeStyle = 'rgba(170, 145, 110, 0.42)';
-    ctx.lineWidth = 1.25;
-    ctx.beginPath();
-    ctx.roundRect(margin, margin, boxW, boxH, style.hasTail ? 12 : 999);
-    ctx.stroke();
-    if (badgeColor) {
-      ctx.fillStyle = badgeColor;
-      ctx.beginPath();
-      ctx.arc(margin + style.padding + dot * 0.28, margin + boxH / 2, style.size * 0.24, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    ctx.font = font;
-    ctx.fillStyle = style.color;
-    ctx.textBaseline = 'middle';
-    lines.forEach((line, i) => ctx.fillText(line, margin + style.padding + dot, margin + style.padding * 0.58 + lineHeight * (i + 0.5)));
+    if (typeof ctx.setTransform === 'function') ctx.setTransform(1, 0, 0, 1, 0, 0);
+    const layout = layoutLabel(ctx, style, text, badgeColor);
+    canvas.width = layout.width * SCALE;
+    canvas.height = layout.height * SCALE;
+    if (typeof ctx.setTransform === 'function') ctx.setTransform(SCALE, 0, 0, SCALE, 0, 0);
+    else if (typeof ctx.scale === 'function') ctx.scale(SCALE, SCALE);
+    paintLabel(ctx, style, layout, badgeColor);
     material.map?.dispose(); // 尺寸变化后旧 GPU 纹理不可复用
     const texture = new THREE.CanvasTexture(canvas);
     texture.colorSpace = THREE.SRGBColorSpace;
     material.map = texture;
     material.needsUpdate = true;
-    baseW = width * WORLD_PER_PX;
-    baseH = height * WORLD_PER_PX;
+    baseW = layout.width * WORLD_PER_PX;
+    baseH = layout.height * WORLD_PER_PX;
     sprite.scale.set(baseW * scaleMul, baseH * scaleMul, 1);
   };
 
