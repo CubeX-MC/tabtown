@@ -244,7 +244,7 @@ export type HighlightEvent = Pick<EpisodicHighlight, 'kind' | 'chunk' | 'pos' | 
 export interface Episode {
   id?: string;
   at: number;
-  kind: 'said' | 'heard' | 'read' | 'answered' | 'posted' | 'built' | 'restored' | 'echoed' | 'reflection' | 'summary';
+  kind: 'said' | 'heard' | 'read' | 'answered' | 'posted' | 'built' | 'restored' | 'echoed' | 'reflection' | 'summary' | 'blocked';
   who?: string;
   entities?: string[];
   tags?: string[];

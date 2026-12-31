@@ -113,6 +113,7 @@ import {
 import { layoutOf, resolveCollisions, setLiveColliderProvider, type Collider } from '../world/layout';
 import { buildingsOfChunk } from '../world/townBuildings';
 import { createAgentController } from '../agent/agentController';
+import { browserArtifactCopy } from '../agent/artifactText';
 import type { EngineConfig } from '../agent/types';
 import { stripThinking } from '../../packages/core/src/thinking';
 import { kvSet } from '../crypto/idb';
@@ -137,7 +138,7 @@ import { clarityAt, clarityStep, garble } from '../state/hearing';
 import { requiredOf } from '../state/overlays';
 import { pushRipple } from '../state/ripples';
 import { createYjsWorld, type Restoration } from '../state/yjsWorld';
-import { computeMetabolicSnapshot, evaluateConstraint, mutateArtifactIfAllowed, recordWitnessReceipt, transferArtifactIfAllowed, validateAndCreateArtifact, type WitnessReceipt } from '../../packages/core/src/protocol/v2_1';
+import { artifactAccessError, computeMetabolicSnapshot, evaluateConstraint, mutateArtifactIfAllowed, recordWitnessReceipt, transferArtifactIfAllowed, validateAndCreateArtifact, type WitnessReceipt } from '../../packages/core/src/protocol/v2_1';
 import {
   addSlotToInventory,
   canOpenContainer,
@@ -1899,8 +1900,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           holderPositiveTrust: delegation.trustedBy(existing.holderPeerId),
         });
         if (!res.ok) return undefined;
-        if (res.witnessed) recordWitnessLink(senderPeerId, res.artifact.creatorPeerId, propPos);
-        return patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === res.artifact.artifactId ? res.artifact : a)) }));
+        const merged: SemanticArtifact = {
+          ...res.artifact,
+          ...(Array.isArray(payload.traits) ? { traits: payload.traits } : {}),
+          ...(typeof payload.interactionRadius === 'number' ? { interactionRadius: payload.interactionRadius } : {}),
+          ...(payload.production ? { production: payload.production } : {}),
+        };
+        if (res.witnessed) recordWitnessLink(senderPeerId, merged.creatorPeerId, propPos);
+        return patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === merged.artifactId ? merged : a)) }));
       }
       case 'artifact_transfer': {
         const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === payload.artifactId);
@@ -2593,15 +2600,25 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           : undefined);
         if (!artifact || !spot) return 'artifact_not_found';
         if (Math.hypot(actor.pos.x - spot.x, actor.pos.z - spot.z) > resolveInteractionRadius(artifact)) return 'too_far';
+        const attachedClaim = artifact.accessRule === 'claim_gated'
+          ? exchange.claimFrom(artifact.gateIssuerPeerId)
+          : undefined;
+        const accessError = artifactAccessError(artifact, {
+          actorPeerId: actor.ownerPeerId,
+          ...(attachedClaim ? { attachedClaim } : {}),
+          holderPositiveTrust: delegation.trustedBy(artifact.holderPeerId),
+        }, Date.now());
+        if (accessError) return accessError;
         const result = applyArtifactAction(artifact, inventoryOfActor(actor), action.action, Date.now(), {
           actorPeerId: actor.ownerPeerId,
           actorName: actor.name,
           ...(action.speech ? { speech: action.speech } : {}),
+          copy: browserArtifactCopy(),
         });
         if (!result.ok) return result.reason ?? result.error ?? 'not_available';
         if (!result.changed) return null;
         setInventoryOfActor(actor, result.inventory);
-        world.putArtifact(chunkOfArtifact(artifact), result.artifact, signerFor(actor.ownerPeerId));
+        world.putArtifact(chunkOfArtifact(artifact), result.artifact, signerFor(actor.ownerPeerId), attachedClaim);
         if (actor.id === self.id) {
           patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifact.artifactId ? result.artifact : a)) }));
           syncSelfHeld();
@@ -2612,6 +2629,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           actionVerb: result.artifact.lastActionVerb ?? action.action,
           newStateText: result.artifact.stateText,
           ...(result.artifact.activityKind ? { activityKind: result.artifact.activityKind } : {}),
+          ...(result.artifact.traits?.length ? { traits: result.artifact.traits } : {}),
+          ...(result.artifact.interactionRadius !== undefined ? { interactionRadius: result.artifact.interactionRadius } : {}),
+          ...(result.artifact.production ? { production: result.artifact.production } : {}),
+          ...(attachedClaim ? { attachedClaim } : {}),
           lastActorName: actor.name,
           chunk: chunkOfArtifact(artifact),
         });

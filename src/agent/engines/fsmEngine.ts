@@ -13,6 +13,7 @@ import { FACE_TO_FACE_M, MAX_DYADIC_TURNS, PAIR_COOLDOWN_MS } from '../../../pac
 import { getSmallvilleTemplate } from '../../../packages/core/src/protocol/smallvilleCatalog';
 import { ANIMAL_SPECS, isAnimalSpecies } from '../../../packages/core/src/protocol/ecology';
 import { t } from '../../i18n';
+import { browserArtifactAffordanceLabels, browserArtifactCopy } from '../artifactText';
 
 /**
  * 居民的行动决策与 Affordance Menu（有限选项菜单）：
@@ -421,11 +422,12 @@ const browserAffordanceLabels = (): AffordanceLabels => ({
   travelChunk: (cx, cz) => t('出发探索相邻区块 ({0}, {1})', cx, cz),
   sitBench: t('坐在附近的长椅上观察四周'),
   wander: t('在附近慢慢散步观察'),
+  ...browserArtifactAffordanceLabels(),
 });
 
 export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: Rng = Math.random): AffordanceOption[] =>
   buildCoreAffordances(me, mind, {
-    now, rng, labels: browserAffordanceLabels(),
+    now, rng, labels: browserAffordanceLabels(), copy: browserArtifactCopy(),
     autonomous: me.greetingIds !== undefined && !me.heard.length,
     shouldInitiate: id => me.greetingIds?.includes(id) ?? true,
   }) as AffordanceOption[];
@@ -450,6 +452,7 @@ export const buildRuntimeAffordances = (
     now,
     rng: opts.rng ?? Math.random,
     labels: browserAffordanceLabels(),
+    copy: browserArtifactCopy(),
     autonomous: me.greetingIds !== undefined && !me.heard.length,
     shouldInitiate: id => me.greetingIds?.includes(id) ?? true,
     ...(opts.arrivedArtifact

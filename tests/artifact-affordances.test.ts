@@ -124,8 +124,9 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
     expect(menu.length).toBeLessThanOrEqual(5);
     const lockedBake = menu.find((o) => o.kind === 'bake_bread')!;
     expect(lockedBake.available).toBe(false);
-    expect(lockedBake.reason).toContain('需要 面粉 x1');
-    expect(lockedBake.reason).toContain('当前背包: 0');
+    expect(lockedBake.reason).toContain('Requires Flour x1');
+    expect(lockedBake.reason).toContain('backpack: 0');
+    expect(lockedBake.reason).not.toMatch(/[\u4e00-\u9fff]/);
     expect(menu.find((o) => o.kind === 'warm_up')?.available).toBe(true);
     expect(menu.find((o) => o.kind === 'leave')?.available).toBe(true);
 
@@ -150,8 +151,8 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
     });
     const bake = flourMenu.find((o) => o.kind === 'bake_bread')!;
     expect(bake.available).toBe(true);
-    expect(bake.cost).toContain('面粉 x1');
-    expect(bake.yield).toContain('热面包 x1');
+    expect(bake.cost).toContain('Flour x1');
+    expect(bake.yield).toContain('Bread x1');
     expect(mapAffordanceToTapTool(bake, '', nearPos)).toEqual({
       tool: 'bake_bread',
       args: { artifactId: stoveSeed.artifactId },
@@ -170,7 +171,8 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
       actorName: '小烤',
     });
     expect(baked.ok).toBe(true);
-    expect(baked.receipt).toBe('成功烤出 热面包 x1，已放置于台面');
+    expect(baked.receipt).toBe('Baked Bread x1 and placed it on the surface');
+    expect(baked.artifact.stateText).toBe('Fresh Bread x1 (surface)');
     expect(countItemInInventory(baked.inventory, 'flour')).toBe(0);
     expect(baked.artifact.production?.output).toEqual({ itemId: 'bread', qty: 1 });
     expect(baked.artifact.station?.kind).toBe('smelter');
@@ -194,7 +196,7 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
       actorName: '小烤',
     });
     expect(taken.ok).toBe(true);
-    expect(taken.receipt).toBe('取走 热面包 x1，已放入背包');
+    expect(taken.receipt).toBe('Took Bread x1 into the backpack');
     expect(countItemInInventory(taken.inventory, 'bread')).toBe(1);
     expect(taken.artifact.production?.output).toBeNull();
 
@@ -206,7 +208,7 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
     await new Promise((resolve) => setTimeout(resolve, 90));
     const persisted = world.view('0_0').artifacts.find((a) => a.artifactId === stoveSeed.artifactId);
     expect(persisted?.production?.output).toEqual({ itemId: 'bread', qty: 1 });
-    expect(persisted?.stateText).toContain('热面包');
+    expect(persisted?.stateText).toContain('Bread');
     expect(persisted?.traits).toEqual(expect.arrayContaining(['cooking_surface', 'heat_source']));
     world.close();
   });
@@ -287,11 +289,15 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
       expect(lockedMenu.length).toBeLessThanOrEqual(5);
       const lockedBake = lockedMenu.find((o) => o.kind === 'bake_bread')!;
       expect(lockedBake.available).toBe(false);
-      expect(lockedBake.reason).toContain('面粉');
+      expect(lockedBake.reason).toContain('Flour');
       expect(lockedInput.repertoire.affordances.some((o) => o.kind === 'leave')).toBe(true);
       const noBreadYet = (citizen.readResource('town://artifacts') as Array<{ artifactId: string; production?: { output?: { itemId: string } } }>)
         .find((a) => a.artifactId === stoveId);
       expect(noBreadYet?.production?.output).toBeUndefined();
+      // Selecting the locked action still records the causal missing-prerequisite memory,
+      // even though the brain also emits a fallback physical action in the same tick.
+      const memories = citizen.readResource('town://memory') as { entries: Array<{ summary: string }> };
+      expect(memories.entries.some((m) => m.summary.includes('Cannot bake_bread') && m.summary.includes('Flour'))).toBe(true);
 
       // Acquire flour: gather 2 wheat at the deterministic forage node, then mill flour at the seeded workbench.
       const wheatNode = resourceNodesForChunk('0_0').find((n) => n.itemId === 'wheat')!;
@@ -320,11 +326,11 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
       }>).find((a) => a.artifactId === stoveId)!;
       expect(afterBake.production?.output).toEqual({ itemId: 'bread', qty: 1 });
       expect(afterBake.station?.smelter?.output).toEqual({ itemId: 'bread', qty: 1 });
-      expect(afterBake.stateText).toContain('热面包');
+      expect(afterBake.stateText).toContain('Bread');
       expect(afterBake.activityKind).toBe('cook');
       const invAfterBake = citizen.readResource('town://inventory') as { slots: Array<{ kind?: string; itemId?: string; qty?: number } | null> };
       expect(invAfterBake.slots.some((s) => s?.kind === 'item' && s.itemId === 'flour' && (s.qty ?? 0) > 0)).toBe(false);
-      expect((citizen.readResource('town://perception') as { lastActionResult?: string }).lastActionResult).toContain('成功烤出 热面包 x1');
+      expect((citizen.readResource('town://perception') as { lastActionResult?: string }).lastActionResult).toContain('Baked Bread x1');
 
       // Tick 5: the significant state change triggers exactly one state_changed menu; choose warm_up (no state mutation).
       expect(await loop.tickOnce()).toBe(true);

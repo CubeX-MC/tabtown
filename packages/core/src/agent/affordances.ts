@@ -13,9 +13,11 @@ import { cleanAgentSpeech, extractFirstBalancedJson } from './toolParser.js';
 import {
   actionAvailability,
   ARTIFACT_ACTION_IDS,
+  DEFAULT_PRODUCTION_COPY,
   inventoryFromPackSlots,
   type ArtifactActionId,
   type ArtifactActionAvailability,
+  type ProductionCopy,
 } from '../protocol/production.js';
 import {
   artifactCapabilityTags,
@@ -398,6 +400,14 @@ export interface AffordanceLabels {
   travelChunk: (cx: number, cz: number) => string;
   sitBench: string;
   wander: string;
+  /** Arrived-artifact menu labels (kept out of protocol code so callers can localize). */
+  distressCall: string;
+  leaveArtifact: (name: string) => string;
+  artifactAction: (action: AffordanceKind, name: string) => string;
+  approachArtifact: (name: string, tags: readonly string[], costM: number) => string;
+  tooFar: (name: string, radius: number) => string;
+  mutateCost: string;
+  mutateYield: string;
 }
 
 export const DEFAULT_AFFORDANCE_LABELS: AffordanceLabels = {
@@ -416,6 +426,25 @@ export const DEFAULT_AFFORDANCE_LABELS: AffordanceLabels = {
   travelChunk: (cx, cz) => `Explore neighboring chunk (${cx}, ${cz})`,
   sitBench: 'Sit on the nearby bench and observe',
   wander: 'Stroll around and observe the plaza',
+  distressCall: 'Send SOS distress call (downed)',
+  leaveArtifact: (name) => `Leave ${name} (exit interaction)`,
+  artifactAction: (action, name) => {
+    switch (action) {
+      case 'bake_bread': return 'Bake bread (uses Flour x1 → Hot bread x1)';
+      case 'warm_up': return `Warm up beside ${name}`;
+      case 'add_fuel': return `Add fuel to ${name}`;
+      case 'take_output': return 'Take the finished output';
+      case 'store_item': return `Store an item in ${name}`;
+      case 'take_item': return `Take an item from ${name}`;
+      case 'read_sign': return `Read the message on ${name}`;
+      case 'leave_message': return `Leave a message on ${name}`;
+      default: return `Use ${name}`;
+    }
+  },
+  approachArtifact: (name, tags, costM) => `Approach ${name} (can: ${tags.join(', ')}; ${costM}m away)`,
+  tooFar: (name, radius) => `too_far: move within ${radius}m of ${name} first`,
+  mutateCost: 'Interact',
+  mutateYield: 'Update object state',
 };
 
 export interface BuildAffordancesOptions {
@@ -424,6 +453,8 @@ export interface BuildAffordancesOptions {
   /** When true, omits options without a headless TAP tool counterpart (e.g. `read_note`). */
   headless?: boolean;
   labels?: Partial<AffordanceLabels>;
+  /** Localized copy for deterministic artifact action reasons/costs/yields. */
+  copy?: ProductionCopy;
   autonomous?: boolean;
   shouldInitiate?: (id: string, dist: number, now: number) => boolean;
   /** Explicit arrived edge/state-change event: returns the compact 2–5 item artifact menu. */
@@ -432,20 +463,6 @@ export interface BuildAffordancesOptions {
   /** Planning phase: advertise capability tags and approach choices, never low-level station tools. */
   planning?: boolean;
 }
-
-const arrivedActionLabel = (action: AffordanceKind, safeName: string): string => {
-  switch (action) {
-    case 'bake_bread': return `烘烤面包（消耗 面粉 x1 → 热面包 x1）`;
-    case 'warm_up': return `在 ${safeName} 旁取暖`;
-    case 'add_fuel': return `向 ${safeName} 添柴`;
-    case 'take_output': return `取走台面产物`;
-    case 'store_item': return `向 ${safeName} 存入物品`;
-    case 'take_item': return `从 ${safeName} 取出物品`;
-    case 'read_sign': return `阅读 ${safeName} 的留言`;
-    case 'leave_message': return `在 ${safeName} 上留言`;
-    default: return `操作 ${safeName}`;
-  }
-};
 
 const arrivedActionOrder = (artifact: AffordanceArtifact): ArtifactActionId[] => {
   const traits = resolveArtifactTraits(artifact);
@@ -499,9 +516,10 @@ const leaveDestination = (
 export const buildArtifactMenu = (
   artifact: AffordanceArtifact,
   me: AffordancePerception,
-  opts: Pick<BuildAffordancesOptions, 'now' | 'labels'> & { reason?: ArrivalReason } = { now: Date.now() },
+  opts: Pick<BuildAffordancesOptions, 'now' | 'labels' | 'copy'> & { reason?: ArrivalReason } = { now: Date.now() },
 ): CoreAffordanceOption[] => {
   const labels: AffordanceLabels = { ...DEFAULT_AFFORDANCE_LABELS, ...opts.labels };
+  const copy = opts.copy ?? DEFAULT_PRODUCTION_COPY;
   const safeName = escapeUntrustedWorldText(artifact.name, 24);
   const leave = leaveDestination(me, artifact);
   const shared = {
@@ -514,8 +532,8 @@ export const buildArtifactMenu = (
   };
   if (me.vitalState === 'downed' || (me.hp ?? 100) <= 0) {
     return [
-      { ...shared, index: 0, kind: 'distress_call', label: '发送求救信号（倒地）', available: true },
-      { index: 1, kind: 'leave', label: `离开 ${safeName}（退出交互）`, available: true, ...leave },
+      { ...shared, index: 0, kind: 'distress_call', label: labels.distressCall, available: true },
+      { index: 1, kind: 'leave', label: labels.leaveArtifact(safeName), available: true, ...leave },
     ];
   }
 
@@ -533,17 +551,17 @@ export const buildArtifactMenu = (
       label: labels.mutateArtifact(escapeUntrustedWorldText(artifact.name, 32), escapeUntrustedWorldText(artifact.stateText, 28)),
       requiresSpeech: true,
       available: true,
-      cost: '互动',
-      yield: '更新物件状态',
+      cost: labels.mutateCost,
+      yield: labels.mutateYield,
     });
   } else {
     for (const action of actions) {
-      const avail: ArtifactActionAvailability = actionAvailability(action, artifact, inventory, opts.now);
+      const avail: ArtifactActionAvailability = actionAvailability(action, artifact, inventory, opts.now, copy);
       list.push({
         ...shared,
         kind: action,
         action,
-        label: arrivedActionLabel(action, safeName),
+        label: labels.artifactAction(action, safeName),
         available: avail.available,
         ...(avail.reason ? { reason: avail.reason } : {}),
         ...(avail.cost ? { cost: avail.cost } : {}),
@@ -555,7 +573,7 @@ export const buildArtifactMenu = (
 
   list.push({
     kind: 'leave',
-    label: `离开 ${safeName}（退出交互）`,
+    label: labels.leaveArtifact(safeName),
     available: true,
     ...leave,
   });
@@ -563,7 +581,7 @@ export const buildArtifactMenu = (
 };
 
 const PLANNING_EXCLUDED_KINDS: ReadonlySet<AffordanceKind> = new Set<AffordanceKind>([
-  'station_insert', 'station_take', 'craft_recipe', 'gramophone_insert', 'gramophone_eject',
+  'station_insert', 'station_take', 'gramophone_insert', 'gramophone_eject',
   'gramophone_toggle', 'shelf_insert', 'shelf_take', 'toggle_lamp', 'wish_fountain',
   'play_piano', 'mutate_artifact', 'start_haul', 'sit',
 ]);
@@ -573,6 +591,7 @@ const buildPlanningList = (
   me: AffordancePerception,
   legacy: readonly Omit<CoreAffordanceOption, 'index'>[],
   extras: readonly Omit<CoreAffordanceOption, 'index'>[],
+  labels: AffordanceLabels,
 ): CoreAffordanceOption[] => {
   const approaches: Omit<CoreAffordanceOption, 'index'>[] = (me.artifacts ?? [])
     .filter((a) => !a.dismantled && !isWithinInteractionRadius(a, me.pos))
@@ -580,18 +599,21 @@ const buildPlanningList = (
     .filter((e) => e.tags.length > 0)
     .sort((l, r) => l.a.dist - r.a.dist)
     .slice(0, 5)
-    .map(({ a, tags }) => ({
-      kind: 'approach_artifact' as const,
-      label: `前往 ${escapeUntrustedWorldText(a.name, 24)}（可：${tags.join('、')}）`,
-      artifact: a,
-      targetId: a.artifactId,
-      targetName: a.name,
-      tags,
-      x: a.x,
-      z: a.z,
-      cost: `路程 ${Math.max(0, Math.round((a.dist - resolveInteractionRadius(a)) * 10) / 10)}m`,
-      yield: tags.join(' / '),
-    }));
+    .map(({ a, tags }) => {
+      const costM = Math.max(0, Math.round((a.dist - resolveInteractionRadius(a)) * 10) / 10);
+      return {
+        kind: 'approach_artifact' as const,
+        label: labels.approachArtifact(escapeUntrustedWorldText(a.name, 24), tags, costM),
+        artifact: a,
+        targetId: a.artifactId,
+        targetName: a.name,
+        tags,
+        x: a.x,
+        z: a.z,
+        cost: `${costM}m`,
+        yield: tags.join(' / '),
+      };
+    });
   const rest = [...legacy, ...extras].filter((o) => !PLANNING_EXCLUDED_KINDS.has(o.kind) && o.kind !== 'approach_artifact');
   return [...approaches, ...rest].slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
@@ -710,7 +732,7 @@ export const buildCoreAffordances = (
   const { now, rng = Math.random, headless = false } = opts;
   const labels: AffordanceLabels = { ...DEFAULT_AFFORDANCE_LABELS, ...opts.labels };
   if (opts.arrivedArtifact) {
-    return buildArtifactMenu(opts.arrivedArtifact, me, { now, labels, reason: opts.arrivalReason });
+    return buildArtifactMenu(opts.arrivedArtifact, me, { now, labels, ...(opts.copy ? { copy: opts.copy } : {}), reason: opts.arrivalReason });
   }
   const list: Omit<CoreAffordanceOption, 'index'>[] = [];
   const byCrowding = <T extends { x: number; z: number }>(items: readonly T[] = []) =>
@@ -725,7 +747,7 @@ export const buildCoreAffordances = (
 
   // 1. Urgent survival / distress / rescue first so wander never overrides them
   if (me.vitalState === 'downed' || (me.hp ?? 100) <= 0) {
-    push({ kind: 'distress_call', label: 'Send SOS distress call (downed)' });
+    push({ kind: 'distress_call', label: labels.distressCall });
     return list.map((opt, index) => ({ ...opt, index }));
   }
   const downed = me.nearby.find((n) => n.vitalState === 'downed');
@@ -844,9 +866,12 @@ export const buildCoreAffordances = (
   const workbench = (me.artifacts ?? []).find((a) => a.catalogId === 'craft_workbench' && a.dist <= 12);
   const count = (item: string) => packSlots.length
     ? packSlots.reduce((n, s) => n + (s.itemId === item ? s.qty : 0), 0) : pack.filter(id => id === item).length;
-  if (workbench && (count('herb') >= 3 || count('wool') >= 2)) {
-    const recipeId = count('herb') >= 3 ? 'bandage_herbs' : 'cloth';
-    push({ kind: 'craft_recipe', label: `Craft ${recipeId} at workbench`, artifact: workbench, recipeId });
+  if (workbench) {
+    // Flour is the prerequisite for bake_bread, so expose the wheat -> flour recipe here too.
+    for (const recipeId of ['flour', 'bandage_herbs', 'cloth'] as const) {
+      const ready = recipeId === 'flour' ? count('wheat') >= 2 : recipeId === 'bandage_herbs' ? count('herb') >= 3 : count('wool') >= 2;
+      if (ready) push({ kind: 'craft_recipe', label: `Craft ${recipeId} at workbench`, artifact: workbench, recipeId });
+    }
   }
 
   // 6. Tactile unified props (lamp, fountain, piano, bench)
@@ -919,15 +944,16 @@ export const buildCoreAffordances = (
     if (bench) push({ kind: 'sit', label: labels.sitBench });
   }
   if (!list.some(o => o.kind === 'wander')) push({ kind: 'wander', label: labels.wander });
-  if (opts.planning) return buildPlanningList(me, list, []);
+  if (opts.planning) return buildPlanningList(me, list, [], labels);
   return list.slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
 
 /** If a small model narrates instead of choosing, prefer available work that needs
- * no speech, inventory spend, construction or changes to another citizen's objects. */
+ * no speech, inventory spend, construction or state-changing writes on other citizens'
+ * objects: read/take a ready surface or warm up; otherwise exit or do non-mutating work. */
+const SAFE_SILENT_WORK: ReadonlySet<AffordanceKind> = new Set<AffordanceKind>(['take_output', 'read_sign', 'warm_up']);
 export const silentWorkFallback = <T extends { kind: AffordanceKind; available?: boolean }>(options: readonly T[]) => {
-  const arrivalWork = options.find((o) =>
-    o.available !== false && ['bake_bread', 'take_output', 'read_sign', 'warm_up', 'store_item'].includes(o.kind));
+  const arrivalWork = options.find((o) => o.available !== false && SAFE_SILENT_WORK.has(o.kind));
   if (arrivalWork) return arrivalWork;
   const leave = options.find((o) => o.kind === 'leave' && o.available !== false);
   if (leave) return leave;
@@ -941,7 +967,7 @@ export const formatCoreOptionForTrace = (
   if (option.kind === 'mutate_artifact' && option.artifact) {
     return formatMutate(option.artifact.name.slice(0, 32));
   }
-  return option.label.replace(/（不可信引用）/g, '').slice(0, 120);
+  return option.label.replace(/（不可信引用）|\(untrusted reference\)/g, '').slice(0, 120);
 };
 
 export const AFFORDANCE_SCHEMA: Record<string, unknown> = {
@@ -1158,6 +1184,7 @@ export const gateArtifactInteraction = (
   action: { tool: string; args: Record<string, unknown> },
   artifacts: readonly AffordanceArtifact[],
   selfPos: Pick<Vec3, 'x' | 'z'>,
+  labels: Pick<AffordanceLabels, 'tooFar'> = DEFAULT_AFFORDANCE_LABELS,
 ): InteractionGateResult => {
   if (!ARTIFACT_GATE_TOOLS.has(action.tool)) return { action, intercepted: false };
   const artifactId = typeof action.args.artifactId === 'string' ? action.args.artifactId : '';
@@ -1170,7 +1197,7 @@ export const gateArtifactInteraction = (
   return {
     action: { tool: 'goto', args: { target: artifactId, x: artifact.x, z: artifact.z } },
     intercepted: true,
-    reason: `too_far: ${escapeUntrustedWorldText(artifact.name, 24)} 需要先靠近到 ${radius}m 内`,
+    reason: labels.tooFar(escapeUntrustedWorldText(artifact.name, 24), radius),
   };
 };
 

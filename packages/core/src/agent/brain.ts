@@ -141,7 +141,7 @@ export interface BrainEpistemicUpdate {
 /** Dual-exit decision: external world action decoupled from internal epistemic/memory update. */
 export interface BrainDecision {
   action?: BrainExternalAction;
-  errand?: Omit<Errand, 'steps' | 'maxSteps' | 'reach'>;
+  errand?: Omit<Errand, 'steps' | 'maxSteps' | 'reach'> & { reach?: number };
   epistemicUpdate?: BrainEpistemicUpdate;
   fallbackUsed?: boolean;
   rawReason?: string;
@@ -365,9 +365,9 @@ export const createStandardBrain = (opts: StandardBrainOptions = {}): AgentBrain
                 ?? input.repertoire.affordances[parsed.choiceIndex];
               if (!option) return { epistemicUpdate, rawReason: 'invalid_choice_index' };
               if (option.available === false) {
-                const reason = option.reason ?? '条件不足';
+                const reason = option.reason ?? 'requirements not met';
                 const lockedUpdate = epistemicUpdate ?? {
-                  episode: `无法执行 ${option.kind}：${reason}`.slice(0, 180),
+                  episode: `Cannot ${option.kind}: ${reason}`.slice(0, 180),
                   importance: 5,
                 };
                 const fallbackAction = input.trigger === 'autonomous' ? workFallback(input, allowedTools) : null;

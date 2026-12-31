@@ -28,12 +28,14 @@
 
 - **两阶段暴露**：规划模式由 `buildCoreAffordances(..., { planning: true })` 过滤所有工位底层动作，最多展示 5 个远距地标 `approach_artifact`，带极简 `tags`（如 `["bake_bread","warm_up","add_fuel"]`），映射为 `goto({ target: artifact_id, x, z })`。
 - **到达边沿**：`createArrivalTracker()` 只 emit 一次 `entered`；在半径内仅在 `stateText / production / output / lastMutatedAt` 等显著签名变化时 emit 一次 `state_changed`；站定不变不会重复弹窗。
-- **2–5 项到达菜单**：`buildArtifactMenu()` 始终包含 `leave`；锁定核心动作仍显示 `available:false + reason`，例如 `需要 面粉 x1（当前背包: 0）`。
-- **越距兜底**：`gateArtifactInteraction()` 在 `AgentBrain` 中把越距的物体专属工具调用改写为 `goto(artifact_id)`；daemon 工具入口同样返回 `too_far` + `goto` 引导；`mapAffordanceToTapTool()` 对远距到达动作先 `goto`。
-- **确定性内核**：`applyArtifactAction()` 是浏览器 / daemon 共用纯函数：校验条件 → 消费背包 → 更新物体 `station/production/traits` → 返回回执与失败原因。失败时原样返回 artifact 与 inventory，不会部分写入。
-- **Yjs**：`SemanticArtifact` 新增持久字段 `traits / interactionRadius / production`，经 `artifactSync.ts` 的 `toStateRecord/apply` 同步；浏览器 `townClient` 与 daemon `executeTool` 用 `putArtifact` / `writeChunkRecord('artifactStates')` 原子落盘。
-- **3D**：`ArtifactsLayer` 监听 Yjs 投影后的 store artifact；炉台工作时显示脉动炉光、火焰、蒸汽、实时进度牌（如 `烘焙中 42%`），产出后生成面包实体模型并持续显示 `热面包 ×1 已出炉`。
-- **行动权重 / CoT**：`planner` 将地标 tags 写入提示词并优先绑定能执行目标的锚点；`AgentBrain` 在 arrived / 有 tag 物体时，对空输出、纯 prose、锁定选项与静默观察执行可用工作兜底（必要时 `leave` 退出）；`openaiClient` 的 `recoverTrailingActionFromThought()` 仅在推理末尾存在完整动作 JSON 且 `content` 为空时恢复结构。
+- **2–5 项到达菜单**：`buildArtifactMenu()` 始终包含 `leave`；锁定核心动作仍显示 `available:false + reason`（内核默认英文，例如 `Requires Flour x1 (backpack: 0)`；浏览器中文通过 `t()` 注入 `需要 面粉 x1（当前背包: 0）`）。
+- **本地化文案**：`production.ts` 不再硬编码中文，默认 `DEFAULT_PRODUCTION_COPY` 为英文并接受 `copy?: ProductionCopy`；`buildArtifactMenu`/`buildPlanningList` 的标签全部经 `AffordanceLabels` 注入（浏览器实现在 `src/agent/artifactText.ts`，英文映射在 `src/i18n/en.ts`）。Daemon / AgentBrain 提示词与回执统一为英文，英文界面不再混出中文。
+- **越距兜底**：`gateArtifactInteraction()` 在 `AgentBrain` 中把越距的物体专属工具调用改写为 `goto(artifact_id)`；daemon 工具入口同样返回 `too_far` + `goto` 引导；`mapAffordanceToTapTool()` 对远距到达动作先 `goto`。`reachFor()` 对物体动作使用 `interactionRadius`（默认 2.8m，自定义 2–6m），工位动作使用 2.6m，与 daemon / 浏览器执行端一致。
+- **确定性内核**：`applyArtifactAction()` 是浏览器 / daemon 共用纯函数：校验条件 → 消费背包 → 更新物体 `station/production/traits` → 返回回执与失败原因。失败时原样返回 artifact 与 inventory，不会部分写入。`bake_bread` 不覆写 smelter 的 `burnStartedAt/burnDurationMs/cookStartedAt/cookElapsedMs`，并在炉灶正在加工其他食材时锁定并给出原因；叠烤时台面 `stateText` 写入真实总数（`x2`/`x3`…）；`add_fuel` 记录炉膛真实燃料堆叠数量；`leave_message` 先经 `cleanAgentSpeech` 再 `escapeUntrustedWorldText`。
+- **访问控制**：`artifactAccessError()`（`v2_1.ts`）是共用纯函数；daemon `artifact_action`（可自动出示与 `gateIssuerPeerId` 匹配的持有承诺函，或显式 `attachedClaimId`）与浏览器 `townClient.survivalAs` 使用同一校验，支持 `public / holder / claim_gated / trust_gated`。
+- **Yjs**：`SemanticArtifact` 新增持久字段 `traits / interactionRadius / production`，经 `artifactSync.ts` 的 `toStateRecord/apply` 同步；daemon `refreshChunkDocView` 的内联 `artifactStates` 重放同样校验并合并这三个字段；浏览器 `townClient` 与 daemon `executeTool` 用 `putArtifact` / `writeChunkRecord('artifactStates')` 原子落盘（`artifact_action` 在 loopback 模式也写本地 chunk doc），`artifact_mutate` 广播携带 `traits / interactionRadius / production` 供即时合并。
+- **3D**：`ArtifactsLayer` 监听 Yjs 投影后的 store artifact；先判 6 秒烘焙窗口再判 `production.output`，因此 `bake_bread` 立即结算后仍显示实时进度牌（如 `烘焙中 42%`），窗口结束显示 `热面包 ×N 已出炉`；火焰、蒸汽与文字牌初始 `visible={false}`，空闲物件首帧不闪烁。
+- **行动权重 / CoT**：`planner` 将地标 tags 写入提示词并优先绑定能执行目标的锚点；`AgentBrain` 在 arrived / 有 tag 物体时，对空输出、纯 prose、锁定选项与静默观察执行可用工作兜底（必要时 `leave` 退出）；`silentWorkFallback()` 只选 `take_output / read_sign / warm_up` 或 `leave`/非侵入工作，不会自动消耗背包或写容器；锁定选项的因果记忆在 daemon（即使同时发出 fallback 动作）与浏览器 Worker 都会落盘；`openaiClient` 的 `recoverTrailingActionFromThought()` 仅在推理末尾存在完整动作 JSON 且 `content` 为空时恢复结构。工作台在通用与 planning 视图均暴露 `flour`（`wheat x2 → flour x1`）配方。
 
 ## 3. 默认 Trait → Affordance 映射
 
@@ -63,33 +65,41 @@
 ### Daemon / Browser
 - `packages/daemon/src/daemon.ts`：`artifact_action` 与 8 个专属工具入口、`too_far` 引导、Yjs `artifactStates` 落盘、资源投影中的 `traits/production/tags`。
 - `packages/daemon/src/fleet/agentLoop.ts`：arrival tracker、能力 tags 映射、salient 预算优先保留 trait 物体、TTL 回执。
-- `src/agent/agent.worker.ts`、`src/agent/engines/fsmEngine.ts`、`src/agent/types.ts`、`src/agent/agentController.ts`、`src/agent/prompt.ts`、`src/agent/senses.ts`。
+- `src/agent/agent.worker.ts`、`src/agent/engines/fsmEngine.ts`、`src/agent/artifactText.ts`（浏览器 `ProductionCopy` / 到达菜单本地化）、`src/agent/types.ts`、`src/agent/agentController.ts`、`src/agent/prompt.ts`、`src/agent/senses.ts`。
 - `src/app/townClient.ts`、`src/app/artifactCopy.ts`。
 
 ### 3D / i18n
 - `src/world/ArtifactsLayer.tsx`、`src/world/artifactModels.ts`、`src/world/itemCatalog.ts`、`src/i18n/en.ts`。
 
 ### 测试
-- `tests/artifact-affordances.test.ts`（新增）。
+- `tests/artifact-affordances.test.ts`、`tests/artifact-closed-loop-fixes.test.ts`（新增）。
 
 ## 5. 运行结果
 
+- `npm run build:packages`：通过。
 - `npm run typecheck`：通过。
-- `npx vitest run --reporter=dot`：**79 个测试文件、705 条测试全部通过**。
-- `npm run test:coverage`：全部通过；Total Statements **88.96%**、Branches **80.97%**、Functions **89.84%**、Lines **90.62%**（均 ≥ 80%）。
+- `npx vitest run --reporter=dot`：**80 个测试文件、721 条测试全部通过**。
+- `npm run test:coverage`：全部通过；Statements **88.58%**、Branches **80.74%**、Functions **88.62%**、Lines **90.16%**（均 ≥ 80%）。
 - `npm run build`：通过（Vite 生产构建成功）。
-- `node e2e/v11-render.mjs`：**6 项全部通过**（30 帧限幅、WebGL 上下文丢失恢复、重建画布、画面有内容、兼容推理运行时、无未捕获异常）。
+- `TABTOWN_LOCAL_SIGNALING=1 node e2e/v23-webrtc-daemon.mjs`：全部通过（`zero protocol violations`）。
+- `node e2e/v11-render.mjs`：**6 项全部通过**。
 
-新增测试覆盖：
+新增测试覆盖（`tests/artifact-affordances.test.ts` + `tests/artifact-closed-loop-fixes.test.ts`）：
 1. 远距 planning 只暴露 `bake_bread/warm_up` tags + `goto`，不把 `bake_bread` 当全局可执行工具；
 2. 到达 `entered` 菜单 2–5 项、`bake_bread` 锁定且提示缺面粉、`leave` 必在；
 3. 越距 `bake_bread` 被 gate 成 `goto(artifact_id)`；
 4. 获取面粉后重新到达菜单变为 `available:true`；
-5. `applyArtifactAction` 原子扣除 1 面粉、更新炉台 `production + smelter.output + activityKind`、生成面包输出；
-6. Yjs state record 经 `createYjsWorld` 真实落盘并可回读；
-7. daemon mock-LLM 全链路：无面粉 → 远距 goto → 到达锁定菜单 → 采麦磨粉 → 再次到达 → `bake_bread` → 校验库存/炉台/面包/回执；
-8. 烘焙后 `state_changed` 只触发一次，下一 tick 站定不重复弹窗；
-9. CoT 模型空 `content` 时从尾随推理 JSON 恢复结构化动作。
+5. `applyArtifactAction` 原子扣除 1 面粉、更新炉台 `production + smelter.output + activityKind`、生成面包输出；叠烤 2/3 个时 `stateText` 与总数一致；
+6. smelter 正在加工时 `bake_bread` 锁定且原状态不变；仅炉火燃烧时保留 `burnStartedAt/cookStartedAt/cookElapsedMs`；`add_fuel` 记录真实燃料堆叠数；
+7. Yjs state record 经 `createYjsWorld` 真实落盘并可回读；daemon 单端重放只含 state record 的 `traits/interactionRadius/production` 全部保留；
+8. 双 daemon 通过 Yjs + `artifact_mutate` 广播同步告示牌动作，广播与 `town://artifacts` 均带 `traits/interactionRadius/production` 且留言文本被不可信边界围栏；
+9. daemon mock-LLM 全链路：无面粉 → 远距 goto → 到达锁定菜单（同时落盘缺面粉记忆）→ 采麦磨粉 → 再次到达 → `bake_bread` → 校验库存/炉台/面包/回执；
+10. 烘焙后 `state_changed` 只触发一次，下一 tick 站定不重复弹窗；
+11. CoT 模型空 `content` 时从尾随推理 JSON 恢复结构化动作；
+12. `claim_gated` / `trust_gated` 共享访问校验；daemon `artifact_action` 无券拒绝、持券（自动匹配）成功；
+13. 工作台通用与 planning 菜单均暴露 `flour` 配方；`silentWorkFallback` 不自动消耗背包/写容器；
+14. 内核英文默认文案、可注入本地化 `ProductionCopy`、浏览器中文 `t()` 文案与 EN 映射；
+15. `leave_message` 拒绝 JSON 泄漏并中和分隔符伪造；`reachFor`/errand 使用 2.8m 默认与自定义半径。
 
 ## 6. 3D 可视化状态
 

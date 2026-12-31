@@ -956,7 +956,9 @@ export const createAutonomousAgentLoop = (opts: AgentLoopOptions) => {
       if (stopped) return false;
       markChatSeen();
 
-      if (!decision.action && decision.epistemicUpdate?.episode) {
+      // Dual-exit: an epistemic update (e.g. "locked: missing flour") is recorded even
+      // when a fallback physical action executes in the same tick.
+      if (decision.epistemicUpdate?.episode) {
         await opts.citizen.callTool('record_memory', {
           kind: 'note',
           summary: decision.epistemicUpdate.episode,

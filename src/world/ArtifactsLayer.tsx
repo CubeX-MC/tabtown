@@ -531,17 +531,20 @@ const CookingFeedback = memo(({
       (m.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.55;
     });
 
-    const progress = production.lastBakedAt !== undefined
+    // While the 6s bread work-window is active, show live baking progress even though
+    // `production.output` is written immediately (deterministic settlement); afterwards
+    // fall back to the persistent "hot bread ready" state.
+    const progress = bakingBread
       ? Math.max(0, Math.min(1, bakeAge / BAKE_BREAD_RECIPE.workMs))
       : production.progress01;
     const output = production.output;
     let text = '';
-    if (output) {
+    if (bakingBread) {
+      text = t('烘焙中 {0}%', Math.round(progress * 100));
+    } else if (output) {
       text = output.itemId === 'bread'
         ? t('热面包 ×{0} 已出炉', output.qty)
         : t('台面有成品 ×{0}', output.qty);
-    } else if (bakingBread || (production.baking && isCookingSurface)) {
-      text = t('烘焙中 {0}%', Math.round(progress * 100));
     } else if (production.burning && isCookingSurface) {
       text = t('炉火工作中 {0}%', Math.round(progress * 100));
     } else if (production.burning) {
@@ -560,20 +563,20 @@ const CookingFeedback = memo(({
       <pointLight ref={glow} color="#ff9d4a" intensity={0} distance={5.2} decay={2} position={[0, 0.42, 0.42]} />
       {isCookingSurface && (
         <>
-          <mesh ref={flameOuter} geometry={FLAME_OUTER_GEO} position={[0, 0.2, 0.38]} scale={[0.52, 0.52, 0.52]} dispose={null}>
+          <mesh ref={flameOuter} geometry={FLAME_OUTER_GEO} position={[0, 0.2, 0.38]} scale={[0.52, 0.52, 0.52]} visible={false} dispose={null}>
             <meshBasicMaterial color="#ff7f32" transparent opacity={0.85} depthWrite={false} toneMapped={false} />
           </mesh>
-          <mesh ref={flameInner} geometry={FLAME_INNER_GEO} position={[0.01, 0.17, 0.39]} scale={[0.5, 0.5, 0.5]} dispose={null}>
+          <mesh ref={flameInner} geometry={FLAME_INNER_GEO} position={[0.01, 0.17, 0.39]} scale={[0.5, 0.5, 0.5]} visible={false} dispose={null}>
             <meshBasicMaterial color="#ffd96a" transparent opacity={0.95} depthWrite={false} toneMapped={false} />
           </mesh>
           {[0, 1, 2, 3].map((i) => (
-            <mesh key={i} ref={(m) => { puffs.current[i] = m; }} geometry={STEAM_GEO} dispose={null}>
+            <mesh key={i} ref={(m) => { puffs.current[i] = m; }} geometry={STEAM_GEO} visible={false} dispose={null}>
               <meshBasicMaterial color="#fbf8f1" transparent opacity={0.42} depthWrite={false} />
             </mesh>
           ))}
         </>
       )}
-      <primitive object={sprite.sprite} position={[0, 2.02, 0]} renderOrder={5} />
+      <primitive object={sprite.sprite} position={[0, 2.02, 0]} visible={false} renderOrder={5} />
       {breadCount > 0 && <BreadCluster count={breadCount} position={breadPosition} />}
     </group>
   );

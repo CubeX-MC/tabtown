@@ -385,6 +385,14 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
     if (agent.pendingHuman) return true;
     let option = picked ? options[picked.choiceIndex] : silentWorkFallback(options);
     if (option?.available === false) {
+      // Keep the causal missing-prerequisite as memory even though execution falls back.
+      record(me.agentId, agent, {
+        kind: 'blocked',
+        text: t('无法执行 {0}：{1}', option.label, option.reason ?? t('条件不足')).slice(0, 180),
+        chunk: me.chunk,
+        pos: { ...me.pos },
+        importance: 5,
+      });
       option = silentWorkFallback(options) ?? options.find((o) => o.kind === 'leave' && o.available !== false);
     }
     if (!option) return true;
