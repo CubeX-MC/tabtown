@@ -10,6 +10,21 @@ import { crowdPenalty, type PlanAnchor } from './planner.js';
 import { GROUNDING_RULE, groundedObservation } from './grounding.js';
 import { reachFor } from './errand.js';
 import { cleanAgentSpeech, extractFirstBalancedJson } from './toolParser.js';
+import {
+  actionAvailability,
+  ARTIFACT_ACTION_IDS,
+  inventoryFromPackSlots,
+  type ArtifactActionId,
+  type ArtifactActionAvailability,
+} from '../protocol/production.js';
+import {
+  artifactCapabilityTags,
+  resolveArtifactTraits,
+  resolveInteractionRadius,
+  type ArtifactProductionState,
+  type ArtifactTrait,
+} from '../protocol/traits.js';
+import type { ArtifactStationState } from '../protocol/stations.js';
 
 /**
  * Pure, i18n-free Affordance Menu enumeration, salience ranking, decision prompt kernel,
@@ -21,12 +36,34 @@ export const AFFORDANCE_GREET_RADIUS = FACE_TO_FACE_M;
 export const AFFORDANCE_GREET_COOLDOWN_MS = PAIR_COOLDOWN_MS;
 export const AFFORDANCE_SIT_RADIUS = 6;
 export const AFFORDANCE_WANDER_RADIUS = 11;
+export const MAX_ARRIVED_AFFORDANCES = 5;
+export type ArrivalReason = 'entered' | 'state_changed';
+export interface ArrivalEvent {
+  artifactId: string;
+  artifact: AffordanceArtifact;
+  reason: ArrivalReason;
+}
+export interface ArrivalTracker {
+  observe: (artifacts: readonly AffordanceArtifact[], selfPos: Pick<Vec3, 'x' | 'z'>, now?: number) => ArrivalEvent | null;
+  current: () => string | null;
+  reset: () => void;
+}
 
 const FOOD_ITEMS = ['cooked_meat', 'bread', 'cooked_egg', 'herb_tea', 'berry'] as const;
 const REVIVE_ITEMS = ['bandage', 'cooked_meat', 'bread', 'herb_tea', 'cooked_egg'] as const;
 const REPAIR_ITEMS = ['timber', 'stone', 'iron_ingot'] as const;
 
 export type AffordanceKind =
+  | 'approach_artifact'
+  | 'bake_bread'
+  | 'warm_up'
+  | 'add_fuel'
+  | 'take_output'
+  | 'store_item'
+  | 'take_item'
+  | 'read_sign'
+  | 'leave_message'
+  | 'leave'
   | 'reply'
   | 'echo_chat'
   | 'restore_ruin'
@@ -115,6 +152,8 @@ export const HEADLESS_AFFORDANCE_TAP_TOOLS: ReadonlySet<string> = new Set<string
   'create_artifact',
   'build_blueprint',
   'place_voxel',
+  'artifact_action',
+  ...ARTIFACT_ACTION_IDS,
   'sit',
   'emit_thought_trace',
   'record_memory',
@@ -150,6 +189,14 @@ export interface AffordanceArtifact {
   durabilityRatio?: number;
   massKg?: number;
   stationSummary?: string;
+  activityKind?: string;
+  lastActionVerb?: string;
+  traits?: readonly ArtifactTrait[];
+  tags?: readonly string[];
+  interactionRadius?: number;
+  production?: ArtifactProductionState;
+  dismantled?: boolean;
+  station?: ArtifactStationState;
   relic?: { id?: string; title: string; fade01: number; availableLocally?: boolean };
 }
 
@@ -315,6 +362,13 @@ export interface CoreAffordanceOption<
   slotIndex?: number;
   recipeId?: string;
   stationSlot?: 'input' | 'fuel' | 'output';
+  action?: ArtifactActionId;
+  /** Two-stage menu metadata: locked actions stay visible with a causal missing-prerequisite reason. */
+  available?: boolean;
+  reason?: string;
+  cost?: string;
+  yield?: string;
+  tags?: readonly string[];
   ruin?: TRuin;
   relicId?: string;
   x?: number;
@@ -372,10 +426,255 @@ export interface BuildAffordancesOptions {
   labels?: Partial<AffordanceLabels>;
   autonomous?: boolean;
   shouldInitiate?: (id: string, dist: number, now: number) => boolean;
+  /** Explicit arrived edge/state-change event: returns the compact 2–5 item artifact menu. */
+  arrivedArtifact?: AffordanceArtifact;
+  arrivalReason?: ArrivalReason;
+  /** Planning phase: advertise capability tags and approach choices, never low-level station tools. */
+  planning?: boolean;
 }
+
+const arrivedActionLabel = (action: AffordanceKind, safeName: string): string => {
+  switch (action) {
+    case 'bake_bread': return `烘烤面包（消耗 面粉 x1 → 热面包 x1）`;
+    case 'warm_up': return `在 ${safeName} 旁取暖`;
+    case 'add_fuel': return `向 ${safeName} 添柴`;
+    case 'take_output': return `取走台面产物`;
+    case 'store_item': return `向 ${safeName} 存入物品`;
+    case 'take_item': return `从 ${safeName} 取出物品`;
+    case 'read_sign': return `阅读 ${safeName} 的留言`;
+    case 'leave_message': return `在 ${safeName} 上留言`;
+    default: return `操作 ${safeName}`;
+  }
+};
+
+const arrivedActionOrder = (artifact: AffordanceArtifact): ArtifactActionId[] => {
+  const traits = resolveArtifactTraits(artifact);
+  const has = (t: ArtifactTrait) => traits.includes(t);
+  const actions: ArtifactActionId[] = [];
+  const add = (id: ArtifactActionId) => { if (!actions.includes(id)) actions.push(id); };
+  if (has('cooking_surface') && has('heat_source')) {
+    add('bake_bread');
+    add('warm_up');
+    add('add_fuel');
+    add('take_output');
+  } else if (has('heat_source')) {
+    add('warm_up');
+    add('add_fuel');
+  } else if (has('cooking_surface')) {
+    // Locked core action stays visible with the exact missing trait.
+    add('bake_bread');
+  }
+  if (has('container')) {
+    add('store_item');
+    add('take_item');
+  }
+  if (has('signboard')) {
+    add('read_sign');
+    add('leave_message');
+  }
+  return actions;
+};
+
+const leaveDestination = (
+  me: Pick<AffordancePerception, 'pos'>,
+  artifact: Pick<AffordanceArtifact, 'x' | 'z' | 'interactionRadius' | 'catalogId' | 'propKind' | 'buildingKind' | 'traits'>,
+): { x: number; z: number } => {
+  const dx = me.pos.x - artifact.x;
+  const dz = me.pos.z - artifact.z;
+  const len = Math.hypot(dx, dz);
+  const ux = len > 0.01 ? dx / len : 1;
+  const uz = len > 0.01 ? dz / len : 0;
+  const dist = resolveInteractionRadius(artifact) + 2.4;
+  return {
+    x: Math.round((artifact.x + ux * dist) * 10) / 10,
+    z: Math.round((artifact.z + uz * dist) * 10) / 10,
+  };
+};
+
+/**
+ * Compact 2–5 item menu shown only for an arrived edge or significant state change.
+ * Locked core actions are never silently hidden: each carries `available:false`
+ * and an exact causal `reason` so a 4B model can plan the missing prerequisite.
+ */
+export const buildArtifactMenu = (
+  artifact: AffordanceArtifact,
+  me: AffordancePerception,
+  opts: Pick<BuildAffordancesOptions, 'now' | 'labels'> & { reason?: ArrivalReason } = { now: Date.now() },
+): CoreAffordanceOption[] => {
+  const labels: AffordanceLabels = { ...DEFAULT_AFFORDANCE_LABELS, ...opts.labels };
+  const safeName = escapeUntrustedWorldText(artifact.name, 24);
+  const leave = leaveDestination(me, artifact);
+  const shared = {
+    artifact,
+    targetId: artifact.artifactId,
+    targetName: artifact.name,
+    x: artifact.x,
+    z: artifact.z,
+    tags: artifactAffordanceTags(artifact),
+  };
+  if (me.vitalState === 'downed' || (me.hp ?? 100) <= 0) {
+    return [
+      { ...shared, index: 0, kind: 'distress_call', label: '发送求救信号（倒地）', available: true },
+      { index: 1, kind: 'leave', label: `离开 ${safeName}（退出交互）`, available: true, ...leave },
+    ];
+  }
+
+  const packSlots = me.packSlots?.length
+    ? me.packSlots
+    : (me.pack ?? []).map((itemId, slotIndex) => ({ slotIndex, itemId, qty: 1 }));
+  const inventory = inventoryFromPackSlots(packSlots);
+  const actions = arrivedActionOrder(artifact).slice(0, MAX_ARRIVED_AFFORDANCES - 1);
+  const list: Array<Omit<CoreAffordanceOption, 'index'>> = [];
+
+  if (!actions.length) {
+    list.push({
+      ...shared,
+      kind: 'mutate_artifact',
+      label: labels.mutateArtifact(escapeUntrustedWorldText(artifact.name, 32), escapeUntrustedWorldText(artifact.stateText, 28)),
+      requiresSpeech: true,
+      available: true,
+      cost: '互动',
+      yield: '更新物件状态',
+    });
+  } else {
+    for (const action of actions) {
+      const avail: ArtifactActionAvailability = actionAvailability(action, artifact, inventory, opts.now);
+      list.push({
+        ...shared,
+        kind: action,
+        action,
+        label: arrivedActionLabel(action, safeName),
+        available: avail.available,
+        ...(avail.reason ? { reason: avail.reason } : {}),
+        ...(avail.cost ? { cost: avail.cost } : {}),
+        ...(avail.yield ? { yield: avail.yield } : {}),
+        ...(action === 'leave_message' ? { requiresSpeech: true } : {}),
+      });
+    }
+  }
+
+  list.push({
+    kind: 'leave',
+    label: `离开 ${safeName}（退出交互）`,
+    available: true,
+    ...leave,
+  });
+  return list.slice(0, MAX_ARRIVED_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
+};
+
+const PLANNING_EXCLUDED_KINDS: ReadonlySet<AffordanceKind> = new Set<AffordanceKind>([
+  'station_insert', 'station_take', 'craft_recipe', 'gramophone_insert', 'gramophone_eject',
+  'gramophone_toggle', 'shelf_insert', 'shelf_take', 'toggle_lamp', 'wish_fountain',
+  'play_piano', 'mutate_artifact', 'start_haul', 'sit',
+]);
+
+/** Planning phase: only high-level choices + capability-tag advertisements for far landmarks. */
+const buildPlanningList = (
+  me: AffordancePerception,
+  legacy: readonly Omit<CoreAffordanceOption, 'index'>[],
+  extras: readonly Omit<CoreAffordanceOption, 'index'>[],
+): CoreAffordanceOption[] => {
+  const approaches: Omit<CoreAffordanceOption, 'index'>[] = (me.artifacts ?? [])
+    .filter((a) => !a.dismantled && !isWithinInteractionRadius(a, me.pos))
+    .map((a) => ({ a, tags: artifactAffordanceTags(a) }))
+    .filter((e) => e.tags.length > 0)
+    .sort((l, r) => l.a.dist - r.a.dist)
+    .slice(0, 5)
+    .map(({ a, tags }) => ({
+      kind: 'approach_artifact' as const,
+      label: `前往 ${escapeUntrustedWorldText(a.name, 24)}（可：${tags.join('、')}）`,
+      artifact: a,
+      targetId: a.artifactId,
+      targetName: a.name,
+      tags,
+      x: a.x,
+      z: a.z,
+      cost: `路程 ${Math.max(0, Math.round((a.dist - resolveInteractionRadius(a)) * 10) / 10)}m`,
+      yield: tags.join(' / '),
+    }));
+  const rest = [...legacy, ...extras].filter((o) => !PLANNING_EXCLUDED_KINDS.has(o.kind) && o.kind !== 'approach_artifact');
+  return [...approaches, ...rest].slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
+};
 
 const near = (me: Pick<AffordancePerception, 'pos'>, p: { x: number; z: number }, radius: number) =>
   Math.hypot(me.pos.x - p.x, me.pos.z - p.z) < radius;
+
+/** Capability tags advertised for an artifact; explicit tags win, otherwise trait-derived. */
+export const artifactAffordanceTags = (a: Pick<AffordanceArtifact, 'catalogId' | 'propKind' | 'buildingKind' | 'traits' | 'tags'>): string[] => {
+  const explicit = Array.isArray(a.tags) ? a.tags.filter((t): t is string => typeof t === 'string' && t.length > 0).slice(0, 6) : [];
+  if (explicit.length) return explicit;
+  return artifactCapabilityTags(a);
+};
+
+export const isWithinInteractionRadius = (artifact: AffordanceArtifact, pos: Pick<Vec3, 'x' | 'z'>): boolean =>
+  Math.hypot(pos.x - artifact.x, pos.z - artifact.z) <= resolveInteractionRadius(artifact) + 1e-6;
+
+/** Nearest trait-bearing artifact whose interaction radius currently contains `pos`. */
+export const findFocusedArtifact = (
+  artifacts: readonly AffordanceArtifact[],
+  pos: Pick<Vec3, 'x' | 'z'>,
+): AffordanceArtifact | undefined => {
+  const candidates = artifacts
+    .filter((a) => !a.dismantled && (artifactAffordanceTags(a).length > 0 || (a.traits?.length ?? 0) > 0))
+    .filter((a) => isWithinInteractionRadius(a, pos))
+    .map((a) => ({ a, d: Math.hypot(a.x - pos.x, a.z - pos.z) }))
+    .sort((l, r) => l.d - r.d);
+  return candidates[0]?.a;
+};
+
+/** Stable signature of "significant" object state, omitting pure time progression. */
+export const artifactArrivalSignature = (a: AffordanceArtifact): string => {
+  const p = a.production;
+  const stack = (s: { itemId: string; qty: number } | null | undefined) => (s ? `${s.itemId}:${s.qty}` : '-');
+  return [
+    a.artifactId,
+    a.stateText,
+    a.activityKind ?? '',
+    a.lastMutatedAt ?? 0,
+    stack(p?.output),
+    stack(p?.fuel),
+    (p?.contents ?? []).map(stack).join(','),
+    p?.message ?? '',
+    p?.updatedAt ?? 0,
+    artifactAffordanceTags(a).join(','),
+  ].join('|');
+};
+
+/**
+ * Edge-triggered arrival detector. It emits only when an agent enters an
+ * artifact's interaction radius or that artifact's significant state changes;
+ * standing beside a stable object never re-triggers every tick.
+ */
+export const createArrivalTracker = (): ArrivalTracker => {
+  let activeId: string | null = null;
+  let signature: string | null = null;
+  return {
+    observe(artifacts, selfPos, _now = Date.now()) {
+      const focused = findFocusedArtifact(artifacts, selfPos);
+      if (!focused) {
+        activeId = null;
+        signature = null;
+        return null;
+      }
+      const sig = artifactArrivalSignature(focused);
+      if (focused.artifactId !== activeId) {
+        activeId = focused.artifactId;
+        signature = sig;
+        return { artifactId: focused.artifactId, artifact: focused, reason: 'entered' };
+      }
+      if (sig !== signature) {
+        signature = sig;
+        return { artifactId: focused.artifactId, artifact: focused, reason: 'state_changed' };
+      }
+      return null;
+    },
+    current: () => activeId,
+    reset() {
+      activeId = null;
+      signature = null;
+    },
+  };
+};
 
 const parseChunk = (chunk: string): [number, number] => {
   const [x, z] = chunk.split('_').map(Number);
@@ -410,6 +709,9 @@ export const buildCoreAffordances = (
 ): CoreAffordanceOption[] => {
   const { now, rng = Math.random, headless = false } = opts;
   const labels: AffordanceLabels = { ...DEFAULT_AFFORDANCE_LABELS, ...opts.labels };
+  if (opts.arrivedArtifact) {
+    return buildArtifactMenu(opts.arrivedArtifact, me, { now, labels, reason: opts.arrivalReason });
+  }
   const list: Omit<CoreAffordanceOption, 'index'>[] = [];
   const byCrowding = <T extends { x: number; z: number }>(items: readonly T[] = []) =>
     [...items].sort((a, b) => crowdPenalty(a, me.nearby) - crowdPenalty(b, me.nearby));
@@ -617,13 +919,20 @@ export const buildCoreAffordances = (
     if (bench) push({ kind: 'sit', label: labels.sitBench });
   }
   if (!list.some(o => o.kind === 'wander')) push({ kind: 'wander', label: labels.wander });
+  if (opts.planning) return buildPlanningList(me, list, []);
   return list.slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
 
 /** If a small model narrates instead of choosing, prefer available work that needs
  * no speech, inventory spend, construction or changes to another citizen's objects. */
-export const silentWorkFallback = <T extends { kind: AffordanceKind }>(options: readonly T[]) =>
-  options.find(o => ['wander', 'harvest_crop', 'water_crop', 'gather_resource', 'sit'].includes(o.kind));
+export const silentWorkFallback = <T extends { kind: AffordanceKind; available?: boolean }>(options: readonly T[]) => {
+  const arrivalWork = options.find((o) =>
+    o.available !== false && ['bake_bread', 'take_output', 'read_sign', 'warm_up', 'store_item'].includes(o.kind));
+  if (arrivalWork) return arrivalWork;
+  const leave = options.find((o) => o.kind === 'leave' && o.available !== false);
+  if (leave) return leave;
+  return options.find(o => ['wander', 'harvest_crop', 'water_crop', 'gather_resource', 'sit'].includes(o.kind));
+};
 
 export const formatCoreOptionForTrace = (
   option: Pick<CoreAffordanceOption, 'kind' | 'label' | 'artifact'>,
@@ -670,6 +979,8 @@ export const parseAffordanceOutput = (
 
 export const formatCoreArtifactLine = (a: AffordanceArtifact): string => {
   const flags: string[] = [];
+  const tags = artifactAffordanceTags(a);
+  if (tags.length) flags.push(`TAGS:${tags.join(',')}`);
   if (a.isPlaying) flags.push('PLAYING');
   if (a.isBurning) flags.push('BURNING');
   if (a.lit !== undefined) flags.push(a.lit ? 'LIT' : 'OFF');
@@ -720,18 +1031,26 @@ export interface AffordancePromptOptions {
   memoryHeading?: string;
   emptyMemory?: string;
   optionsHeading?: string;
+  arrivalReason?: ArrivalReason;
 }
 
 /** Compact fenced affordance decision prompt kernel safe for local 4B models (`num_ctx = 4096`). */
 export const buildCoreAffordancePrompt = (
   me: Partial<Pick<AffordancePerception, 'timeLabel' | 'lastActionResult' | 'ambient' | 'crops' | 'ruins' | 'knownLandmarks'>> & Pick<AffordancePerception, 'name' | 'persona' | 'vitalsLine' | 'terrainSurface' | 'terrainSlopeTan' | 'collisionBlocked' | 'packSlots' | 'heardSounds' | 'activeHauls' | 'fadedRelics' | 'artifacts'>,
   recalledMemories: readonly Pick<CoreEpisode, 'kind' | 'who' | 'text'>[],
-  options: readonly Pick<CoreAffordanceOption, 'index' | 'label'>[],
+  options: readonly Pick<CoreAffordanceOption, 'index' | 'label' | 'available' | 'reason' | 'cost' | 'yield'>[],
   opts: AffordancePromptOptions = {},
 ): PromptMessage[] => {
   const safeName = escapeUntrustedWorldText(me.name, 24);
   const safePersona = escapeUntrustedWorldText(me.persona || 'Friendly town resident.', 280);
-  const menu = options.map((o) => `${o.index}. ${fenceWorldText('option', o.label, 120)}`).join('\n');
+  const menu = options.map((o) => {
+    const status = o.available === false ? 'LOCKED' : 'AVAILABLE';
+    const details: string[] = [];
+    if (o.available === false && o.reason) details.push(`missing: ${fenceWorldText('reason', o.reason, 140)}`);
+    if (o.available !== false && o.cost) details.push(`cost: ${fenceWorldText('cost', o.cost, 60)}`);
+    if (o.available !== false && o.yield) details.push(`yield: ${fenceWorldText('yield', o.yield, 80)}`);
+    return `${o.index}. [${status}] ${fenceWorldText('option', o.label, 120)}${details.length ? ` — ${details.join('; ')}` : ''}`;
+  }).join('\n');
   const recalled = recalledMemories
     .slice(0, 4)
     .map((e) => fenceWorldText('memory', e.who ? `${e.who}: ${e.text}` : e.text, 140))
@@ -750,9 +1069,13 @@ export const buildCoreAffordancePrompt = (
   const urgentLine = opts.urgentSpeaker
     ? `PRIORITY: ${fenceWorldText('name', opts.urgentSpeaker, 24)} just spoke nearby — prefer replying naturally.`
     : '';
+  const arrived = opts.arrivalReason !== undefined;
+  const arrivalLine = arrived
+    ? `ARRIVED (${opts.arrivalReason}): you are inside the artifact interaction radius. Execute an AVAILABLE menu action as a structured tool now. Do not only chat. Pick LEAVE to exit.`
+    : '';
 
   const schemaHint = opts.allowEpistemicUpdate
-    ? 'Pick ONE option from the numbered menu and reply with strict JSON only: {"choiceIndex":number,"speech":"optional short line","thought":"optional short note","episode":"optional memory to record","importance":1-10}. Or omit choiceIndex to observe silently with {"thought":"...","episode":"..."}.'
+    ? 'Pick ONE option from the numbered menu and reply with strict JSON only: {"choiceIndex":number,"speech":"optional short line","thought":"optional short note","episode":"optional memory to record","importance":1-10}. LOCKED items explain the exact missing prerequisite; do not select them as executable actions. Or omit choiceIndex to observe silently with {"thought":"...","episode":"..."}.'
     : 'Pick ONE option from the numbered menu and reply with strict JSON only: {"choiceIndex":number,"speech":"optional short line"}.';
 
   return [
@@ -764,6 +1087,7 @@ export const buildCoreAffordancePrompt = (
         ...(planLine ? [planLine] : []),
         ...(socialLine ? [socialLine] : []),
         ...(peLine ? [peLine] : []),
+        ...(arrivalLine ? [arrivalLine] : []),
         GROUNDING_RULE,
         'Work silently. Only a directed greeting may use speech in public chat.',
         JSON.stringify(facts),
@@ -778,7 +1102,7 @@ export const buildCoreAffordancePrompt = (
       role: 'user',
       content: [
         `${opts.memoryHeading ?? 'Recent memories:'}\n${recalled || (opts.emptyMemory ?? '(none)')}`,
-        `${opts.optionsHeading ?? 'Available actions:'}\n${menu}${artifactsFence}`,
+        `${opts.optionsHeading ?? (arrived ? 'Arrived — choose one action (2–5 options):' : 'Available actions:')}\n${menu}${artifactsFence}`,
       ].join('\n\n'),
     },
   ];
@@ -797,6 +1121,59 @@ const approachIfFar = (
   return null;
 };
 
+const approachArtifactIfFar = (
+  option: Pick<CoreAffordanceOption, 'artifact'>,
+  selfPos: Vec3,
+): { tool: string; args: Record<string, unknown> } | null => {
+  const artifact = option.artifact;
+  if (!artifact || !isWithinInteractionRadius(artifact, selfPos)) {
+    if (!artifact) return null;
+    return {
+      tool: 'goto',
+      args: { target: artifact.artifactId, x: artifact.x, z: artifact.z },
+    };
+  }
+  return null;
+};
+
+const ARTIFACT_GATE_TOOLS: ReadonlySet<string> = new Set<string>([
+  'artifact_action',
+  ...ARTIFACT_ACTION_IDS,
+  'station_insert', 'station_take', 'craft_recipe', 'gramophone_insert', 'gramophone_eject',
+  'gramophone_toggle', 'shelf_insert', 'shelf_take', 'toggle_lamp', 'wish_fountain', 'play_piano',
+]);
+
+export interface InteractionGateResult {
+  action: { tool: string; args: Record<string, unknown> };
+  intercepted: boolean;
+  reason?: string;
+}
+
+/**
+ * Deterministic kernel-side out-of-range guard: an object-specific call made
+ * outside its interaction radius is converted into `goto(artifact_id)` before
+ * any material or state mutation can run. No teleport interaction is possible.
+ */
+export const gateArtifactInteraction = (
+  action: { tool: string; args: Record<string, unknown> },
+  artifacts: readonly AffordanceArtifact[],
+  selfPos: Pick<Vec3, 'x' | 'z'>,
+): InteractionGateResult => {
+  if (!ARTIFACT_GATE_TOOLS.has(action.tool)) return { action, intercepted: false };
+  const artifactId = typeof action.args.artifactId === 'string' ? action.args.artifactId : '';
+  if (!artifactId) return { action, intercepted: false };
+  const artifact = artifacts.find((a) => a.artifactId === artifactId);
+  if (!artifact || artifact.dismantled || isWithinInteractionRadius(artifact, selfPos)) {
+    return { action, intercepted: false };
+  }
+  const radius = resolveInteractionRadius(artifact);
+  return {
+    action: { tool: 'goto', args: { target: artifactId, x: artifact.x, z: artifact.z } },
+    intercepted: true,
+    reason: `too_far: ${escapeUntrustedWorldText(artifact.name, 24)} 需要先靠近到 ${radius}m 内`,
+  };
+};
+
 /** Maps a headless-capable `CoreAffordanceOption` cleanly to a validated TAP tool call (walking first if out of reach). */
 export const mapAffordanceToTapTool = (
   option: CoreAffordanceOption,
@@ -809,6 +1186,43 @@ export const mapAffordanceToTapTool = (
   const rng = opts.rng ?? Math.random;
 
   switch (option.kind) {
+    case 'approach_artifact': {
+      if (!option.artifact) return null;
+      const a = option.artifact;
+      return { tool: 'goto', args: { target: a.artifactId, x: a.x, z: a.z } };
+    }
+    case 'leave': {
+      if (option.x !== undefined && option.z !== undefined) {
+        return { tool: 'move_to', args: { x: option.x, z: option.z } };
+      }
+      const angle = rng() * Math.PI * 2;
+      return {
+        tool: 'move_to',
+        args: {
+          x: Math.round((home.x + Math.cos(angle) * AFFORDANCE_WANDER_RADIUS) * 10) / 10,
+          z: Math.round((home.z + Math.sin(angle) * AFFORDANCE_WANDER_RADIUS) * 10) / 10,
+        },
+      };
+    }
+    case 'bake_bread':
+    case 'warm_up':
+    case 'add_fuel':
+    case 'take_output':
+    case 'store_item':
+    case 'take_item':
+    case 'read_sign':
+    case 'leave_message': {
+      if (!option.artifact || option.available === false) return null;
+      const far = approachArtifactIfFar(option, selfPos);
+      if (far) return far;
+      return {
+        tool: option.kind,
+        args: {
+          artifactId: option.artifact.artifactId,
+          ...(option.kind === 'leave_message' && clean ? { speech: clean } : {}),
+        },
+      };
+    }
     case 'reply': {
       if (!clean) return null;
       const replyId = opts.replyToEventId ?? option.line?.id;

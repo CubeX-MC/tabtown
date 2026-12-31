@@ -183,6 +183,12 @@ import {
   MAX_POISE,
   MAX_STAMINA,
   mutateArtifactIfAllowed,
+  applyArtifactAction,
+  artifactProductionView,
+  artifactCapabilityTags,
+  resolveArtifactTraits,
+  resolveInteractionRadius,
+  isArtifactActionId,
   pickKoDrops,
   PICKUP_RANGE_M,
   PILFER_RANGE_M,
@@ -220,6 +226,7 @@ import {
   type AgentCapability,
   type AgentCard,
   type ArtifactAccessRule,
+  type ArtifactActionId,
   type ArtifactConstraint,
   type ArtifactParentKind,
   type ChunkKey,
@@ -2861,11 +2868,22 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const liveText = a.catalogId === 'garden_bed' ? gardenStateAt(a.stateText, a.lastMutatedAt, tnow) : a.stateText;
           const fenced = wrapUntrustedArtifactText({ ...a, stateText: liveText });
           const h = daemonHauls.get(a.artifactId);
+          const productionView = artifactProductionView(a, tnow);
+          const traits = resolveArtifactTraits(a);
+          const capabilityTags = artifactCapabilityTags({ ...a, traits });
+          const production = {
+            ...(a.production ?? {}),
+            ...(productionView.output ? { output: productionView.output } : {}),
+            ...(productionView.fuel ? { fuel: productionView.fuel } : {}),
+            ...(productionView.contents.length ? { contents: productionView.contents } : {}),
+            ...(productionView.message !== undefined ? { message: productionView.message } : {}),
+          };
           return {
             artifactId: a.artifactId,
             ...(a.catalogId && { catalogId: a.catalogId }),
             ...(a.arena && { arena: a.arena }),
             ...(a.activityKind && { activityKind: a.activityKind }),
+            ...(a.lastActionVerb && { lastActionVerb: a.lastActionVerb }),
             ...(a.lastActorName && { lastActorName: a.lastActorName }),
             parentKind: a.parentKind,
             parentId: a.parentId,
@@ -2883,6 +2901,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             smallvilleSummary: formatSmallvilleObjectLine(a, tnow),
             stationSummary: summarizeStationForAgents(a.station ? a : { ...a, ...(stationForCatalog(a.catalogId, tnow) ? { station: stationForCatalog(a.catalogId, tnow) } : {}) }, tnow),
             ...(a.station && { station: a.station }),
+            ...(traits.length ? { traits } : {}),
+            ...(capabilityTags.length ? { tags: capabilityTags } : {}),
+            interactionRadius: resolveInteractionRadius(a),
+            ...(Object.keys(production).length ? { production } : {}),
             physics: resolveArtifactPhysics(a),
             salienceTier: r.tier,
             salienceScore: r.score,
@@ -3050,6 +3072,83 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const executeTool = async (name: string, args: Record<string, unknown> = {}): Promise<TapToolResult> => {
     const approval = budget.checkApproval(name, JSON.stringify(args).slice(0, 120));
     if (!approval.ok) return { ok: false, error: approval.reason };
+
+    const requestedArtifactAction: ArtifactActionId | null =
+      name === 'artifact_action'
+        ? (isArtifactActionId(args.action) ? args.action : null)
+        : isArtifactActionId(name) ? name : null;
+    if (name === 'artifact_action' || isArtifactActionId(name)) {
+      settleVitals();
+      if (vitals.state === 'downed') return { ok: false, error: 'downed' };
+      if (!requestedArtifactAction) return { ok: false, error: 'invalid_artifact_action' };
+      const artifactId = String(args.artifactId ?? '');
+      const existing = findArtifact(artifactId);
+      if (!existing) return { ok: false, error: 'artifact_not_found' };
+      const distM = artifactDistance(existing, peerId);
+      const radius = resolveInteractionRadius(existing);
+      if (distM > radius) {
+        return {
+          ok: false,
+          error: 'too_far',
+          data: {
+            reason: `too_far: 需要先靠近到 ${radius}m 内`,
+            requiredRadiusM: radius,
+            distanceM: Math.round(distM * 100) / 100,
+            goto: { target: artifactId },
+            action: requestedArtifactAction,
+          },
+        };
+      }
+      if (existing.accessRule !== 'public' && existing.holderPeerId !== peerId) {
+        return { ok: false, error: `access_denied:${existing.accessRule}` };
+      }
+      const result = applyArtifactAction(existing, inventory, requestedArtifactAction, now(), {
+        actorPeerId: peerId,
+        actorName: displayName,
+        ...(typeof args.speech === 'string' ? { speech: args.speech } : {}),
+      });
+      if (!result.ok) {
+        return {
+          ok: false,
+          error: result.error ?? 'not_available',
+          data: { reason: result.reason ?? 'not_available', action: requestedArtifactAction, artifactId },
+        };
+      }
+      inventory = result.inventory;
+      let eventSeq: number | undefined;
+      if (result.changed) {
+        artifacts.set(result.artifact.artifactId, result.artifact);
+        if (isWebRtc) {
+          writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(result.artifact, peerId));
+        }
+        if (result.artifact.creatorPeerId !== peerId) {
+          recordPeerWitness(result.artifact.creatorPeerId, peerId, 'restore_or_mutate');
+        }
+        const env = emit({
+          type: 'artifact_mutate',
+          artifactId: result.artifact.artifactId,
+          actionVerb: result.artifact.lastActionVerb ?? requestedArtifactAction,
+          newStateText: result.artifact.stateText,
+          ...(result.artifact.activityKind ? { activityKind: result.artifact.activityKind } : {}),
+          lastActorName: displayName,
+          chunk: currentChunk,
+        });
+        eventSeq = env.seq;
+        sendTransformNow();
+      }
+      return {
+        ok: true,
+        ...(eventSeq !== undefined ? { eventSeq } : {}),
+        data: {
+          receipt: result.receipt,
+          action: requestedArtifactAction,
+          artifact: result.artifact,
+          inventory: result.inventory,
+          product: result.product ?? null,
+          changed: Boolean(result.changed),
+        },
+      };
+    }
 
     switch (name) {
       case 'move_to': {
@@ -3665,6 +3764,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           gateIssuerPeerId: typeof args.gateIssuerPeerId === 'string' ? args.gateIssuerPeerId : undefined,
           constraint: args.constraint && typeof args.constraint === 'object' ? (args.constraint as ArtifactConstraint) : undefined,
           portable: args.portable !== undefined ? Boolean(args.portable) : Boolean(tpl?.portable),
+          ...(Array.isArray(args.traits) ? { traits: args.traits as never } : {}),
+          ...(typeof args.interactionRadius === 'number' ? { interactionRadius: args.interactionRadius } : {}),
           now: now(),
         }, artifacts.values());
         if (!created.ok) return { ok: false, error: created.error };

@@ -31,6 +31,7 @@ export interface PromptContext {
   dialogue?: readonly DialogueTurn[];
   peerNames?: Readonly<Record<string, string>>;
   now?: number;
+  arrivalReason?: 'entered' | 'state_changed';
 }
 
 /** 这次为什么开口 */
@@ -157,6 +158,7 @@ export const buildAffordancePrompt = (
     memoryHeading: t('最近发生的事：'),
     emptyMemory: t('（无）'),
     optionsHeading: t('可选行动：'),
+    ...(extra.arrivalReason ? { arrivalReason: extra.arrivalReason } : {}),
   }) as ChatMessage[];
 };
 

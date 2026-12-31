@@ -51,6 +51,8 @@ export * from './protocol/items.js';
 export * from './protocol/landmarks.js';
 export * from './protocol/vitals.js';
 export * from './protocol/stations.js';
+export * from './protocol/traits.js';
+export * from './protocol/production.js';
 export * from './protocol/farming.js';
 export * from './protocol/ecology.js';
 export * from './protocol/conflict.js';

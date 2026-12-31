@@ -3,6 +3,9 @@ import { isPeerId } from './agentCard.js';
 import { isMediaRelicMeta, type MediaRelicMeta } from './mediaRelic.js';
 import { escapeUntrustedWorldText } from './v2_1.js';
 import { WORLD_COORD_LIMIT } from './world.js';
+import { MAX_GROUND_ITEMS_PER_CHUNK } from './limits.js';
+
+export { MAX_GROUND_ITEMS_PER_CHUNK };
 
 /**
  * TabTown v2.4: Tangible Physical Items, Backpack, Ground Drops, Containers
@@ -39,6 +42,7 @@ export const SURVIVAL_ITEM_IDS = [
   'raw_meat',
   'egg',
   'wool',
+  'flour',
   'bread',
   'cooked_meat',
   'cooked_egg',
@@ -85,7 +89,6 @@ export interface ItemSpec {
 export const BACKPACK_SLOTS = 8;
 export const NATIVE_BACKPACK_SLOTS = 6;
 export const MAX_RESOURCE_STACK = 16;
-export const MAX_GROUND_ITEMS_PER_CHUNK = 96;
 export const CONTAINER_MIN_CAPACITY = 8;
 export const CONTAINER_MAX_CAPACITY = 12;
 export const CONTAINER_BASE_DURABILITY = 100;
@@ -119,6 +122,7 @@ export const ITEM_SPECS: Record<ItemId, ItemSpec> = {
   raw_meat: { id: 'raw_meat', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Raw Meat', foodValue: 10, healValue: -5 },
   egg: { id: 'egg', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Egg' },
   wool: { id: 'wool', category: 'material', maxStack: MAX_RESOURCE_STACK, label: 'Wool' },
+  flour: { id: 'flour', category: 'material', maxStack: MAX_RESOURCE_STACK, label: 'Flour' },
   bread: { id: 'bread', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Bread', foodValue: 35, healValue: 10, canRevive: true },
   cooked_meat: { id: 'cooked_meat', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Cooked Meat', foodValue: 50, healValue: 25, canRevive: true },
   cooked_egg: { id: 'cooked_egg', category: 'food', maxStack: MAX_RESOURCE_STACK, label: 'Cooked Egg', foodValue: 25, healValue: 8, canRevive: true },

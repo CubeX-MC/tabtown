@@ -28,6 +28,9 @@ export interface ArtifactStateRecord {
   station?: SemanticArtifact['station'];
   relic?: SemanticArtifact['relic'];
   physics?: SemanticArtifact['physics'];
+  traits?: SemanticArtifact['traits'];
+  interactionRadius?: SemanticArtifact['interactionRadius'];
+  production?: SemanticArtifact['production'];
   propKind?: string;
   buildingKind?: string;
   rot?: number;
@@ -59,6 +62,9 @@ export const toStateRecord = (a: SemanticArtifact, actor: PeerId, attachedClaim?
   ...(a.station && { station: a.station }),
   ...(a.relic && { relic: a.relic }),
   ...(a.physics && { physics: a.physics }),
+  ...(a.traits?.length && { traits: a.traits }),
+  ...(a.interactionRadius !== undefined && { interactionRadius: a.interactionRadius }),
+  ...(a.production && { production: a.production }),
   ...(a.propKind && { propKind: a.propKind }),
   ...(a.buildingKind && { buildingKind: a.buildingKind }),
   ...(a.rot !== undefined && { rot: a.rot }),
@@ -123,6 +129,9 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
     ...(record.station && { station: record.station }),
     ...(record.relic && { relic: record.relic }),
     ...(record.physics && { physics: record.physics }),
+    ...(record.traits?.length && { traits: record.traits }),
+    ...(record.interactionRadius !== undefined && { interactionRadius: record.interactionRadius }),
+    ...(record.production && { production: record.production }),
     ...(record.propKind && { propKind: record.propKind }),
     ...(record.buildingKind && { buildingKind: record.buildingKind }),
     ...(record.rot !== undefined && { rot: record.rot }),

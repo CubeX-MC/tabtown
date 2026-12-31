@@ -4,6 +4,11 @@ import { EN_3 } from './en-c';
 import { EN_4 } from './en-d';
 
 const EN_V35: Readonly<Record<string, string>> = {
+  '热面包 ×{0} 已出炉': 'Hot bread ×{0} is ready',
+  '台面有成品 ×{0}': 'Ready output on counter ×{0}',
+  '烘焙中 {0}%': 'Baking {0}%',
+  '炉火工作中 {0}%': 'Hearth working {0}%',
+  '炉火正旺': 'Hearth burning warm',
   'Signal rediscovered for {0}!': 'Signal rediscovered for {0}!',
   'Title is required': 'Title is required',
   'Invalid external pointer': 'Invalid external pointer',

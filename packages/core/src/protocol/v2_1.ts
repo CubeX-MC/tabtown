@@ -5,6 +5,16 @@ import type { ArtifactStationState } from './stations.js';
 import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
 import { isCoreClaimAuthentic, holderOfCoreClaim, type CoreSignedClaim } from './claims.js';
+import {
+  isArtifactProductionState,
+  isInteractionRadius,
+  resolveArtifactTraits,
+  type ArtifactProductionState,
+  type ArtifactTrait,
+} from './traits.js';
+import { MAX_ARTIFACTS_PER_CHUNK } from './limits.js';
+
+export { MAX_ARTIFACTS_PER_CHUNK };
 
 /**
  * TabTown v2.1 Protocol Addendum:
@@ -75,6 +85,12 @@ export interface SemanticArtifact {
   relic?: MediaRelicMeta;
   /** Continuous mass, durability, hardness, and footprint. Legacy records resolve defaults. */
   physics?: ArtifactPhysics;
+  /** Built-in interaction traits (explicit or inferred from catalog/station) driving dynamic Affordance menus. */
+  traits?: ArtifactTrait[];
+  /** Optional per-artifact arrival radius (metres); defaults to DEFAULT_INTERACTION_RADIUS_M. */
+  interactionRadius?: number;
+  /** Deterministic production / container / signboard state written by the core action kernel. */
+  production?: ArtifactProductionState;
   propKind?: string;
   buildingKind?: string;
   rot?: number;
@@ -93,7 +109,6 @@ export interface MetabolicSnapshot {
 // ---------- Protocol constants ----------
 
 export const MAX_ARTIFACTS_PER_PROP = 6;
-export const MAX_ARTIFACTS_PER_CHUNK = 128;
 export const MAX_ARTIFACTS_PER_ACTOR = 4;
 export const MAX_ARTIFACT_NAME = 32;
 export const MAX_ARTIFACT_STATE = 120;
@@ -359,6 +374,12 @@ export interface CreateArtifactInput {
   gateIssuerPeerId?: PeerId;
   constraint?: ArtifactConstraint;
   portable?: boolean;
+  station?: ArtifactStationState;
+  production?: ArtifactProductionState;
+  traits?: readonly ArtifactTrait[];
+  interactionRadius?: number;
+  propKind?: string;
+  buildingKind?: string;
   now: number;
 }
 
@@ -390,9 +411,22 @@ export const validateAndCreateArtifact = (
   const arena = typeof input.arena === 'string' && input.arena.length <= 24 ? input.arena : undefined;
   const activityKind = typeof input.activityKind === 'string' && input.activityKind.length <= 24 ? input.activityKind : undefined;
   const lastActorName = typeof input.lastActorName === 'string' ? escapeUntrustedWorldText(input.lastActorName, 24) : undefined;
+  const traits = resolveArtifactTraits({
+    catalogId,
+    propKind: input.propKind,
+    buildingKind: input.buildingKind,
+    station: input.station,
+    traits: input.traits,
+  });
   const artifact: SemanticArtifact = {
     ...(geo && { microGeo: geo.value }),
     ...(catalogId && { catalogId }),
+    ...(input.propKind && { propKind: input.propKind }),
+    ...(input.buildingKind && { buildingKind: input.buildingKind }),
+    ...(input.station && { station: input.station }),
+    ...(traits.length ? { traits } : {}),
+    ...(isInteractionRadius(input.interactionRadius) ? { interactionRadius: input.interactionRadius } : {}),
+    ...(input.production && isArtifactProductionState(input.production) ? { production: input.production } : {}),
     ...(arena && { arena }),
     ...(activityKind && { activityKind }),
     ...(lastActorName && { lastActorName }),

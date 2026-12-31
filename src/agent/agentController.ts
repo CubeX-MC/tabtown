@@ -378,6 +378,7 @@ export const createAgentController = (deps: AgentDeps) => {
       case 'station_insert':
       case 'station_take':
       case 'craft_recipe':
+      case 'artifact_action':
       case 'distress_call':
       case 'plant_crop':
       case 'water_crop':

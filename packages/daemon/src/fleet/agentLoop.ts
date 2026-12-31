@@ -24,6 +24,12 @@ import {
   type CitizenActivity,
   type TapToolResult,
   buildCoreAffordances,
+  artifactCapabilityTags,
+  artifactProductionView,
+  createArrivalTracker,
+  findFocusedArtifact,
+  resolveArtifactTraits,
+  resolveInteractionRadius,
   createStandardBrain,
   DAY_PLAN_TTL_MS,
   escapeUntrustedWorldText,
@@ -43,6 +49,9 @@ import {
   type AffordanceHeardLine,
   type AffordanceNearbyActor,
   type AffordancePackSlot,
+  type ArtifactProductionState,
+  type ArtifactStationState,
+  type ArtifactTrait,
   type AgentBrain,
   type BrainTickInput,
   type BrainTrigger,
@@ -80,6 +89,7 @@ export const createCitizenMind = (persona: string, now: () => number) => ({
   now, persona,
   conversation: new ConversationManager(),
   errands: createErrandTracker(),
+  arrival: createArrivalTracker(),
   knownLandmarks: createKnownLandmarkStore(),
   activeNavTarget: null as { id: string; name?: string | null; pos: { x: number; z: number } } | null,
   dayPlan: [] as DailyPlanBlock[],
@@ -114,9 +124,9 @@ const peerList = (nearby: NearbyPeer[]): Citizen[] => nearby.map(p => ({
 export const noteOutcome = (mind: SnapshotSource['mind'], tool: string, args: Record<string, unknown>, result: TapToolResult) => {
   if (tool === 'record_memory' || tool === 'emit_thought_trace') return;
   const target = args.plotId ?? args.artifactId ?? args.nodeId ?? args.targetId ?? args.animalId ?? args.recipeId ?? args.itemId;
-  const data = result.data as { yields?: { itemId: string; qty: number }[]; itemId?: string; qty?: number; took?: { itemId: string; qty: number }; pos?: { x: number; z: number } } | undefined;
+  const data = result.data as { receipt?: string; yields?: { itemId: string; qty: number }[]; itemId?: string; qty?: number; took?: { itemId: string; qty: number }; pos?: { x: number; z: number } } | undefined;
   const items = data?.yields ?? (data?.took ? [data.took] : data?.itemId ? [data] : []);
-  const details = data?.pos ? '(' + data.pos.x + ', ' + data.pos.z + ')' : items.map(s => s.qty === undefined ? s.itemId : s.qty + ' ' + s.itemId).join(', ');
+  const details = data?.receipt ?? (data?.pos ? '(' + data.pos.x + ', ' + data.pos.z + ')' : items.map(s => s.qty === undefined ? s.itemId : s.qty + ' ' + s.itemId).join(', '));
   mind.lastActionResult = [
     result.ok ? 'OK:' : 'FAILED:', tool, target, result.ok ? details : result.error ?? 'rejected',
   ].filter(Boolean).join(' ').slice(0, 256);
@@ -199,6 +209,12 @@ const collectSnapshotParts = (
     durabilityRatio?: number;
     massKg?: number;
     stationSummary?: string;
+    station?: ArtifactStationState;
+    traits?: readonly ArtifactTrait[];
+    production?: ArtifactProductionState;
+    interactionRadius?: number;
+    activityKind?: string;
+    lastActionVerb?: string;
     relic?: { id?: string; title?: string; fade01?: number; availableLocally?: boolean };
     activeHaul?: { leaderId?: string; strain01?: number; canMove?: boolean; massKg?: number; totalForce?: number; loadRatio?: number; hungerDrainPerMin?: number } | null;
   }>;
@@ -346,9 +362,20 @@ const collectSnapshotParts = (
   const pack = packSlots.map((s) => s.itemId);
   const packDisplay = packSlots.map((s) => `${s.itemId}x${s.qty}`);
 
-  const salientArtifacts: AffordanceArtifact[] = artifactsRaw.filter(a => !!a.pos).slice(0, 14).map((a) => {
+  const mappedArtifacts: AffordanceArtifact[] = artifactsRaw.filter(a => !!a.pos).map((a) => {
     const ax = typeof a.pos?.x === 'number' ? Math.round(a.pos.x * 10) / 10 : sx;
     const az = typeof a.pos?.z === 'number' ? Math.round(a.pos.z * 10) / 10 : sz;
+    const raw = a as typeof a & { station?: ArtifactStationState };
+    const traits = raw.traits?.length ? [...raw.traits] : resolveArtifactTraits(raw);
+    const tags = artifactCapabilityTags({ ...raw, traits });
+    const pv = artifactProductionView(raw, citizen.mind.now());
+    const production: ArtifactProductionState = {
+      ...(raw.production ?? {}),
+      ...(pv.output ? { output: pv.output } : {}),
+      ...(pv.fuel ? { fuel: pv.fuel } : {}),
+      ...(pv.contents.length ? { contents: pv.contents } : {}),
+      ...(pv.message !== undefined ? { message: pv.message } : {}),
+    };
     return {
       artifactId: String(a.artifactId ?? ''),
       name: neutralizeLabel(a.name ?? 'object', 32),
@@ -369,6 +396,13 @@ const collectSnapshotParts = (
       ...(typeof a.durabilityRatio === 'number' ? { durabilityRatio: a.durabilityRatio } : {}),
       ...(typeof a.massKg === 'number' ? { massKg: a.massKg } : {}),
       ...(a.stationSummary ? { stationSummary: a.stationSummary } : {}),
+      ...(traits.length ? { traits } : {}),
+      ...(tags.length ? { tags } : {}),
+      interactionRadius: resolveInteractionRadius(raw),
+      ...(raw.activityKind ? { activityKind: raw.activityKind } : {}),
+      ...(raw.lastActionVerb ? { lastActionVerb: raw.lastActionVerb } : {}),
+      ...(Object.keys(production).length ? { production } : {}),
+      ...(raw.station ? { station: raw.station } : {}),
       ...(a.relic ? {
         relic: {
           ...(a.relic.id ? { id: a.relic.id } : {}),
@@ -379,6 +413,15 @@ const collectSnapshotParts = (
       } : {}),
     };
   });
+
+  // Never let decorative lamps crowd interactive trait-bearing artifacts out of the 14-object budget.
+  const taggedArtifacts = mappedArtifacts
+    .filter((a) => (a.tags?.length ?? 0) > 0 && a.dist <= 45)
+    .slice(0, 8);
+  const salientArtifacts: AffordanceArtifact[] = [
+    ...taggedArtifacts,
+    ...mappedArtifacts.filter((a) => !taggedArtifacts.includes(a)),
+  ].slice(0, 14);
 
   const nearbyActors: AffordanceNearbyActor[] = nearbyRaw.map((p) => ({
     id: String(p.actorId ?? p.peerId ?? ''),
@@ -507,7 +550,11 @@ const collectSnapshotParts = (
   return { snapshot, worldState, recalledEpisodes, socialLedger, socialSummary, heardLines, ...(ambient ? { ambient } : {}) };
 };
 
-const citizenView = (citizen: SnapshotSource, seenChatKeys?: ReadonlySet<string>) => {
+const citizenView = (
+  citizen: SnapshotSource,
+  seenChatKeys?: ReadonlySet<string>,
+  opts: { useArrival?: boolean } = {},
+) => {
   const { mind } = citizen;
   const now = mind.now();
   const parts = collectSnapshotParts(citizen, { seenChatKeys });
@@ -520,6 +567,9 @@ const citizenView = (citizen: SnapshotSource, seenChatKeys?: ReadonlySet<string>
   const plan = mind.dayPlan.length ? bindPlanAnchors(mind.dayPlan, perception) : buildDeterministicDayPlan(perception, parts.socialLedger);
   const currentBlock = activePlanBlock(plan, timeLabel);
   const home = currentBlock?.anchor ?? ws.self.pos;
+  const arrival = opts.useArrival ? mind.arrival.observe(ws.salientArtifacts, ws.self.pos, now) : null;
+  const focused = opts.useArrival ? arrival?.artifact : findFocusedArtifact(ws.salientArtifacts, ws.self.pos);
+  const menuArtifact = arrival?.artifact ?? focused;
   const affordances = buildCoreAffordances(
     {
       name: parts.worldState.self.name,
@@ -555,10 +605,11 @@ const citizenView = (citizen: SnapshotSource, seenChatKeys?: ReadonlySet<string>
     },
     { greeted: {}, readIds: [], answeredIds: [] },
     { now, headless: true, autonomous: true, rng: () => 0.5,
+      ...(menuArtifact ? { arrivedArtifact: menuArtifact, ...(arrival ? { arrivalReason: arrival.reason } : {}) } : { planning: true }),
       shouldInitiate: (id, dist, at) => !mind.errands.current() && mind.conversation.shouldInitiate(id, dist, at) },
   );
 
-  return { parts, currentBlock, affordances, home };
+  return { parts, currentBlock, affordances, home, arrival };
 };
 
 export const readAgentResource = (citizen: SnapshotSource, uri: string) => {
@@ -566,13 +617,26 @@ export const readAgentResource = (citizen: SnapshotSource, uri: string) => {
   const { mind } = citizen;
   const ws = parts.worldState;
   if (uri === 'town://affordances') return affordances.map(option => {
+    const destination = destinationOf(option);
+    if (option.available === false) {
+      return {
+        index: option.index, kind: option.kind, label: fenceWorldText('option', option.label, 120),
+        available: false, ...(option.reason ? { reason: fenceWorldText('reason', option.reason, 140) } : {}),
+        ...(option.cost ? { cost: fenceWorldText('cost', option.cost, 60) } : {}),
+        ...(option.yield ? { yield: fenceWorldText('yield', option.yield, 80) } : {}),
+        ...destination,
+      };
+    }
     const action = mapAffordanceToTapTool(option, '', ws.self.pos, { home, rng: () => 0.5 });
     const requiresText = option.kind === 'answer_question'
       ? { tool: 'answer_library', args: { questionId: option.note?.id }, requiresSpeech: true }
       : { tool: 'say', args: { targetActorId: option.targetId }, requiresSpeech: true };
     return {
       index: option.index, kind: option.kind, label: fenceWorldText('option', option.label, 120),
-      ...destinationOf(option), ...(action ?? requiresText),
+      available: option.available ?? true,
+      ...(option.cost ? { cost: fenceWorldText('cost', option.cost, 60) } : {}),
+      ...(option.yield ? { yield: fenceWorldText('yield', option.yield, 80) } : {}),
+      ...destination, ...(action ?? requiresText),
     };
   });
   const errand = mind.errands.current();
@@ -695,6 +759,16 @@ const summarizeAction = (tool: string, args: Record<string, unknown>, ok: boolea
       return `said "${String(args.text ?? '').slice(0, 48)}"`;
     case 'mutate_artifact':
       return `interacted with ${String(args.artifactId ?? 'artifact')}`;
+    case 'artifact_action':
+    case 'bake_bread':
+    case 'warm_up':
+    case 'add_fuel':
+    case 'take_output':
+    case 'store_item':
+    case 'take_item':
+    case 'read_sign':
+    case 'leave_message':
+      return `${tool} ${String(args.action ?? args.artifactId ?? '')}`.trim();
     case 'emit_thought_trace':
       return `thought: ${String(args.activeGoal ?? '').slice(0, 40)}`;
     default:
@@ -848,7 +922,7 @@ export const createAutonomousAgentLoop = (opts: AgentLoopOptions) => {
         opts.onLog?.(summarizeAction(next.tool, next.args, result.ok, result.error));
         return result.ok;
       }
-      const { parts, currentBlock, affordances, home } = citizenView(opts.citizen, seenChatKeys);
+      const { parts, currentBlock, affordances, home, arrival } = citizenView(opts.citizen, seenChatKeys, { useArrival: true });
       const tickInput: BrainTickInput = {
         displayName: opts.citizen.displayName,
         persona: opts.persona,
@@ -865,6 +939,7 @@ export const createAutonomousAgentLoop = (opts: AgentLoopOptions) => {
           socialSummary: parts.socialSummary,
           activePlanBlock: currentBlock,
           affordances,
+          ...(arrival ? { arrival: { artifactId: arrival.artifactId, reason: arrival.reason } } : {}),
         },
         trigger,
         rng: () => 0.5,

@@ -5,8 +5,10 @@ import {
   MAX_AFFORDANCES,
   pickSmallvilleArtifact as pickCoreSmallvilleArtifact,
   type AffordanceLabels,
+  type AffordanceArtifact,
   type CoreAffordanceOption,
 } from '../../../packages/core/src/agent/affordances';
+import { resolveInteractionRadius } from '../../../packages/core/src/protocol/traits';
 import { FACE_TO_FACE_M, MAX_DYADIC_TURNS, PAIR_COOLDOWN_MS } from '../../../packages/core/src/agent/conversation';
 import { getSmallvilleTemplate } from '../../../packages/core/src/protocol/smallvilleCatalog';
 import { ANIMAL_SPECS, isAnimalSpecies } from '../../../packages/core/src/protocol/ecology';
@@ -428,6 +430,33 @@ export const buildAffordances = (me: Perception, mind: Mind, now: number, rng: R
     shouldInitiate: id => me.greetingIds?.includes(id) ?? true,
   }) as AffordanceOption[];
 
+/**
+ * Runtime entry point shared by the browser worker: arrival edge/state-change
+ * events render the compact trait menu, otherwise planning mode advertises only
+ * far landmark capability tags.
+ */
+export const buildRuntimeAffordances = (
+  me: Perception,
+  mind: Mind,
+  now: number,
+  opts: {
+    arrivedArtifact?: AffordanceArtifact;
+    arrivalReason?: 'entered' | 'state_changed';
+    planning?: boolean;
+    rng?: Rng;
+  } = {},
+): AffordanceOption[] =>
+  buildCoreAffordances(me, mind, {
+    now,
+    rng: opts.rng ?? Math.random,
+    labels: browserAffordanceLabels(),
+    autonomous: me.greetingIds !== undefined && !me.heard.length,
+    shouldInitiate: id => me.greetingIds?.includes(id) ?? true,
+    ...(opts.arrivedArtifact
+      ? { arrivedArtifact: opts.arrivedArtifact, ...(opts.arrivalReason ? { arrivalReason: opts.arrivalReason } : {}) }
+      : { planning: opts.planning ?? true }),
+  }) as AffordanceOption[];
+
 export const formatOptionForTrace = (option: AffordanceOption): string =>
   formatCoreOptionForTrace(option, (name) => t('操作物件「{0}」', name));
 
@@ -442,6 +471,45 @@ export const applyAffordance = (
 ): { mind: Mind; actions: AgentAction[] } => {
   const clean = speechText.trim();
   switch (option.kind) {
+    case 'approach_artifact': {
+      if (!option.artifact) return { mind, actions: [] };
+      return {
+        mind: { ...mind, restUntil: now + 2_000 },
+        actions: [{ type: 'goto', x: option.artifact.x, z: option.artifact.z }],
+      };
+    }
+    case 'leave': {
+      if (option.x !== undefined && option.z !== undefined) {
+        return { mind: { ...mind, restUntil: now + 2_000 }, actions: [{ type: 'goto', x: option.x, z: option.z }] };
+      }
+      return { mind, actions: [] };
+    }
+    case 'bake_bread':
+    case 'warm_up':
+    case 'add_fuel':
+    case 'take_output':
+    case 'store_item':
+    case 'take_item':
+    case 'read_sign':
+    case 'leave_message': {
+      if (!option.artifact || option.available === false) return { mind, actions: [] };
+      const radius = resolveInteractionRadius(option.artifact);
+      const far = Math.hypot(option.artifact.x - me.pos.x, option.artifact.z - me.pos.z) > radius;
+      return {
+        mind: { ...mind, restUntil: now + 4_000 },
+        actions: [
+          ...(far ? [{ type: 'goto' as const, x: option.artifact.x, z: option.artifact.z }] : []),
+          {
+            type: 'artifact_action' as const,
+            artifactId: option.artifact.artifactId,
+            action: option.kind,
+            x: option.artifact.x,
+            z: option.artifact.z,
+            ...(option.kind === 'leave_message' && clean ? { speech: clean } : {}),
+          },
+        ],
+      };
+    }
     case 'reply': {
       const line = option.line;
       if (!line) return { mind, actions: [] };

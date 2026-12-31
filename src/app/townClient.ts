@@ -252,6 +252,8 @@ import { setCollisionBlockObserver, type MoveTarget } from './movement';
 import { PIANO_HEAR_RANGE_M, DISTRESS_HEAR_RANGE_M, CROUCH_STEALTH_RANGE_M, collectHeardSounds, rankArtifactsBySalience } from '../../packages/core/src/protocol/salience';
 import { summarizeStationForAgents } from '../../packages/core/src/protocol/stations';
 import { emptyInventory, BACKPACK_SLOTS, type ActorInventory } from '../../packages/core/src/protocol/items';
+import { applyArtifactAction } from '../../packages/core/src/protocol/production';
+import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import { seatNear } from './seats';
 import { createAutopilot, RESUME_MS } from './autopilot';
 import { playEffect } from './sounds';
@@ -2465,6 +2467,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         stateText: draft.stateText,
         accessRule: draft.accessRule,
         ...(draft.gateIssuerPeerId ? { gateIssuerPeerId: draft.gateIssuerPeerId } : {}),
+        ...(draft.traits ? { traits: draft.traits } : {}),
+        ...(draft.interactionRadius !== undefined ? { interactionRadius: draft.interactionRadius } : {}),
         portable: Boolean(draft.portable),
         now: Date.now(),
       }, useTownStore.getState().artifacts);
@@ -2582,6 +2586,38 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     survivalAs: (actor, action) => {
       const api = liveClient;
       if (!api) return;
+      if (action.type === 'artifact_action') {
+        const artifact = artifactOf(action.artifactId);
+        const spot = artifact?.pos ?? (artifact?.parentKind === 'prop'
+          ? useTownStore.getState().props.find((p) => p.id === artifact.parentId)?.pos
+          : undefined);
+        if (!artifact || !spot) return 'artifact_not_found';
+        if (Math.hypot(actor.pos.x - spot.x, actor.pos.z - spot.z) > resolveInteractionRadius(artifact)) return 'too_far';
+        const result = applyArtifactAction(artifact, inventoryOfActor(actor), action.action, Date.now(), {
+          actorPeerId: actor.ownerPeerId,
+          actorName: actor.name,
+          ...(action.speech ? { speech: action.speech } : {}),
+        });
+        if (!result.ok) return result.reason ?? result.error ?? 'not_available';
+        if (!result.changed) return null;
+        setInventoryOfActor(actor, result.inventory);
+        world.putArtifact(chunkOfArtifact(artifact), result.artifact, signerFor(actor.ownerPeerId));
+        if (actor.id === self.id) {
+          patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifact.artifactId ? result.artifact : a)) }));
+          syncSelfHeld();
+        }
+        broadcast({
+          type: 'artifact_mutate',
+          artifactId: artifact.artifactId,
+          actionVerb: result.artifact.lastActionVerb ?? action.action,
+          newStateText: result.artifact.stateText,
+          ...(result.artifact.activityKind ? { activityKind: result.artifact.activityKind } : {}),
+          lastActorName: actor.name,
+          chunk: chunkOfArtifact(artifact),
+        });
+        syncWorldView();
+        return null;
+      }
       // Restore relic works for any local actor (self or resident)
       if (action.type === 'restore_relic') {
         return api.restoreRelic(action.relicId, false);
@@ -3316,7 +3352,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     echo: voice.echo,
     playMelody: recital.perform,
     /** 人类与 AI 平权：在前端直接创建 / 操作 / 移交可变语义物件 */
-    createArtifact: (draft: { pos?: Vec3; microGeo?: SemanticArtifact['microGeo']; catalogId?: string; arena?: string; activityKind?: string; name: string; stateText: string; accessRule: ArtifactAccessRule; portable?: boolean; parentKind?: ArtifactParentKind; parentId?: string; gateIssuerPeerId?: PeerId }): string | null => {
+    createArtifact: (draft: { pos?: Vec3; microGeo?: SemanticArtifact['microGeo']; catalogId?: string; arena?: string; activityKind?: string; name: string; stateText: string; accessRule: ArtifactAccessRule; portable?: boolean; parentKind?: ArtifactParentKind; parentId?: string; gateIssuerPeerId?: PeerId; traits?: SemanticArtifact['traits']; interactionRadius?: number }): string | null => {
       const parentKind = draft.parentKind ?? 'chunk_ground';
       const parentId = draft.parentId ?? (parentKind === 'chunk_ground' ? aoi.current() : peerId);
       const tpl = getSmallvilleTemplate(draft.catalogId);
@@ -3336,6 +3372,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         stateText: finalState,
         accessRule: draft.accessRule,
         ...(draft.gateIssuerPeerId ? { gateIssuerPeerId: draft.gateIssuerPeerId } : {}),
+        ...(draft.traits ? { traits: draft.traits } : {}),
+        ...(draft.interactionRadius !== undefined ? { interactionRadius: draft.interactionRadius } : {}),
         portable: Boolean(draft.portable ?? tpl?.portable),
         now: Date.now(),
       }, useTownStore.getState().artifacts);

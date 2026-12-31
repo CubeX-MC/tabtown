@@ -4,6 +4,9 @@ import type * as Y from 'yjs';
 import type { ChunkKey, PeerId, SignedEnvelope, Vec3 } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
 import { escapeUntrustedWorldText, type SemanticArtifact } from './v2_1.js';
+import { MAX_LANDMARKS_PER_CHUNK } from './limits.js';
+
+export { MAX_LANDMARKS_PER_CHUNK };
 
 /**
  * Shared Yjs SemanticLandmark schema, deterministic natural IDs, concurrent name merge,
@@ -12,7 +15,6 @@ import { escapeUntrustedWorldText, type SemanticArtifact } from './v2_1.js';
  */
 export const LANDMARKS_MAP_NAME = 'landmarks';
 export const MAX_LANDMARK_NAME = 32;
-export const MAX_LANDMARKS_PER_CHUNK = 200;
 
 export type LandmarkStatus = 'active' | 'destroyed';
 export type LandmarkSource = 'built' | 'natural' | 'seed';
