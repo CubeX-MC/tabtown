@@ -267,4 +267,3 @@ export const createExchange = (stored: unknown, deps: ExchangeDeps) => {
   };
 };
 export const loadExchange = (roomId?: string) => readRoomStorage<unknown>(KEY, roomId);
-export type Exchange = ReturnType<typeof createExchange>;

@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import { resolveArtifactCollider } from '../packages/core/src/protocol/collision';
 import { resolveArtifactPhysics } from '../packages/core/src/protocol/physics';
@@ -65,6 +66,63 @@ describe('architecture invariants', () => {
     }
 
     expect(violations).toEqual([]);
+  });
+
+  it('keeps src/ directory-level bidirectional dependencies at or below four pairs', () => {
+    const srcDir = join(REPO_ROOT, 'src');
+    const srcFiles = [...listFilesRecursive(srcDir, '.ts'), ...listFilesRecursive(srcDir, '.tsx')];
+    const fileSet = new Set(srcFiles.map((file) => resolve(file)));
+    const resolveRelative = (from: string, specifier: string): string | null => {
+      if (!specifier.startsWith('.')) return null;
+      const base = resolve(dirname(from), specifier);
+      return [base, `${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')]
+        .find((candidate) => fileSet.has(candidate)) ?? null;
+    };
+    const dirOf = (file: string): string => {
+      const parts = file.slice(srcDir.length + 1).split(/[\\/]/);
+      return parts.length > 1 ? parts[0]! : '(root)';
+    };
+    const edges = new Set<string>();
+    for (const file of srcFiles) {
+      const source = readFileSync(file, 'utf8');
+      const sourceFile = ts.createSourceFile(
+        file, source, ts.ScriptTarget.Latest, true,
+        file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+      );
+      const addEdge = (specifier: string | null) => {
+        if (!specifier) return;
+        const target = resolveRelative(file, specifier);
+        if (target) edges.add(`${dirOf(file)}->${dirOf(target)}`);
+      };
+      const visit = (node: ts.Node) => {
+        if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+          addEdge(node.moduleSpecifier.text);
+        } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+          addEdge(node.moduleSpecifier.text);
+        } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+          const firstArg = node.arguments[0];
+          if (node.arguments.length === 1 && firstArg && ts.isStringLiteralLike(firstArg)) addEdge(firstArg.text);
+        } else if (
+          ts.isImportTypeNode(node)
+          && ts.isLiteralTypeNode(node.argument)
+          && ts.isStringLiteral(node.argument.literal)
+        ) {
+          addEdge(node.argument.literal.text);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sourceFile);
+    }
+    const dirs = [...new Set([...edges].flatMap((edge) => edge.split('->')))].sort();
+    const pairs: string[] = [];
+    for (let i = 0; i < dirs.length; i += 1) {
+      for (let j = i + 1; j < dirs.length; j += 1) {
+        if (edges.has(`${dirs[i]}->${dirs[j]}`) && edges.has(`${dirs[j]}->${dirs[i]}`)) {
+          pairs.push(`${dirs[i]} ↔ ${dirs[j]}`);
+        }
+      }
+    }
+    expect(pairs.length, `Bidirectional src/ directory pairs: ${pairs.join(', ')}`).toBeLessThanOrEqual(4);
   });
 
   it('ensures every deterministic starter SemanticArtifact seed has valid physics and collider', () => {

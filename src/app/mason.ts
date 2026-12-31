@@ -316,4 +316,3 @@ export const createMason = ({ world, peerId, self, isHidden, materials }: MasonD
     },
   };
 };
-export type Mason = ReturnType<typeof createMason>;

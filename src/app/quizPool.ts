@@ -43,4 +43,3 @@ export const createQuizPool = () => {
     cards: (isHidden: (id: PeerId) => boolean): TuringCard[] => pool.filter((p) => !isHidden(p.peerId)).map((p) => p.card),
   };
 };
-export type QuizPool = ReturnType<typeof createQuizPool>;

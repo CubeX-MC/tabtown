@@ -79,5 +79,3 @@ export const createSocial = (stored: StoredMutes, { peerId, transport, currentCh
     },
   };
 };
-
-export type Social = ReturnType<typeof createSocial>;

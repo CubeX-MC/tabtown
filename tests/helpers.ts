@@ -1,4 +1,10 @@
 import { vi } from 'vitest';
+import type { Doc } from 'yjs';
+import {
+  createChunkFirewall,
+  type IncomingChunkUpdateResult,
+  type VerifyIncomingChunkUpdateOptions,
+} from '../packages/core/src/index';
 import { createSigner, generateSecretKeyHex } from '../src/crypto/signing';
 import type { Perception } from '../src/agent/types';
 import type { BulletinNote, PlacedProp } from '../src/types/protocol';
@@ -6,6 +12,19 @@ import type { BulletinNote, PlacedProp } from '../src/types/protocol';
 export const newSigner = (now?: () => number) => createSigner(generateSecretKeyHex(), now);
 export const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export const seq = (...values: number[]) => { let i = 0; return () => values[i++ % values.length]!; };
+/** Test-only adapter for the former stateless verification helper; runtime paths keep a persistent ChunkFirewall per chunk. */
+export const verifyChunkUpdateOnce = (
+  liveDoc: Doc,
+  rawUpdateBytes: Uint8Array,
+  options: VerifyIncomingChunkUpdateOptions = {},
+): IncomingChunkUpdateResult => {
+  const firewall = createChunkFirewall(liveDoc, options);
+  try {
+    return firewall.verify(rawUpdateBytes, options);
+  } finally {
+    firewall.destroy();
+  }
+};
 
 export const makeProp = (creatorPeerId: string, patch: Partial<PlacedProp> = {}): PlacedProp => ({
   id: crypto.randomUUID(), prefabId: 'bench', pos: { x: 18, y: 0, z: 18 }, rotY: 0, colorHex: '#a8683f',

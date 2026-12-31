@@ -255,4 +255,3 @@ export const createBody = (
     },
   };
 };
-export type Body = ReturnType<typeof createBody>;

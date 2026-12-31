@@ -38,8 +38,7 @@ import { NATIVE_SERVICE_KIND } from './v2_2.js';
  * Runtime paths keep one ChunkFirewall per chunk: inbound deltas are applied to
  * a persistent shadow document, observed by changed keys, and only those
  * entries are schema/signature/quota checked before the live merge. The
- * one-shot verifyIncomingChunkUpdate wrapper builds an ephemeral firewall for
- * callers/tests that do not keep per-chunk state.
+ * tests for one-shot semantics build and destroy an ephemeral firewall.
  */
 export { collectionEntryAuthor, collectionEntryTimestamp, writeCollectionEntry };
 export type { CrdtCollectionName, WriteCollectionEntryOptions };
@@ -501,23 +500,3 @@ export const createChunkFirewall = (
   liveDoc: Y.Doc,
   options: Pick<VerifyIncomingChunkUpdateOptions, 'now' | 'maxFutureMs'> = {},
 ): ChunkFirewall => new ChunkFirewall(liveDoc, options);
-
-/**
- * One-shot compatibility wrapper. Runtime world/daemon paths use one
- * long-lived ChunkFirewall per chunk instead of rebuilding a shadow per update.
- */
-export const verifyIncomingChunkUpdate = (
-  liveDoc: Y.Doc,
-  rawUpdateBytes: Uint8Array,
-  verifyOptions: VerifyIncomingChunkUpdateOptions = {},
-): IncomingChunkUpdateResult => {
-  const firewall = new ChunkFirewall(liveDoc, {
-    ...(verifyOptions.now ? { now: verifyOptions.now } : {}),
-    ...(verifyOptions.maxFutureMs !== undefined ? { maxFutureMs: verifyOptions.maxFutureMs } : {}),
-  });
-  try {
-    return firewall.verify(rawUpdateBytes, verifyOptions);
-  } finally {
-    firewall.destroy();
-  }
-};

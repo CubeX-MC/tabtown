@@ -254,8 +254,9 @@ import { setCollisionBlockObserver, type MoveTarget } from './movement';
 import { PIANO_HEAR_RANGE_M, DISTRESS_HEAR_RANGE_M, CROUCH_STEALTH_RANGE_M, collectHeardSounds, rankArtifactsBySalience } from '../../packages/core/src/protocol/salience';
 import { summarizeStationForAgents } from '../../packages/core/src/protocol/stations';
 import { emptyInventory, BACKPACK_SLOTS, type ActorInventory } from '../../packages/core/src/protocol/items';
-import { applyArtifactAction, claimableOutputOf, createOutputClaimCoordinator, OUTPUT_CLAIM_WINDOW_MS, type OutputClaimCoordinator } from '../../packages/core/src/protocol/production';
-import { createOutputClaim } from '../../packages/core/src/protocol/artifactClaims';
+import { claimableOutputOf, createOutputClaimCoordinator, OUTPUT_CLAIM_WINDOW_MS, type OutputClaimCoordinator } from '../../packages/core/src/protocol/production';
+import { artifactMutatePayload } from '../../packages/core/src/protocol/artifactMutate';
+import { redeemOutputClaim } from '../../packages/core/src/protocol/outputClaimFlow';
 import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import { createHaulLease, evaluateHaulLease, HAUL_LEASE_TTL_MS, isHaulLease, refreshHaulLease } from '../../packages/core/src/protocol/haulLease';
 import { type TraitActionId, type WorldActorContext, type WorldCommand, type WorldCommandOutcome, type WorldCommandSnapshot, type WorldCommandValidation } from '../../packages/core/src/protocol/commands';
@@ -1710,7 +1711,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           if (!res.ok) continue;
           world.putArtifact(chunkOfArtifact(existing), res.artifact);
           patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === existing.artifactId ? res.artifact : a)) }));
-          broadcast({ type: 'artifact_mutate', artifactId: existing.artifactId, actionVerb: res.artifact.lastActionVerb ?? action.actionVerb, newStateText: res.artifact.stateText, activityKind: res.artifact.activityKind, lastActorName: native.genesisCore.name, chunk: chunkOfArtifact(existing) });
+          broadcast(artifactMutatePayload(res.artifact, chunkOfArtifact(existing), {
+            actionVerb: res.artifact.lastActionVerb ?? action.actionVerb,
+            lastActorName: native.genesisCore.name,
+          }));
           if (existing.catalogId === 'upright_piano' || action.actionVerb === 'play') {
             emitSound('piano', existing.artifactId, existing.pos, PIANO_HEAR_RANGE_M, action.newStateText.slice(0, 48));
           }
@@ -2695,8 +2699,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const now = Date.now();
     const claimable = claimableOutputOf(base, now);
     if (!claimable) return 'nothing_to_take';
-    const claim = createOutputClaim(actor.ownerPeerId, claimable.batchId, now);
-    if (!world.putArtifactClaim(chunk, artifact, claim, signerFor(actor.ownerPeerId))) return 'claim_rejected';
+    if (!world.putArtifactClaim(chunk, artifact, claimable.batchId, signerFor(actor.ownerPeerId), now)) return 'claim_rejected';
     world.flushView();
     syncWorldView();
     return null;
@@ -2704,33 +2707,24 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   /** Runs only after composeArtifacts elected this actor as the unique winner for batchId. */
   const redeemOutputBatchForActor = (actor: ActorRuntime, artifact: SemanticArtifact, batchId: string): boolean => {
     const current = artifactOf(artifact.artifactId) ?? artifact;
-    const now = Date.now();
-    const base = withResolvedPhysics(current);
-    if (claimableOutputOf(base, now)?.batchId !== batchId) return false;
-    const result = applyArtifactAction(base, inventoryOfActor(actor), 'take_output', now, {
-      actorPeerId: actor.ownerPeerId,
+    const chunk = chunkOfArtifact(current);
+    const redemption = redeemOutputClaim({
+      artifact: current,
+      inventory: inventoryOfActor(actor),
+      actorId: actor.ownerPeerId,
       actorName: actor.name,
       batchId,
+      chunk,
+      now: Date.now(),
       copy: browserArtifactCopy(),
     });
-    if (!result.ok || !result.changed) return false;
-    setInventoryOfActor(actor, result.inventory);
-    const chunk = chunkOfArtifact(current);
-    world.putArtifact(chunk, result.artifact, signerFor(actor.ownerPeerId));
+    if (!redemption) return false;
+    setInventoryOfActor(actor, redemption.inventory);
+    world.putArtifact(chunk, redemption.artifact, signerFor(actor.ownerPeerId));
     world.pruneArtifactClaims(chunk, current.artifactId);
-    broadcast({
-      type: 'artifact_mutate',
-      artifactId: current.artifactId,
-      actionVerb: result.artifact.lastActionVerb ?? 'take',
-      newStateText: result.artifact.stateText,
-      ...(result.artifact.activityKind ? { activityKind: result.artifact.activityKind } : {}),
-      ...(result.artifact.production ? { production: result.artifact.production } : {}),
-      ...(result.artifact.station ? { station: result.artifact.station } : {}),
-      lastActorName: actor.name,
-      chunk,
-    });
+    broadcast(redemption.event);
     if (actor.id === self.id) {
-      patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === current.artifactId ? result.artifact : a)) }));
+      patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === current.artifactId ? redemption.artifact : a)) }));
     }
     world.flushView();
     syncWorldView();
@@ -2783,19 +2777,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === reference.artifactId ? reference : a)) }));
     }
     if (opts.notify !== false) {
-      broadcast({
-        type: 'artifact_mutate',
-        artifactId: reference.artifactId,
+      broadcast(artifactMutatePayload(reference, chunk, {
         actionVerb: reference.lastActionVerb ?? 'use',
-        newStateText: reference.stateText,
-        ...(reference.activityKind ? { activityKind: reference.activityKind } : {}),
-        ...(reference.traits?.length ? { traits: reference.traits } : {}),
-        ...(reference.interactionRadius !== undefined ? { interactionRadius: reference.interactionRadius } : {}),
-        ...(reference.production ? { production: reference.production } : {}),
-        ...(reference.station ? { station: reference.station } : {}),
         lastActorName: actor.name,
-        chunk,
-      });
+      }));
     }
     if (!opts.silent) syncWorldView();
     return reference;
@@ -2885,7 +2870,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       world.putArtifact(aoi.current(), res.artifact, signerFor(actor.ownerPeerId));
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? res.artifact : a)) }));
       if (res.witnessed) recordWitnessLink(actor.ownerPeerId, res.artifact.creatorPeerId, spot);
-      transport.broadcast({ type: 'artifact_mutate', artifactId, actionVerb, newStateText, lastActorName: actor.name, chunk: aoi.current() }, undefined, signerFor(actor.ownerPeerId));
+      transport.broadcast(artifactMutatePayload(res.artifact, aoi.current(), {
+        actionVerb,
+        newStateText,
+        lastActorName: actor.name,
+      }), undefined, signerFor(actor.ownerPeerId));
       if (existing.catalogId === 'upright_piano' || actionVerb === 'play') {
         emitSound('piano', existing.artifactId, spot ?? actor.pos, PIANO_HEAR_RANGE_M, newStateText.slice(0, 48));
       }
@@ -3869,7 +3858,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       world.putArtifact(aoi.current(), res.artifact, signer, attachedClaim);
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? res.artifact : a)) }));
       if (res.witnessed) recordWitnessLink(peerId, res.artifact.creatorPeerId, spot);
-      broadcast({ type: 'artifact_mutate', artifactId, actionVerb: res.artifact.lastActionVerb ?? 'update', newStateText: res.artifact.stateText, activityKind, lastActorName: self.name, ...(microGeo && { microGeo: res.artifact.microGeo }), ...(attachedClaim && { attachedClaim }), chunk: aoi.current() });
+      broadcast(artifactMutatePayload(res.artifact, aoi.current(), {
+        actionVerb: res.artifact.lastActionVerb ?? 'update',
+        activityKind,
+        lastActorName: self.name,
+        ...(microGeo && res.artifact.microGeo ? { microGeo: res.artifact.microGeo } : {}),
+        ...(attachedClaim ? { attachedClaim } : {}),
+      }));
       if (existing.catalogId === 'upright_piano' || actionVerb === 'play') {
         emitSound('piano', existing.artifactId, spot ?? self.pos, PIANO_HEAR_RANGE_M, newStateText.slice(0, 48));
       }

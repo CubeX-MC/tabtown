@@ -4,7 +4,6 @@ import type { SchedulerMode, TrustListEntry } from './types.js';
 /** Subjective inference scheduling policy shared by browser and daemon. Zero DOM / zero Node. */
 export type ServeMode = 'mutual' | 'claims' | 'fifo' | 'trusted';
 export const SERVE_MODES: readonly ServeMode[] = ['mutual', 'claims', 'fifo', 'trusted'];
-export const SCHEDULER_MODES: readonly SchedulerMode[] = ['fifo', 'whitelist', 'claim_priority', 'pool_delegate'];
 export const isServeMode = (v: unknown): v is ServeMode => SERVE_MODES.includes(v as ServeMode);
 
 export const serveModeToScheduler = (mode: ServeMode): SchedulerMode => {

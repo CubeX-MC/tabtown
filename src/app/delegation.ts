@@ -136,5 +136,3 @@ export const createDelegation = (stored: StoredDelegation, deps: DelegationDeps)
     },
   };
 };
-
-export type Delegation = ReturnType<typeof createDelegation>;

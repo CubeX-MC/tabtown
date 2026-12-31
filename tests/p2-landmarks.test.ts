@@ -18,13 +18,13 @@ import {
   proposeLandmarkNameInDoc,
   readLandmarksFromDoc,
   syncLandmarkToDoc,
-  verifyIncomingChunkUpdate,
   type LandmarkBaseEntry,
   type PeerId,
   type SemanticArtifact,
   type SemanticLandmark,
 } from '../packages/core/src/index';
 import { createYjsWorld } from '../src/state/yjsWorld';
+import { verifyChunkUpdateOnce } from './helpers';
 
 const signer = () => createSigner(generateSecretKeyHex());
 
@@ -171,7 +171,7 @@ describe('P2.1 landmark live coordinates, ownership LWW and lifecycle', () => {
       landmarkId: 'lm_nat_first', name: '晨风古树', namedBy: 'resident', peerId: resident.peerId, namedAt: 100,
     }, (p) => resident.sign(p))).not.toBeNull();
     const live = new Y.Doc();
-    const verdict = verifyIncomingChunkUpdate(live, Y.encodeStateAsUpdate(incoming));
+    const verdict = verifyChunkUpdateOnce(live, Y.encodeStateAsUpdate(incoming));
     expect(verdict).toMatchObject({ ok: true });
     expect(readLandmarksFromDoc(live).find((l) => l.id === 'lm_nat_first')).toMatchObject({
       canonical_name: '晨风古树', status: 'active', source: 'natural',

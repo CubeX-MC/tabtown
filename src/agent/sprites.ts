@@ -113,4 +113,3 @@ export const createSprites = ({ peerId, device, zone, builder, keeper, senses, c
     },
   };
 };
-export type Sprites = ReturnType<typeof createSprites>;

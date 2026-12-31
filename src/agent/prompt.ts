@@ -7,7 +7,7 @@ import {
   sortAffordanceArtifactsBySalience,
 } from '../../packages/core/src/agent/affordances';
 import { fitPromptBudgetLayout, PROMPT_BUDGET_LIMITS, type PromptBudgetBlock } from '../../packages/core/src/agent/promptBudget';
-import { cleanAgentSpeech } from '../../packages/core/src/agent/toolParser';
+import { cleanAgentSpeech } from '../../packages/core/src/protocol/speech';
 import { GROUNDING_RULE, groundedObservation } from '../../packages/core/src/agent/grounding';
 import { clampBubble } from '../state/hearing';
 import { formatSocialContext, retrieveMemories, type SocialLedger } from './memory';

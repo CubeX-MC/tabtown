@@ -13,9 +13,10 @@ import {
 } from '../../packages/core/src/protocol/physics';
 import type { ActorVitals } from '../../packages/core/src/protocol/vitals';
 import type { PeerId, SemanticArtifact } from '../types/protocol';
-import type { HaulLease } from '../types/protocol';
 import { artifactSpatialIndexOf, queryArtifactIndices } from '../state/artifactSpatialIndex';
+import type { HaulSession } from '../state/haulSession';
 import { heightAt } from '../world/relief';
+export type { HaulSession } from '../state/haulSession';
 
 export const HAUL_ROT_STEP_RAD = Math.PI / 4; // 45°
 export const HAUL_ROT_FINE_RAD = Math.PI / 12; // 15°
@@ -23,27 +24,6 @@ export const HAUL_OFFSET_STEP_M = 0.6;
 export const HAUL_OFFSET_MIN_EXTRA_M = 0.55;
 export const HAUL_OFFSET_MAX_EXTRA_M = 1.85;
 export const HAUL_STRAIN_WOBBLE_MS = 380;
-
-export interface HaulSession {
-  artifactId: string;
-  leaderId: PeerId;
-  helperIds: PeerId[];
-  x: number;
-  z: number;
-  rot: number;
-  strain01: number;
-  speedMultiplier: number;
-  canMove: boolean;
-  totalForce: number;
-  loadRatio: number;
-  massKg: number;
-  hungerDrainPerMin: number;
-  engagedHelperIds?: PeerId[];
-  holdOffsetM?: number;
-  strainWobbleUntil?: number;
-  /** P1.3: short-lived leader lease; only its unexpired leader may drive this haul. */
-  haulLease?: HaulLease;
-}
 
 /** Normalize an angle in radians to (-PI, PI]. */
 export const normalizeAngleRad = (angle: number): number => {

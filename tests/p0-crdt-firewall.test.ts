@@ -5,9 +5,9 @@ import {
   createChunkFirewall,
   createSigner,
   generateSecretKeyHex,
-  verifyIncomingChunkUpdate,
   type PlacedProp,
 } from '../packages/core/src/index';
+import { verifyChunkUpdateOnce } from './helpers';
 
 const makeProp = (creator: string, index: number): PlacedProp => ({
   id: `p0-prop-${index}`,
@@ -31,7 +31,7 @@ describe('P0.1 inbound CRDT firewall', () => {
     const prop = makeProp(author.peerId, 1);
     incoming.getMap('props').set(prop.id, author.sign(prop));
 
-    const verdict = verifyIncomingChunkUpdate(live, encodeDoc(incoming));
+    const verdict = verifyChunkUpdateOnce(live, encodeDoc(incoming));
     expect(verdict).toMatchObject({ ok: true, changed: 1 });
     expect(live.getMap('props').size).toBe(1);
     live.destroy();
@@ -48,19 +48,19 @@ describe('P0.1 inbound CRDT firewall', () => {
     const forged = { ...signed, payload: { ...prop, colorHex: '#000000' } };
     const forgedDoc = new Y.Doc();
     forgedDoc.getMap('props').set(prop.id, forged);
-    expect(verifyIncomingChunkUpdate(live, encodeDoc(forgedDoc))).toMatchObject({ ok: false, reason: 'signature' });
+    expect(verifyChunkUpdateOnce(live, encodeDoc(forgedDoc))).toMatchObject({ ok: false, reason: 'signature' });
     expect(live.getMap('props').size).toBe(0);
 
     const malformed = { ...prop, id: 'p0-malformed', prefabId: 'not_a_real_prefab' };
     const malformedDoc = new Y.Doc();
     malformedDoc.getMap('props').set(malformed.id, author.sign(malformed));
-    expect(verifyIncomingChunkUpdate(live, encodeDoc(malformedDoc))).toMatchObject({ ok: false, reason: 'shape' });
+    expect(verifyChunkUpdateOnce(live, encodeDoc(malformedDoc))).toMatchObject({ ok: false, reason: 'shape' });
     expect(live.getMap('props').size).toBe(0);
 
     const wrongAuthor = attacker.sign(prop);
     const wrongAuthorDoc = new Y.Doc();
     wrongAuthorDoc.getMap('props').set(prop.id, wrongAuthor);
-    expect(verifyIncomingChunkUpdate(live, encodeDoc(wrongAuthorDoc))).toMatchObject({ ok: false, reason: 'author' });
+    expect(verifyChunkUpdateOnce(live, encodeDoc(wrongAuthorDoc))).toMatchObject({ ok: false, reason: 'author' });
     expect(live.getMap('props').size).toBe(0);
 
     forgedDoc.destroy();
@@ -78,14 +78,14 @@ describe('P0.1 inbound CRDT firewall', () => {
     batch.getMap('props').set(good.payload.id, good);
     batch.getMap('props').set(badProp.id, author.sign(badProp));
 
-    expect(verifyIncomingChunkUpdate(live, encodeDoc(batch))).toMatchObject({ ok: false, reason: 'shape', salvaged: true, changed: 1 });
+    expect(verifyChunkUpdateOnce(live, encodeDoc(batch))).toMatchObject({ ok: false, reason: 'shape', salvaged: true, changed: 1 });
     expect(live.getMap('props').size).toBe(1);
     expect(live.getMap('props').has(good.payload.id)).toBe(true);
     expect(live.getMap('props').has(badProp.id)).toBe(false);
 
     const raw = new Y.Doc();
     raw.getMap('props').set('raw', makeProp(author.peerId, 5));
-    expect(verifyIncomingChunkUpdate(live, encodeDoc(raw))).toMatchObject({ ok: false, reason: 'unsigned' });
+    expect(verifyChunkUpdateOnce(live, encodeDoc(raw))).toMatchObject({ ok: false, reason: 'unsigned' });
     expect(live.getMap('props').size).toBe(1);
     expect(live.getMap('props').has('raw')).toBe(false);
     batch.destroy();
@@ -101,7 +101,7 @@ describe('P0.1 inbound CRDT firewall', () => {
       const prop = makeProp(author.peerId, 10 + i);
       tooMany.getMap('props').set(prop.id, author.sign(prop));
     }
-    expect(verifyIncomingChunkUpdate(live, encodeDoc(tooMany))).toMatchObject({ ok: false, reason: 'quota' });
+    expect(verifyChunkUpdateOnce(live, encodeDoc(tooMany))).toMatchObject({ ok: false, reason: 'quota' });
     expect(live.getMap('props').size).toBe(0);
     tooMany.destroy();
     live.destroy();
@@ -110,10 +110,10 @@ describe('P0.1 inbound CRDT firewall', () => {
   test('rejects invalid Yjs bytes and unknown newly introduced root maps', () => {
     const author = createSigner(generateSecretKeyHex());
     const live = new Y.Doc();
-    expect(verifyIncomingChunkUpdate(live, new Uint8Array([1, 2, 3, 4]))).toMatchObject({ ok: false, reason: 'invalid-update' });
+    expect(verifyChunkUpdateOnce(live, new Uint8Array([1, 2, 3, 4]))).toMatchObject({ ok: false, reason: 'invalid-update' });
     const unknown = new Y.Doc();
     unknown.getMap('totallyUnknownMap').set('x', author.sign({ id: 'x' }));
-    expect(verifyIncomingChunkUpdate(live, encodeDoc(unknown))).toMatchObject({ ok: false, reason: 'unknown-collection' });
+    expect(verifyChunkUpdateOnce(live, encodeDoc(unknown))).toMatchObject({ ok: false, reason: 'unknown-collection' });
     expect(live.share.has('totallyUnknownMap')).toBe(false);
     unknown.destroy();
     live.destroy();

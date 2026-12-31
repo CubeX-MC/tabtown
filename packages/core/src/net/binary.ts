@@ -3,11 +3,6 @@
  * Node `Buffer` is a `Uint8Array` subclass that often views a pooled ArrayBuffer with a non-zero byteOffset;
  * converting to a plain `Uint8Array` view ensures Yjs updates and framed packets behave identically everywhere.
  */
-import { base64ToBytes, bytesToBase64 } from '../protocol/base64.js';
-
-// Base64 codec now lives in protocol/base64.ts (protocol/ must not import net/). Re-exported for compatibility.
-export { base64ToBytes, bytesToBase64 };
-
 export const toUint8Array = (data: ArrayBuffer | ArrayBufferView): Uint8Array<ArrayBuffer> => {
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (data instanceof Uint8Array && data.constructor === Uint8Array) {

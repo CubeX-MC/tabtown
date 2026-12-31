@@ -2,8 +2,6 @@ import type { TownClient } from '../../app/townClient';
 import { isInputFocused } from '../../state/ux';
 import { chooseCameraMode, cycleCameraMode, patchTown, useTownStore } from '../../state/useTownStore';
 
-export const isTypingTarget = (target: EventTarget | null): boolean =>
-  isInputFocused(target, target, 'none');
 /** 用键盘逐个切换按钮的人按空格是想按下按钮，不是跳 */
 const isKeyboardOnButton = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && target.matches('button:focus-visible, [role="button"]:focus-visible, summary:focus-visible');

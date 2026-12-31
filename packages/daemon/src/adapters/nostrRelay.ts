@@ -8,7 +8,6 @@ import {
   DEFAULT_ROOM_ID,
   normalizeRoomId,
   signalScopeFor,
-  topicHash,
   type ChunkKey,
   type PeerId,
   type SignedEnvelope,
@@ -29,9 +28,6 @@ const CLOCK_SKEW_S = 60;
 const MAX_FRAME_BYTES = 64_000;
 const MIN_RETRY_MS = 1_000;
 const MAX_RETRY_MS = 60_000;
-
-export const nostrTopicHash = (name: string, appId = DEFAULT_APP_ID, roomId = DEFAULT_ROOM_ID): string =>
-  topicHash(name, signalScopeFor(appId, normalizeRoomId(roomId)));
 
 export const nostrChunkTopic = (chunk: ChunkKey, appId = DEFAULT_APP_ID, roomId = DEFAULT_ROOM_ID): string =>
   chunkTopic(chunk, signalScopeFor(appId, normalizeRoomId(roomId)));

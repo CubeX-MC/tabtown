@@ -9,12 +9,12 @@ import {
   type RateRule,
   type RejectReason,
 } from '../protocol/validator.js';
-import { NAT_TIMEOUT_MS, OUT_OF_RANGE_LINK_MS } from '../protocol/world.js';
+import { DEFAULT_APP_ID, NAT_TIMEOUT_MS, OUT_OF_RANGE_LINK_MS } from '../protocol/world.js';
+import { base64ToBytes } from '../protocol/base64.js';
 import { diagnose, type Reach, type Trouble } from './reach.js';
-import { createRelayPool, DEFAULT_APP_ID, DEFAULT_ROOM_ID, relayHealth, type RelayConfig, type RelayHealth, type TurnServer } from './relays.js';
+import { createRelayPool, DEFAULT_ROOM_ID, relayHealth, type RelayConfig, type RelayHealth, type TurnServer } from './relays.js';
 import type { RelayClient } from './relaySocket.js';
 import { createSignalingHub } from './signaling.js';
-import { base64ToBytes } from './binary.js';
 import { buildSyncFrames, SYNC_FRAME_THRESHOLD_BYTES } from './syncFrame.js';
 import type { RTCDataChannelLike, RTCIceServerConfig, RTCPeerConnectionLike, TransportPlatformAdapter } from './types.js';
 

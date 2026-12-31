@@ -299,5 +299,3 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
     },
   };
 };
-
-export type NativeHost = Awaited<ReturnType<typeof createNativeHost>>;

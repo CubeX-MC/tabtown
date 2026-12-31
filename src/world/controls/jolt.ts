@@ -35,4 +35,3 @@ export const createJolt = (isCalm = false) => {
     },
   };
 };
-export type Jolt = ReturnType<typeof createJolt>;

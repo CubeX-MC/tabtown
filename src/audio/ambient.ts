@@ -5,7 +5,7 @@
  * - Ultra-soft daytime breeze crossfading into night crickets
  * - Smooth smart auto-ducking (~35%) whenever a nearby Gramophone is playing
  */
-import { isAmbienceOn, isSoundOn, soundContext } from '../app/sounds';
+import { isAmbienceOn, isSoundOn, soundContext } from '../state/audioState';
 import { getMasterVolume } from './foley';
 
 export const FOUNTAIN_HEAR_RADIUS_M = 14;

@@ -1,4 +1,3 @@
-import type { CradleInvite } from '../app/nativeBirth';
 import type { RentalStats } from '../../packages/core/src/native/engine';
 import type { ComputeRentalConfig, NativeSwarmHarness } from '../../packages/core/src/protocol/v2_2';
 import { loadRental } from './rental';
@@ -14,8 +13,10 @@ import type { Identity } from '../crypto/identity';
 import type { ServeMode } from '../net/policy';
 import type { NetworkStats } from '../net/transport';
 import { EMPTY_TURING, type TuringState } from './turingScore';
-import { EMPTY_EXCHANGE, type ExchangeView } from '../app/exchangeView';
-import type { PostcardDelivery } from '../app/postcards';
+import type { CradleInvite } from './cradleInvite';
+import { EMPTY_EXCHANGE, type ExchangeView } from './exchangeView';
+import type { HaulSession } from './haulSession';
+import type { PostcardDelivery } from './postcardDelivery';
 import { BACKPACK_SLOTS, emptyInventory, type ActorInventory } from '../../packages/core/src/protocol/items';
 import { MAX_POISE, MAX_STAMINA } from '../../packages/core/src/protocol/conflict';
 import type { ActorKind, AgentCard, BulletinNote, ChunkKey, CreditTag, GroundItemRecord, IncidentEvidence, MetabolicSnapshot, PeerId, PhysicalContainer, PlacedProp, PortalAnchor, PrefabId, SemanticArtifact, ThoughtTracePayload, Vec3, Weather, WorldLogEntry } from '../types/protocol';
@@ -266,7 +267,7 @@ export interface TownState {
   inspectedArtifactId: string | null;
   mediaStationId: string | null;
   stationModalId: string | null;
-  activeHauls: import('../app/haulRuntime').HaulSession[];
+  activeHauls: HaulSession[];
   hiddenArtifactIds: string[];
   inventory: ActorInventory;
   groundItems: GroundItemRecord[];

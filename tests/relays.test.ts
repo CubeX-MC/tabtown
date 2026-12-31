@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
-import { createNostrRelay } from '../src/net/nostrRelay';
+import { createNostrRelay } from '../packages/core/src/net/nostrRelay';
 import { createReconnectingSocket, parseJson } from '../src/net/relaySocket';
-import { createTrackerRelay } from '../src/net/trackerRelay';
+import { createTrackerRelay } from '../packages/core/src/net/trackerRelay';
 import { FakeSocket, useFakeSockets, wait } from './helpers';
 
 beforeEach(useFakeSockets);

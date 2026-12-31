@@ -1,4 +1,5 @@
 import { CHAT_PROXIMITY_RADIUS_M } from '../protocol/salience.js';
+import type { ConversationSignal, ConvSignalPayload } from '../protocol/types.js';
 
 export const FACE_TO_FACE_M = 6;
 export const PAIR_COOLDOWN_MS = 120_000;
@@ -84,12 +85,35 @@ export interface ConversationSession {
   state: ConversationState;
 }
 
-export interface ConversationSignalDescriptor {
-  signal: 'invite' | 'accept' | 'busy' | 'bye';
-  sessionId: string;
+export type ConversationSignalDescriptor = Pick<ConvSignalPayload, 'signal' | 'sessionId' | 'reason'> & {
   partnerId: string;
-  reason?: string;
-}
+};
+
+/** Map a ConversationManager output descriptor directly to its canonical wire payload. */
+export const toConvSignalPayload = (
+  fromActorId: string,
+  descriptor: ConversationSignalDescriptor,
+): ConvSignalPayload => ({
+  type: 'conv_signal',
+  signal: descriptor.signal,
+  sessionId: descriptor.sessionId,
+  fromActorId,
+  toActorId: descriptor.partnerId,
+  ...(descriptor.reason ? { reason: descriptor.reason } : {}),
+});
+
+/** Map a session-returning transition (`invite` / `accept` / timeout) to its wire payload. */
+export const sessionConvSignalPayload = (
+  fromActorId: string,
+  session: Pick<ConversationSession, 'sessionId' | 'partnerId'>,
+  signal: ConversationSignal,
+  reason?: string,
+): ConvSignalPayload => toConvSignalPayload(fromActorId, {
+  signal,
+  sessionId: session.sessionId,
+  partnerId: session.partnerId,
+  ...(reason ? { reason } : {}),
+});
 
 export interface ConversationManagerOptions {
   /** Idle gap after which an active/inviting session times out (default 45s). */
@@ -99,8 +123,6 @@ export interface ConversationManagerOptions {
   setTimeout?: (fn: () => void, ms: number) => unknown;
   clearTimeout?: (handle: unknown) => void;
   onTimeout?: (session: ConversationSession, reason: 'idle_timeout') => void;
-  /** Alias for onTimeout for callers that prefer the descriptive name. */
-  onIdleTimeout?: (session: ConversationSession, reason: 'idle_timeout') => void;
 }
 
 interface InternalSession extends ConversationSession {
@@ -136,7 +158,7 @@ export class ConversationManager {
     this.nowFn = opts.now ?? (() => Date.now());
     this.setTimer = opts.setTimeout ?? ((fn, ms) => globalThis.setTimeout(fn, ms));
     this.clearTimer = opts.clearTimeout ?? ((handle) => globalThis.clearTimeout(handle as ReturnType<typeof setTimeout>));
-    this.timeoutHandler = opts.onTimeout ?? opts.onIdleTimeout;
+    this.timeoutHandler = opts.onTimeout;
   }
 
   private snapshot(session: InternalSession): ConversationSession {
@@ -319,7 +341,7 @@ export class ConversationManager {
 
   /** Process an inbound lightweight conv_signal; returns an optional reply signal. */
   handleSignal(
-    input: { signal: 'invite' | 'accept' | 'busy' | 'bye'; sessionId: string; partnerId: string; reason?: string },
+    input: ConversationSignalDescriptor,
     now: number,
     selfId: string,
   ): { changed: boolean; reply?: ConversationSignalDescriptor } {

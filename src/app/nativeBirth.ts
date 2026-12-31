@@ -1,13 +1,16 @@
 /** 唤生原住民的两条路：自己附赠推理券，或三人站进点亮的摇篮法阵共同签名。 */
 import { roomyChunk, shiftPos, signCosign, isCosignAuthentic } from '../../packages/core/src/native/crowding';
-import { cleanText, isGenesisCore, nativeIdOf } from '../../packages/core/src/native/harness';
+import { cleanText, nativeIdOf } from '../../packages/core/src/native/harness';
+import { isGenesisCore } from '../../packages/core/src/protocol/genesisCore';
 import { issueSponsorClaim } from '../../packages/core/src/native/market';
 import type { NativeRecord, NativeRegistry } from '../../packages/core/src/native/registry';
 import type { NativeCosign, NativeGenesisCore, NativeGenesisPayload } from '../../packages/core/src/protocol/v2_2';
 import type { EnvelopeSigner } from '../crypto/signing';
 import type { AuthedLink, Transport } from '../net/transport';
 import type { ChunkKey, LinkPayload, PeerId, Vec3 } from '../types/protocol';
+import type { CradleInvite } from '../state/cradleInvite';
 import { t } from '../i18n';
+export type { CradleInvite } from '../state/cradleInvite';
 
 export const MAX_ENDOWMENT = 100;
 /** 连发起人在内 */
@@ -20,16 +23,6 @@ export interface NativeDraft {
   values: string;
   goal: string;
   ticks: number;
-}
-
-/** 别人请我一起唤生；要我亲手点同意才签名 */
-export interface CradleInvite {
-  from: PeerId;
-  cradleId: string;
-  genesisCore: NativeGenesisCore;
-  initialGoal: string;
-  chunk: ChunkKey;
-  expiresAt: number;
 }
 
 export interface BirthDeps {

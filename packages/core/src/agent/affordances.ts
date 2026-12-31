@@ -10,7 +10,8 @@ import { FACE_TO_FACE_M, PAIR_COOLDOWN_MS } from './conversation.js';
 import { crowdPenalty, type PlanAnchor } from './planner.js';
 import { GROUNDING_RULE, groundedObservation } from './grounding.js';
 import { reachFor } from './errand.js';
-import { cleanAgentSpeech, extractFirstBalancedJson } from './toolParser.js';
+import { cleanAgentSpeech } from '../protocol/speech.js';
+import { extractFirstBalancedJson } from './toolParser.js';
 import {
   actionAvailability,
   ARTIFACT_ACTION_IDS,

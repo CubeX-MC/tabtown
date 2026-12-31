@@ -3,7 +3,6 @@ export {
   isServeMode,
   opinionOf,
   priorityFor,
-  SCHEDULER_MODES,
   schedulerToServeMode,
   SERVE_MODES,
   serveModeToScheduler,
