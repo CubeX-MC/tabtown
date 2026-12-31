@@ -13,15 +13,18 @@ const ACTIVITIES = new Map([
 ]);
 const ACTIVITY_TTL_MS = 20_000;
 
-export const activityLabel = (id: string, now: number) => {
-  const activity = useTownStore.getState().agentCards[id]?.activity;
+export const activityLabelFor = (activity: { code: string; updatedAt: number } | undefined, now: number) => {
   return activity && Math.abs(now - activity.updatedAt) < ACTIVITY_TTL_MS ? ACTIVITIES.get(activity.code) : undefined;
 };
 
+export const activityLabel = (id: string, now: number) =>
+  activityLabelFor(useTownStore.getState().agentCards[id]?.activity, now);
+
 /** 气泡底边的高度，和角色头顶的名牌错开 */
 export const BUBBLE_Y = 2.48;
-const NEAR_M = 2.8;
-const LIFT_M = 0.62;
+export const SPEAK_NEAR_M = 2.8;
+export const BUBBLE_LIFT_M = 0.62;
+export const ACTIVITY_LIFT_M = 0.46;
 
 export const isSpeaking = (actor: ActorRuntime, now: number): boolean =>
   !!actor.bubble && now < actor.bubbleUntil && actor.kind !== 'sprite';
@@ -29,11 +32,11 @@ export const isSpeaking = (actor: ActorRuntime, now: number): boolean =>
 /** 附近几个人同时说话时，后开口的气泡往上抬，避免叠在一起 */
 export const bubbleLift = (actor: ActorRuntime, now: number, status = activityLabel(actor.id, now)): number => {
   // Picking and rendering must reserve the same space above a live activity pill.
-  let lift = status ? 0.46 : 0;
+  let lift = status ? ACTIVITY_LIFT_M : 0;
   if (!isSpeaking(actor, now)) return lift;
   for (const other of actors.values()) {
     if (other.id >= actor.id || !isSpeaking(other, now)) continue;
-    if (Math.hypot(other.pos.x - actor.pos.x, other.pos.z - actor.pos.z) <= NEAR_M) lift += LIFT_M;
+    if (Math.hypot(other.pos.x - actor.pos.x, other.pos.z - actor.pos.z) <= SPEAK_NEAR_M) lift += BUBBLE_LIFT_M;
   }
   return lift;
 };

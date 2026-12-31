@@ -1570,3 +1570,23 @@ button:active { transform: translateY(0) scale(.98); }
     padding: 6px 13px;
   }
 }
+
+/* 只读性能面板（?perf=1） */
+.perf-hud {
+  position: fixed;
+  left: 14px;
+  bottom: 14px;
+  z-index: 60;
+  display: grid;
+  gap: 2px;
+  padding: 8px 11px;
+  max-width: min(440px, calc(100vw - 28px));
+  font: 11px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  color: #f8f4ea;
+  background: rgba(24, 22, 20, 0.74);
+  border: 1px solid rgba(255, 246, 226, 0.16);
+  border-radius: 10px;
+  pointer-events: none;
+  white-space: normal;
+}
+.perf-hud strong { font-size: 11px; letter-spacing: 0.04em; opacity: 0.82; }

@@ -172,7 +172,8 @@ ChunkDecor.displayName = 'ChunkDecor';
 export const MeadowDecorLayer = () => {
   const chunks = useTownStore((s) => s.window);
   const level = useTownStore((s) => s.quality.level);
-  if (level === 'low') return null;
+  const decor = useTownStore((s) => s.perf.decor);
+  if (level === 'low' || !decor) return null;
   return (
     <group name="meadow-decor-layer">
       {chunks.map((c) => <ChunkDecor key={c} chunk={c} />)}

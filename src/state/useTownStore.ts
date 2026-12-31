@@ -24,6 +24,7 @@ import type { AnimalRecord } from '../../packages/core/src/protocol/ecology';
 import type { MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
 import type { SemanticLandmark } from '../../packages/core/src/protocol/landmarks';
 import { levelFor, loadQuality, saveQuality, type QualityChoice, type QualityLevel } from '../world/quality';
+import { initialPerfRuntime, type PerfRuntime } from '../world/perfQuality';
 import { loadControls, saveControls, type ControlScheme } from './controls';
 import { BUILD_QUOTA } from '../types/world';
 
@@ -234,6 +235,8 @@ export interface TownState {
   turnServers: number;
   /** 用户选的画质；level 是当前实际使用的一档 */
   quality: { choice: QualityChoice; level: QualityLevel };
+  /** 自适应性能降载状态（由 PerformanceGovernor 维护，叠加在 quality 档位之上） */
+  perf: PerfRuntime;
   /** 点画面后锁定鼠标直接转视角（mc），或按住拖动转视角（drag） */
   controls: ControlScheme;
   /** 鼠标已锁定在画面里 */
@@ -306,6 +309,7 @@ const TOAST_MS = 3_200;
 
 export const useTownStore = create<TownState>(() => ({
   quality: initialQuality(),
+  perf: initialPerfRuntime(),
   status: 'loading',
   error: null,
   identity: null,
@@ -438,9 +442,40 @@ export const useTownStore = create<TownState>(() => ({
 
 export const patchTown = useTownStore.setState;
 
+const isPlainRecord = (value: unknown): value is Record<string, unknown> => {
+  if (typeof value !== 'object' || value === null) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+/** 结构化比较：同一引用立即返回，避免周期性轮询用 JSON.stringify 重建大字符串 */
+const sameValue = (a: unknown, b: unknown): boolean => {
+  if (Object.is(a, b)) return true;
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) if (!sameValue(a[i], b[i])) return false;
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  if (a instanceof Set && b instanceof Set) {
+    if (a.size !== b.size) return false;
+    for (const value of a) if (!b.has(value)) return false;
+    return true;
+  }
+  if (isPlainRecord(a) && isPlainRecord(b)) {
+    const keys = Object.keys(a);
+    if (keys.length !== Object.keys(b).length) return false;
+    for (const key of keys) {
+      if (!Object.hasOwn(b, key) || !sameValue(a[key], b[key])) return false;
+    }
+    return true;
+  }
+  return false;
+};
+
 /** 内容未变时跳过更新，避免周期性轮询触发无意义重渲染 */
 export const patchIfChanged = <K extends keyof TownState>(key: K, value: TownState[K]): void => {
-  if (JSON.stringify(useTownStore.getState()[key]) !== JSON.stringify(value)) {
+  if (!sameValue(useTownStore.getState()[key], value)) {
     patchTown({ [key]: value } as Pick<TownState, K>);
   }
 };
@@ -468,7 +503,7 @@ export const chooseFog = (isTuring: boolean): void => {
 
 export const chooseQuality = (choice: QualityChoice): void => {
   saveQuality(choice);
-  patchTown({ quality: { choice, level: levelFor(choice, isCoarse()) } });
+  patchTown({ quality: { choice, level: levelFor(choice, isCoarse()) }, perf: initialPerfRuntime() });
 };
 
 export const chooseControls = (controls: ControlScheme): void => {

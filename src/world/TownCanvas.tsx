@@ -2,6 +2,7 @@ import { Canvas } from '@react-three/fiber';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { patchTown, useTownStore } from '../state/useTownStore';
+import { PerfSampler } from '../ui/PerfHud';
 import { AmbientAudioDriver } from './AmbientAudioDriver';
 import { AmbientMotes } from './AmbientMotes';
 import { AnimalsLayer } from './AnimalsLayer';
@@ -17,6 +18,7 @@ import { CreaturesLayer } from './CreaturesLayer';
 import { FirstPersonHand } from './FirstPersonHand';
 import { FootDust } from './FootDust';
 import { GrassLayer } from './GrassLayer';
+import { HaulAnimator } from './haulAnimator';
 import { LampLight } from './LampLight';
 import { LeadTrail } from './LeadTrail';
 import { loadMbtiTemplates } from './mbtiAvatars';
@@ -30,7 +32,8 @@ import { PlotsLayer } from './PlotsLayer';
 import { PostPipeline } from './PostPipeline';
 import { ProceduralTerrain } from './ProceduralTerrain';
 import { PROFILES } from './quality';
-import { AdaptiveResolution, FrameGovernor, GpuGuard, MIN_DPR } from './RenderGuards';
+import { PERF_MIN_DPR, perfRuntimeAt } from './perfQuality';
+import { FrameGovernor, GpuGuard, PerformanceGovernor } from './RenderGuards';
 import { RestoreFx } from './RestoreFx';
 import { RitualLayer } from './RitualLayer';
 import { SkyAndLight } from './SkyAndLight';
@@ -40,19 +43,17 @@ const isCoarsePointer = () => window.matchMedia('(pointer: coarse)').matches;
 
 export const TownCanvas = () => {
   const isMobile = isCoarsePointer();
-  const { choice, level } = useTownStore((s) => s.quality);
+  const { level } = useTownStore((s) => s.quality);
   const profile = PROFILES[level];
+  const decor = useTownStore((s) => s.perf.decor);
   // 着色器在画布重建后的第一帧编译，须赶在那之前定好
   useMemo(() => setFinish(profile.hasPost), [profile]);
-  const [scale, setScale] = useState(1);
-  useEffect(() => setScale(1), [level]);
+  useEffect(() => {
+    // 用户手动切档后重置运行时降载档位（自动降载不改变 quality.level，也不会重建画布）
+    if (useTownStore.getState().perf.reduction !== 0) patchTown({ perf: perfRuntimeAt(0) });
+  }, [level]);
   useEffect(() => { loadMbtiTemplates().catch(() => {}); }, []);
-  const dpr = Math.max(MIN_DPR, Math.min(window.devicePixelRatio, profile.maxDpr) * scale);
-  const onSlow = useCallback((step: number) => {
-    // 自动画质：分辨率降过一次仍跟不上，就整档降到低
-    if (choice === 'auto' && level !== 'low' && scale < 1) return patchTown({ quality: { choice, level: 'low' } });
-    setScale((s) => s * step);
-  }, [choice, level, scale]);
+  const dpr = Math.max(PERF_MIN_DPR, Math.min(window.devicePixelRatio, profile.maxDpr));
   const isMeshVisible = useTownStore((s) => s.isMeshVisible);
   const isInferring = useTownStore((s) => s.isInferring);
   const [generation, setGeneration] = useState(0);
@@ -69,14 +70,17 @@ export const TownCanvas = () => {
       onContextMenu={(e) => e.preventDefault()}
     >
       <GpuGuard onUnrecoverable={remount} />
-      {isInferring ? <FrameGovernor /> : <AdaptiveResolution onSlow={onSlow} />}
+      <PerfSampler />
+      {isInferring && <FrameGovernor />}
+      <PerformanceGovernor />
       <PlayerController />
       <FirstPersonHand />
+      <HaulAnimator />
       <SkyAndLight shadow={profile.shadow} />
       <ProceduralTerrain hasLeafCards={profile.hasLeafCards} />
-      <MeadowDecorLayer />
-      {profile.tufts > 0 && <GrassLayer count={profile.tufts} blades={profile.blades} />}
-      {profile.motes > 0 && <AmbientMotes count={profile.motes} />}
+      {decor && <MeadowDecorLayer />}
+      {decor && profile.tufts > 0 && <GrassLayer count={profile.tufts} blades={profile.blades} />}
+      {decor && profile.motes > 0 && <AmbientMotes count={profile.motes} />}
       <AtmosphereLayer />
       <AmbientAudioDriver />
       {profile.hasPost && <PostPipeline />}

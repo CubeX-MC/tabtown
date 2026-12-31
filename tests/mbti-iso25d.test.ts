@@ -34,7 +34,7 @@ describe('MBTI GLB 角色模型与 2.5D 模式', () => {
     expect(mbtiForSeed(-5)).toMatch(/^[EI][NS][FT][JP]$/);
   });
 
-  test('buildMbtiRig 升级材质为 PBR、归一化身高居中贴地并找到骨骼', () => {
+  test('buildMbtiRig 升级材质为 PBR、归一化身高居中贴地、找到骨骼且不投影', () => {
     const rig = buildMbtiRig(makeFakeTemplate());
     expect(rig.bones.body).toBeDefined();
     expect(rig.bones.head).toBeDefined();
@@ -47,7 +47,8 @@ describe('MBTI GLB 角色模型与 2.5D 模式', () => {
     rig.root.traverse((o) => {
       if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial) {
         upgraded = true;
-        expect(o.castShadow).toBe(true);
+        // 角色用接触阴影贴片，不进入真实阴影 pass（每角色 4–18 个蒙皮网格的重复绘制太贵）
+        expect(o.castShadow).toBe(false);
         expect(o.receiveShadow).toBe(true);
       }
     });

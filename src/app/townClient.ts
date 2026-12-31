@@ -3,7 +3,6 @@ import { artifactToLandmarkBase, isLandmarkEligible } from '../../packages/core/
 import {
   formatSmallvilleObjectLine,
   gardenStateAt,
-  generateSeedSmallvilleArtifacts,
   getSmallvilleTemplate,
   inferActivityKind,
   isNearActiveMic,
@@ -80,7 +79,8 @@ import { mountedMicroGroups } from '../world/microTransforms';
 import { heightAt } from '../world/relief';
 import { resolveCarriedArtifactPlacement } from '../world/directActions';
 import { createCoalescedScheduler } from '../state/syncCoalesce';
-import { generateSeedWorldArtifacts, naturalWonderBaseEntry } from '../world/worldSeeds';
+import { naturalWonderBaseEntry } from '../world/worldSeeds';
+import { cachedSeedArtifacts } from '../world/seedCache';
 import { filterHiddenArtifacts, hiddenArtifactIds, hideArtifactLocally } from '../state/hiddenArtifacts';
 import {
   applyHaulRotation,
@@ -238,7 +238,6 @@ import {
   PROXIMITY_RADIUS,
   TRANSFORM_HZ, RITUAL_RADIUS } from '../types/world';
 import { LANDMARKS, portalArrival } from '../world/layout';
-import { seedBuildingArtifacts } from '../world/townBuildings';
 import { createArchaeology } from './archaeology';
 import { createBackpack } from './backpack';
 import { createBuilder, TOWN_CHUNK } from './builder';
@@ -467,12 +466,32 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   });
 
   const remoteWorldSync = createCoalescedScheduler(64, () => syncWorldView());
+  // 未变化的 artifact 复用旧对象：否则每次世界同步都会让所有 React.memo 世界节点失效并整层重渲染。
+  const artifactIdentity = new Map<string, { source: SemanticArtifact; sig: string; stable: SemanticArtifact }>();
+  const artifactSignature = (artifact: SemanticArtifact): string =>
+    JSON.stringify(artifact, (key, value) => (key === 'physics' ? undefined : value));
+  const resolveOnce = (artifact: SemanticArtifact): SemanticArtifact =>
+    artifact.physics ? artifact : withResolvedPhysics(artifact);
+  const stabilizeArtifact = (artifact: SemanticArtifact): SemanticArtifact => {
+    const hit = artifactIdentity.get(artifact.artifactId);
+    if (hit && hit.source === artifact) return hit.stable;
+    const sig = artifactSignature(artifact);
+    if (hit && hit.sig === sig) {
+      hit.source = artifact;
+      return hit.stable;
+    }
+    artifactIdentity.set(artifact.artifactId, { source: artifact, sig, stable: artifact });
+    return artifact;
+  };
   const syncWorldView = () => {
     remoteWorldSync.cancel();
     world.flushView();
     const town = world.view(TOWN_CHUNK);
     const visible = (n: BulletinNote) => !social.isHidden(n.authorPeerId);
-    const crdtArtifacts = world.allArtifacts().filter((a) => !social.isHidden(a.creatorPeerId));
+    // yjsWorld 已经解析过物理属性；种子缓存也在入库前解析，缺失时只补一次。
+    const crdtArtifacts = world.allArtifacts()
+      .map(resolveOnce)
+      .filter((a) => !social.isHidden(a.creatorPeerId));
     const destroyedIds = new Set(crdtArtifacts.filter((a) => a.dismantled || (a.physics?.durability ?? 1) <= 0).map((a) => a.artifactId));
     const mergedMap = new Map<string, typeof crdtArtifacts[number]>();
     for (const a of crdtArtifacts) {
@@ -482,25 +501,18 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     }
     const existingIds = new Set([...mergedMap.keys(), ...destroyedIds]);
     for (const chunkKey of aoi.window()) {
-      for (const seeded of seedBuildingArtifacts(chunkKey, existingIds)) {
-        mergedMap.set(seeded.artifactId, seeded);
-        existingIds.add(seeded.artifactId);
-      }
-      for (const sv of generateSeedSmallvilleArtifacts(chunkKey, existingIds)) {
-        mergedMap.set(sv.artifactId, sv);
-        existingIds.add(sv.artifactId);
-      }
       // Loaded archive stations carry the starter disc/book. Prefer them over empty world seeds,
       // while signed state (including an ejected disc or dismantled station) always wins.
       if (chunkKey === '0_0') {
         for (const sm of starterMediaArtifacts) {
-          if (!existingIds.has(sm.artifactId)) {
-            mergedMap.set(sm.artifactId, sm);
-            existingIds.add(sm.artifactId);
-          }
+          if (existingIds.has(sm.artifactId)) continue;
+          mergedMap.set(sm.artifactId, resolveOnce(sm));
+          existingIds.add(sm.artifactId);
         }
       }
-      for (const seeded of generateSeedWorldArtifacts(chunkKey, existingIds)) {
+      // 纯函数种子按区块缓存，同一批种子对象跨同步复用（不再每次重建对象/时间戳）。
+      for (const seeded of cachedSeedArtifacts(chunkKey)) {
+        if (existingIds.has(seeded.artifactId)) continue;
         mergedMap.set(seeded.artifactId, seeded);
         existingIds.add(seeded.artifactId);
       }
@@ -531,26 +543,39 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         ...(touch.pointerVerifiedAt ? { pointerVerifiedAt: Math.max(cur.pointerVerifiedAt ?? 0, touch.pointerVerifiedAt) } : {}),
       });
     }
-    patchTown({
-      props: world.allProps().filter((p) => !social.isHidden(p.creatorPeerId) && !destroyedIds.has(`prop_${p.id}`)),
-      notes: town.notes.filter(visible),
-      knowledge: town.knowledge.filter(visible),
-      portals: effectivePortals(world.portals().filter((a) => !social.isHidden(a.creatorPeerId))),
-      worldLog: world.view(curChunk).log.filter((e) => !social.isHidden(e.authorPeerId)),
-      artifacts: filterHiddenArtifacts([...mergedMap.values()].map(withResolvedPhysics).filter((a) => !a.dismantled)).map((artifact) => {
-        const haul = useTownStore.getState().activeHauls.find((h) => h.artifactId === artifact.artifactId);
-        return haul && artifact.pos ? { ...artifact, pos: { ...artifact.pos, x: haul.x, z: haul.z }, rot: haul.rot } : artifact;
-      }),
-      activeHauls: useTownStore.getState().activeHauls,
-      hiddenArtifactIds: hiddenArtifactIds(),
-      groundItems: nextGround,
-      containers: nextContainers,
-      incidents: world.allIncidents().slice(-60),
-      crops: nextCrops,
-      animals: nextAnimals,
-      relics: [...mergedRelics.values()],
-      landmarks: world.allLandmarks().filter((lm) => !lm.ownerId || !social.isHidden(lm.ownerId)),
-    });
+    const activeHauls = useTownStore.getState().activeHauls;
+    const haulById = activeHauls.length ? new Map(activeHauls.map((h) => [h.artifactId, h])) : null;
+    const nextArtifacts = filterHiddenArtifacts(
+      [...mergedMap.values()]
+        .map(stabilizeArtifact)
+        .filter((a) => !a.dismantled)
+        .map((artifact) => {
+          if (!haulById || !artifact.pos) return artifact;
+          const haul = haulById.get(artifact.artifactId);
+          if (!haul) return artifact;
+          return { ...artifact, pos: { ...artifact.pos, x: haul.x, z: haul.z }, rot: haul.rot };
+        }),
+    );
+    if (artifactIdentity.size > 2048) {
+      const keep = new Set(nextArtifacts.map((a) => a.artifactId));
+      for (const id of artifactIdentity.keys()) if (!keep.has(id)) artifactIdentity.delete(id);
+    }
+    // 逐切片比较，只写入真正变化的部分；未变化的数组保持旧引用，避免订阅者无谓重渲染。
+    patchIfChanged('props', world.allProps().filter((p) => !social.isHidden(p.creatorPeerId) && !destroyedIds.has(`prop_${p.id}`)));
+    patchIfChanged('notes', town.notes.filter(visible));
+    patchIfChanged('knowledge', town.knowledge.filter(visible));
+    patchIfChanged('portals', effectivePortals(world.portals().filter((a) => !social.isHidden(a.creatorPeerId))));
+    patchIfChanged('worldLog', world.view(curChunk).log.filter((e) => !social.isHidden(e.authorPeerId)));
+    patchIfChanged('artifacts', nextArtifacts);
+    patchIfChanged('activeHauls', activeHauls);
+    patchIfChanged('hiddenArtifactIds', hiddenArtifactIds());
+    patchIfChanged('groundItems', nextGround);
+    patchIfChanged('containers', nextContainers);
+    patchIfChanged('incidents', world.allIncidents().slice(-60));
+    patchIfChanged('crops', nextCrops);
+    patchIfChanged('animals', nextAnimals);
+    patchIfChanged('relics', [...mergedRelics.values()]);
+    patchIfChanged('landmarks', world.allLandmarks().filter((lm) => !lm.ownerId || !social.isHidden(lm.ownerId)));
     mason.sync();
     natives.sync();
     if (aoi.window().includes(TOWN_CHUNK)) exchange.onDisputes(town.disputes);
@@ -824,7 +849,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     return null;
   };
 
-  setLiveColliderProvider((chunk) => {
+  let colliderCacheArtifacts: SemanticArtifact[] | null = null;
+  let colliderCacheContainers: PhysicalContainer[] | null = null;
+  let colliderCacheKey = '';
+  let colliderCache = new Map<ChunkKey, { skipFootprints: { x: number; z: number; r: number }[]; extras: Collider[] }>();
+  const buildLiveColliderPatch = (chunk: ChunkKey) => {
     const center = chunkCenter(chunk);
     const skipFootprints: { x: number; z: number; r: number }[] = [];
     const extras: Collider[] = [];
@@ -893,6 +922,28 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       extras.push({ type: 'obb', x: cont.pos.x, z: cont.pos.z, hx: 0.46, hz: 0.42, rot: cont.rotY, id: `container_${cont.id}`, destructible: true, kind: 'container' });
     }
     return { skipFootprints, extras };
+  };
+  // 碰撞查询（玩家/动物/生态每帧多次）按「artifacts/containers 引用 + 搬运/就座状态」缓存；
+  // 静止世界里同一区块只构建一次碰撞列表，而不是每次碰撞检测都全量重算。
+  setLiveColliderProvider((chunk) => {
+    const state = useTownStore.getState();
+    let key = body.seatedArtifactId?.() ?? '';
+    if (hauls.size) {
+      key += '|';
+      for (const h of hauls.values()) key += `${h.artifactId}:${h.x.toFixed(2)}:${h.z.toFixed(2)}:${h.rot.toFixed(3)};`;
+    }
+    if (colliderCacheArtifacts !== state.artifacts || colliderCacheContainers !== state.containers || colliderCacheKey !== key) {
+      colliderCacheArtifacts = state.artifacts;
+      colliderCacheContainers = state.containers;
+      colliderCacheKey = key;
+      colliderCache = new Map();
+    }
+    let patch = colliderCache.get(chunk);
+    if (!patch) {
+      patch = buildLiveColliderPatch(chunk);
+      colliderCache.set(chunk, patch);
+    }
+    return patch;
   });
 
   const ejectRelics = (artifact: SemanticArtifact, relicsToDrop: ReturnType<typeof slottedRelicsOf>) => {
@@ -2918,10 +2969,18 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     }
   };
 
+  let lastSeedKey = '';
   const syncStatus = () => {
     const now = Date.now();
     pruneActors(now);
-    patchIfChanged('avatarSeeds', Object.fromEntries([...actors.values()].map((a) => [a.id, a.avatarSeed])));
+    // 仅当角色集合或种子变化时重建映射（每次轮询重建对象会让每个 ActorMesh 订阅者被唤醒）
+    let seedKey = '';
+    const seedMap: Record<string, number> = {};
+    for (const actor of actors.values()) { seedKey += `${actor.id}:${actor.avatarSeed};`; seedMap[actor.id] = actor.avatarSeed; }
+    if (seedKey !== lastSeedKey) {
+      lastSeedKey = seedKey;
+      patchTown({ avatarSeeds: seedMap });
+    }
     purgeHidden();
     zone.update(now);
     patchIfChanged('network', transport.stats());

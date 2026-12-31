@@ -61,12 +61,190 @@ const upgradeMaterial = (mat: THREE.Material): THREE.Material => {
 const findTemplates = (scene: THREE.Object3D): Map<Mbti, THREE.Object3D> => {
   const map = new Map<Mbti, THREE.Object3D>();
   scene.traverse((obj) => {
-    const match = /^(intj|intp|entj|entp|infj|infp|enfj|enfp|istj|isfj|estj|esfj|istp|isfp|estp|esfp)\s+skeleton/i.exec(obj.name);
+    // GLTFLoader 会把节点名里的空白 sanitize 成下划线（intj skeleton → intj_skeleton），两种写法都要认
+    const match = /^(intj|intp|entj|entp|infj|infp|enfj|enfp|istj|isfj|estj|esfj|istp|isfp|estp|esfp)[\s_]+skeleton/i.exec(obj.name);
     if (!match) return;
     const type = match[1]!.toUpperCase() as Mbti;
     if (!map.has(type)) map.set(type, obj);
   });
   return map;
+};
+
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+const FAR_PROXY_HEIGHT_M = 1.72;
+const farProxies = new Map<Mbti, THREE.BufferGeometry>();
+const texPixelCache = new WeakMap<THREE.Texture, { data: Uint8ClampedArray; w: number; h: number } | null>();
+
+const srgbToLinear = (v: number): number => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
+
+const pixelsOf = (tex: THREE.Texture | null | undefined): { data: Uint8ClampedArray; w: number; h: number } | null => {
+  if (!tex || typeof document === 'undefined') return null;
+  if (texPixelCache.has(tex)) return texPixelCache.get(tex) ?? null;
+  const img = tex.image as (CanvasImageSource & { width?: number; height?: number }) | undefined;
+  const width = Number(img?.width ?? 0);
+  const height = Number(img?.height ?? 0);
+  if (!img || width <= 0 || height <= 0) {
+    texPixelCache.set(tex, null);
+    return null;
+  }
+  try {
+    const scale = Math.min(1, 256 / Math.max(width, height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(width * scale));
+    canvas.height = Math.max(1, Math.round(height * scale));
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const pixels = { data: ctx.getImageData(0, 0, canvas.width, canvas.height).data, w: canvas.width, h: canvas.height };
+    texPixelCache.set(tex, pixels);
+    return pixels;
+  } catch {
+    texPixelCache.set(tex, null);
+    return null;
+  }
+};
+
+/**
+ * 静态远景代理：把模板所有网格烘焙成一份带顶点色的无蒙皮几何体。
+ * 颜色从原贴图按顶点 UV 采样（线性空间），远处失去细节但保留配色与轮廓。
+ */
+const buildFarProxy = (template: THREE.Object3D): THREE.BufferGeometry | null => {
+  if (typeof document === 'undefined') return null;
+  const rootInverse = new THREE.Matrix4().copy(template.matrixWorld).invert();
+  const rel = new THREE.Matrix4();
+  const normalMatrix = new THREE.Matrix3();
+  const v = new THREE.Vector3();
+  const n = new THREE.Vector3();
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  template.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
+    const material = Array.isArray(obj.material) ? obj.material[0] : obj.material;
+    if (!material) return;
+    rel.multiplyMatrices(rootInverse, obj.matrixWorld);
+    normalMatrix.getNormalMatrix(rel);
+    const source = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry;
+    const pos = source.getAttribute('position');
+    if (!pos) { if (source !== obj.geometry) source.dispose(); return; }
+    const uv = source.getAttribute('uv');
+    let normal = source.getAttribute('normal');
+    if (!normal) { source.computeVertexNormals(); normal = source.getAttribute('normal'); }
+    const base = (material as THREE.MeshStandardMaterial).color ?? new THREE.Color(1, 1, 1);
+    const tex = (material as THREE.MeshStandardMaterial).map;
+    const pixels = pixelsOf(tex);
+    const flipY = tex ? tex.flipY : true;
+    for (let i = 0; i < pos.count; i += 1) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(rel);
+      positions.push(v.x, v.y, v.z);
+      if (normal) { n.fromBufferAttribute(normal, i).applyMatrix3(normalMatrix).normalize(); } else { n.set(0, 1, 0); }
+      normals.push(n.x, n.y, n.z);
+      if (pixels && uv) {
+        let u = uv.getX(i); let w = uv.getY(i);
+        if (flipY) w = 1 - w;
+        u -= Math.floor(u); w -= Math.floor(w);
+        const px = Math.min(pixels.w - 1, Math.max(0, Math.round(u * (pixels.w - 1))));
+        const py = Math.min(pixels.h - 1, Math.max(0, Math.round(w * (pixels.h - 1))));
+        const idx = (py * pixels.w + px) * 4;
+        colors.push(
+          base.r * srgbToLinear(pixels.data[idx]! / 255),
+          base.g * srgbToLinear(pixels.data[idx + 1]! / 255),
+          base.b * srgbToLinear(pixels.data[idx + 2]! / 255),
+        );
+      } else {
+        colors.push(base.r, base.g, base.b);
+      }
+    }
+    if (source !== obj.geometry) source.dispose();
+  });
+  if (!positions.length) return null;
+  // 归一化：居中到脚底 y=0、统一身高（与 buildMbtiRig 的近景归一化保持一致）
+  const box = new THREE.Box3();
+  for (let i = 0; i < positions.length; i += 3) box.expandByPoint(v.set(positions[i]!, positions[i + 1]!, positions[i + 2]!));
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  const scale = size.y > 0.001 ? FAR_PROXY_HEIGHT_M / size.y : 1;
+  for (let i = 0; i < positions.length; i += 3) {
+    positions[i] = (positions[i]! - center.x) * scale;
+    positions[i + 1] = (positions[i + 1]! - box.min.y) * scale;
+    positions[i + 2] = (positions[i + 2]! - center.z) * scale;
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  geometry.computeBoundingSphere();
+  return geometry;
+};
+
+/** 同一骨架、同一材质的 SkinnedMesh 合并成一个，降低每个近景角色的绘制调用（不影响骨骼动画）。 */
+const optimizeSkinnedTemplate = (template: THREE.Object3D): void => {
+  const rootInverse = new THREE.Matrix4().copy(template.matrixWorld).invert();
+  const rel = new THREE.Matrix4();
+  const identity = new THREE.Matrix4();
+  const groups = new Map<string, { meshes: THREE.SkinnedMesh[]; material: THREE.Material; skeleton: THREE.Skeleton; bind: THREE.Matrix4 }>();
+  template.traverse((obj) => {
+    if (!(obj instanceof THREE.SkinnedMesh) || !obj.skeleton || Array.isArray(obj.material)) return;
+    rel.multiplyMatrices(rootInverse, obj.matrixWorld);
+    // 只合并处于骨架根坐标系同一位置（通常是单位变换）的网格
+    if (!rel.equals(identity) && rel.elements.some((value, i) => Math.abs(value - identity.elements[i]!) > 1e-4)) return;
+    const bindKey = obj.bindMatrix.elements.map((value) => value.toFixed(4)).join(',');
+    const key = `${obj.material.uuid}|${obj.skeleton.uuid}|${bindKey}|${obj.parent?.uuid ?? ''}`;
+    const hit = groups.get(key);
+    if (hit) hit.meshes.push(obj);
+    else groups.set(key, { meshes: [obj], material: obj.material, skeleton: obj.skeleton, bind: obj.bindMatrix });
+  });
+  for (const group of groups.values()) {
+    if (group.meshes.length < 2) continue;
+    const first = group.meshes[0]!;
+    const parent = first.parent;
+    if (!parent) continue;
+    const prepared: THREE.BufferGeometry[] = [];
+    const attributeSets = group.meshes.map((mesh) => mesh.geometry.getAttribute('position') ? mesh.geometry : null);
+    if (attributeSets.some((geo) => !geo)) continue;
+    const common = (attributeSets.filter(Boolean) as THREE.BufferGeometry[])
+      .map((geo) => new Set(Object.keys(geo.attributes)))
+      .reduce((acc, set) => new Set([...acc].filter((name) => set.has(name))));
+    if (!common.has('position') || !common.has('skinIndex') || !common.has('skinWeight')) continue;
+    let failed = false;
+    for (const mesh of group.meshes) {
+      const geo = mesh.geometry.index ? mesh.geometry.toNonIndexed() : mesh.geometry.clone();
+      for (const name of Object.keys(geo.attributes)) if (!common.has(name)) geo.deleteAttribute(name);
+      for (const name of common) if (!geo.getAttribute(name)) failed = true;
+      if (failed) { geo.dispose(); break; }
+      prepared.push(geo);
+    }
+    if (failed) { prepared.forEach((geo) => geo.dispose()); continue; }
+    const merged = mergeGeometries(prepared, false);
+    prepared.forEach((geo) => geo.dispose());
+    if (!merged) continue;
+    const combined = new THREE.SkinnedMesh(merged, group.material);
+    combined.name = first.name;
+    combined.position.copy(first.position);
+    combined.quaternion.copy(first.quaternion);
+    combined.scale.copy(first.scale);
+    combined.bindMode = first.bindMode;
+    combined.bind(group.skeleton, group.bind);
+    parent.add(combined);
+    for (const mesh of group.meshes) {
+      parent.remove(mesh);
+      mesh.geometry.dispose();
+    }
+  }
+};
+
+export const getFarProxy = (type: Mbti): THREE.BufferGeometry | undefined => farProxies.get(type);
+const finalizeTemplates = (scene: THREE.Object3D): Map<Mbti, THREE.Object3D> => {
+  const templates = findTemplates(scene);
+  scene.updateMatrixWorld(true);
+  for (const [type, template] of templates) {
+    template.updateMatrixWorld(true);
+    const proxy = buildFarProxy(template);
+    if (proxy) farProxies.set(type, proxy);
+    optimizeSkinnedTemplate(template);
+  }
+  return templates;
 };
 
 export const loadMbtiTemplates = (): Promise<Map<Mbti, THREE.Object3D>> => {
@@ -75,7 +253,14 @@ export const loadMbtiTemplates = (): Promise<Map<Mbti, THREE.Object3D>> => {
     const loader = new GLTFLoader();
     loader.load(
       MODEL_URL,
-      (gltf) => resolve(findTemplates(gltf.scene)),
+      (gltf) => {
+        try {
+          resolve(finalizeTemplates(gltf.scene));
+        } catch (err) {
+          cachedTemplates = null;
+          reject(err);
+        }
+      },
       undefined,
       (err) => {
         cachedTemplates = null;
@@ -102,7 +287,8 @@ export const buildMbtiRig = (template: THREE.Object3D): MbtiRig => {
   const cloned = cloneSkinned(template);
   cloned.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
-    obj.castShadow = true;
+    // 角色使用接触阴影贴片；真实阴影 pass 对每角色 4–18 个蒙皮网格是最大的一笔重复绘制
+    obj.castShadow = false;
     obj.receiveShadow = true;
     if (Array.isArray(obj.material)) obj.material = obj.material.map(upgradeMaterial);
     else if (obj.material) obj.material = upgradeMaterial(obj.material);
@@ -133,13 +319,14 @@ export const buildMbtiRig = (template: THREE.Object3D): MbtiRig => {
     cloned.position.z + bounds.oz,
   );
 
+  // 节点名经 GLTFLoader sanitize 后空格变成下划线（arm l 1 → arm_l_1），兼容两种形式
   const bones: MbtiRig['bones'] = {
-    body: findBone(cloned, /^body 1/i),
+    body: findBone(cloned, /^body[ _]1/i),
     head: findBone(cloned, /^head_/i),
-    armL: findBone(cloned, /^arm l 1/i),
-    armR: findBone(cloned, /^arm r 1/i),
-    legL: findBone(cloned, /^leg l 1/i),
-    legR: findBone(cloned, /^leg r 1/i),
+    armL: findBone(cloned, /^arm[ _]l[ _]1/i),
+    armR: findBone(cloned, /^arm[ _]r[ _]1/i),
+    legL: findBone(cloned, /^leg[ _]l[ _]1/i),
+    legR: findBone(cloned, /^leg[ _]r[ _]1/i),
   };
   const rest = new Map<THREE.Object3D, THREE.Euler>();
   for (const bone of Object.values(bones)) {
@@ -151,7 +338,10 @@ export const buildMbtiRig = (template: THREE.Object3D): MbtiRig => {
     bones,
     rest,
     dispose: () => {
-      // 共享模板几何与贴图不销毁；仅清空克隆容器引用
+      // 共享模板几何与贴图不销毁；克隆出来的骨骼纹理必须各自释放，否则角色离开后显存不回收
+      const skeletons = new Set<THREE.Skeleton>();
+      holder.traverse((obj) => { if (obj instanceof THREE.SkinnedMesh && obj.skeleton) skeletons.add(obj.skeleton); });
+      skeletons.forEach((skeleton) => skeleton.dispose());
       holder.clear();
     },
   };

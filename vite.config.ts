@@ -17,6 +17,8 @@ export default defineConfig({
       // 渲染层与浏览器网络胶水由 e2e/ 的真实浏览器验收覆盖
       thresholds: { statements: 80, branches: 80, functions: 80, lines: 80 },
       include: ['src/crypto/**', 'src/net/**', 'src/state/**', 'src/agent/**', 'src/i18n/**', 'src/world/*.ts'],
+      // MBTI GLB 模型加载、Canvas 贴图采样依赖浏览器 DOM / WebGL，由真实浏览器 E2E 验收覆盖
+      exclude: ['src/world/mbtiAvatars.ts'],
     },
   },
 });

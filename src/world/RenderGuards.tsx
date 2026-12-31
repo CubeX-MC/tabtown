@@ -1,8 +1,10 @@
 import { useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useRef } from 'react';
 import { useTown } from '../app/context';
-import { showToast } from '../state/useTownStore';
+import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import { t } from '../i18n';
+import { MAX_PERF_REDUCTION, PERF_MIN_DPR, perfRuntimeAt } from './perfQuality';
+import { PROFILES } from './quality';
 
 const INFERENCE_FRAME_MS = 1000 / 30;
 /** rAF 时间戳略有抖动，留出余量避免 60Hz 屏幕上掉到 20 帧 */
@@ -27,39 +29,60 @@ export const FrameGovernor = () => {
   return null;
 };
 
-const SAMPLE_MS = 2_000;
-const SLOW_FPS = 48;
-const DPR_STEP = 0.8;
-export const MIN_DPR = 0.7;
-/** 采样被拉长说明页面在后台或刚卡顿过，这一段不作数 */
-const MAX_SAMPLE_MS = SAMPLE_MS * 1.5;
+const WINDOW_MS = 1_500;
+const SLOW_FPS = 50;
+const RECOVER_FPS = 58;
+const SLOW_WINDOWS = 2;
+const FAST_WINDOWS = 3;
+const MIN_DEGRADE_GAP_MS = 2_000;
+const MIN_RECOVER_GAP_MS = 6_000;
 
-/** 连续两个采样窗口都跟不上时调低渲染分辨率。只降不升，避免来回切换造成闪烁；重新载入后从头评估 */
-export const AdaptiveResolution = ({ onSlow }: { onSlow: (step: number) => void }) => {
-  const frames = useRef(0);
+/**
+ * 自适应性能调节器：滚动 1.5s 采样帧率，先降标签/LOD 预算，再降 DPR/装饰，
+ * 通过运行时 perf 档位叠加在用户画质档位之上；不改变 Canvas key、不重建画布。
+ * 连续有富余时逐级回升（回升更慢，避免来回抖动）。
+ */
+export const PerformanceGovernor = () => {
+  const gl = useThree((s) => s.gl);
+  const setDpr = useThree((s) => s.setDpr);
+  const monitor = useRef({ last: performance.now(), since: performance.now(), frames: 0, slow: 0, fast: 0, lastChange: -Infinity });
   useFrame(() => {
-    frames.current += 1;
+    const state = useTownStore.getState();
+    const m = monitor.current;
+    const now = performance.now();
+    const gap = now - m.last;
+    m.last = now;
+    // 推理限帧（demand 30fps）、后台标签页或长时间停顿不参与评估
+    if (state.isInferring || (typeof document !== 'undefined' && document.hidden) || gap > 1000) {
+      m.since = now; m.frames = 0; m.slow = 0; m.fast = 0;
+      return;
+    }
+    if (gap <= 0) return;
+    m.frames += 1;
+    const elapsed = now - m.since;
+    if (elapsed < WINDOW_MS) return;
+    const fps = (m.frames * 1000) / elapsed;
+    m.since = now;
+    m.frames = 0;
+    const perf = state.perf;
+    if (!perf) return;
+    if (fps < SLOW_FPS) { m.slow += 1; m.fast = 0; } else if (fps > RECOVER_FPS) { m.fast += 1; m.slow = 0; } else { m.slow = 0; m.fast = 0; }
+    if (m.slow >= SLOW_WINDOWS && perf.reduction < MAX_PERF_REDUCTION && now - m.lastChange >= MIN_DEGRADE_GAP_MS) {
+      m.slow = 0; m.fast = 0; m.lastChange = now;
+      patchTown({ perf: perfRuntimeAt(perf.reduction + 1) });
+    } else if (m.fast >= FAST_WINDOWS && perf.reduction > 0 && now - m.lastChange >= MIN_RECOVER_GAP_MS) {
+      m.slow = 0; m.fast = 0; m.lastChange = now;
+      patchTown({ perf: perfRuntimeAt(perf.reduction - 1) });
+    }
   });
+  const perf = useTownStore((s) => s.perf);
+  const level = useTownStore((s) => s.quality.level);
+  const profile = PROFILES[level];
   useEffect(() => {
-    let since = performance.now();
-    let slow = 0;
-    const timer = setInterval(() => {
-      const now = performance.now();
-      const elapsed = now - since;
-      const fps = (frames.current * 1000) / elapsed;
-      since = now;
-      frames.current = 0;
-      if (document.hidden || elapsed > MAX_SAMPLE_MS || fps === 0) {
-        slow = 0;
-        return;
-      }
-      slow = fps < SLOW_FPS ? slow + 1 : 0;
-      if (slow < 2) return;
-      slow = 0;
-      onSlow(DPR_STEP);
-    }, SAMPLE_MS);
-    return () => clearInterval(timer);
-  }, [onSlow]);
+    const base = Math.min(window.devicePixelRatio || 1, profile.maxDpr);
+    const next = Math.max(PERF_MIN_DPR, base * perf.dprScale);
+    if (Math.abs(gl.getPixelRatio() - next) > 0.01) setDpr(next);
+  }, [gl, setDpr, perf.dprScale, profile]);
   return null;
 };
 

@@ -23,7 +23,6 @@ import { artifactProductionView, BAKE_BREAD_RECIPE } from '../../packages/core/s
 import { resolveArtifactTraits } from '../../packages/core/src/protocol/traits';
 import { t } from '../i18n';
 import { artifactTitle, humanArtifactState } from '../app/artifactCopy';
-import { lerpAngle } from '../app/haulRuntime';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import type { ArtifactAccessRule, SemanticArtifact } from '../types/protocol';
 import {
@@ -39,7 +38,7 @@ import {
   buildVinylPlatterGeo,
   hasCatalogHeroModel,
 } from './artifactModels';
-import { computeDropSquash, enqueueDropDust } from './dropJuice';
+import { useHaulTransform } from './haulAnimator';
 import { HaulPreviewOverlay } from './HaulPreview';
 import { MicroGeometryMesh } from './MicroGeometryMesh';
 import { mountedMicroGroups } from './microTransforms';
@@ -63,46 +62,11 @@ const FLAME_INNER_GEO = new THREE.ConeGeometry(0.11, 0.32, 6);
 const SPARK_GEO = new THREE.OctahedronGeometry(0.09, 0);
 const RING_GEO = new THREE.RingGeometry(0.42, 0.5, 28);
 const NOTE_GEO = new THREE.OctahedronGeometry(0.06, 0);
+// 篝火/灶台/阅读点的暖光用加色地面光斑替代真实点光源：点光源会进入所有标准材质的片元光照循环
+const ACTIVITY_GLOW_GEO = new THREE.CircleGeometry(2.1, 24);
+const ACTIVITY_GLOW_MAT = new THREE.MeshBasicMaterial({ color: '#ffb35c', transparent: true, opacity: 0.16, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide });
 
 const ARTIFACT_DETAIL_CULL_M = 45;
-
-/** Shared smooth live-haul transform + landing squash/stretch bounce & dust puff on drop (zero React re-render on haul ticks!). */
-const useHaulTransform = (artifact: SemanticArtifact, baseX: number, baseZ: number) => {
-  const groupRef = useRef<THREE.Group>(null);
-  const yawRef = useRef(artifact.rot ?? 0);
-  const wasHauledRef = useRef(false);
-  const dropAtRef = useRef(-1000);
-
-  useFrame((_, dt) => {
-    const g = groupRef.current;
-    if (!g) return;
-    const haul = useTownStore.getState().activeHauls.find((h) => h.artifactId === artifact.artifactId);
-    if (wasHauledRef.current && !haul) {
-      dropAtRef.current = performance.now();
-      enqueueDropDust(baseX, baseZ, artifact.physics?.footprintRadiusM ?? 0.75);
-    }
-    wasHauledRef.current = !!haul;
-    const x = haul?.x ?? baseX;
-    const z = haul?.z ?? baseZ;
-    const targetRot = haul?.rot ?? artifact.rot ?? 0;
-    const alpha = haul ? 1 - Math.exp(-Math.min(dt, 0.08) * 12) : 1;
-    yawRef.current = lerpAngle(yawRef.current, targetRot, alpha);
-    const straining = !!haul && (haul.strain01 > 0.7 || (haul.strainWobbleUntil ?? 0) > Date.now());
-    const wobble = straining ? Math.sin(performance.now() / 36) * 0.032 : 0;
-    const groundY = artifact.relic ? heightAt(x, z) + 0.02 : heightAt(x, z);
-    g.position.set(x + wobble, groundY, z);
-    g.rotation.y = yawRef.current + (straining ? wobble * 0.55 : 0);
-    const sq = computeDropSquash(performance.now() - dropAtRef.current);
-    g.scale.set(sq.sx, sq.sy, sq.sz);
-  });
-
-  return {
-    groupRef,
-    x: baseX,
-    z: baseZ,
-    rot: artifact.rot ?? 0,
-  };
-};
 
 // ---------- 3D Media Furniture Components ----------
 
@@ -279,7 +243,6 @@ const ArchiveDeskNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; 
     >
       <mesh geometry={model.solid} material={MATTE_MAT} castShadow receiveShadow dispose={null} />
       {model.brass && <mesh geometry={model.brass} material={BRASS_MAT} castShadow dispose={null} />}
-      <pointLight color="#ffdca0" intensity={0.7} distance={3.2} decay={2} position={[0.46, 1.05, 0.04]} />
       {hovered && (
         <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
           <ringGeometry args={[0.92, 1.02, 28]} />
@@ -343,7 +306,6 @@ const ArtifactActivityFx = ({ kind, isCampfire }: { kind: ActivityKind; isCampfi
   const flameInner = useRef<THREE.Mesh>(null);
   const ring = useRef<THREE.Mesh>(null);
   const spark = useRef<THREE.Mesh>(null);
-  const glow = useRef<THREE.PointLight>(null);
 
   useFrame(({ clock }) => {
     const t = clock.elapsedTime;
@@ -362,9 +324,6 @@ const ArtifactActivityFx = ({ kind, isCampfire }: { kind: ActivityKind; isCampfi
         (ring.current.material as THREE.MeshBasicMaterial).opacity = (1 - p) * 0.65;
       }
     } else if (isCampfire || kind === 'rest' || kind === 'read') {
-      if (glow.current) {
-        glow.current.intensity = (isCampfire ? 2.4 : 1.35) + Math.sin(t * 9.5) * 0.3 + Math.cos(t * 14.2) * 0.18;
-      }
       if (isCampfire) {
         if (flameOuter.current) {
           flameOuter.current.scale.set(1 + Math.sin(t * 11) * 0.08, 1 + Math.sin(t * 14) * 0.16, 1 + Math.cos(t * 10) * 0.08);
@@ -409,7 +368,7 @@ const ArtifactActivityFx = ({ kind, isCampfire }: { kind: ActivityKind; isCampfi
   if (isCampfire || kind === 'rest' || kind === 'read') {
     return (
       <group>
-        <pointLight ref={glow} color="#ffb35c" intensity={isCampfire ? 2.4 : 1.3} distance={isCampfire ? 6.5 : 4.2} decay={2} position={[0, 0.9, 0]} />
+        <mesh geometry={ACTIVITY_GLOW_GEO} material={ACTIVITY_GLOW_MAT} position={[0, 0.04, 0]} rotation-x={-Math.PI / 2} scale={isCampfire ? 1 : 0.6} />
         {isCampfire && (
           <>
             <mesh ref={flameOuter} geometry={FLAME_OUTER_GEO} position={[0, 0.36, 0]} dispose={null}>
@@ -441,13 +400,12 @@ const ArtifactActivityFx = ({ kind, isCampfire }: { kind: ActivityKind; isCampfi
 
 const ArtifactStatusPill = ({ text, visible }: { text: string; visible: boolean }) => {
   const sprite = useMemo(() => createTextSprite(BUBBLE_STYLE), []);
+  const isIso = useTownStore((s) => s.viewMode === 'iso25d');
   useEffect(() => () => sprite.dispose(), [sprite]);
-  useFrame(() => {
-    const isIso = useTownStore.getState().viewMode === 'iso25d';
-    sprite.setScale(isIso ? 0.42 : 0.56);
-    sprite.set(visible ? text : '');
-    sprite.sprite.visible = visible && !!text;
-  });
+  // 仅在文本/可见性或视角档变化时更新，不再每帧轮询（text 变化由 sprite.set 内部键比较拦截）
+  sprite.setScale(isIso ? 0.42 : 0.56);
+  sprite.set(visible ? text : '');
+  sprite.sprite.visible = visible && !!text;
   return <primitive object={sprite.sprite} position={[0, 1.92, 0]} renderOrder={4} />;
 };
 
@@ -490,7 +448,6 @@ const CookingFeedback = memo(({
   const puffs = useRef<(THREE.Mesh | null)[]>([]);
   const flameOuter = useRef<THREE.Mesh>(null);
   const flameInner = useRef<THREE.Mesh>(null);
-  const glow = useRef<THREE.PointLight>(null);
   const sprite = useMemo(() => createTextSprite(BUBBLE_STYLE), []);
   const lastText = useRef('');
   useEffect(() => () => sprite.dispose(), [sprite]);
@@ -508,9 +465,6 @@ const CookingFeedback = memo(({
     const hotSurface = (production.burning || production.baking || bakingBread) && isCookingSurface;
     const elapsed = clock.elapsedTime;
 
-    if (glow.current) {
-      glow.current.intensity = hotSurface ? 2.3 + Math.sin(elapsed * 10) * 0.35 + Math.cos(elapsed * 16) * 0.15 : (production.burning ? 0.8 : 0);
-    }
     if (flameOuter.current) {
       flameOuter.current.visible = hotSurface;
       flameOuter.current.scale.set(1 + Math.sin(elapsed * 11) * 0.09, 1 + Math.sin(elapsed * 14) * 0.18, 1 + Math.cos(elapsed * 10) * 0.09);
@@ -560,7 +514,6 @@ const CookingFeedback = memo(({
 
   return (
     <group>
-      <pointLight ref={glow} color="#ff9d4a" intensity={0} distance={5.2} decay={2} position={[0, 0.42, 0.42]} />
       {isCookingSurface && (
         <>
           <mesh ref={flameOuter} geometry={FLAME_OUTER_GEO} position={[0, 0.2, 0.38]} scale={[0.52, 0.52, 0.52]} visible={false} dispose={null}>
@@ -582,6 +535,32 @@ const CookingFeedback = memo(({
   );
 });
 
+const TRAIT_BODY_GEO = new THREE.BoxGeometry(0.9, 0.76, 0.78);
+const TRAIT_TOP_GEO = new THREE.BoxGeometry(0.92, 0.075, 0.8);
+const TRAIT_MAT_HEAT = new THREE.MeshStandardMaterial({ color: '#b8684b', roughness: 0.85, metalness: 0.05 });
+const TRAIT_MAT_CONTAINER = new THREE.MeshStandardMaterial({ color: '#8f6a45', roughness: 0.85, metalness: 0.05 });
+const TRAIT_MAT_DEFAULT = new THREE.MeshStandardMaterial({ color: '#b89c7a', roughness: 0.85, metalness: 0.05 });
+const TRAIT_MAT_TOP = new THREE.MeshStandardMaterial({ color: '#3f3d3c', roughness: 0.85, metalness: 0.05 });
+const TOTEM_GEOS = {
+  crystal: new THREE.OctahedronGeometry(0.21, 0),
+  halo: new THREE.TorusGeometry(0.32, 0.022, 8, 28),
+  sigil: new THREE.RingGeometry(0.34, 0.42, 28),
+  stem: new THREE.CylinderGeometry(0.025, 0.09, 0.36, 8),
+};
+const TOTEM_STEM_MAT = new THREE.MeshStandardMaterial({ color: '#5c5349', roughness: 0.75, metalness: 0.2 });
+const totemMaterialCache = new Map<string, { crystal: THREE.MeshStandardMaterial; halo: THREE.MeshStandardMaterial; sigil: THREE.MeshBasicMaterial }>();
+const totemMaterials = (color: string) => {
+  let mats = totemMaterialCache.get(color);
+  if (!mats) {
+    mats = {
+      crystal: new THREE.MeshStandardMaterial({ color, emissive: color, emissiveIntensity: 0.85, roughness: 0.18, metalness: 0.2 }),
+      halo: new THREE.MeshStandardMaterial({ color: '#c9b183', emissive: color, emissiveIntensity: 0.22, roughness: 0.35, metalness: 0.65 }),
+      sigil: new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, depthWrite: false, toneMapped: false }),
+    };
+    totemMaterialCache.set(color, mats);
+  }
+  return mats;
+};
 /** Procedural fallback fixture for player-built SemanticArtifacts that carry traits but no curated model. */
 const TraitFixtureNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
   const [hovered, setHovered] = useState(false);
@@ -591,7 +570,7 @@ const TraitFixtureNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact;
   const heat = traits.includes('heat_source');
   const cooking = traits.includes('cooking_surface');
   const container = traits.includes('container');
-  const bodyColor = heat ? '#b8684b' : container ? '#8f6a45' : '#b89c7a';
+  const bodyMat = heat ? TRAIT_MAT_HEAT : container ? TRAIT_MAT_CONTAINER : TRAIT_MAT_DEFAULT;
   const y = heightAt(liveX, liveZ);
   return (
     <group
@@ -607,16 +586,8 @@ const TraitFixtureNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact;
         patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
       }}
     >
-      <mesh position={[0, 0.38, 0]} castShadow receiveShadow>
-        <boxGeometry args={[0.9, 0.76, 0.78]} />
-        <meshStandardMaterial color={bodyColor} roughness={0.85} metalness={0.05} />
-      </mesh>
-      {heat && (
-        <mesh position={[0, 0.79, 0]} castShadow receiveShadow>
-          <boxGeometry args={[0.92, 0.075, 0.8]} />
-          <meshStandardMaterial color="#3f3d3c" roughness={0.85} metalness={0.05} />
-        </mesh>
-      )}
+      <mesh geometry={TRAIT_BODY_GEO} material={bodyMat} position={[0, 0.38, 0]} castShadow receiveShadow dispose={null} />
+      {heat && <mesh geometry={TRAIT_TOP_GEO} material={TRAIT_MAT_TOP} position={[0, 0.79, 0]} castShadow receiveShadow dispose={null} />}
       {(hovered || isSelected) && (
         <mesh position={[0, 0.025, 0]} rotation-x={-Math.PI / 2}>
           <ringGeometry args={[0.62, 0.7, 32]} />
@@ -698,16 +669,10 @@ const ArtifactTotem = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x:
   const groundY = heightAt(x, z);
   const floatY = groundY + (artifact.parentKind === 'prop' ? 1.9 : 0.92);
   const color = RULE_COLOR[artifact.accessRule];
+  const mats = totemMaterials(color);
   const crystal = useRef<THREE.Mesh>(null);
   const halo = useRef<THREE.Mesh>(null);
   const sigil = useRef<THREE.Mesh>(null);
-  const geos = useMemo(() => ({
-    crystal: new THREE.OctahedronGeometry(0.21, 0),
-    halo: new THREE.TorusGeometry(0.32, 0.022, 8, 28),
-    sigil: new THREE.RingGeometry(0.34, 0.42, 28),
-    stem: new THREE.CylinderGeometry(0.025, 0.09, 0.36, 8),
-  }), []);
-  useEffect(() => () => Object.values(geos).forEach((g) => g.dispose()), [geos]);
   useFrame(({ clock, camera }) => {
     if (Math.hypot(x - camera.position.x, z - camera.position.z) > ARTIFACT_DETAIL_CULL_M) return;
     const t = clock.elapsedTime + x * 0.7 + z * 0.3;
@@ -732,20 +697,12 @@ const ArtifactTotem = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x:
     <group onClick={select}>
       {artifact.parentKind === 'chunk_ground' && (
         <>
-          <mesh geometry={geos.stem} position={[x, groundY + 0.18, z]} receiveShadow>
-            <meshStandardMaterial color="#5c5349" roughness={0.75} metalness={0.2} />
-          </mesh>
-          <mesh ref={sigil} geometry={geos.sigil} position={[x, groundY + 0.04, z]} rotation-x={-Math.PI / 2}>
-            <meshBasicMaterial color={color} transparent opacity={0.5} depthWrite={false} toneMapped={false} />
-          </mesh>
+          <mesh geometry={TOTEM_GEOS.stem} material={TOTEM_STEM_MAT} position={[x, groundY + 0.18, z]} receiveShadow dispose={null} />
+          <mesh ref={sigil} geometry={TOTEM_GEOS.sigil} material={mats.sigil} position={[x, groundY + 0.04, z]} rotation-x={-Math.PI / 2} dispose={null} />
         </>
       )}
-      <mesh ref={halo} geometry={geos.halo} position={[x, floatY, z]} rotation-x={Math.PI / 2.2}>
-        <meshStandardMaterial color="#c9b183" emissive={color} emissiveIntensity={0.22} roughness={0.35} metalness={0.65} />
-      </mesh>
-      <mesh ref={crystal} geometry={geos.crystal} position={[x, floatY, z]} scale={[0.92, 1.38, 0.92]}>
-        <meshStandardMaterial color={color} emissive={color} emissiveIntensity={0.85} roughness={0.18} metalness={0.2} />
-      </mesh>
+      <mesh ref={halo} geometry={TOTEM_GEOS.halo} material={mats.halo} position={[x, floatY, z]} rotation-x={Math.PI / 2.2} dispose={null} />
+      <mesh ref={crystal} geometry={TOTEM_GEOS.crystal} material={mats.crystal} position={[x, floatY, z]} scale={[0.92, 1.38, 0.92]} dispose={null} />
     </group>
   );
 });

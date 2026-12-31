@@ -7,16 +7,18 @@ import { actors, type ActorRuntime } from '../state/actors';
 import { clarityAt, clarityStep, garble } from '../state/hearing';
 import { useTownStore } from '../state/useTownStore';
 import type { ActorKind } from '../types/protocol';
+import { ActorLodMeshes, farBatch, getActorNear, setActorNear, subscribeActorNear } from './actorLod';
 import { animateActor, createGait, spinOf, type Limbs } from './actorPose';
 import { acquireAvatar, CAPE_AT, ELBOW_DROP, FRAME_SCALE, HIP_Y, KNEE_DROP, releaseAvatar, SHOULDER_X, SHOULDER_Y } from './avatar';
 import { floorAt } from './blockWalls';
+import { activityLabelFor, ACTIVITY_LIFT_M, BUBBLE_LIFT_M, BUBBLE_Y, SPEAK_NEAR_M } from './bubblePick';
 import { actorMaterial, clothMaterial } from './geometry';
+import { LabelBatchMesh, labelBatch } from './labelBatch';
 import { animateMbtiRig, buildMbtiRig, loadMbtiTemplates, mbtiForSeed, type MbtiRig } from './mbtiAvatars';
 import { MicroGeometryMesh } from './MicroGeometryMesh';
+import { PROFILES } from './quality';
 import { heightAt } from './relief';
 import { SpriteMesh } from './SpriteMesh';
-import { activityLabel, BUBBLE_Y, bubbleLift } from './bubblePick';
-import { BUBBLE_STYLE, createTextSprite, NAME_STYLE } from './textSprite';
 import { t } from '../i18n';
 
 const KIND_BADGE: Record<ActorKind, string> = { human: '#c8553d', agent: '#4f8a8b', hybrid_afk: '#d9a441', sprite: '#8f8577' };
@@ -26,6 +28,7 @@ const LEG_X = 0.088;
 const NAME_Y = 2.08;
 const LABEL_CULL_DIST_M = 24;
 const DETAIL_CULL_DIST_M = 45;
+const NEAR_EXIT_MARGIN_M = 4;
 
 // Module-level shared geometries & materials reused across ALL actors (zero join-time GPU buffer churn!)
 const SHARED_SHADOW_GEO = new THREE.PlaneGeometry(1.18, 1.18);
@@ -84,6 +87,168 @@ const overheadOf = (actor: ActorRuntime, step: number, now: number): string => {
   return actor.restingSince ? restLabel(actor.restingSince, now) : '';
 };
 
+// ---------- Central actor frame loop ----------
+// 所有角色共用一次 useFrame：近景/远景 LOD 选择、标签候选、远景实例和角色更新都在这里完成。
+interface ActorFrameShared {
+  state: ReturnType<typeof useTownStore.getState>;
+  nowMs: number;
+  haulStrainByPeer: Map<string, number>;
+  speakingLifts: Map<string, number>;
+  haulAnim: { isHauling: boolean; strain01: number };
+  cameraPos: THREE.Vector3;
+  nearIds: Set<string>;
+  prevNear: Set<string>;
+}
+type ActorFrameUpdate = (clock: { elapsedTime: number }, dt: number, shared: ActorFrameShared) => void;
+const actorUpdaters = new Map<string, ActorFrameUpdate>();
+const lodPicked: { id: string; dist: number }[] = [];
+const lodRest: { id: string; dist: number }[] = [];
+
+/** 统计每个说话者附近（2.8m 内、id 更小）的说话者数量，O(S) 空间哈希代替逐角色全表扫描。 */
+const collectSpeakingLifts = (nowMs: number, out: Map<string, number>): void => {
+  out.clear();
+  const speaking: ActorRuntime[] = [];
+  for (const actor of actors.values()) {
+    if (actor.bubble && nowMs < actor.bubbleUntil && actor.kind !== 'sprite') speaking.push(actor);
+  }
+  if (speaking.length < 2) return;
+  const cells = new Map<string, ActorRuntime[]>();
+  const cell = (v: number) => Math.floor(v / SPEAK_NEAR_M);
+  for (const actor of speaking) {
+    const key = `${cell(actor.pos.x)}:${cell(actor.pos.z)}`;
+    let list = cells.get(key);
+    if (!list) { list = []; cells.set(key, list); }
+    list.push(actor);
+  }
+  for (const actor of speaking) {
+    const cx = cell(actor.pos.x);
+    const cz = cell(actor.pos.z);
+    let count = 0;
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dz = -1; dz <= 1; dz += 1) {
+        const list = cells.get(`${cx + dx}:${cz + dz}`);
+        if (!list) continue;
+        for (const other of list) {
+          if (other.id >= actor.id) continue;
+          if (Math.hypot(other.pos.x - actor.pos.x, other.pos.z - actor.pos.z) <= SPEAK_NEAR_M) count += 1;
+        }
+      }
+    }
+    if (count) out.set(actor.id, count * BUBBLE_LIFT_M);
+  }
+};
+
+const ActorFrameDriver = memo(() => {
+  const town = useTown();
+  const sharedRef = useRef<ActorFrameShared | null>(null);
+  if (!sharedRef.current) {
+    sharedRef.current = {
+      state: useTownStore.getState(),
+      nowMs: 0,
+      haulStrainByPeer: new Map(),
+      speakingLifts: new Map(),
+      haulAnim: { isHauling: false, strain01: 0 },
+      cameraPos: new THREE.Vector3(),
+      nearIds: new Set(),
+      prevNear: new Set(),
+    };
+  }
+  useFrame(({ clock, camera }, dt) => {
+    const shared = sharedRef.current!;
+    const state = useTownStore.getState();
+    const nowMs = Date.now();
+    shared.state = state;
+    shared.nowMs = nowMs;
+    shared.cameraPos.copy(camera.position);
+    const profile = PROFILES[state.quality.level];
+    const perf = state.perf;
+    const nearCap = Math.max(2, Math.round(profile.nearActors * (perf?.lodScale ?? 1)));
+    const nearDist = profile.nearDist * (0.72 + 0.28 * (perf?.lodScale ?? 1));
+    const farDist = profile.farDist * (0.7 + 0.3 * (perf?.lodScale ?? 1)) * (perf?.decor === false ? 0.85 : 1);
+    const strain = shared.haulStrainByPeer;
+    strain.clear();
+    for (const haul of state.activeHauls) {
+      if (!strain.has(haul.leaderId)) strain.set(haul.leaderId, haul.strain01);
+      for (const helper of haul.helperIds) if (!strain.has(helper)) strain.set(helper, haul.strain01);
+    }
+    collectSpeakingLifts(nowMs, shared.speakingLifts);
+
+    // ---------- 近景 LOD 选择（按相机距离，带滞回与人数预算） ----------
+    const near = shared.nearIds;
+    near.clear();
+    lodPicked.length = 0;
+    lodRest.length = 0;
+    const selfId = town.self.id;
+    const selfHidden = state.cameraMode === 'overview' || state.viewMode === 'observer' || state.cameraMode === '1p' || state.isFirstPerson;
+    for (const actor of actors.values()) {
+      if (town.isHidden(actor.ownerPeerId)) continue;
+      const isSelf = actor.id === selfId;
+      if (isSelf && selfHidden) continue;
+      const dist = Math.hypot(actor.pos.x - camera.position.x, actor.pos.z - camera.position.z);
+      if (isSelf) { lodPicked.push({ id: actor.id, dist: -1 }); continue; }
+      if (shared.prevNear.has(actor.id) ? dist <= nearDist + NEAR_EXIT_MARGIN_M : dist <= nearDist) lodPicked.push({ id: actor.id, dist });
+      else if (dist <= farDist) lodRest.push({ id: actor.id, dist });
+    }
+    if (lodPicked.length > nearCap) {
+      lodPicked.sort((a, b) => a.dist - b.dist);
+      for (const overflow of lodPicked.splice(nearCap)) {
+        if (overflow.dist <= farDist) lodRest.push(overflow);
+      }
+    }
+    if (lodPicked.length < nearCap && lodRest.length > 0) {
+      lodRest.sort((a, b) => a.dist - b.dist);
+      for (let i = 0; i < lodRest.length && lodPicked.length < nearCap; i += 1) lodPicked.push(lodRest[i]!);
+    }
+    for (const item of lodPicked) near.add(item.id);
+    for (const id of near) if (!shared.prevNear.has(id)) setActorNear(id, true);
+    for (const id of shared.prevNear) if (!near.has(id)) setActorNear(id, false);
+    shared.prevNear.clear();
+    for (const id of near) shared.prevNear.add(id);
+
+    // ---------- 标签候选 + 远景实例 ----------
+    labelBatch.setBudget(Math.round(profile.labelBudget * (perf?.labelBudgetScale ?? 1)));
+    labelBatch.begin();
+    farBatch.begin();
+    const time = clock.elapsedTime;
+    for (const actor of actors.values()) {
+      if (town.isHidden(actor.ownerPeerId)) continue;
+      const isSelf = actor.id === selfId;
+      if (isSelf && selfHidden) continue;
+      const baseY = actor.pos.y + heightAt(actor.pos.x, actor.pos.z);
+      if (!near.has(actor.id)) {
+        const camDist = Math.hypot(actor.pos.x - camera.position.x, actor.pos.z - camera.position.z);
+        if (camDist <= farDist) {
+          farBatch.push(mbtiForSeed(actor.avatarSeed), actor.pos.x, baseY, actor.pos.z, actor.rotY, 1, actor.anim === 'walk', time);
+        }
+      }
+      const labelDist = Math.hypot(actor.pos.x - town.self.pos.x, actor.pos.z - town.self.pos.z);
+      if (labelDist > LABEL_CULL_DIST_M) continue;
+      const clarity = clarityAt(labelDist);
+      const name = nameOf(actor, isSelf, state.isTuring);
+      const spriteScale = state.viewMode === 'iso25d' ? 0.56 : 0.76;
+      if (name) {
+        labelBatch.push(`name:${actor.id}`, 'name', name, state.isTuring ? undefined : KIND_BADGE[actor.kind], actor.pos.x, baseY + NAME_Y, actor.pos.z, spriteScale, 1, 20 + labelDist * 0.05);
+      }
+      const status = activityLabelFor(state.agentCards[actor.id]?.activity, nowMs);
+      const overhead = overheadOf(actor, clarityStep(clarity), nowMs);
+      if (overhead) {
+        const speaking = !!actor.bubble && nowMs < actor.bubbleUntil && actor.kind !== 'sprite';
+        const lift = (status ? ACTIVITY_LIFT_M : 0) + (speaking ? (shared.speakingLifts.get(actor.id) ?? 0) : 0);
+        labelBatch.push(`bubble:${actor.id}`, 'bubble', overhead, undefined, actor.pos.x, baseY + BUBBLE_Y + lift, actor.pos.z, spriteScale, clarity, (speaking ? 4 : 8) + labelDist * 0.05);
+      }
+      if (status) {
+        labelBatch.push(`activity:${actor.id}`, 'activity', status, undefined, actor.pos.x, baseY + BUBBLE_Y, actor.pos.z, spriteScale * 1.15, 1, 14 + labelDist * 0.05);
+      }
+    }
+    labelBatch.end();
+    farBatch.end();
+
+    for (const update of actorUpdaters.values()) update(clock, dt, shared);
+  });
+  return null;
+});
+ActorFrameDriver.displayName = 'ActorFrameDriver';
+
 export const ActorMesh = memo(({ id }: { id: string }) => {
   const town = useTown();
   const root = useRef<THREE.Group>(null);
@@ -91,6 +256,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   const crown = useRef<THREE.Mesh>(null);
   const selfRing = useRef<THREE.Mesh>(null);
   const handArtifact = useRef<THREE.Group>(null);
+  const [wantNear, setWantNear] = useState<boolean>(() => getActorNear(id));
   const [heldArtifactId, setHeldArtifactId] = useState<string | undefined>(() => actors.get(id)?.heldArtifactId);
   const heldMicroSpec = useTownStore((s) => {
     if (!heldArtifactId) return null;
@@ -105,18 +271,28 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
   const mbtiType = mbtiForSeed(seed);
   const avatar = useMemo(() => acquireAvatar(seed), [seed]);
   const [mbtiRig, setMbtiRig] = useState<MbtiRig | null>(null);
-  const labels = useMemo(() => ({
-    name: createTextSprite(NAME_STYLE),
-    bubble: createTextSprite(BUBBLE_STYLE),
-    activity: createTextSprite({ ...NAME_STYLE, size: 17, color: '#fffceb', background: 'rgba(29,65,61,0.88)', padding: 6 }),
-  }), []);
   const selfRingMat = useMemo(() => new THREE.MeshBasicMaterial({ color: '#ffe3a8', transparent: true, opacity: 0.72, depthWrite: false, toneMapped: false }), []);
   const phase = (seed % 100) / 10;
   const shadowRef = useRef<THREE.Mesh>(null);
   const blinkRef = useRef<THREE.Group>(null);
   const shadowTex = useMemo(ensureShadowTex, []);
+  // 中心帧循环读取最新渲染状态；更新函数只注册一次（按 id 稳定）
+  const latest = useRef({ mbtiRig, selfRingMat, phase, heldArtifactId, heldMicroSpec });
+  latest.current.mbtiRig = mbtiRig;
+  latest.current.selfRingMat = selfRingMat;
+  latest.current.phase = phase;
+  latest.current.heldArtifactId = heldArtifactId;
+  latest.current.heldMicroSpec = heldMicroSpec;
+
+  // 只有成为近景（或曾经成为近景）的角色才挂载完整网格与 MBTI 骨架；远景只由实例化代理渲染。
+  useEffect(() => {
+    const off = subscribeActorNear(id, (near) => { if (near) setWantNear(true); });
+    if (getActorNear(id)) setWantNear(true);
+    return off;
+  }, [id]);
 
   useEffect(() => {
+    if (!wantNear) return;
     let active = true;
     let built: MbtiRig | null = null;
     loadMbtiTemplates()
@@ -131,134 +307,120 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       active = false;
       built?.dispose();
     };
-  }, [mbtiType]);
+  }, [mbtiType, wantNear]);
 
   useEffect(() => () => releaseAvatar(seed), [seed]);
-  useEffect(() => () => {
-    labels.name.dispose();
-    labels.bubble.dispose();
-    labels.activity.dispose();
-    selfRingMat.dispose();
-  }, [labels, selfRingMat]);
+  useEffect(() => () => selfRingMat.dispose(), [selfRingMat]);
 
-  useFrame(({ clock }, dt) => {
-    const actor = actors.get(id);
-    const group = root.current;
-    if (!actor || !group || !torso.current) return;
-    if (actor.heldArtifactId !== heldArtifactId) setHeldArtifactId(actor.heldArtifactId);
-    const { isTuring, isMeshVisible, isFirstPerson, isLocked, viewMode, cameraMode, metabolicByPeer, activeHauls } = useTownStore.getState();
-    const isSelf = actor.id === town.self.id;
-    const isSelfFp = cameraMode === '1p' || isFirstPerson;
-    const isOverview = cameraMode === 'overview' || viewMode === 'observer';
-    const activeHaul = activeHauls.find((h) => h.leaderId === actor.ownerPeerId || h.helperIds.includes(actor.ownerPeerId));
-    const haulAnim = activeHaul ? { isHauling: true, strain01: activeHaul.strain01 } : undefined;
-    // 俯瞰与第一人称均隐藏自身整个角色根组（含光环、皇冠、阴影、头饰），避免近裁剪穿模
-    group.visible = !town.isHidden(actor.ownerPeerId) && !(isSelf && (isOverview || isSelfFp));
-    if (!group.visible) return;
-    // v2.1 代谢视觉反馈：观测模式下微弱公民轻度缩放提示边缘态，共鸣态呈现光环
-    const tier = metabolicByPeer[actor.ownerPeerId]?.tier;
-    const obsScale = isOverview && tier === 'faint' ? 0.9 : 1;
-    torso.current.scale.setScalar(FRAME_SCALE * obsScale);
-    // 休眠的原住民：低饱和的半透明光晕罩住静坐的身形
-    if (veil.current) veil.current.visible = actor.id.startsWith('native:') && actor.anim === 'sit';
-    group.position.set(actor.pos.x, actor.pos.y + heightAt(actor.pos.x, actor.pos.z), actor.pos.z);
-    const t = clock.elapsedTime + phase;
-    group.rotation.y = actor.rotY + spinOf(actor, t);
-    if (mbtiRig) {
-      mbtiRig.root.scale.setScalar(obsScale);
-      animateMbtiRig(mbtiRig, actor, t, dt, gait.current, haulAnim);
-      if (actor.pose === 'crouch') mbtiRig.root.scale.y = obsScale * 0.78;
-    } else {
-      animateActor(actor, torso.current, limbs.current, gait.current, { t, dt, support: actor.pos.y > 0 ? floorAt(actor.pos.x, actor.pos.z, actor.pos.y) : 0, haul: haulAnim });
-    }
-    // Distance culling: skip text sprite updates beyond 24m and subtle micro-animations beyond 45m
-    const dist = Math.hypot(actor.pos.x - town.self.pos.x, actor.pos.z - town.self.pos.z);
-    const isShown = !isSelf || !isSelfFp;
-    torso.current.visible = isShown && !mbtiRig;
-    if (mbtiRig) mbtiRig.root.visible = isShown;
-    if (isShown && dist <= LABEL_CULL_DIST_M) {
-      const clarity = clarityAt(dist);
-      const nowMs = Date.now();
-      const [name, overhead] = [nameOf(actor, isSelf, isTuring), overheadOf(actor, clarityStep(clarity), nowMs)];
-      const spriteScale = viewMode === 'iso25d' ? 0.56 : 0.76;
-      labels.name.setScale(spriteScale);
-      labels.bubble.setScale(spriteScale);
-      labels.name.set(name, isTuring ? undefined : KIND_BADGE[actor.kind]);
-      labels.bubble.set(overhead);
-      labels.bubble.setOpacity(clarity);
-      labels.name.sprite.visible = name !== '';
-      labels.bubble.sprite.visible = overhead !== '';
-      const status = activityLabel(id, nowMs);
-      labels.activity.sprite.visible = !!status;
-      if (status) {
-        labels.activity.set(status);
-        labels.activity.setScale(spriteScale * 1.15);
+  useEffect(() => {
+    const update: ActorFrameUpdate = (clock, dt, shared) => {
+      const actor = actors.get(id);
+      const group = root.current;
+      const torsoGroup = torso.current;
+      if (!actor || !group || !torsoGroup) return;
+      if (!shared.nearIds.has(id)) {
+        if (group.visible) group.visible = false;
+        return;
       }
-      labels.bubble.sprite.position.y = BUBBLE_Y + bubbleLift(actor, nowMs, status);
-    } else {
-      labels.name.sprite.visible = false;
-      labels.bubble.sprite.visible = false;
-      labels.activity.sprite.visible = false;
-    }
-    if (sos.current) {
-      const down = actor.vitalState === 'downed' || actor.hp === 0 || actor.pose === 'down';
-      sos.current.visible = down;
-      if (down && dist <= DETAIL_CULL_DIST_M) {
-        sos.current.scale.setScalar(1 + Math.sin(clock.elapsedTime * 4) * 0.12);
+      const cur = latest.current;
+      if (actor.heldArtifactId !== cur.heldArtifactId) setHeldArtifactId(actor.heldArtifactId);
+      const st = shared.state;
+      const { isMeshVisible, isFirstPerson, isLocked, cameraMode, metabolicByPeer } = st;
+      const isSelf = actor.id === town.self.id;
+      const isSelfFp = cameraMode === '1p' || isFirstPerson;
+      const isOverview = cameraMode === 'overview' || st.viewMode === 'observer';
+      const strain01 = shared.haulStrainByPeer.get(actor.ownerPeerId);
+      let haulAnim: { isHauling: boolean; strain01: number } | undefined;
+      if (strain01 !== undefined) {
+        shared.haulAnim.isHauling = true;
+        shared.haulAnim.strain01 = strain01;
+        haulAnim = shared.haulAnim;
       }
-    }
-    if (selfRing.current) {
-      const isResonant = isOverview && tier === 'resonant';
-      selfRing.current.visible = isShown && (isResonant || (isSelf && !isSelfFp && !isLocked && actor.pose !== 'lie' && actor.pose !== 'belly'));
-      if (selfRing.current.visible) {
-        selfRing.current.scale.setScalar(1 + Math.sin(clock.elapsedTime * 2.8) * 0.045);
-        selfRingMat.color.set(isResonant ? '#38d3b5' : '#ffe3a8');
-        selfRingMat.opacity = isResonant ? 0.85 : 0.72;
+      // 俯瞰与第一人称均隐藏自身整个角色根组（含光环、皇冠、阴影、头饰），避免近裁剪穿模
+      group.visible = !town.isHidden(actor.ownerPeerId) && !(isSelf && (isOverview || isSelfFp));
+      if (!group.visible) return;
+      // v2.1 代谢视觉反馈：观测模式下微弱公民轻度缩放提示边缘态，共鸣态呈现光环
+      const tier = metabolicByPeer[actor.ownerPeerId]?.tier;
+      const obsScale = isOverview && tier === 'faint' ? 0.9 : 1;
+      torsoGroup.scale.setScalar(FRAME_SCALE * obsScale);
+      // 休眠的原住民：低饱和的半透明光晕罩住静坐的身形
+      if (veil.current) veil.current.visible = actor.id.startsWith('native:') && actor.anim === 'sit';
+      group.position.set(actor.pos.x, actor.pos.y + heightAt(actor.pos.x, actor.pos.z), actor.pos.z);
+      const t = clock.elapsedTime + cur.phase;
+      group.rotation.y = actor.rotY + spinOf(actor, t);
+      const rig = cur.mbtiRig;
+      if (rig) {
+        rig.root.scale.setScalar(obsScale);
+        animateMbtiRig(rig, actor, t, dt, gait.current, haulAnim);
+        if (actor.pose === 'crouch') rig.root.scale.y = obsScale * 0.78;
+      } else {
+        animateActor(actor, torsoGroup, limbs.current, gait.current, { t, dt, support: actor.pos.y > 0 ? floorAt(actor.pos.x, actor.pos.z, actor.pos.y) : 0, haul: haulAnim });
       }
-    }
-    if (shadowRef.current) {
-      const lift = Math.max(0, actor.pos.y);
-      const s = Math.max(0.45, 1.0 - lift * 0.22);
-      shadowRef.current.scale.setScalar(s);
-      shadowRef.current.position.y = 0.03 - lift;
-    }
-    if (blinkRef.current) {
-      const cycle = (clock.elapsedTime + phase * 1.7) % 4.2;
-      const isBlinking = !mbtiRig && dist <= DETAIL_CULL_DIST_M && cycle < 0.14;
-      blinkRef.current.visible = isBlinking;
-      if (isBlinking) {
-        const lid = Math.sin((cycle / 0.14) * Math.PI);
-        blinkRef.current.scale.set(1, Math.max(0.1, lid), 1);
+      const dist = Math.hypot(actor.pos.x - town.self.pos.x, actor.pos.z - town.self.pos.z);
+      const isShown = !isSelf || !isSelfFp;
+      torsoGroup.visible = isShown && !rig;
+      if (rig) rig.root.visible = isShown;
+      if (sos.current) {
+        const down = actor.vitalState === 'downed' || actor.hp === 0 || actor.pose === 'down';
+        sos.current.visible = down;
+        if (down && dist <= DETAIL_CULL_DIST_M) {
+          sos.current.scale.setScalar(1 + Math.sin(clock.elapsedTime * 4) * 0.12);
+        }
       }
-    }
-    if (crown.current) {
-      crown.current.visible = isShown && isMeshVisible && town.isArbiterActor(actor);
-      if (crown.current.visible && dist <= DETAIL_CULL_DIST_M) {
-        crown.current.rotation.z = clock.elapsedTime;
+      if (selfRing.current) {
+        const isResonant = isOverview && tier === 'resonant';
+        selfRing.current.visible = isShown && (isResonant || (isSelf && !isSelfFp && !isLocked && actor.pose !== 'lie' && actor.pose !== 'belly'));
+        if (selfRing.current.visible) {
+          selfRing.current.scale.setScalar(1 + Math.sin(clock.elapsedTime * 2.8) * 0.045);
+          cur.selfRingMat.color.set(isResonant ? '#38d3b5' : '#ffe3a8');
+          cur.selfRingMat.opacity = isResonant ? 0.85 : 0.72;
+        }
       }
-    }
-    if (handArtifact.current) {
-      handArtifact.current.visible = isShown && !!heldMicroSpec && !actor.isStaggered;
-    }
-  });
+      if (shadowRef.current) {
+        const lift = Math.max(0, actor.pos.y);
+        shadowRef.current.scale.setScalar(Math.max(0.45, 1.0 - lift * 0.22));
+        shadowRef.current.position.y = 0.03 - lift;
+      }
+      if (blinkRef.current) {
+        const cycle = (clock.elapsedTime + cur.phase * 1.7) % 4.2;
+        const isBlinking = !rig && dist <= DETAIL_CULL_DIST_M && cycle < 0.14;
+        blinkRef.current.visible = isBlinking;
+        if (isBlinking) {
+          blinkRef.current.scale.set(1, Math.max(0.1, Math.sin((cycle / 0.14) * Math.PI)), 1);
+        }
+      }
+      if (crown.current) {
+        crown.current.visible = isShown && isMeshVisible && town.isArbiterActor(actor);
+        if (crown.current.visible && dist <= DETAIL_CULL_DIST_M) crown.current.rotation.z = clock.elapsedTime;
+      }
+      if (handArtifact.current) {
+        handArtifact.current.visible = isShown && !!cur.heldMicroSpec && !actor.isStaggered;
+      }
+    };
+    actorUpdaters.set(id, update);
+    return () => {
+      if (actorUpdaters.get(id) === update) actorUpdaters.delete(id);
+    };
+  }, [id, town]);
 
+  if (!wantNear) return null;
   return (
     <group ref={root}>
       {mbtiRig && <primitive object={mbtiRig.root} />}
       <group ref={torso} scale={FRAME_SCALE}>
-        <mesh geometry={avatar.body} material={actorMaterial} castShadow dispose={null} />
+        <mesh geometry={avatar.body} material={actorMaterial} dispose={null} />
         <group ref={blinkRef} position={[0, 1.688, 0.193]} visible={false}>
           <mesh position={[-0.072, 0, 0]} geometry={SHARED_BLINK_GEO} material={SHARED_BLINK_MAT} dispose={null} />
           <mesh position={[0.072, 0, 0]} geometry={SHARED_BLINK_GEO} material={SHARED_BLINK_MAT} dispose={null} />
         </group>
-        <mesh ref={(m) => void (limbs.current.cape = m)} geometry={avatar.cape} material={clothMaterial} position={[...CAPE_AT]} castShadow dispose={null} />
+        <mesh ref={(m) => void (limbs.current.cape = m)} geometry={avatar.cape} material={clothMaterial} position={[...CAPE_AT]} dispose={null} />
         {([['armL', 'foreL', -SHOULDER_X], ['armR', 'foreR', SHOULDER_X]] as const).map(([arm, fore, x]) => (
-          <mesh key={arm} ref={(m) => void (limbs.current[arm] = m)} geometry={avatar.arm} material={actorMaterial} position={[x, SHOULDER_Y, 0]} castShadow dispose={null}>
+          <mesh key={arm} ref={(m) => void (limbs.current[arm] = m)} geometry={avatar.arm} material={actorMaterial} position={[x, SHOULDER_Y, 0]} dispose={null}>
             <mesh ref={(m) => void (limbs.current[fore] = m)} geometry={avatar[fore]} material={actorMaterial} position={[0, -ELBOW_DROP, 0]} dispose={null} />
           </mesh>
         ))}
         {([['legL', 'shinL', -LEG_X], ['legR', 'shinR', LEG_X]] as const).map(([leg, shin, x]) => (
-          <mesh key={leg} ref={(m) => void (limbs.current[leg] = m)} geometry={avatar.thigh} material={actorMaterial} position={[x, HIP_Y, 0]} castShadow dispose={null}>
+          <mesh key={leg} ref={(m) => void (limbs.current[leg] = m)} geometry={avatar.thigh} material={actorMaterial} position={[x, HIP_Y, 0]} dispose={null}>
             <mesh ref={(m) => void (limbs.current[shin] = m)} geometry={avatar.shin} material={actorMaterial} position={[0, -KNEE_DROP, 0]} dispose={null} />
           </mesh>
         ))}
@@ -273,9 +435,6 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       )}
       <mesh ref={sos} geometry={SHARED_SOS_GEO} material={SHARED_SOS_MAT} position={[0, 1.15, 0]} rotation-x={-Math.PI / 2} visible={false} dispose={null} />
       <mesh ref={selfRing} geometry={SHARED_SELF_RING_GEO} material={selfRingMat} position={[0, 0.05, 0]} rotation-x={-Math.PI / 2} visible={false} dispose={null} />
-      <primitive object={labels.activity.sprite} position={[0, BUBBLE_Y, 0]} />
-      <primitive object={labels.name.sprite} position={[0, NAME_Y, 0]} />
-      <primitive object={labels.bubble.sprite} position={[0, BUBBLE_Y, 0]} renderOrder={2} />
     </group>
   );
 });
@@ -283,5 +442,12 @@ ActorMesh.displayName = 'ActorMesh';
 
 export const ActorsLayer = () => {
   const ids = useTownStore((s) => s.actorIds);
-  return <>{ids.map((id) => (actors.get(id)?.kind === 'sprite' ? <SpriteMesh key={id} id={id} /> : <ActorMesh key={id} id={id} />))}</>;
+  return (
+    <>
+      <ActorFrameDriver />
+      <LabelBatchMesh />
+      <ActorLodMeshes />
+      {ids.map((id) => (actors.get(id)?.kind === 'sprite' ? <SpriteMesh key={id} id={id} /> : <ActorMesh key={id} id={id} />))}
+    </>
+  );
 };
