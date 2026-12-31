@@ -108,5 +108,3 @@ export const createRitual = ({ world, peerId, broadcast, isHidden, onLit }: Ritu
     },
   };
 };
-
-export type Ritual = ReturnType<typeof createRitual>;

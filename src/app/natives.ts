@@ -219,5 +219,3 @@ export const createNatives = (deps: NativeDeps) => {
     stats: () => ({ ...engine.stats(), witnessed }),
   };
 };
-
-export type Natives = ReturnType<typeof createNatives>;

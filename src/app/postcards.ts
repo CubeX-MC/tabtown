@@ -1,20 +1,16 @@
 import { kvDelete, kvGet, kvSet } from '../crypto/idb';
 import { capturePhoto } from '../state/photo';
 import { patchTown } from '../state/useTownStore';
+import type { PostcardDelivery } from '../state/postcardDelivery';
 import type { EpisodicHighlight, EpisodicPostcard } from '../types/protocol';
 import { isChunkKey } from '../types/world';
+export type { PostcardDelivery } from '../state/postcardDelivery';
 
 /** 明信片相册：缩略图与手账都只存本机 IndexedDB，本模块不接触网络与 Y.Doc */
 const ALBUM_KEY = 'postcards';
 const MAX_ALBUM = 12;
 const shotKey = (id: string) => `postcard-shot:${id}`;
 const warn = (err: unknown) => console.warn('[postcard] 本地相册读写失败', err);
-
-export interface PostcardDelivery {
-  postcard: EpisodicPostcard;
-  friends: string[];
-  lines: string[];
-}
 
 export const loadAlbum = async (): Promise<EpisodicPostcard[]> => (await kvGet<EpisodicPostcard[]>(ALBUM_KEY)) ?? [];
 

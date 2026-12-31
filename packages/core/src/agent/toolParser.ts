@@ -58,8 +58,6 @@ export const extractFirstBalancedJson = (text: string): string | null =>
 export const extractFirstBalancedJsonArray = (text: string): string | null =>
   extractFirstBalancedSpan(text, '[', ']');
 
-// Speech sanitizer lives in protocol/speech.ts (protocol/ must not import agent/). Re-exported for compatibility.
-export { cleanAgentSpeech } from '../protocol/speech.js';
 import { cleanAgentSpeech } from '../protocol/speech.js';
 
 /**

@@ -2,13 +2,14 @@ import type * as Y from 'yjs';
 import type { ChunkKey, SignedEnvelope } from '../adapters/index.js';
 import { verifyEnvelope } from '../crypto/signing.js';
 import { isCoreClaimAuthentic, type CoreSignedClaim } from '../protocol/claims.js';
+import { isGenesisCore } from '../protocol/genesisCore.js';
 import {
   DORMANT_AFTER_MS, MAX_NATIVE_BYTES, MAX_NATIVES_PER_CHUNK, MAX_SPONSOR_CLAIMS, NATIVE_SERVICE_KIND,
   type NativeGenesisPayload, type NativeId, type NativeSwarmHarness, type NativeTickCommitPayload,
 } from '../protocol/v2_2.js';
 import { applyTickCommit, isReceiptAuthentic } from './commit.js';
 import { hasAllCosigns } from './crowding.js';
-import { byteSize, createNativeHarness, isGenesisCore, nativeIdOf, stateHashOf } from './harness.js';
+import { byteSize, createNativeHarness, nativeIdOf, stateHashOf } from './harness.js';
 
 /**
  * The Y.Doc stores, per native, its signed genesis, the latest workspace and the last few signed commits.

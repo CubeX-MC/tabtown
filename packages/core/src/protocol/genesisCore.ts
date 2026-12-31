@@ -6,7 +6,7 @@ import { PARTITION_BYTES, type NativeGenesisCore } from './v2_2.js';
 
 /**
  * Pure genesis-core guard. Lives in protocol/ so validator/crdtFirewall never import native/.
- * `native/harness.ts` re-exports `isGenesisCore` from here. Helpers mirror the harness originals exactly.
+ * Re-exported directly from the package root. Helpers mirror the harness originals exactly.
  */
 const byteSize = (value: unknown): number => utf8ToBytes(canonicalJson(value)).length;
 const cleanText = (raw: unknown, max: number): string => escapeUntrustedWorldText(typeof raw === 'string' ? raw : '', max);

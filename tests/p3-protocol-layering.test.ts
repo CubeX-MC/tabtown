@@ -10,6 +10,7 @@ import * as harness from '../packages/core/src/native/harness';
 import * as binary from '../packages/core/src/net/binary';
 import * as relays from '../packages/core/src/net/relays';
 import * as protocolWorld from '../packages/core/src/protocol/world';
+import * as core from '../packages/core/src/index';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const coreSrc = path.join(here, '..', 'packages', 'core', 'src');
@@ -66,27 +67,26 @@ describe('P3 protocol layering: protocol/ is the lowest layer', () => {
   });
 });
 
-describe('P3 protocol layering: moved implementations keep their original import paths working', () => {
-  it('agent/toolParser re-exports the same cleanAgentSpeech as protocol/speech', () => {
-    expect(toolParser.cleanAgentSpeech).toBe(speech.cleanAgentSpeech);
+describe('P3 protocol layering: protocol implementations are consumed directly', () => {
+  it('compatibility re-exports stay removed from agent/native/net modules', () => {
+    expect('cleanAgentSpeech' in toolParser).toBe(false);
+    expect('isGenesisCore' in harness).toBe(false);
+    expect('base64ToBytes' in binary).toBe(false);
+    expect('bytesToBase64' in binary).toBe(false);
+    expect('DEFAULT_APP_ID' in relays).toBe(false);
+  });
+
+  it('canonical protocol modules remain the single implementation and package-root API source', () => {
+    expect(core.cleanAgentSpeech).toBe(speech.cleanAgentSpeech);
     expect(speech.cleanAgentSpeech('{"tool":"say","args":{"text":"hi"}}')).toBe('');
     expect(speech.cleanAgentSpeech('你好，{ok}')).toBe('你好，{ok}');
-  });
-
-  it('native/harness re-exports the same isGenesisCore as protocol/genesisCore', () => {
-    expect(harness.isGenesisCore).toBe(genesisCore.isGenesisCore);
+    expect(core.isGenesisCore).toBe(genesisCore.isGenesisCore);
     expect(genesisCore.isGenesisCore(null)).toBe(false);
-  });
-
-  it('net/binary re-exports the same base64 codec as protocol/base64 and round-trips', () => {
-    expect(binary.bytesToBase64).toBe(base64.bytesToBase64);
-    expect(binary.base64ToBytes).toBe(base64.base64ToBytes);
+    expect(core.bytesToBase64).toBe(base64.bytesToBase64);
+    expect(core.base64ToBytes).toBe(base64.base64ToBytes);
     const bytes = Uint8Array.from([0, 1, 2, 250, 251, 252, 253]);
     expect(Array.from(base64.base64ToBytes(base64.bytesToBase64(bytes)))).toEqual(Array.from(bytes));
-  });
-
-  it('net/relays re-exports the same DEFAULT_APP_ID that protocol/world defines', () => {
-    expect(relays.DEFAULT_APP_ID).toBe(protocolWorld.DEFAULT_APP_ID);
+    expect(core.DEFAULT_APP_ID).toBe(protocolWorld.DEFAULT_APP_ID);
     expect(protocolWorld.APP_ID).toBe('symbiotic-town-v2');
   });
 });

@@ -1,9 +1,9 @@
 /**
  * Zero-dependency procedural Web Audio API foley synthesizer.
- * Shares the gesture-safe `soundContext()` policy in `src/app/sounds.ts`:
+ * Shares the gesture-safe `soundContext()` policy in `src/state/audioState.ts`:
  * emits zero warnings before user activation or in headless/Node environments.
  */
-import { isSoundOn, noiseOf, soundContext } from '../app/sounds';
+import { isSoundOn, noiseOf, soundContext } from '../state/audioState';
 
 export const DEFAULT_FOLEY_VOLUME = 0.35;
 const VOLUME_KEY = 'tabtown-audio-vol';

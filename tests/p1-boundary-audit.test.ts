@@ -21,7 +21,6 @@ import {
   toClaimReceiptRecord,
   toStateRecord,
   validateAndCreateArtifact,
-  verifyIncomingChunkUpdate,
   type ActorInventory,
   type ArtifactRecord,
   type ArtifactStateRecord,
@@ -37,6 +36,7 @@ import { resolveNearestArtifactTarget } from '../src/world/directActions';
 import { createMemoryStorage } from '../packages/daemon/src/adapters/fileStorage';
 import { createLoopbackBus } from '../packages/daemon/src/adapters/transport';
 import { createDaemonCitizen } from '../packages/daemon/src/daemon';
+import { verifyChunkUpdateOnce } from './helpers';
 
 const read = (rel: string) => readFileSync(join(process.cwd(), rel), 'utf8');
 const sA = createSigner(generateSecretKeyHex());
@@ -87,7 +87,7 @@ describe('Audit 1: P0 firewall × P1 delta/claim records', () => {
     incoming.getMap('artifacts').set(base.artifactId, sA.sign(originalRecord));
     for (const env of [recB, claimB, recC, recA, claimC]) incoming.getMap('artifactStates').set(env.payload.id, env);
     const live = new Y.Doc();
-    const verdict = verifyIncomingChunkUpdate(live, Y.encodeStateAsUpdate(incoming));
+    const verdict = verifyChunkUpdateOnce(live, Y.encodeStateAsUpdate(incoming));
     expect(verdict).toMatchObject({ ok: true, changed: 6 });
     // Firewall accounted every record under its envelope author: artifactStates = 5 entries (3 state + 2 claim).
     expect(live.getMap('artifactStates').size).toBe(5);
@@ -114,7 +114,7 @@ describe('Audit 1: P0 firewall × P1 delta/claim records', () => {
     const forgedClaim = sB.sign(toClaimReceiptRecord(base, createOutputClaim(sC.peerId, 'out:wall_1:batch-1', 400, 'claim-forged')));
     const doc1 = new Y.Doc();
     doc1.getMap('artifactStates').set(forgedClaim.payload.id, forgedClaim);
-    const v1 = verifyIncomingChunkUpdate(live, Y.encodeStateAsUpdate(doc1));
+    const v1 = verifyChunkUpdateOnce(live, Y.encodeStateAsUpdate(doc1));
     expect(v1.ok).toBe(false);
     expect(['author', 'shape']).toContain(v1.reason);
     expect(live.getMap('artifactStates').size).toBe(0);
@@ -127,7 +127,7 @@ describe('Audit 1: P0 firewall × P1 delta/claim records', () => {
       });
       const doc = new Y.Doc();
       doc.getMap('artifactStates').set(bad.payload.id, bad);
-      expect(verifyIncomingChunkUpdate(live, Y.encodeStateAsUpdate(doc))).toMatchObject({ ok: false, reason: 'shape' });
+      expect(verifyChunkUpdateOnce(live, Y.encodeStateAsUpdate(doc))).toMatchObject({ ok: false, reason: 'shape' });
       expect(live.getMap('artifactStates').size).toBe(0);
       doc.destroy();
     }
@@ -136,7 +136,7 @@ describe('Audit 1: P0 firewall × P1 delta/claim records', () => {
     const boom = sA.sign({ ...toStateRecord(base, sA.peerId), damageDeltas: tooManyDeltas });
     const doc3 = new Y.Doc();
     doc3.getMap('artifactStates').set(boom.payload.id, boom);
-    expect(verifyIncomingChunkUpdate(live, Y.encodeStateAsUpdate(doc3))).toMatchObject({ ok: false, reason: 'shape' });
+    expect(verifyChunkUpdateOnce(live, Y.encodeStateAsUpdate(doc3))).toMatchObject({ ok: false, reason: 'shape' });
     expect(live.getMap('artifactStates').size).toBe(0);
     doc1.destroy();
     doc3.destroy();
@@ -155,13 +155,13 @@ describe('Audit 1: P0 firewall × P1 delta/claim records', () => {
       const rec = record(sA.peerId, i);
       fill.getMap('artifactStates').set(rec.id, sA.sign(rec));
     }
-    expect(verifyIncomingChunkUpdate(live, Y.encodeStateAsUpdate(fill))).toMatchObject({ ok: true, changed: 64 });
+    expect(verifyChunkUpdateOnce(live, Y.encodeStateAsUpdate(fill))).toMatchObject({ ok: true, changed: 64 });
 
     // The 65th artifactStates entry by the same author is a claim receipt → rejected by per-author quota.
     const claimOver = sA.sign(toClaimReceiptRecord(base, createOutputClaim(sA.peerId, 'out:wall_0:batch-1', 500, 'claim-over')));
     const overDoc = new Y.Doc();
     overDoc.getMap('artifactStates').set(claimOver.payload.id, claimOver);
-    const over = verifyIncomingChunkUpdate(live, Y.encodeStateAsUpdate(overDoc));
+    const over = verifyChunkUpdateOnce(live, Y.encodeStateAsUpdate(overDoc));
     expect(over).toMatchObject({ ok: false, reason: 'quota' });
     expect(over.detail).toContain('artifactStates:author');
     expect(live.getMap('artifactStates').size).toBe(64);
@@ -170,7 +170,7 @@ describe('Audit 1: P0 firewall × P1 delta/claim records', () => {
     const claimOther = sD.sign(toClaimReceiptRecord(base, createOutputClaim(sD.peerId, 'out:wall_0:batch-1', 600, 'claim-other')));
     const otherDoc = new Y.Doc();
     otherDoc.getMap('artifactStates').set(claimOther.payload.id, claimOther);
-    expect(verifyIncomingChunkUpdate(live, Y.encodeStateAsUpdate(otherDoc))).toMatchObject({ ok: true, changed: 1 });
+    expect(verifyChunkUpdateOnce(live, Y.encodeStateAsUpdate(otherDoc))).toMatchObject({ ok: true, changed: 1 });
     expect(live.getMap('artifactStates').size).toBe(65);
     fill.destroy();
     overDoc.destroy();

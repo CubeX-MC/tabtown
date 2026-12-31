@@ -2,7 +2,8 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, utf8ToBytes } from '@noble/hashes/utils.js';
 import { createTopicStrategy } from '@trystero-p2p/core';
 import type { ChunkKey } from '../adapters/index.js';
-import { DEFAULT_APP_ID, DEFAULT_ROOM_ID, normalizeRoomId } from './relays.js';
+import { DEFAULT_APP_ID } from '../protocol/world.js';
+import { DEFAULT_ROOM_ID, normalizeRoomId } from './relays.js';
 import { parseJson, type RelayClient } from './relaySocket.js';
 
 /**

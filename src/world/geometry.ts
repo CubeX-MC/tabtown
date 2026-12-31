@@ -97,9 +97,6 @@ export const halo = (r: number, color: string, place?: Placement) => {
   }
   return geometry;
 };
-export const disc = (r: number, sides: number, color: string, y: number) =>
-  paint(new THREE.CircleGeometry(r, sides), color, { at: [0, y, 0], rot: [-Math.PI / 2, 0, 0] });
-
 /** 双坡屋顶（三棱柱），屋脊沿 X 轴 */
 export const gable = (w: number, h: number, d: number, color: string, place?: Placement) => {
   const shape = new THREE.Shape([

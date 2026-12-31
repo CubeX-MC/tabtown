@@ -2,7 +2,6 @@ import { DEFAULT_ROOM_ID } from '../../packages/core/src/net/relays';
 import {
   createWebRtcTransport,
   type CoreAuthedLink,
-  type CoreLink,
   type CoreNetworkStats,
 } from '../../packages/core/src/net/transport';
 import type { EnvelopeSigner } from '../crypto/signing';
@@ -13,8 +12,6 @@ import type { Reach } from './reach';
 import { createRelayPool, type RelayConfig } from './relays';
 import type { TurnServer } from './turn';
 import { createEnvelopeGate, createRateLimiter, isActorOn, parseTransform, rateRuleFor } from './validator';
-
-export type Link = CoreLink<ReturnType<typeof createEnvelopeGate>>;
 
 export type AuthedLink = CoreAuthedLink<ReturnType<typeof createEnvelopeGate>>;
 

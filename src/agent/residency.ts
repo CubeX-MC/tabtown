@@ -109,5 +109,3 @@ export const createResidency = (deps: ResidencyDeps) => {
     },
   };
 };
-
-export type Residency = ReturnType<typeof createResidency>;

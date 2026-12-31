@@ -26,9 +26,6 @@ export const stateHashOf = (s: Omit<NativeSwarmHarness, 'stateHash'>): string =>
     socialLedger: s.socialLedger,
   }));
 
-// Pure guard lives in protocol/genesisCore.ts (protocol/ must not import native/). Re-exported for compatibility.
-export { isGenesisCore } from '../protocol/genesisCore.js';
-
 export const createNativeHarness = (core: NativeGenesisCore, initialGoal: string, chunk: ChunkKey, pos: Vec3): NativeSwarmHarness => {
   const base: Omit<NativeSwarmHarness, 'stateHash'> = {
     nativeId: nativeIdOf(core),

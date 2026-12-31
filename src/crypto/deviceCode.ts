@@ -1,6 +1,6 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, concatBytes, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
-import { fromBase64, toBase64 } from '../state/base64';
+import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from '../../packages/core/src/protocol/base64';
 import { parseIdentity, type Identity } from './identity';
 import { t } from '../i18n';
 

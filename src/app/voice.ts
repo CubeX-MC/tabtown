@@ -78,5 +78,3 @@ export const createVoice = ({ peerId, broadcast }: VoiceDeps) => {
     close: () => clearTimeout(bannerTimer),
   };
 };
-
-export type Voice = ReturnType<typeof createVoice>;

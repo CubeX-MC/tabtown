@@ -28,8 +28,8 @@ import { SOFT_CAPS as CORE_SOFT_CAPS } from '../../packages/core/src/protocol/co
 import { createChunkFirewall, writeCollectionEntry, type ChunkFirewall } from '../../packages/core/src/protocol/crdtFirewall';
 import { createSyncFrameReassembler, encodeCrdtUpdatePayloads } from '../../packages/core/src/net/syncFrame';
 import { isMediaRelicMeta, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
-import { composeArtifacts, isArtifactStateRecord, toClaimReceiptRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
-import type { ArtifactOutputClaim } from '../../packages/core/src/protocol/artifactClaims';
+import { composeArtifacts, isArtifactStateRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
+import { outputClaimReceiptKeysToPrune, planOutputClaimReceipt } from '../../packages/core/src/protocol/outputClaimFlow';
 import { composeNotes, composePortals, composeProps } from './overlays';
 import { createRecordVerifier, enforceBuildLimits, readRecords, readSignedRecords } from './records';
 import { supersededEdits } from './voxelSync';
@@ -682,23 +682,25 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     putArtifactClaim: (
       chunk: ChunkKey,
       artifact: SemanticArtifact,
-      claim: ArtifactOutputClaim,
+      batchId: string,
       as: EnvelopeSigner = signer,
+      now = Date.now(),
     ): boolean => {
-      if (!claim.batchId || !claim.claimId) return false;
       const doc = chunks.get(chunk)?.doc;
-      // One live claim receipt per (actor, artifact, batch): replace this actor's earlier receipt.
-      doc?.transact(() => {
-        const states = doc.getMap<unknown>('artifactStates');
-        for (const [key, raw] of states.entries()) {
-          const payload = (raw as { payload?: { artifactId?: string; actorPeerId?: string; claimOutput?: ArtifactOutputClaim } })?.payload;
-          if (payload?.claimOutput && payload.artifactId === artifact.artifactId &&
-            payload.actorPeerId === as.peerId && payload.claimOutput.batchId === claim.batchId) {
-            states.delete(key);
-          }
-        }
+      if (!doc) return false;
+      const states = doc.getMap<unknown>('artifactStates');
+      const plan = planOutputClaimReceipt({
+        artifact,
+        actorId: as.peerId,
+        batchId,
+        now,
+        existing: states.entries(),
       });
-      return write(chunk, 'artifactStates', toClaimReceiptRecord(artifact, claim), as);
+      // One live claim receipt per (actor, artifact, batch): replace this actor's earlier receipt.
+      doc.transact(() => {
+        for (const key of plan.staleKeys) states.delete(key);
+      });
+      return write(chunk, 'artifactStates', plan.record, as);
     },
     /** Drop redeemed claim receipts for an artifact so the bounded artifactStates map stays clean. */
     pruneArtifactClaims: (chunk: ChunkKey, artifactId: string) => {
@@ -706,10 +708,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       if (!doc) return;
       doc.transact(() => {
         const states = doc.getMap<unknown>('artifactStates');
-        for (const [key, raw] of states.entries()) {
-          const payload = (raw as { payload?: { artifactId?: string; claimOutput?: unknown } })?.payload;
-          if (payload?.artifactId === artifactId && payload.claimOutput) states.delete(key);
-        }
+        for (const key of outputClaimReceiptKeysToPrune(states.entries(), artifactId)) states.delete(key);
       });
     },
     removeArtifact: (chunk: ChunkKey, artifactId: string) => {

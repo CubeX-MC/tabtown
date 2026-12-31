@@ -2,7 +2,7 @@ import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { ChunkKey, LinkPayload, SyncFramePayload } from '../protocol/types.js';
 import { MAX_SYNC_FRAME_B64_CHARS, MAX_SYNC_FRAMES_PER_TRANSFER } from '../protocol/constants.js';
-import { base64ToBytes, bytesToBase64 } from './binary.js';
+import { base64ToBytes, bytesToBase64 } from '../protocol/base64.js';
 
 /** Encoded crdt_update strings above this length are automatically split into sync_frame packets. */
 export const SYNC_FRAME_THRESHOLD_BYTES = 128 * 1024;

@@ -4,7 +4,7 @@ import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
 import { createSigner } from '../src/crypto/signing';
 import { createSovereignIdentity, loadSovereignIdentity, saveSovereignIdentity } from '../src/crypto/sovereign';
 import { isSemanticArtifact } from '../src/net/validator';
-import { topicHash } from '../src/net/signaling';
+import { topicHash } from '../packages/core/src/net/signaling';
 import { createYjsWorld } from '../src/state/yjsWorld';
 import { choosePlannerEnabled, chooseThoughtsPerMinute, useTownStore } from '../src/state/useTownStore';
 import {

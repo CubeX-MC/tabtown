@@ -1,11 +1,17 @@
-import { ConversationManager, FACE_TO_FACE_M, filterInboxForCitizen } from '../../packages/core/src/agent/conversation';
+import {
+  ConversationManager,
+  FACE_TO_FACE_M,
+  filterInboxForCitizen,
+  sessionConvSignalPayload,
+  toConvSignalPayload,
+} from '../../packages/core/src/agent/conversation';
 import { createErrandTracker, reachFor } from '../../packages/core/src/agent/errand';
 import { activityForTool, matchGreetingToClock, townTimeLabel } from '../../packages/core/src/agent/grounding';
 import { createKnownLandmarkStore, type KnownLandmarkStore } from '../../packages/core/src/agent/landmarkCognition';
 import { checkActiveNavigationTarget, resolveGotoTarget } from '../../packages/core/src/agent/pathfinding';
 import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import type { SemanticLandmark } from '../../packages/core/src/protocol/landmarks';
-import { cleanAgentSpeech } from '../../packages/core/src/agent/toolParser';
+import { cleanAgentSpeech } from '../../packages/core/src/protocol/speech';
 import { unnamedNaturalWondersNear } from './landmarkNaming';
 import type { Builder } from '../app/builder';
 import type { MemoryKeeper } from '../app/memoryKeeper';
@@ -178,10 +184,7 @@ export const createAgentController = (deps: AgentDeps) => {
     const { x, z } = chunkCenter(deps.chunk());
     const conversation = new ConversationManager();
     conversation.setOnTimeout((session) => {
-      deps.broadcast({
-        type: 'conv_signal', signal: 'bye', sessionId: session.sessionId,
-        fromActorId: actor.id, toActorId: session.partnerId, reason: 'idle_timeout',
-      });
+      deps.broadcast(sessionConvSignalPayload(actor.id, session, 'bye', 'idle_timeout'));
     });
     puppets.set(actor.id, {
       actor, citizenKind, persona, home: { x, z }, target: null, route: [], isSlow: false, heard: [],
@@ -264,10 +267,7 @@ export const createAgentController = (deps: AgentDeps) => {
       if (!accepted || !inbox.messages.length) continue;
       const acceptedSession = conversation.current(now);
       if (acceptedSession && acceptedSession.state === 'ACTIVE' && acceptedSession.partnerId === chat.actorId && beforeState !== 'ACTIVE') {
-        deps.broadcast({
-          type: 'conv_signal', signal: 'accept', sessionId: acceptedSession.sessionId,
-          fromActorId: actor.id, toActorId: chat.actorId,
-        });
+        deps.broadcast(sessionConvSignalPayload(actor.id, acceptedSession, 'accept'));
       }
       if (deps.landmarks) puppet.knownLandmarks.noteMentionedInText(chat.text, deps.landmarks(), 'heard', now);
       puppet.heard.push({
@@ -381,12 +381,7 @@ export const createAgentController = (deps: AgentDeps) => {
         if (listener && listener.kind !== 'human') {
           if (puppet.conversation.getState(now) === 'IDLE') {
             const invited = puppet.conversation.invite(listener.id, listener.kind, now);
-            if (invited) {
-              deps.broadcast({
-                type: 'conv_signal', signal: 'invite', sessionId: invited.sessionId,
-                fromActorId: actor.id, toActorId: listener.id,
-              });
-            }
+            if (invited) deps.broadcast(sessionConvSignalPayload(actor.id, invited, 'invite'));
           }
           puppet.conversation.sent(listener.id, spoken, now, listener.kind);
         }
@@ -818,11 +813,7 @@ export const createAgentController = (deps: AgentDeps) => {
           ...(signal.reason ? { reason: signal.reason } : {}),
         }, now, puppet.actor.id);
         if (result.reply) {
-          deps.broadcast({
-            type: 'conv_signal', signal: result.reply.signal, sessionId: result.reply.sessionId,
-            fromActorId: puppet.actor.id, toActorId: signal.fromActorId,
-            ...(result.reply.reason ? { reason: result.reply.reason } : {}),
-          });
+          deps.broadcast(toConvSignalPayload(puppet.actor.id, result.reply));
         }
       }
     },
@@ -866,11 +857,7 @@ export const createAgentController = (deps: AgentDeps) => {
           : undefined;
         const bye = puppet.conversation.tick(now, puppet.actor.pos, partner?.pos);
         if (bye && bye.reason !== 'idle_timeout') {
-          deps.broadcast({
-            type: 'conv_signal', signal: 'bye', sessionId: bye.sessionId,
-            fromActorId: puppet.actor.id, toActorId: bye.partnerId,
-            ...(bye.reason ? { reason: bye.reason } : {}),
-          });
+          deps.broadcast(toConvSignalPayload(puppet.actor.id, bye));
         }
         const speed = AGENT_SPEED * (puppet.isSlow ? SLOW_RATIO : 1);
         const targetId = puppet.activeNavTargetId ?? puppet.errands.current()?.targetId;

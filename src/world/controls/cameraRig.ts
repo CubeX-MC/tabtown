@@ -14,8 +14,6 @@ export interface ViewMode {
   isFirstPerson: boolean;
   isLocked: boolean;
 }
-export const DIST_MIN = 3;
-export const DIST_MAX = 52;
 export const THIRD_PERSON_DIST = 4.2;
 const EYE_Y = 1.52;
 const CROUCH_DROP = 0.34;

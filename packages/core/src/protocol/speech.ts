@@ -2,7 +2,7 @@ import { stripThinking } from '../thinking.js';
 
 /**
  * Public speech sanitizer (pure). Lives in protocol/ so protocol/ never imports agent/.
- * `agent/toolParser.ts` re-exports `cleanAgentSpeech` from here.
+ * Re-exported directly from the package root.
  */
 const SPEECH_JSON_KEYS = 'tool|args|text|speech|choiceIndex|thought|episode|importance|predictionError';
 const SPEECH_JSON_LEAK_RE = new RegExp(`^[{\\[]|[{}\\[\\]]\\s*["“”]?(?:${SPEECH_JSON_KEYS})|["“”]?(?:${SPEECH_JSON_KEYS})["“”]\\s*[:：]`, 'i');

@@ -1,7 +1,7 @@
 import { hkdf } from '@noble/hashes/hkdf.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex, hexToBytes, utf8ToBytes } from '@noble/hashes/utils.js';
-import { fromBase64, toBase64 } from '../state/base64';
+import { base64ToBytes as fromBase64, bytesToBase64 as toBase64 } from '../../packages/core/src/protocol/base64';
 
 /**
  * 同一身份的设备之间的私有频道。

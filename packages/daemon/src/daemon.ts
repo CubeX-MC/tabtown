@@ -219,8 +219,12 @@ import {
   createOutputClaimCoordinator,
   OUTPUT_CLAIM_WINDOW_MS,
   type OutputClaimCoordinator,
-  createOutputClaim,
-  toClaimReceiptRecord,
+  artifactMutatePayload,
+  planOutputClaimReceipt,
+  outputClaimReceiptKeysToPrune,
+  redeemOutputClaim,
+  toConvSignalPayload,
+  sessionConvSignalPayload,
   artifactProductionView,
   artifactCapabilityTags,
   resolveArtifactTraits,
@@ -1287,12 +1291,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       ? pos
       : [...remoteActors.values()].find((a) => a.actorId === session.partnerId)?.pos;
     const bye = mind.conversation.tick(at, pos, partnerPos);
-    if (bye && bye.reason !== 'idle_timeout') {
-      emit({
-        type: 'conv_signal', signal: 'bye', sessionId: bye.sessionId,
-        fromActorId: actorId, toActorId: bye.partnerId, ...(bye.reason ? { reason: bye.reason } : {}),
-      });
-    }
+    if (bye && bye.reason !== 'idle_timeout') emit(toConvSignalPayload(actorId, bye));
   };
   /** Advance an active goto errand by one tick (called by the transform/nav timer or deterministically in tests). */
   const stepNavigation = (at = now()): void => {
@@ -1474,11 +1473,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const pruneArtifactClaimReceipts = (chunk: ChunkKey, artifactId: string): boolean => {
     const doc = ensureChunkDoc(chunk);
     const states = doc.getMap<unknown>('artifactStates');
-    const doomed: string[] = [];
-    for (const [key, raw] of states.entries()) {
-      const env = raw as SignedEnvelope<ArtifactStateRecord>;
-      if (env?.payload?.artifactId === artifactId && env.payload.claimOutput) doomed.push(key);
-    }
+    const doomed = outputClaimReceiptKeysToPrune(states.entries(), artifactId);
     if (!doomed.length) return false;
     doc.transact(() => {
       for (const key of doomed) states.delete(key);
@@ -1487,47 +1482,36 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
   /** Persist a claim-only receipt; it never mutates production or the actor's state snapshot. */
   const writeArtifactClaimReceipt = (chunk: ChunkKey, artifact: SemanticArtifact, batchId: string) => {
-    const claim = createOutputClaim(peerId, batchId, now());
     const doc = ensureChunkDoc(chunk);
     const states = doc.getMap<unknown>('artifactStates');
-    const stale: string[] = [];
-    for (const [key, raw] of states.entries()) {
-      const env = raw as SignedEnvelope<ArtifactStateRecord>;
-      const p = env?.payload;
-      if (p?.claimOutput && p.artifactId === artifact.artifactId && p.actorPeerId === peerId && p.claimOutput.batchId === batchId) stale.push(key);
-    }
-    if (stale.length) doc.transact(() => { for (const key of stale) states.delete(key); });
-    writeChunkRecord(chunk, 'artifactStates', toClaimReceiptRecord(artifact, claim));
-    return claim;
+    const plan = planOutputClaimReceipt({
+      artifact,
+      actorId: peerId,
+      batchId,
+      now: now(),
+      existing: states.entries(),
+    });
+    if (plan.staleKeys.length) doc.transact(() => { for (const key of plan.staleKeys) states.delete(key); });
+    writeChunkRecord(chunk, 'artifactStates', plan.record);
+    return plan.claim;
   };
   const redeemOutputBatchForSelf = (artifact: SemanticArtifact, batchId: string): boolean => {
     const current = artifacts.get(artifact.artifactId) ?? artifact;
-    const base = withResolvedPhysics(current);
-    const tnow = now();
-    if (claimableOutputOf(base, tnow)?.batchId !== batchId) return false;
-    const result = applyArtifactAction(base, inventory, 'take_output', tnow, {
-      actorPeerId: peerId,
+    const redemption = redeemOutputClaim({
+      artifact: current,
+      inventory,
+      actorId: peerId,
       actorName: displayName,
       batchId,
-    });
-    if (!result.ok || !result.changed) return false;
-    inventory = result.inventory;
-    artifacts.set(result.artifact.artifactId, result.artifact);
-    writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(result.artifact, peerId));
-    pruneArtifactClaimReceipts(currentChunk, result.artifact.artifactId);
-    emit({
-      type: 'artifact_mutate',
-      artifactId: result.artifact.artifactId,
-      actionVerb: result.artifact.lastActionVerb ?? 'take',
-      newStateText: result.artifact.stateText,
-      ...(result.artifact.activityKind ? { activityKind: result.artifact.activityKind } : {}),
-      ...(result.artifact.traits?.length ? { traits: result.artifact.traits } : {}),
-      ...(result.artifact.interactionRadius !== undefined ? { interactionRadius: result.artifact.interactionRadius } : {}),
-      ...(result.artifact.production ? { production: result.artifact.production } : {}),
-      ...(result.artifact.station ? { station: result.artifact.station } : {}),
-      lastActorName: displayName,
       chunk: currentChunk,
+      now: now(),
     });
+    if (!redemption) return false;
+    inventory = redemption.inventory;
+    artifacts.set(redemption.artifact.artifactId, redemption.artifact);
+    writeChunkRecord(currentChunk, 'artifactStates', redemption.stateRecord);
+    pruneArtifactClaimReceipts(currentChunk, redemption.artifact.artifactId);
+    emit(redemption.event);
     scheduleCitizenSave();
     return true;
   };
@@ -3150,11 +3134,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           ...(sig.reason ? { reason: sig.reason } : {}),
         }, now(), actorId);
         if (result.reply) {
-          emit({
-            type: 'conv_signal', signal: result.reply.signal, sessionId: result.reply.sessionId,
-            fromActorId: actorId, toActorId: sig.fromActorId,
-            ...(result.reply.reason ? { reason: result.reply.reason } : {}),
-          });
+          emit(toConvSignalPayload(actorId, result.reply));
         }
         return;
       }
@@ -3725,19 +3705,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     artifacts.set(updated.artifactId, updated);
     writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
     if (updated.creatorPeerId !== peerId) recordPeerWitness(updated.creatorPeerId, peerId, 'restore_or_mutate');
-    const env = emit({
-      type: 'artifact_mutate',
-      artifactId: updated.artifactId,
+    const env = emit(artifactMutatePayload(updated, currentChunk, {
       actionVerb: updated.lastActionVerb ?? action,
-      newStateText: updated.stateText,
-      ...(updated.activityKind ? { activityKind: updated.activityKind } : {}),
-      ...(updated.traits?.length ? { traits: updated.traits } : {}),
-      ...(updated.interactionRadius !== undefined ? { interactionRadius: updated.interactionRadius } : {}),
-      ...(updated.production ? { production: updated.production } : {}),
-      ...(updated.station ? { station: updated.station } : {}),
       lastActorName: displayName,
-      chunk: currentChunk,
-    });
+    }));
     if (action === 'play_piano') {
       const phrase = String(outcome.detail?.phrase ?? 'C4 E4 G4 C5');
       emitSound('piano', updated.artifactId, updated.pos ?? pos, PIANO_HEAR_RANGE_M, phrase.slice(0, 48));
@@ -3906,20 +3877,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (result.artifact.creatorPeerId !== peerId) {
           recordPeerWitness(result.artifact.creatorPeerId, peerId, 'restore_or_mutate');
         }
-        const env = emit({
-          type: 'artifact_mutate',
-          artifactId: result.artifact.artifactId,
+        const env = emit(artifactMutatePayload(result.artifact, currentChunk, {
           actionVerb: result.artifact.lastActionVerb ?? requestedArtifactAction,
-          newStateText: result.artifact.stateText,
-          ...(result.artifact.activityKind ? { activityKind: result.artifact.activityKind } : {}),
-          ...(result.artifact.traits?.length ? { traits: result.artifact.traits } : {}),
-          ...(result.artifact.interactionRadius !== undefined ? { interactionRadius: result.artifact.interactionRadius } : {}),
-          ...(result.artifact.production ? { production: result.artifact.production } : {}),
-          ...(result.artifact.station ? { station: result.artifact.station } : {}),
           ...(attachedClaim ? { attachedClaim } : {}),
           lastActorName: displayName,
-          chunk: currentChunk,
-        });
+        }));
         eventSeq = env.seq;
         sendTransformNow();
       }
@@ -4682,17 +4644,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (isWebRtc) {
           writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(res.artifact, peerId, attachedClaim));
         }
-        const env = emit({
-          type: 'artifact_mutate',
-          artifactId: res.artifact.artifactId,
+        const env = emit(artifactMutatePayload(res.artifact, currentChunk, {
           actionVerb: res.artifact.lastActionVerb ?? 'update',
-          newStateText: res.artifact.stateText,
           activityKind: nextKind,
           lastActorName: displayName,
-          ...(args.microGeo !== undefined && { microGeo: res.artifact.microGeo }),
+          ...(args.microGeo !== undefined ? { microGeo: res.artifact.microGeo } : {}),
           ...(attachedClaim ? { attachedClaim } : {}),
-          chunk: currentChunk,
-        });
+        }));
         return { ok: true, eventSeq: env.seq, data: { artifact: res.artifact, witnessed: res.witnessed } };
       }
       case 'transfer_artifact': {
@@ -5936,66 +5894,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         rememberEvent('sit', `Sat on ${target.name}`, 3);
         return { ok: true, data: { pose, artifactId: target.artifactId } };
       }
-      case 'toggle_lamp': {
-        const artifactId = String(args.artifactId ?? '');
-        const art = findArtifact(artifactId);
-        if (!art || art.propKind !== 'lamp') return { ok: false, error: 'lamp_not_found' };
-        if (artifactDistance(art, peerId) > 6) return { ok: false, error: 'too_far' };
-        const nextLit = art.activityKind === 'off' || art.stateText === 'off';
-        const updated = withResolvedPhysics({
-          ...art,
-          activityKind: nextLit ? 'lit' : 'off',
-          stateText: nextLit ? 'lit' : 'off',
-          lastActionVerb: nextLit ? 'light' : 'dim',
-          lastMutatedAt: now(),
-          lastActorName: displayName.slice(0, 24),
-        });
-        artifacts.set(updated.artifactId, updated);
-        if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
-        const env = emit({ type: 'artifact_mutate', artifactId: updated.artifactId, actionVerb: updated.lastActionVerb!, newStateText: updated.stateText, activityKind: updated.activityKind, lastActorName: displayName, chunk: currentChunk });
-        rememberEvent('toggle_lamp', `${nextLit ? 'Lit' : 'Dimmed'} lamp ${updated.artifactId}`, 3);
-        return { ok: true, eventSeq: env.seq, data: { artifactId: updated.artifactId, lit: nextLit } };
-      }
-      case 'wish_fountain': {
-        const artifactId = String(args.artifactId ?? '');
-        const art = findArtifact(artifactId);
-        if (!art || art.propKind !== 'fountain') return { ok: false, error: 'fountain_not_found' };
-        if (artifactDistance(art, peerId) > 6) return { ok: false, error: 'too_far' };
-        const updated = withResolvedPhysics({
-          ...art,
-          lastActionVerb: 'wish',
-          stateText: 'Made a wish at the plaza fountain',
-          lastMutatedAt: now(),
-          lastActorName: displayName.slice(0, 24),
-        });
-        artifacts.set(updated.artifactId, updated);
-        if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
-        const env = emit({ type: 'artifact_mutate', artifactId: updated.artifactId, actionVerb: 'wish', newStateText: updated.stateText, lastActorName: displayName, chunk: currentChunk });
-        rememberEvent('wish_fountain', 'Made a wish at the fountain', 4);
-        return { ok: true, eventSeq: env.seq, data: { artifactId: updated.artifactId } };
-      }
-      case 'play_piano': {
-        const artifactId = String(args.artifactId ?? '');
-        const art = findArtifact(artifactId);
-        if (!art || (art.catalogId !== 'upright_piano' && art.propKind !== 'piano')) return { ok: false, error: 'piano_not_found' };
-        if (artifactDistance(art, peerId) > 4.5) return { ok: false, error: 'too_far' };
-        const phrase = String(args.phrase ?? 'C4 E4 G4 C5').trim().slice(0, 80) || 'C4 E4 G4 C5';
-        const spot = art.pos ?? pos;
-        const updated = withResolvedPhysics({
-          ...art,
-          activityKind: 'music',
-          lastActionVerb: 'play',
-          stateText: `Played on the street piano: ${phrase}`.slice(0, 120),
-          lastMutatedAt: now(),
-          lastActorName: displayName.slice(0, 24),
-        });
-        artifacts.set(updated.artifactId, updated);
-        if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
-        const env = emit({ type: 'artifact_mutate', artifactId: updated.artifactId, actionVerb: 'play', newStateText: updated.stateText, activityKind: 'music', lastActorName: displayName, chunk: currentChunk });
-        emitSound('piano', updated.artifactId, spot, PIANO_HEAR_RANGE_M, phrase.slice(0, 48));
-        rememberEvent('play_piano', `Played piano: ${phrase}`, 4);
-        return { ok: true, eventSeq: env.seq, data: { artifactId: updated.artifactId, phrase } };
-      }
       case 'record_memory': {
         const summary = stripThinking(String(args.summary ?? '')).trim().slice(0, 200);
         if (!summary) return { ok: false, error: 'empty_summary' };
@@ -6113,10 +6011,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       for (const c of chunks) ensureChunkDoc(c);
       mind.conversation.setOnTimeout((session) => {
-        emit({
-          type: 'conv_signal', signal: 'bye', sessionId: session.sessionId,
-          fromActorId: actorId, toActorId: session.partnerId, reason: 'idle_timeout',
-        });
+        emit(sessionConvSignalPayload(actorId, session, 'bye', 'idle_timeout'));
       });
       await opts.transport.start();
       opts.transport.setChunks(currentChunk, chunks);

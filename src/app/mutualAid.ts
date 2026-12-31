@@ -216,5 +216,3 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
     dispose,
   };
 };
-
-export type MutualAid = ReturnType<typeof createMutualAid>;

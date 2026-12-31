@@ -2,7 +2,7 @@ import { Canvas } from '@react-three/fiber';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import * as THREE from 'three';
 import { patchTown, useTownStore } from '../state/useTownStore';
-import { PerfSampler } from '../ui/PerfHud';
+import { PerfSampler } from '../state/perfSampler';
 import { AmbientAudioDriver } from './AmbientAudioDriver';
 import { AmbientMotes } from './AmbientMotes';
 import { AnimalsLayer } from './AnimalsLayer';

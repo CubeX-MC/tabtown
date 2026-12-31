@@ -141,5 +141,3 @@ export const createOwnDevices = (stored: StoredDevices, deps: OwnDevicesDeps) =>
     },
   };
 };
-
-export type OwnDevices = ReturnType<typeof createOwnDevices>;

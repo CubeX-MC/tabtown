@@ -11,7 +11,7 @@ import { decodeDeviceCode, deviceLink, encodeDeviceCode, takeDeviceCode } from '
 import { sessionDeviceId } from '../src/crypto/device';
 import { createIdentity } from '../src/crypto/identity';
 import { generateSecretKeyHex } from '../src/crypto/signing';
-import { createMqttRelay, createPacketReader, mqttPackets } from '../src/net/mqttRelay';
+import { createMqttRelay, createPacketReader, mqttPackets } from '../packages/core/src/net/mqttRelay';
 import { isOpposed, opinionOf, priorityFor, type Subscription } from '../src/net/policy';
 import { createSelfCipher, selfSyncTopic } from '../src/net/selfSync';
 import { createTrustNetwork } from '../src/net/trust';

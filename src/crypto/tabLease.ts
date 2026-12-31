@@ -4,8 +4,6 @@
  */
 import type { PeerId } from '../types/protocol';
 
-export type TabLeaseMode = 'active' | 'conflict' | 'observer' | 'guest';
-
 interface LeaseMsg {
   type: 'ping' | 'alive' | 'takeover' | 'release';
   masterId: PeerId;
