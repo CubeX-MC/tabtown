@@ -1,5 +1,5 @@
 import type { PeerId } from '../adapters/index.js';
-import { cleanAgentSpeech } from '../agent/toolParser.js';
+import { cleanAgentSpeech } from './speech.js';
 import {
   makeOutputBatchId,
   outputClaimWinnerFor,

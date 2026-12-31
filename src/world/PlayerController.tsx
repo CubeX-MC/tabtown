@@ -18,7 +18,7 @@ import { attachFreePointer } from './controls/freePointer';
 import { attachKeyboard } from './controls/keyboard';
 import { attachLockedMouse } from './controls/lockedMouse';
 import { createPicker, type Picker } from './controls/picker';
-import { resolveCrosshairTarget, type CrosshairTarget } from './crosshairTarget';
+import { resolveCrosshairTarget, type CrosshairActorInput, type CrosshairTarget, type Ray3 } from './crosshairTarget';
 import { clampOverviewAltitude, clampOverviewPitch, formatDirectArtifactHint, OVERVIEW_Y_MAX, OVERVIEW_Y_MIN } from './directActions';
 import { pointer } from './pointer';
 import { heightAt } from './relief';
@@ -74,6 +74,31 @@ const formatCrosshairHint = (target: CrosshairTarget | null, peerId: string): st
     case 'node':
       return t('左键 采集');
   }
+};
+
+/** P3.1：准星每帧复用的射线与角色输入，消除每帧 actors.map / 临时对象分配 */
+const rayScratch: Ray3 = { origin: { x: 0, y: 0, z: 0 }, direction: { x: 0, y: 0, z: 0 } };
+const actorSlots: CrosshairActorInput[] = [];
+const actorInputs: CrosshairActorInput[] = [];
+const fillActorInputs = (): CrosshairActorInput[] => {
+  actorInputs.length = 0;
+  let n = 0;
+  for (const a of actors.values()) {
+    let slot = actorSlots[n];
+    if (!slot) {
+      slot = { id: '', name: '', pos: { x: 0, y: 0, z: 0 } };
+      actorSlots[n] = slot;
+    }
+    slot.id = a.id;
+    slot.name = a.name;
+    slot.pos = a.pos;
+    slot.vitalState = a.vitalState;
+    slot.hp = a.hp;
+    slot.kind = a.kind;
+    actorInputs.push(slot);
+    n += 1;
+  }
+  return actorInputs;
 };
 
 export const PlayerController = () => {
@@ -283,21 +308,18 @@ export const PlayerController = () => {
       picker.current?.aimCenter();
       raycaster.setFromCamera(centerNdc, camera);
       const st = useTownStore.getState();
+      const ray = rayScratch;
+      ray.origin.x = raycaster.ray.origin.x;
+      ray.origin.y = raycaster.ray.origin.y;
+      ray.origin.z = raycaster.ray.origin.z;
+      ray.direction.x = raycaster.ray.direction.x;
+      ray.direction.y = raycaster.ray.direction.y;
+      ray.direction.z = raycaster.ray.direction.z;
       const target = resolveCrosshairTarget({
-        ray: {
-          origin: { x: raycaster.ray.origin.x, y: raycaster.ray.origin.y, z: raycaster.ray.origin.z },
-          direction: { x: raycaster.ray.direction.x, y: raycaster.ray.direction.y, z: raycaster.ray.direction.z },
-        },
+        ray,
         playerPos: self.pos,
         artifacts: st.artifacts,
-        actors: [...actors.values()].map((a) => ({
-          id: a.id,
-          name: a.name,
-          pos: a.pos,
-          vitalState: a.vitalState,
-          hp: a.hp,
-          kind: a.kind,
-        })),
+        actors: fillActorInputs(),
         crops: st.crops,
         animals: st.animals,
         containers: st.containers,

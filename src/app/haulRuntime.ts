@@ -14,6 +14,7 @@ import {
 import type { ActorVitals } from '../../packages/core/src/protocol/vitals';
 import type { PeerId, SemanticArtifact } from '../types/protocol';
 import type { HaulLease } from '../types/protocol';
+import { artifactSpatialIndexOf, queryArtifactIndices } from '../state/artifactSpatialIndex';
 import { heightAt } from '../world/relief';
 
 export const HAUL_ROT_STEP_RAD = Math.PI / 4; // 45°
@@ -155,6 +156,8 @@ export const colliderSamplePoints = (
 };
 
 /** Check whether a non-building artifact's rotated footprint touches any solid building wall. */
+const haulBlockCandidates: number[] = [];
+
 export const checkHaulPlacementBlocked = (
   artifact: SemanticArtifact,
   x: number,
@@ -164,11 +167,18 @@ export const checkHaulPlacementBlocked = (
 ): boolean => {
   if (artifact.buildingKind) return false;
   const pts = colliderSamplePoints(artifact, x, z, rot);
-  for (const other of allArtifacts) {
-    if (!other.buildingKind || !other.pos || other.artifactId === artifact.artifactId || other.dismantled) continue;
-    const bCol = resolveArtifactCollider(other);
-    if (!bCol.solid || bCol.shape !== 'obb') continue;
-    for (const [px, pz, pr] of pts) {
+  // P3.1：按预览采样点查空间网格。建筑外接圆半径不超过 maxSolidBuildingRadius，
+  // 因此以 (pr + maxR) 为半径的查询必为精确命中的超集；随后逐一做与原来相同的精确 OBB 判定。
+  const index = artifactSpatialIndexOf(allArtifacts);
+  const reach = index.maxSolidBuildingRadius;
+  if (reach <= 0) return false;
+  for (const [px, pz, pr] of pts) {
+    queryArtifactIndices(index, px, pz, pr + reach, haulBlockCandidates);
+    for (const idx of haulBlockCandidates) {
+      const other = index.source[idx]!;
+      if (!other.buildingKind || !other.pos || other.artifactId === artifact.artifactId || other.dismantled) continue;
+      const bCol = resolveArtifactCollider(other);
+      if (!bCol.solid || bCol.shape !== 'obb') continue;
       if (resolveCircleVsOBB(px, pz, pr, other.pos.x, other.pos.z, bCol.halfW, bCol.halfD, bCol.rot).hit) {
         return true;
       }

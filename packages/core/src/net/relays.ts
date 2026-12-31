@@ -4,7 +4,8 @@ import type { RelayClient, RelayKind } from './relaySocket.js';
 import { createTrackerRelay } from './trackerRelay.js';
 import type { TransportPlatformAdapter } from './types.js';
 
-export const DEFAULT_APP_ID = 'symbiotic-town-v2';
+// Defined in protocol/world.ts (protocol/ must not import net/). Re-exported for compatibility.
+export { DEFAULT_APP_ID } from '../protocol/world.js';
 export const DEFAULT_ROOM_ID = 'town';
 
 const ROOM_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;

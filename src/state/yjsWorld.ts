@@ -83,6 +83,10 @@ interface ChunkDoc {
   firewall: ChunkFirewall;
   view: ChunkView;
   openedAt: number;
+  /** 每次文档（远端/本地/落盘载入）或验签结果变化时递增 */
+  dirtyRevision: number;
+  /** 上次投影时所对应的 dirtyRevision；不一致即为变脏，需重新组合 */
+  projectedRevision: number;
 }
 
 export interface Restoration {
@@ -124,13 +128,12 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
   const chunks = new Map<ChunkKey, ChunkDoc>();
   /** Serializes open/close lifecycle work per chunk key. */
   const chunkLocks = new Map<ChunkKey, Promise<void>>();
-  /** 自上次重建视图以来文档发生变化的区块；只重建这些区块，其余保留旧引用 */
-  const dirtyChunks = new Set<ChunkKey>();
   const syncFrames = createSyncFrameReassembler();
   const restoring = new Map<string, { link: AuthedLink; chunk: ChunkKey; ids: Set<string>; isCarrier: boolean }>();
   const asked = new Set<string>(); // 主动向“见闻”持有者索取过的 区块|节点
 
-  const readView = (doc: Y.Doc, chunk: ChunkKey, allOpenArtifacts?: readonly SemanticArtifact[]): ChunkView => {
+  /** 非地标切片（props/notes/artifacts/…）；landmarks 由 readLandmarkSlice 单独计算 */
+  const readChunkSlices = (doc: Y.Doc, chunk: ChunkKey): ChunkView => {
     const entries = (name: Collection) => doc.getMap<unknown>(name).entries();
     const notesOf = (name: NoteCollection) =>
       readRecords(entries(name), isBulletinNote, (n) => n.authorPeerId, verifier).sort(byNewest).slice(0, CORE_SOFT_CAPS.notes);
@@ -215,71 +218,94 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       crops: composeCropPlots(readRecords(entries('crops'), isCropPlotRecord, (c) => c.authorPeerId, verifier), chunk),
       animals: composeAnimals(readRecords(entries('animals'), isAnimalRecord, (a) => a.authorPeerId, verifier), chunk),
       relics: readRecords(entries('relics'), isMediaRelicMeta, (r) => r.authorId, verifier),
-      landmarks: (() => {
-        const seedArts = cachedSeedArtifacts(chunk);
-        const stored = readLandmarksFromDoc(doc, {
-          seeds: [...seedLandmarksFromArtifacts(seedArts, chunk), ...naturalWonderLandmarks(chunk)],
-          // Every open chunk contributes its latest composed artifacts so a landmark whose
-          // linked artifact moved across a 64m boundary (or was dismantled elsewhere) still
-          // resolves its single live position/status.
-          artifacts: allOpenArtifacts ?? composedArtifacts,
-          verifyEnv: (env) => verifier.check(env) === true,
-        });
-        // Older peers may not have persisted a base landmark with an artifact. Project any
-        // eligible durable artifact on demand so remote artifact_create still enters the landmark index.
-        const known = new Set(stored.map((l) => l.id));
-        const projected: SemanticLandmark[] = [];
-        for (const artifact of composedArtifacts) {
-          if (!artifact.pos || known.has(artifact.artifactId) || !isLandmarkEligible(artifact)) continue;
-          const base = artifactToLandmarkBase(artifact, chunk, { source: 'built' });
-          if (!base) continue;
-          projected.push({
-            id: base.id,
-            kind: base.kind,
-            chunk: base.chunk,
-            pos: { ...artifact.pos },
-            ...(base.ownerId ? { ownerId: base.ownerId } : {}),
-            source: base.source,
-            canonical_name: base.initialName ?? null,
-            aliases: {},
-            named_by: base.initialName ? (base.namedBy ?? null) : null,
-            named_at: base.initialName ? (base.namedAt ?? null) : null,
-            status: artifact.dismantled ? 'destroyed' : 'active',
-            ...(artifact.dismantled ? { destroyed_at: artifact.lastMutatedAt, ruin_pos: { ...artifact.pos } } : {}),
-            updated_at: artifact.lastMutatedAt || artifact.createdAt,
-            projected: true,
-          });
-        }
-        return [...stored, ...projected];
-      })(),
+      landmarks: [],
     };
   };
 
-  const rebuildViews = (onlyDirty = true) => {
-    const targets = [...chunks.entries()].filter(([key]) => !onlyDirty || dirtyChunks.has(key));
-    if (!targets.length) {
-      dirtyChunks.clear();
-      return;
+  /**
+   * 地标切片：持久化地标 base（命名优先）+ 自动投影。
+   * 坐标/状态以所有打开区块的 live artifact 为单一来源；跨 64m 的覆盖在 allLandmarks 读取时叠加。
+   */
+  const readLandmarkSlice = (
+    doc: Y.Doc,
+    chunk: ChunkKey,
+    composedArtifacts: readonly SemanticArtifact[],
+    allOpenArtifacts: readonly SemanticArtifact[],
+  ): SemanticLandmark[] => {
+    const seedArts = cachedSeedArtifacts(chunk);
+    const stored = readLandmarksFromDoc(doc, {
+      seeds: [...seedLandmarksFromArtifacts(seedArts, chunk), ...naturalWonderLandmarks(chunk)],
+      // Every open chunk contributes its latest composed artifacts so a landmark whose
+      // linked artifact moved across a 64m boundary (or was dismantled elsewhere) still
+      // resolves its single live position/status.
+      artifacts: allOpenArtifacts,
+      verifyEnv: (env) => verifier.check(env) === true,
+    });
+    // Older peers may not have persisted a base landmark with an artifact. Project any
+    // eligible durable artifact on demand so remote artifact_create still enters the landmark index.
+    const known = new Set(stored.map((l) => l.id));
+    const projected: SemanticLandmark[] = [];
+    for (const artifact of composedArtifacts) {
+      if (!artifact.pos || known.has(artifact.artifactId) || !isLandmarkEligible(artifact)) continue;
+      const base = artifactToLandmarkBase(artifact, chunk, { source: 'built' });
+      if (!base) continue;
+      projected.push({
+        id: base.id,
+        kind: base.kind,
+        chunk: base.chunk,
+        pos: { ...artifact.pos },
+        ...(base.ownerId ? { ownerId: base.ownerId } : {}),
+        source: base.source,
+        canonical_name: base.initialName ?? null,
+        aliases: {},
+        named_by: base.initialName ? (base.namedBy ?? null) : null,
+        named_at: base.initialName ? (base.namedAt ?? null) : null,
+        status: artifact.dismantled ? 'destroyed' : 'active',
+        ...(artifact.dismantled ? { destroyed_at: artifact.lastMutatedAt, ruin_pos: { ...artifact.pos } } : {}),
+        updated_at: artifact.lastMutatedAt || artifact.createdAt,
+        projected: true,
+      });
     }
-    // First pass composes artifacts per dirty chunk; then merge all open chunks and
-    // re-read dirty views with the full open-artifact set for landmark single-source coordinates.
-    const preliminary = new Map<ChunkKey, ChunkView>();
-    for (const [key, entry] of targets) preliminary.set(key, readView(entry.doc, key));
+    return [...stored, ...projected];
+  };
+
+  /**
+   * 仅重建 dirtyRevision 与投影版本不一致的区块（64ms 合并窗口内）。
+   * 未变脏的区块保留上次缓存的 view 对象与其中的数组引用，不再重新组合。
+   */
+  const rebuildViews = () => {
+    const targets = [...chunks.entries()].filter(([, entry]) => entry.projectedRevision !== entry.dirtyRevision);
+    if (!targets.length) return;
+    // 1) 变脏区块逐个组合非地标切片；版本号在组合前记录，组合期间新增的变更仍会保持脏状态
+    const revisions = new Map<ChunkKey, number>();
+    const slices = new Map<ChunkKey, ChunkView>();
+    for (const [key, entry] of targets) {
+      revisions.set(key, entry.dirtyRevision);
+      slices.set(key, readChunkSlices(entry.doc, key));
+    }
+    // 2) 合并所有打开区块的 artifacts（未变脏区块取缓存引用），供地标单一坐标源使用
     const mergedArtifacts = new Map<string, SemanticArtifact>();
     for (const [key, entry] of chunks) {
-      for (const artifact of (preliminary.get(key) ?? entry.view).artifacts) {
+      for (const artifact of (slices.get(key) ?? entry.view).artifacts) {
         const prev = mergedArtifacts.get(artifact.artifactId);
         if (!prev || artifact.lastMutatedAt >= prev.lastMutatedAt) mergedArtifacts.set(artifact.artifactId, artifact);
       }
     }
     const allOpenArtifacts = [...mergedArtifacts.values()];
+    // 3) 地标与过滤：摆件必须存放在其坐标所属的区块，防止借道别的区块绕过上限
     for (const [key, entry] of targets) {
-      const view = readView(entry.doc, key, allOpenArtifacts);
-      // 摆件必须存放在其坐标所属的区块，防止借道别的区块绕过上限
-      entry.view = { ...view, props: view.props.filter((p) => chunkAt(p.pos) === key), portals: view.portals.filter((a) => a.sourceChunk === key || a.targetChunk === key) };
+      const base = slices.get(key)!;
+      const landmarks = readLandmarkSlice(entry.doc, key, base.artifacts, allOpenArtifacts);
+      entry.view = {
+        ...base,
+        landmarks,
+        props: base.props.filter((p) => chunkAt(p.pos) === key),
+        portals: base.portals.filter((a) => a.sourceChunk === key || a.targetChunk === key),
+      };
+      entry.projectedRevision = revisions.get(key)!;
     }
-    dirtyChunks.clear();
   };
+
   const refreshScheduler = createCoalescedScheduler(REFRESH_DEBOUNCE_MS, () => {
     rebuildViews();
     onChange();
@@ -295,20 +321,20 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
   // 验签完成是异步的：此前重建过的区块要重新标脏，否则新通过验证的记录不会出现在视图里
   /** Invalid persisted entries discovered asynchronously are purged instead of lingering forever. */
   const purgeInvalidEntry = (env: SignedEnvelope<unknown>) => {
-    for (const [chunk, entry] of chunks) {
+    for (const entry of chunks.values()) {
       for (const name of ALL_COLLECTIONS) {
         const map = entry.doc.getMap<unknown>(name);
         for (const [id, raw] of map.entries()) {
           if (raw !== env) continue;
           entry.doc.transact(() => map.delete(id));
-          dirtyChunks.add(chunk);
+          entry.dirtyRevision += 1;
         }
       }
     }
     scheduleRefresh();
   };
   const verifier = createRecordVerifier(() => {
-    for (const key of chunks.keys()) dirtyChunks.add(key);
+    for (const entry of chunks.values()) entry.dirtyRevision += 1;
     scheduleRefresh();
   }, purgeInvalidEntry);
 
@@ -339,10 +365,12 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     const doc = new Y.Doc();
     const persistence = new IndexeddbPersistence(chunkDbName(chunk, roomId), doc);
     const firewall = createChunkFirewall(doc);
-    chunks.set(chunk, { doc, persistence, firewall, view: EMPTY_VIEW, openedAt: Date.now() });
-    dirtyChunks.add(chunk);
+    const entry: ChunkDoc = {
+      doc, persistence, firewall, view: EMPTY_VIEW, openedAt: Date.now(), dirtyRevision: 0, projectedRevision: -1,
+    };
+    chunks.set(chunk, entry);
     doc.on('update', (update: Uint8Array, origin: unknown) => {
-      dirtyChunks.add(chunk);
+      entry.dirtyRevision += 1;
       scheduleRefresh();
       if (origin === persistence) return; // 落盘数据载入后由 synced 统一对账
       const from = links().find((l) => l === origin);
@@ -355,7 +383,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     });
     persistence.once('synced', () => {
       if (chunks.get(chunk)?.persistence !== persistence) return;
-      dirtyChunks.add(chunk);
+      entry.dirtyRevision += 1;
       scheduleRefresh();
       shareVector(chunk, links());
     });
@@ -390,7 +418,6 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         const entry = chunks.get(chunk);
         if (!entry) return;
         chunks.delete(chunk);
-        dirtyChunks.delete(chunk);
         entry.firewall.destroy();
         await destroyEntry(entry);
       });
@@ -398,7 +425,6 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     const entry = chunks.get(chunk);
     if (!entry) return Promise.resolve();
     chunks.delete(chunk);
-    dirtyChunks.delete(chunk);
     entry.firewall.destroy();
     return runChunkExclusive(chunk, () => destroyEntry(entry));
   };

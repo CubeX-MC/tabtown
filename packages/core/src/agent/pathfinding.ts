@@ -6,6 +6,7 @@ import {
 } from '../protocol/collision.js';
 import type { SemanticLandmark } from '../protocol/landmarks.js';
 import { CHUNK_SIZE } from '../protocol/world.js';
+import { MinHeap } from './minHeap.js';
 
 /**
  * 2.5D chunked dynamic navigation cost map (XZ plane), build anti-self-seal clearance check,
@@ -451,6 +452,22 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
         markDirty(k, prev.x, prev.z);
       }
     },
+    /** Release all cached state for a chunk (obstacles + cost grid). Neighbours are marked dirty. */
+    dropChunk: (chunk: ChunkKey) => {
+      const hadObstacles = obstaclesByChunk.delete(chunk);
+      const hadGrid = grids.delete(chunk);
+      if (!hadObstacles && !hadGrid) return;
+      const [cx, cz] = parseChunk(chunk);
+      for (let dx = -1; dx <= 1; dx += 1) {
+        for (let dz = -1; dz <= 1; dz += 1) {
+          if (dx === 0 && dz === 0) continue;
+          const n = grids.get(`${cx + dx}_${cz + dz}`);
+          if (n) n.dirty = true;
+        }
+      }
+    },
+    /** Number of chunks currently holding obstacle lists or cost grids. */
+    cachedChunkCount: (): number => new Set([...obstaclesByChunk.keys(), ...grids.keys()]).size,
     costAt: (x: number, z: number, actorPeerId?: string) => sampleCell(x, z, actorPeerId).cost,
     /** Exact point collision against nearby solid obstacles (used by browser movement checks). */
     pointBlockerAt: (
@@ -512,15 +529,18 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
 
       const gScore = new Map<string, number>([[cellKey(sx, sz), 0]]);
       const cameFrom = new Map<string, [number, number]>();
-      const open: Array<{ ix: number; iz: number; f: number; g: number }> = [{ ix: sx, iz: sz, f: Math.hypot(gx - sx, gz - sz), g: 0 }];
+      interface OpenNode { ix: number; iz: number; f: number; g: number; seq: number }
+      // Min-heap ordered by (f, insertion seq). The insertion sequence reproduces the previous
+      // linear scan exactly: among equal f the earliest-inserted open node expands first.
+      const open = new MinHeap<OpenNode>((a, b) => a.f < b.f || (a.f === b.f && a.seq < b.seq));
+      let openSeq = 0;
+      open.push({ ix: sx, iz: sz, f: Math.hypot(gx - sx, gz - sz), g: 0, seq: openSeq++ });
       const closed = new Set<string>();
       let bestCostOverThreshold: number | undefined;
       let expanded = 0;
 
-      while (open.length && expanded < maxExpanded) {
-        let bestIdx = 0;
-        for (let k = 1; k < open.length; k += 1) if (open[k]!.f < open[bestIdx]!.f) bestIdx = k;
-        const cur = open.splice(bestIdx, 1)[0]!;
+      while (open.size > 0 && expanded < maxExpanded) {
+        const cur = open.pop()!;
         const ck = cellKey(cur.ix, cur.iz);
         if (closed.has(ck)) continue;
         closed.add(ck);
@@ -569,7 +589,7 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
           if (prev !== undefined && tentative >= prev) continue;
           gScore.set(nk, tentative);
           cameFrom.set(nk, [cur.ix, cur.iz]);
-          open.push({ ix: nx, iz: nz, g: tentative, f: tentative + Math.hypot(gx - nx, gz - nz) });
+          open.push({ ix: nx, iz: nz, g: tentative, f: tentative + Math.hypot(gx - nx, gz - nz), seq: openSeq++ });
         }
       }
 

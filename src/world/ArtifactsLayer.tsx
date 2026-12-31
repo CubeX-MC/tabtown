@@ -8,7 +8,7 @@
  * and properly `.dispose()` memoized geometries.
  */
 import { useFrame } from '@react-three/fiber';
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useId, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { applyFadeTint, computeFadeForProfile, hexToCss } from '../../packages/core/src/protocol/fading';
 import { discLabelColor, normalizeRelicForm, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
@@ -68,6 +68,34 @@ const ACTIVITY_GLOW_MAT = new THREE.MeshBasicMaterial({ color: '#ffb35c', transp
 
 const ARTIFACT_DETAIL_CULL_M = 45;
 
+// ---------- P3.4 Layer-level frame scheduler ----------
+// 各物件不再各自挂 useFrame：由 ArtifactsLayer 内唯一的 ArtifactFrameScheduler 统一驱动已注册的任务。
+
+interface ArtifactFrameState { clock: THREE.Clock; camera: THREE.Camera; }
+type ArtifactFrameTask = (state: ArtifactFrameState, dt: number) => void;
+const artifactFrameTasks = new Map<string, ArtifactFrameTask>();
+
+const ArtifactFrameScheduler = () => {
+  useFrame((state, dt) => {
+    for (const task of artifactFrameTasks.values()) task(state, dt);
+  });
+  return null;
+};
+
+/** 注册物件级帧任务：挂载时登记、卸载时注销；每帧调用的是最新渲染的闭包。 */
+const useArtifactFrame = (task: ArtifactFrameTask): void => {
+  const id = useId();
+  const latest = useRef(task);
+  latest.current = task;
+  useEffect(() => {
+    const run: ArtifactFrameTask = (state, dt) => latest.current(state, dt);
+    artifactFrameTasks.set(id, run);
+    return () => {
+      if (artifactFrameTasks.get(id) === run) artifactFrameTasks.delete(id);
+    };
+  }, [id]);
+};
+
 // ---------- 3D Media Furniture Components ----------
 
 const GramophoneNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: number; z: number }) => {
@@ -91,7 +119,7 @@ const GramophoneNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x
   const isPlaying = !!view?.isPlaying;
   const y = heightAt(liveX, liveZ);
 
-  useFrame(({ clock }, dt) => {
+  useArtifactFrame(({ clock }, dt) => {
     const t = clock.elapsedTime;
     if (discRef.current && isPlaying) discRef.current.rotation.y -= dt * 2.2;
     if (isPlaying) {
@@ -307,7 +335,7 @@ const ArtifactActivityFx = ({ kind, isCampfire }: { kind: ActivityKind; isCampfi
   const ring = useRef<THREE.Mesh>(null);
   const spark = useRef<THREE.Mesh>(null);
 
-  useFrame(({ clock }) => {
+  useArtifactFrame(({ clock }) => {
     const t = clock.elapsedTime;
     if (kind === 'brew' || kind === 'cook') {
       puffs.current.forEach((m, i) => {
@@ -436,6 +464,18 @@ const BreadCluster = memo(({ count, position }: { count: number; position: reado
  * a live percentage pill while baking, and permanent hot-bread meshes on the surface.
  * Uses pure timestamp state; zero Yjs tick writes.
  */
+const PRODUCTION_TIMED_REFRESH_MS = 100;
+const PRODUCTION_IDLE_REFRESH_MS = 1000;
+interface ProductionCacheEntry {
+  production: SemanticArtifact['production'];
+  station: SemanticArtifact['station'];
+  mutatedAt: number | undefined;
+  activity: SemanticArtifact['activityKind'];
+  catalogId: SemanticArtifact['catalogId'];
+  view: ReturnType<typeof artifactProductionView>;
+  at: number;
+}
+
 const CookingFeedback = memo(({
   artifact,
   isCookingSurface,
@@ -456,10 +496,36 @@ const CookingFeedback = memo(({
   const breadPosition: readonly [number, number, number] = artifact.catalogId === 'cooking_stove'
     ? [0, 0.84, 0]
     : [-0.2, 0.72, 0];
+  // P3.4：生产视图只在生产/状态时间戳变化时重算；仍处于计时窗口（燃烧/烘焙）时按 100ms 刷新，
+  // 其余情况 1s 兜底刷新。避免每帧调用会分配数组的 artifactProductionView。
+  const productionCache = useRef<ProductionCacheEntry | null>(null);
 
-  useFrame(({ clock }) => {
+  useArtifactFrame(({ clock }) => {
     const now = Date.now();
-    const production = artifactProductionView(artifact, now);
+    let entry = productionCache.current;
+    const changed = !entry
+      || entry.production !== artifact.production
+      || entry.station !== artifact.station
+      || entry.mutatedAt !== artifact.lastMutatedAt
+      || entry.activity !== artifact.activityKind
+      || entry.catalogId !== artifact.catalogId;
+    const lastBakedAt = artifact.production?.lastBakedAt;
+    const bakeWindowOpen = lastBakedAt !== undefined && now - lastBakedAt >= 0 && now - lastBakedAt < BAKE_BREAD_RECIPE.workMs;
+    const timeDriven = !!entry && (entry.view.burning || entry.view.baking || bakeWindowOpen);
+    const age = entry ? now - entry.at : Infinity;
+    if (!entry || changed || (timeDriven && age >= PRODUCTION_TIMED_REFRESH_MS) || age >= PRODUCTION_IDLE_REFRESH_MS) {
+      entry = {
+        production: artifact.production,
+        station: artifact.station,
+        mutatedAt: artifact.lastMutatedAt,
+        activity: artifact.activityKind,
+        catalogId: artifact.catalogId,
+        view: artifactProductionView(artifact, now),
+        at: now,
+      };
+      productionCache.current = entry;
+    }
+    const production = entry.view;
     const bakeAge = production.lastBakedAt !== undefined ? now - production.lastBakedAt : Infinity;
     const bakingBread = bakeAge >= 0 && bakeAge < BAKE_BREAD_RECIPE.workMs;
     const hotSurface = (production.burning || production.baking || bakingBread) && isCookingSurface;
@@ -673,7 +739,7 @@ const ArtifactTotem = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x:
   const crystal = useRef<THREE.Mesh>(null);
   const halo = useRef<THREE.Mesh>(null);
   const sigil = useRef<THREE.Mesh>(null);
-  useFrame(({ clock, camera }) => {
+  useArtifactFrame(({ clock, camera }) => {
     if (Math.hypot(x - camera.position.x, z - camera.position.z) > ARTIFACT_DETAIL_CULL_M) return;
     const t = clock.elapsedTime + x * 0.7 + z * 0.3;
     if (crystal.current) {
@@ -713,6 +779,7 @@ export const ArtifactsLayer = () => {
   const props = useTownStore((s) => s.props);
   return (
     <>
+      <ArtifactFrameScheduler />
       {artifacts.map((a) => {
         const spot = a.parentKind === 'chunk_ground'
           ? a.pos

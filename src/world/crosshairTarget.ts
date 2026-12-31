@@ -4,6 +4,10 @@ import type { GroundItemRecord, PhysicalContainer, ResourceNode } from '../../pa
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import type { SemanticArtifact } from '../types/protocol';
+import { artifactSpatialIndexOf, queryArtifactIndices } from '../state/artifactSpatialIndex';
+
+/** 复用的候选下标缓冲（同步调用，无重入风险），避免每帧分配数组 */
+const artifactCandidates: number[] = [];
 
 export const CROSSHAIR_MAX_REACH_M = 4.5;
 export const CROSSHAIR_AIM_ASSIST_M = 0.28;
@@ -185,7 +189,13 @@ export const resolveCrosshairTarget = (input: {
   const distFromPlayer = (x: number, z: number) =>
     Math.hypot(x - input.playerPos.x, z - input.playerPos.z);
 
-  for (const a of input.artifacts) {
+  // P3.1：先用空间网格按玩家位置圈出可交互候选（半径取所有门控的上界），再做精确射线判定。
+  // 候选按原数组下标升序，保证与线性遍历的同距离平局裁决一致。
+  const artifactIndex = artifactSpatialIndexOf(input.artifacts);
+  const candidateReach = Math.max(maxReach + 2.2, artifactIndex.maxInteractionRadius);
+  queryArtifactIndices(artifactIndex, input.playerPos.x, input.playerPos.z, candidateReach, artifactCandidates, true);
+  for (const idx of artifactCandidates) {
+    const a = artifactIndex.source[idx]!;
     if (a.dismantled || a.parentKind !== 'chunk_ground' || !a.pos) continue;
     const dPlayer = distFromPlayer(a.pos.x, a.pos.z);
     if (isPortalKind(a)) {
