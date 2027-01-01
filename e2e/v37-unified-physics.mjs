@@ -184,11 +184,14 @@ try {
     });
     const inv = window.__town.debug().state.inventory.slots;
     const idx = inv.findIndex((s) => s?.kind === 'item' && s.relic?.title === 'Shelf Note');
+    const findShelf = () => window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_bookshelf');
+    // 先走到书架旁边，离得远放不进去
+    const spot = findShelf();
+    window.__town.self.pos.x = spot.pos.x + 0.6;
+    window.__town.self.pos.z = spot.pos.z;
     const put = window.__town.shelfInsert('sv_0_0_bookshelf', idx);
-    const shelf = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_bookshelf');
+    const shelf = findShelf();
     const cid = shelf?.station?.bookshelf?.slots?.find(Boolean)?.cid;
-    window.__town.self.pos.x = shelf.pos.x + 0.6;
-    window.__town.self.pos.z = shelf.pos.z;
     let guard = 0;
     while (guard < 40) {
       const live = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_bookshelf');

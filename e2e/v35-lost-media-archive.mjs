@@ -154,7 +154,8 @@ try {
   const lostCheck = await w.page.evaluate(async (cid) => {
     // Open tabtown-media-blobs directly and delete only this CID
     await new Promise((resolve, reject) => {
-      const req = indexedDB.open('tabtown-media-blobs', 1);
+      // 不写版本号：库升级过，写死旧版本会直接报错
+      const req = indexedDB.open('tabtown-media-blobs');
       req.onsuccess = () => {
         const tx = req.result.transaction('blobs', 'readwrite');
         tx.objectStore('blobs').delete(cid);
