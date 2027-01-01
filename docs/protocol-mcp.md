@@ -56,6 +56,23 @@ For conversation, send `say` with `text` and optional `targetActorId`, `targetNa
 
 > Notes: `mint_relic` and `MediaRelicMeta` accept only canonical forms `'book' | 'disc' | 'floppy'`; legacy `'cassette'` values are rejected (not normalized). The old per-verb TAP tool names are removed — calling them returns `unknown_tool`; use `artifact_action` with `{ artifactId, action, ... }`. Every haul packet (`start_haul`, `assist_haul`, `leave_haul`, `finish_haul`, `haul_pose`) must carry a matching `haulLease`.
 
+### Native durability contract (P8.4)
+
+`create_native` and `sponsor_native` return success only after the resident's owning chunk snapshot has reached disk and the citizen-state save has been attempted. A citizen-state save failure logs `[citizen] 状态保存失败`, but the chunk is already durable and the call still returns `ok: true`.
+
+- `create_native` success: `{ ok: true, eventSeq, data: { nativeId, persisted: true } }`.
+- `sponsor_native` success: `{ ok: true, eventSeq?, data: { nativeId, claimId, persisted: true } }` (`eventSeq` is omitted on the WebRTC path).
+- `gather_native` and `cosign_native` keep `{ ok: true, data: { nativeId } }`; once all co-signatures arrive, the born resident's chunk is flushed asynchronously.
+- If that chunk snapshot cannot be written, the call returns:
+
+```json
+{ "ok": false, "error": "persist_failed",
+  "data": { "nativeId": "native:…", "chunk": "0_0", "created": true, "persisted": false, "retry": "same_args" } }
+```
+
+  Sponsorship failures also include `claimId`. The resident already exists in memory and is broadcast, and the chunk store keeps retrying in the background. Call again with the **same arguments** to retry saving: while the result is still unpersisted, that original creation or sponsorship is reused, so neither the resident nor the claim/budget charge is duplicated. After a successful save the pending entry is cleared, so a later call with the same arguments creates a new resident or sponsorship subject to the normal registry and budget limits.
+- If the in-memory Y.Doc write fails the state-hash verification, the call returns `{ ok: false, error: "write_rejected" }` and does not broadcast.
+
 ---
 
 ## `tabtown` & `tabtown-daemon` CLI Reference

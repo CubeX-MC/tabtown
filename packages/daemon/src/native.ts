@@ -37,6 +37,8 @@ export interface NativeHostOptions {
   sense?: (native: NativeSwarmHarness) => NativeSensoryContext;
   trustOf: (peer: PeerId) => number;
   onSay?: (nativeId: NativeId, name: string, text: string, seq: number, ts: number) => void;
+  /** Optional hook after a resonance birth has been written into the chunk doc. */
+  onBorn?: (record: NativeRecord) => void;
   cradleAt: (propId: string) => Vec3 | null;
   others: () => Iterable<[PeerId, Vec3]>;
 }
@@ -95,10 +97,12 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
     }
   };
 
-  const persist = (record: NativeRecord) => {
-    writeNativeDoc(docOf(record.state.chunk), registry, record.state.nativeId);
+  const persist = (record: NativeRecord): boolean => {
+    const doc = docOf(record.state.chunk);
+    writeNativeDoc(doc, registry, record.state.nativeId);
     const chunks = opts.knownChunks ? [...opts.knownChunks()] : [...borrowedChunks];
     for (const chunk of chunks) pruneMoved(docOf(chunk), chunk, registry);
+    return doc.getMap<NativeRecord>(NATIVE_MAP).get(record.state.nativeId)?.state?.stateHash === record.state.stateHash;
   };
   const send = <T>(payload: T, to?: PeerId) => {
     const env = signer.sign(payload);
@@ -162,6 +166,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
   const cradle = createNativeCradle({
     signer, registry, persist, now,
     transport: opts.transport, chunk: opts.chunk, pos: opts.pos, cradleAt: opts.cradleAt, others: opts.others, isWebRtc: opts.isWebRtc,
+    ...(opts.onBorn ? { onBorn: opts.onBorn } : {}),
   });
 
   const requestChunk = (chunk: ChunkKey, from: PeerId) => {
@@ -288,9 +293,9 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
       });
       const born = registry.found(env);
       if (!born.ok) return born;
-      persist(born.record);
+      if (!persist(born.record)) return { ok: false as const, error: 'write_rejected' };
       if (!opts.isWebRtc) opts.transport.broadcast(env);
-      return { ok: true as const, nativeId, eventSeq: env.seq };
+      return { ok: true as const, nativeId, chunk: born.record.state.chunk, eventSeq: env.seq };
     },
     sponsor: (args: Record<string, unknown>) => {
       const nativeId = String(args.nativeId ?? '') as NativeId;
@@ -300,10 +305,11 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
       if (!paid.ok) return paid;
       const claim = issueSponsorClaim(signer, nativeId, paid.ticks, opts.displayName, `sp-${nativeId.slice(7)}-${now()}`, now());
       if (!registry.addSponsor(claim)) return { ok: false as const, error: 'invalid_claim' };
-      persist(record);
-      if (opts.isWebRtc) return { ok: true as const, claimId: claim.terms.claimId };
+      if (!persist(record)) return { ok: false as const, error: 'write_rejected' };
+      const chunk = record.state.chunk;
+      if (opts.isWebRtc) return { ok: true as const, nativeId, chunk, claimId: claim.terms.claimId };
       const env = send({ type: 'native_sponsor', claim });
-      return { ok: true as const, claimId: claim.terms.claimId, eventSeq: env.seq };
+      return { ok: true as const, nativeId, chunk, claimId: claim.terms.claimId, eventSeq: env.seq };
     },
     syncChunk: (chunk: ChunkKey, doc: Y.Doc): boolean => {
       borrowedChunks.add(chunk);

@@ -10,7 +10,9 @@ export interface CradleDeps {
   signer: EnvelopeSigner;
   registry: NativeRegistry;
   transport: TransportAdapter;
-  persist: (record: NativeRecord) => void;
+  persist: (record: NativeRecord) => void | boolean;
+  /** Optional hook after persist, used to flush the born native's chunk promptly. */
+  onBorn?: (record: NativeRecord) => void;
   now: () => number;
   chunk: () => ChunkKey;
   pos: () => Vec3;
@@ -57,6 +59,7 @@ export const createNativeCradle = (deps: CradleDeps) => {
     const born = registry.found(env);
     if (!born.ok) return;
     deps.persist(born.record);
+    deps.onBorn?.(born.record);
     if (!deps.isWebRtc) deps.transport.broadcast(env);
   };
 
