@@ -125,8 +125,15 @@ export const createBudgetGate = (
         allowLethalOrLootActions: config.allowLethalOrLootActions,
       };
     },
-    checkApproval: (tool: string, summary: string): BudgetVerdict => {
-      if (!config.requireHumanApprovalFor.includes(tool)) return { ok: true };
+    /**
+     * `aliases` are other names the same operation is reachable under (e.g. the generic
+     * `artifact_action` entry point). Approval is required when ANY of them is configured, but the
+     * human is asked at most once per operation, under the canonical `tool` name.
+     */
+    checkApproval: (tool: string, summary: string, aliases: readonly string[] = []): BudgetVerdict => {
+      if (!config.requireHumanApprovalFor.includes(tool) && !aliases.some((a) => config.requireHumanApprovalFor.includes(a))) {
+        return { ok: true };
+      }
       if (onApprovalNeeded && onApprovalNeeded(tool, summary)) return { ok: true };
       return { ok: false, reason: `human_approval_required:${tool}` };
     },
@@ -168,6 +175,14 @@ export const createBudgetGate = (
       }
       usage.nativeTicks += 1;
       changed();
+      return { ok: true };
+    },
+    /** Non-consuming check so callers can refuse BEFORE committing any state change. */
+    checkArtifactMutate: (): BudgetVerdict => {
+      rollWindows();
+      if (usage.artifactMutations + 1 > config.maxHourlyArtifactMutations) {
+        return { ok: false, reason: 'budget_exceeded:maxHourlyArtifactMutations' };
+      }
       return { ok: true };
     },
     consumeArtifactMutate: (): BudgetVerdict => {

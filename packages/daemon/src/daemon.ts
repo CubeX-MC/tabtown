@@ -3762,7 +3762,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
 
   // ---------- MCP Tools ----------
   const executeTool = async (name: string, args: Record<string, unknown> = {}): Promise<TapToolResult> => {
-    const approval = budget.checkApproval(name, JSON.stringify(args).slice(0, 120));
+    // Resolve the real operation first so the direct tool and the generic `artifact_action` entry
+    // share ONE approval decision (asked once, keyed by the canonical verb).
+    const approvalTool = name === 'artifact_action' && (isArtifactActionId(args.action) || isTraitActionId(args.action))
+      ? args.action
+      : name;
+    const approval = budget.checkApproval(approvalTool, JSON.stringify(args).slice(0, 120), approvalTool === name ? [] : [name]);
     if (!approval.ok) return { ok: false, error: approval.reason };
 
     // P1.4: trait verbs (legacy tool names and artifact_action trait verbs) share ONE WorldCommand validator.
@@ -3864,7 +3869,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             data: { reason: 'nothing_to_take', action: requestedArtifactAction, artifactId },
           };
         }
+        const mutateQuota = budget.checkArtifactMutate();
+        if (!mutateQuota.ok) return { ok: false, error: mutateQuota.reason };
         const claim = writeArtifactClaimReceipt(currentChunk, existing, claimable.batchId);
+        budget.consumeArtifactMutate();
         // Solo nodes redeem synchronously inside the doc observer; with peers the coordinator waits
         // for the convergence window (or an explicit sync confirmation) before granting the items.
         const after = artifacts.get(artifactId) ?? existing;
@@ -3897,6 +3905,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           error: result.error ?? 'not_available',
           data: { reason: result.reason ?? 'not_available', action: requestedArtifactAction, artifactId },
         };
+      }
+      // Mutating actions share the hourly artifact-mutation quota; read-only/failed ones cost nothing.
+      // `applyArtifactAction` is pure, so refusing here leaves inventory/artifact/persistence untouched.
+      if (result.changed) {
+        const mutateQuota = budget.consumeArtifactMutate();
+        if (!mutateQuota.ok) return { ok: false, error: mutateQuota.reason, data: { action: requestedArtifactAction, artifactId } };
       }
       inventory = result.inventory;
       let eventSeq: number | undefined;
