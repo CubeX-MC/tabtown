@@ -255,12 +255,31 @@ const smelterOf = (artifact: ArtifactProductionLike): StationSmelterState | null
   return station?.kind === 'smelter' ? station.smelter : null;
 };
 
+/**
+ * Time-settled fuel for heat sources without a smelter. Every unit is worth `fuelMs`; remaining
+ * units are derived from `burningUntil - now` (pure timestamp math, no tick writes), so an expired
+ * hearth reads as empty and can be refuelled with any fuel.
+ */
+const settledFuel = (
+  production: ArtifactProductionState,
+  now: number,
+): { fuel: ArtifactTraitStack | null; burningUntil: number; live: boolean } => {
+  const burningUntil = typeof production.burningUntil === 'number' ? production.burningUntil : 0;
+  const fuel = production.fuel;
+  if (!fuel) return { fuel: null, burningUntil, live: false };
+  const unitMs = ITEM_SPECS[fuel.itemId]?.fuelMs ?? 0;
+  if (unitMs <= 0 || burningUntil <= now) return { fuel: null, burningUntil, live: false };
+  const qty = Math.min(fuel.qty, Math.ceil((burningUntil - now) / unitMs));
+  return { fuel: { itemId: fuel.itemId, qty }, burningUntil, live: qty > 0 };
+};
+
 /** Pure read model used by prompts, menus and renderers. */
 export const artifactProductionView = (artifact: ArtifactProductionLike, now: number): ArtifactProductionView => {
   const production = artifact.production ?? {};
   let output = cloneStack(production.output);
-  let fuel = cloneStack(production.fuel);
-  let burningUntil = typeof production.burningUntil === 'number' ? production.burningUntil : 0;
+  const settled = settledFuel(production, now);
+  let fuel = cloneStack(settled.fuel);
+  let burningUntil = settled.burningUntil;
   let progress01 = 0;
 
   const smelter = smelterOf(artifact);
@@ -473,7 +492,7 @@ export const actionAvailability = (
       if (slot && slot.itemId !== fuel.itemId) return { available: false, reason: copy.state.chamberOccupied(nameOf(slot.itemId), slot.qty), cost: copy.cost.stack(label, 1) };
       if (slot && slot.qty >= ITEM_SPECS[slot.itemId].maxStack) return { available: false, reason: copy.state.chamberFull, cost: copy.cost.stack(label, 1) };
     } else {
-      const prod = artifact.production?.fuel;
+      const prod = settledFuel(artifact.production ?? {}, now).fuel;
       if (prod && prod.itemId !== fuel.itemId) return { available: false, reason: copy.state.chamberOccupied(nameOf(prod.itemId), prod.qty), cost: copy.cost.stack(label, 1) };
       if (prod && prod.qty >= ITEM_SPECS[prod.itemId].maxStack) return { available: false, reason: copy.state.chamberFull, cost: copy.cost.stack(label, 1) };
     }
@@ -605,7 +624,8 @@ export const applyArtifactAction = (
     production.output = { ...nextOutput };
     production.lastBakedAt = now;
     production.outputBatchId = makeOutputBatchId(base.artifactId, `bake:${now}:${opts.actorPeerId ?? 'anon'}`);
-    production.burningUntil = now + BAKE_BREAD_RECIPE.workMs;
+    // Baking animation timing is independent of fuel: never shorten or extend a live fuel burn.
+    if (!settledFuel(production, now).live) production.burningUntil = now + BAKE_BREAD_RECIPE.workMs;
     let station: ArtifactStationState | undefined = base.station;
     if (base.station?.kind === 'smelter') {
       // Keep existing burn timers / in-flight cooking untouched; only place the bread on the surface.
@@ -685,10 +705,12 @@ export const applyArtifactAction = (
       production.burningUntil = now + fuelMs;
       activityKind = 'cook';
     } else {
-      const merged = mergeStack(production.fuel, { itemId: fuel.itemId, qty: 1 });
+      const live = settledFuel(production, now);
+      const merged = mergeStack(live.fuel, { itemId: fuel.itemId, qty: 1 });
       if (merged === 'mismatch' || merged === 'full') return fail(inputArtifact, inputInventory, copy.state.chamberFull);
       production.fuel = merged;
-      production.burningUntil = now + fuelMs;
+      // Append to the remaining burn time instead of resetting it.
+      production.burningUntil = (live.live ? live.burningUntil : now) + fuelMs;
       activityKind = 'cook';
     }
     const nextArtifact = withHistory(base, opts, now, 'fuel', copy.stateText.fuelAdded(label), {
