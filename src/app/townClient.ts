@@ -4379,6 +4379,21 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       broadcast({ type: 'station_insert', actorId: self.id, artifactId, slot, itemId: itemId as never, qty, chunk: aoi.current() });
       return null;
     },
+    /** Player-side deterministic bake: same WorldCommand pipeline (range, flour, busy, cooldown, surface capacity) as residents/TAP. */
+    bakeBread: (artifactId: string): string | null => {
+      const s = useTownStore.getState();
+      if (s.vitalState === 'downed') return t('倒下时没法动手');
+      const artifact = artifactOf(artifactId);
+      if (!artifact) return t('找不到这个物件');
+      const command: WorldCommand = { type: 'artifact_action', actorId: self.id, artifactId, action: 'bake_bread' };
+      const outcome = executeWorldCommand(worldCommandSnapshot(), actorCommandContext(self), command, browserEntryFor(self));
+      if (!outcome.ok) return outcome.reason ?? outcome.code ?? 'command_rejected';
+      if (!outcome.applied || !outcome.artifact) return null;
+      const attachedClaim = artifact.accessRule === 'claim_gated' ? exchange.claimFrom(artifact.gateIssuerPeerId) : undefined;
+      commitActorCommandOutcome(self, artifact, outcome, { attachedClaim });
+      syncSelfHeld();
+      return null;
+    },
     stationTake: (artifactId: string, slot: 'input' | 'fuel' | 'output'): string | null => {
       const s = useTownStore.getState();
       if (s.vitalState === 'downed') return t('倒下时没法动手');

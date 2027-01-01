@@ -12,7 +12,7 @@ import { t } from '../i18n';
 import { showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
 import {
-  classifySmelterInsert,
+  planStationInsert,
   decideStationModalKey,
   isArtifactStageInputElement,
 } from '../world/directActions';
@@ -74,13 +74,18 @@ const SmelterCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onClos
   const insertFromPack = (idx: number, opts?: { shiftKey?: boolean; altKey?: boolean }) => {
     const slot = inv.slots[idx];
     if (!slot || slot.kind !== 'item') return;
-    const target = classifySmelterInsert(slot.itemId, { altKey: opts?.altKey });
-    if (!target) {
+    const plan = planStationInsert(slot.itemId, { altKey: opts?.altKey });
+    if (!plan) {
       showToast(t('这个不能放进炉灶'));
       return;
     }
+    // Flour bakes deterministically: exactly 1 flour -> 1 bread per action (Shift does not batch).
+    if (plan.type === 'bake') {
+      act(() => town.bakeBread(artifact.artifactId));
+      return;
+    }
     const qty = opts?.shiftKey ? slot.qty : 1;
-    act(() => town.stationInsert(artifact.artifactId, target, slot.itemId, qty));
+    act(() => town.stationInsert(artifact.artifactId, plan.slot, slot.itemId, qty));
   };
   const collectOutput = () => {
     if (!view?.nextState.output) return;
