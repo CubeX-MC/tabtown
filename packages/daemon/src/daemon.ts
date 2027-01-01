@@ -1845,7 +1845,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const seeded = seedSv.find((s) => s.artifactId === r.artifactId);
         if (seeded) cur = seeded;
       }
-      if (!cur || r.createdAt < cur.lastMutatedAt) continue;
+      // Final dismantles are monotonic across newer migration snapshots; permission checks below still apply.
+      if (!cur || (r.createdAt < cur.lastMutatedAt && !isFinalDismantle(r))) continue;
       if (cur.parentKind === 'actor_inventory' && r.actorPeerId !== cur.parentId) continue;
       const isMoved = r.parentKind !== cur.parentKind || r.parentId !== cur.parentId;
       if (isMoved && !cur.portable) continue;
@@ -1887,7 +1888,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         parentKind: r.parentKind,
         parentId: r.parentId,
         pos: r.pos,
-        lastMutatedAt: r.createdAt,
+        lastMutatedAt: Math.max(cur.lastMutatedAt, r.createdAt),
         lastWitnessedAt: isExternal ? Math.max(cur.lastWitnessedAt, r.createdAt) : cur.lastWitnessedAt,
         recentWitnesses: isExternal
           ? recordWitnessReceipt(cur.recentWitnesses, { witnessPeerId: r.actorPeerId, kind: 'restore_or_mutate', ts: r.createdAt }, r.createdAt)
