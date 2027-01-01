@@ -635,7 +635,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       // while signed state (including an ejected disc or dismantled station) always wins.
       if (chunkKey === '0_0') {
         for (const sm of starterMediaArtifacts) {
-          if (existingIds.has(sm.artifactId)) continue;
+          // yjsWorld already lists untouched (empty) seeds; only a real signed change outranks the stocked one.
+          const live = mergedMap.get(sm.artifactId);
+          if (destroyedIds.has(sm.artifactId) || (live && live.lastMutatedAt > 0)) continue;
           mergedMap.set(sm.artifactId, resolveOnce(sm));
           existingIds.add(sm.artifactId);
         }
@@ -1428,14 +1430,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       chunkKey: '0_0',
       x: STARTER_ARCHIVE_POS.gramophone.x,
       z: STARTER_ARCHIVE_POS.gramophone.z,
-      title: STARTER_LULLABY_TITLE,
+      title: t('小镇摇篮曲'),
       kind: 'midi',
       form: 'disc',
       ext: '.mid',
       cid: lullabyCid,
       byteLength: lullabyBytes.byteLength,
       authorId: SYSTEM_PEER,
-      authorName: 'Town Archive',
+      authorName: t('小镇档案馆'),
       createdAt: seededAt,
       lastTouchedAt: seededAt,
     };
@@ -1444,14 +1446,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       chunkKey: '0_0',
       x: STARTER_ARCHIVE_POS.lectern.x,
       z: STARTER_ARCHIVE_POS.lectern.z,
-      title: STARTER_GUIDE_TITLE,
+      title: t('小镇档案馆指南'),
       kind: 'text',
       form: 'book',
       ext: '.md',
       cid: guideCid,
       byteLength: guideBytes.byteLength,
       authorId: SYSTEM_PEER,
-      authorName: 'Town Archive',
+      authorName: t('小镇档案馆'),
       createdAt: seededAt,
       lastTouchedAt: seededAt,
     };
@@ -4448,6 +4450,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
 
   const client = {
     peerId,
+    roomId: stored.roomId,
     self,
     input: body.input,
     body,

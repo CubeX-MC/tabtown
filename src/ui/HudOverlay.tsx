@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { t } from '../i18n';
 import { useTown } from '../app/context';
 import { cancelReviveHold, executeDirectDismantle, executeDirectHaul, executeDirectInspect, executeDropHeld, interact, noteDismantleKeyRelease, undoPendingDismantle } from '../app/interact';
+import { resumePendingDismantles } from '../app/pendingDismantleStore';
 import { decideGlobalKeyEAction, decideGlobalKeyFAction } from '../world/directActions';
 import { pointer } from '../world/pointer';
 import { isActionKey, isBrowserShortcut } from '../state/keymap';
@@ -237,7 +238,12 @@ export const HudOverlay = () => {
   const inspectedArtifactId = useTownStore((s) => s.inspectedArtifactId);
   const hasHaul = useTownStore((s) => s.activeHauls.length > 0);
   const [showOnboarding] = useState(() => !hasSeenOnboarding());
+  const town = useTown();
   useHotkeys();
+  useEffect(() => resumePendingDismantles(
+    town,
+    () => new Set(useTownStore.getState().artifacts.map((a) => a.artifactId)),
+  ), [town]);
   return (
     <div className="hud" data-chronicle-open={isChronicleOpen ? '1' : '0'} data-building={isBuilding ? '1' : '0'}>
       <StatusCard />
