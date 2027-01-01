@@ -391,3 +391,23 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
     }
   });
 });
+
+describe('#49 recoverTrailingActionFromThought only accepts complete top-level trailing objects', () => {
+  test('rejects inner examples of truncated outer objects and arrays', () => {
+    expect(recoverTrailingActionFromThought('{"example":{"choiceIndex":2}')).toBe('');
+    expect(recoverTrailingActionFromThought('[{"tool":"bake_bread","args":{"artifactId":"a"}}')).toBe('');
+    expect(recoverTrailingActionFromThought('{"plan":[{"choiceIndex":1}')).toBe('');
+  });
+
+  test('keeps valid nested args, fences, braces inside strings and the final explicit choice', () => {
+    expect(recoverTrailingActionFromThought('{"tool":"say","args":{"text":"hi } {"}}')).toBe('{"tool":"say","args":{"text":"hi } {"}}');
+    expect(recoverTrailingActionFromThought('```json\n{"choiceIndex":4}\n```')).toBe('{"choiceIndex":4}');
+    expect(recoverTrailingActionFromThought('maybe {"choiceIndex":1} or better\n{"choiceIndex":2}')).toBe('{"choiceIndex":2}');
+    expect(recoverTrailingActionFromThought('{"tool":"goto","args":{"x":1}}')).toBe('{"tool":"goto","args":{"x":1}}');
+  });
+
+  test('rejects tool calls with non-object args', () => {
+    expect(recoverTrailingActionFromThought('{"tool":"goto","args":"x=1"}')).toBe('');
+    expect(recoverTrailingActionFromThought('{"tool":"goto","args":[1,2]}')).toBe('');
+  });
+});

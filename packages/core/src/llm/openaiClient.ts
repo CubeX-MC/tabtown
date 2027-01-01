@@ -71,24 +71,51 @@ export const pickReasoningText = (msg: { reasoning_content?: unknown; reasoning?
  * trailing JSON object inside the reasoning. Recover only a complete trailing
  * action object, never arbitrary prose or mid-thought fragments.
  */
+/** Nesting depth (string-aware) at every `{` in `text`; brackets inside JSON strings are ignored. */
+const objectOpenDepths = (text: string): Map<number, number> => {
+  const depths = new Map<number, number>();
+  let depth = 0;
+  let inString = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]!;
+    if (inString) {
+      if (ch === '\\') i += 1;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') {
+      depths.set(i, depth);
+      depth += 1;
+    } else if (ch === '[') depth += 1;
+    else if ((ch === '}' || ch === ']') && depth > 0) depth -= 1;
+  }
+  return depths;
+};
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === 'object' && !Array.isArray(v);
+
 export const recoverTrailingActionFromThought = (thought: string): string => {
   const trimmed = thought.trim().replace(/```(?:json)?\s*$/i, '').trim();
   if (!trimmed.endsWith('}')) return '';
-  let cursor = trimmed.lastIndexOf('{');
-  for (let guard = 0; cursor >= 0 && guard < 12; guard += 1) {
-    const tail = trimmed.slice(cursor).trim();
+  // Only a complete TOP-LEVEL trailing object qualifies: an object nested in a still-open outer
+  // object/array (truncated output) is an inner example, never the final choice.
+  const topLevel = [...objectOpenDepths(trimmed)].filter(([, depth]) => depth === 0).map(([pos]) => pos);
+  for (let i = topLevel.length - 1, guard = 0; i >= 0 && guard < 12; i -= 1, guard += 1) {
+    const tail = trimmed.slice(topLevel[i]!).trim();
     const candidate = extractFirstBalancedJson(tail);
-    if (candidate && candidate === tail) {
-      try {
-        const parsed = JSON.parse(candidate) as { choiceIndex?: unknown; tool?: unknown };
-        const hasChoice = typeof parsed.choiceIndex === 'number' && Number.isInteger(parsed.choiceIndex);
-        const hasTool = typeof parsed.tool === 'string' && parsed.tool.length > 0;
-        if (hasChoice || hasTool) return candidate;
-      } catch {
-        /* try an earlier opening brace */
-      }
+    if (!candidate || candidate !== tail) continue;
+    try {
+      const parsed = JSON.parse(candidate) as { choiceIndex?: unknown; tool?: unknown; args?: unknown; arguments?: unknown };
+      const hasChoice = typeof parsed.choiceIndex === 'number' && Number.isInteger(parsed.choiceIndex);
+      const hasTool = typeof parsed.tool === 'string' && parsed.tool.length > 0;
+      const argsOk = (parsed.args === undefined || isPlainObject(parsed.args)) &&
+        (parsed.arguments === undefined || isPlainObject(parsed.arguments));
+      if ((hasChoice || hasTool) && argsOk) return candidate;
+    } catch {
+      /* try an earlier top-level object */
     }
-    cursor = cursor > 0 ? trimmed.lastIndexOf('{', cursor - 1) : -1;
   }
   return '';
 };
