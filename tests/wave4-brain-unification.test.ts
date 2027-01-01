@@ -149,7 +149,7 @@ describe('Wave 4 CIF-ready AgentBrain, planner, and affordances', () => {
       { index: 0, kind: 'toggle_lamp', label: 'Light lamp', artifact: me.artifacts[0] },
       '',
       { x: 0, y: 0, z: 0 },
-    )).toEqual({ tool: 'toggle_lamp', args: { artifactId: 'lamp_1' } });
+    )).toEqual({ tool: 'artifact_action', args: { artifactId: 'lamp_1', action: 'toggle_lamp' } });
     expect(mapAffordanceToTapTool(
       { index: 0, kind: 'answer_question', label: 'Answer', note: me.questions[0] },
       'At noon!',

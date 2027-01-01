@@ -10,13 +10,14 @@ import { actors, createActor } from '../src/state/actors';
 import { ageOf, canWitness, HOUR_MS, stageAt, stageOf, timeWarp, wearAt } from '../src/state/decay';
 import { pushRestoration, restorations, ritualViews } from '../src/state/fx';
 import { clampBubble, clarityAt, clarityStep, garble } from '../src/state/hearing';
-import { composePortals, composeProps, isValidPose } from '../src/state/overlays';
+import { composePortals, isValidPose } from '../src/state/overlays';
+import { derivePlacedPropsFromArtifacts } from '../src/state/artifactProps';
 import { capturePhoto, setCamera } from '../src/state/photo';
 import { EMPTY_TURING, placeGuess, settle } from '../src/state/turingScore';
 import { patchTown, useTownStore, type ChatEntry } from '../src/state/useTownStore';
 import { createYjsWorld, wipeLocalWorld, type YjsWorld } from '../src/state/yjsWorld';
 import type { AuthedLink } from '../src/net/transport';
-import type { AgentQuirk, EpisodicHighlight, LinkPayload, PlacedProp } from '../src/types/protocol';
+import type { AgentQuirk, EpisodicHighlight, LinkPayload, PlacedProp, SemanticArtifact } from '../src/types/protocol';
 import { MAX_NUDGE_M } from '../src/types/world';
 import { motes, residue, seedOf, weather } from '../src/world/decayGeometry';
 import { buildPrefab } from '../src/world/prefabs';
@@ -33,6 +34,11 @@ const addActor = (peer: string, x: number, z: number, patch: { isLocal?: boolean
   const actor = createActor({ id: actorIdFor(peer, patch.suffix ?? 'self'), ownerPeerId: peer, kind: 'human', name: peer.slice(0, 2), avatarSeed: 1, pos: { x, y: 0, z } }, patch.isLocal ?? false);
   actors.set(actor.id, actor); return actor;
 };
+const benchArtifact = (owner: string, artifactId: string, extra: Partial<SemanticArtifact> = {}): SemanticArtifact => ({
+  artifactId, name: 'Bench', parentKind: 'chunk_ground', parentId: '0_0', pos: { x: 20, y: 0, z: 20 },
+  creatorPeerId: owner, holderPeerId: owner, stateText: 'Bench', accessRule: 'public', portable: false,
+  createdAt: 10, lastMutatedAt: 10, lastWitnessedAt: 10, recentWitnesses: [], historyTail: [], propKind: 'bench', rot: 0, ...extra,
+} as SemanticArtifact);
 
 describe('记忆衰变', () => {
   test('四个阶段的边界与统一指数衰减风化', () => {
@@ -86,24 +92,25 @@ describe('协议与合并', () => {
     const pose = { id: 'p', pos: { x: 1, y: 0, z: 1 }, rotY: 0, actorId: self(A), moverPeerId: A, createdAt: 1 }; expect(isPoseRecord(pose)).toBe(true); expect(isPoseRecord({ ...pose, moverPeerId: B })).toBe(false);
   });
   test('铭记取最新时间并统计人数；作者自填的值无效', () => {
-    const prop = makeProp(A, { createdAt: 10, witnessCount: 99, lastWitnessedAt: 1e15 }); const [seen] = composeProps([prop], { witness: [witness(A, prop.id, 50), witness(B, prop.id, 40), witness(C, 'other', 90)], activations: [], poses: [] }); expect(seen).toMatchObject({ lastWitnessedAt: 50, witnessCount: 2 });
+    const prop = benchArtifact(A, 'b', { createdAt: 10, lastWitnessedAt: 1e15 }); const [seen] = derivePlacedPropsFromArtifacts([prop], { witness: [witness(A, 'b', 50), witness(B, 'b', 40), witness(C, 'other', 90)], activations: [] }); expect(seen).toMatchObject({ lastWitnessedAt: 50, witnessCount: 2 });
   });
   test('大型设施没有竣工记录就是蓝图，作者不能自称激活', () => {
-    const gate = makeProp(A, { id: 'g', prefabId: 'portal_gate', activationState: 'active', createdAt: 1 }); const compose = (activations: ReturnType<typeof lit>[]) => composeProps([gate], { witness: [], activations, poses: [] })[0]!.activationState;
-    expect(compose([])).toBe('blueprint'); expect(compose([lit('g')])).toBe('active'); expect(composeProps([{ ...gate, requiredResonators: 5 }], { witness: [], activations: [lit('g')], poses: [] })[0]!.activationState).toBe('blueprint');
-    const anchor = { id: 'a', label: '', sourceChunk: '1_0', sourcePos: gate.pos, targetChunk: '0_0', targetPos: gate.pos, creatorPeerId: A, createdAt: 1, propId: 'g' } as const; expect(composePortals([anchor], [])[0]!.activationState).toBe('blueprint'); expect(composePortals([anchor], [lit('g')])[0]!.activationState).toBe('active');
+    const gate = benchArtifact(A, 'g', { propKind: 'portal_gate', createdAt: 1 }); const compose = (activations: ReturnType<typeof lit>[]) => derivePlacedPropsFromArtifacts([gate], { witness: [], activations })[0]!.activationState;
+    expect(compose([])).toBe('blueprint'); expect(compose([lit('g')])).toBe('active'); expect(compose([lit('other')])).toBe('blueprint');
+    const anchor = { id: 'a', label: '', sourceChunk: '1_0', sourcePos: gate.pos!, targetChunk: '0_0', targetPos: gate.pos!, creatorPeerId: A, createdAt: 1, propId: 'g' } as const; expect(composePortals([anchor], [])[0]!.activationState).toBe('blueprint'); expect(composePortals([anchor], [lit('g')])[0]!.activationState).toBe('active');
   });
   test('只能在原位附近挪动小摆件', () => {
-    const bench = makeProp(A, { id: 'b' }); const pose = (x: number) => ({ id: 'b', pos: { x: 18 + x, y: 0, z: 18 }, rotY: 1, actorId: self(B), moverPeerId: B, createdAt: 9 }); const moved = composeProps([bench], { witness: [], activations: [], poses: [pose(1)] })[0]!;
-    expect(moved).toMatchObject({ pos: { x: 19 }, rotY: 1, movedBy: self(B), originPos: { x: 18 } }); expect(isValidPose(moved, pose(MAX_NUDGE_M))).toBe(true); expect(isValidPose(moved, pose(MAX_NUDGE_M + 0.5))).toBe(false); expect(isValidPose({ ...bench, isLocked: true }, pose(1))).toBe(false); expect(isValidPose(makeProp(A, { prefabId: 'tree' }), pose(1))).toBe(false);
+    const bench = makeProp(A, { id: 'b' }); const pose = (x: number) => ({ id: 'b', pos: { x: 18 + x, y: 0, z: 18 }, rotY: 1, actorId: self(B), moverPeerId: B, createdAt: 9 });
+    expect(isValidPose(bench, pose(MAX_NUDGE_M))).toBe(true); expect(isValidPose(bench, pose(MAX_NUDGE_M + 0.5))).toBe(false); expect(isValidPose({ ...bench, isLocked: true }, pose(1))).toBe(false); expect(isValidPose(makeProp(A, { prefabId: 'tree' }), pose(1))).toBe(false);
   });
   test('铭记、挪动与竣工在节点间同步，跨区竣工写入两端', async () => {
     const signers = [newSigner(), newSigner()] as const; const worlds: YjsWorld[] = []; const links = signers.map((s) => ({ peerId: s.peerId, tid: s.peerId, interest: ['0_0'], connectedAt: 0, chunk: '0_0' }) as unknown as AuthedLink);
     signers.forEach((s, i) => worlds.push(createYjsWorld({ signer: s, onChange: () => {}, onServed: () => {}, links: () => links.filter((_, j) => j !== i), send: (to, p) => queueMicrotask(() => worlds[links.indexOf(to)]!.receive(p, links[i]!)) }))); const [a, b] = worlds as [YjsWorld, YjsWorld];
-    a.setWindow(['0_0']); b.setWindow(['0_0']); await wait(60); const bench = makeProp(signers[0].peerId, { id: 'bench' }); const tower = makeProp(signers[0].peerId, { id: 'tower', prefabId: 'lighthouse', pos: { x: 24, y: 0, z: 24 } }); a.placeProp(bench); a.placeProp(tower); await vi.waitFor(() => expect(b.view('0_0').props).toHaveLength(2));
-    const me = signers[1].peerId; const at = Date.now(); b.witness('0_0', { ...witness(me, 'bench', at + 50), id: witnessIdOf('bench', me) }); b.movePropTo('0_0', { id: 'bench', pos: { x: 19, y: 0, z: 18 }, rotY: 1, actorId: self(me), moverPeerId: me, createdAt: at });
+    a.setWindow(['0_0']); b.setWindow(['0_0']); await wait(60); const bench = benchArtifact(signers[0].peerId, 'prop_bench'); const tower = benchArtifact(signers[0].peerId, 'prop_tower', { propKind: 'lighthouse', name: 'Lighthouse', pos: { x: 24, y: 0, z: 24 } }); expect(a.putArtifact('0_0', bench)).toBe(true); expect(a.putArtifact('0_0', tower)).toBe(true); await vi.waitFor(() => expect(b.view('0_0').props.filter((p) => p.id === 'bench' || p.id === 'tower')).toHaveLength(2));
+    const me = signers[1].peerId; const at = Date.now(); expect(b.putArtifact('0_0', { ...bench, pos: { x: 19, y: 0, z: 18 }, rot: 1, lastMutatedAt: at }, signers[1])).toBe(true); b.witness('0_0', { ...witness(me, 'bench', at + 50), id: witnessIdOf('bench', me) });
     await b.activate({ id: 'tower', resonators: [self(me), 'x', 'y'], activatorPeerId: me, createdAt: at }, ['0_0', '2_0']);
-    await vi.waitFor(() => expect(a.view('0_0').props).toMatchObject([{ id: 'bench', lastWitnessedAt: at + 50, witnessCount: 1, pos: { x: 19 } }, { id: 'tower', activationState: 'active' }])); a.removeProp(a.view('0_0').props[0]!); await vi.waitFor(() => expect(b.view('0_0').props).toHaveLength(1));
+    await vi.waitFor(() => expect(a.view('0_0').props.filter((p) => p.id === 'bench' || p.id === 'tower')).toMatchObject([{ id: 'bench', lastWitnessedAt: at + 50, witnessCount: 1, pos: { x: 19 } }, { id: 'tower', activationState: 'active' }]));
+    expect(a.putArtifact('0_0', { ...bench, dismantled: true, lastMutatedAt: at + 1, physics: { massKg: 38, durability: 0, maxDurability: 80, hardness: 1, footprintRadiusM: 0.9 } })).toBe(true); await vi.waitFor(() => expect(b.view('0_0').props.filter((p) => p.id === 'bench' || p.id === 'tower').map((p) => p.id)).toEqual(['tower']));
     a.addNote('0_0', 'notes', makeNote(signers[0].peerId, { id: 'n1', createdAt: at - 5000 })); await vi.waitFor(() => expect(b.view('0_0').notes).toHaveLength(1)); b.witness('0_0', { ...witness(me, 'n1', at + 99), id: witnessIdOf('n1', me), targetKind: 'note' }); await vi.waitFor(() => expect(b.view('0_0').notes[0]!.lastWitnessedAt).toBe(at + 99)); a.close(); b.close(); await wait(30); await wipeLocalWorld();
   });
 });

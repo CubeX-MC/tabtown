@@ -45,8 +45,8 @@ export interface HaulLeaseContext {
   sender: PeerId;
   now: number;
   /** Receiver's current session for this artifact (absent when none started). */
-  session?: { leaderId: PeerId; haulLease?: HaulLease } | null;
-  /** Lease carried by the incoming packet, when present. */
+  session?: { leaderId: PeerId; haulLease: HaulLease } | null;
+  /** Lease carried by the incoming packet (required by the wire contract for every haul action). */
   lease?: HaulLease | null;
   /** For `haul_pose`: the leaderId announced in the payload. */
   announcedLeaderId?: PeerId;
@@ -63,58 +63,47 @@ export type HaulLeaseVerdict = { ok: true } | { ok: false; reason: HaulLeaseReje
 
 export const evaluateHaulLease = (input: HaulLeaseContext): HaulLeaseVerdict => {
   const session = input.session ?? null;
-  const sessionLease = session?.haulLease;
-  const sessionActive = !!session && isHaulLeaseActive(sessionLease, input.now);
-  // Old sessions created before leases existed carry no lease at all; only those may omit it.
-  const legacySession = !!session && !sessionLease;
-  const lease = input.lease ?? undefined;
-  if (lease !== undefined && !isHaulLease(lease)) return { ok: false, reason: 'lease_mismatch' };
 
   if (input.kind === 'start_haul') {
     // A new haul request must not overwrite an unexpired lease; takeover waits for expiry.
-    if (session && sessionActive) return { ok: false, reason: 'lease_active' };
+    if (session && isHaulLease(session.haulLease) && isHaulLeaseActive(session.haulLease, input.now)) {
+      return { ok: false, reason: 'lease_active' };
+    }
     return { ok: true };
   }
   if (!session) return { ok: false, reason: 'no_session' };
-
-  const leaseCompatible = !lease || (
-    lease.leaderId === session.leaderId &&
-    (!sessionLease || lease.sessionId === sessionLease.sessionId)
-  );
-  // Anti-downgrade: once a session owns a lease, haul_pose / finish_haul MUST carry it.
-  // Packets that omit `haulLease` are rejected (legacy lease-less sessions stay compatible).
-  const leasePresentAndMatches = lease
-    ? lease.leaderId === session.leaderId && (!sessionLease || lease.sessionId === sessionLease.sessionId)
-    : !sessionLease;
+  if (input.kind === 'haul_pose' && (input.announcedLeaderId !== input.sender || session.leaderId !== input.sender)) {
+    return { ok: false, reason: 'not_leader' };
+  }
+  if (input.kind === 'finish_haul' && session.leaderId !== input.sender) {
+    return { ok: false, reason: 'not_leader' };
+  }
+  const sessionLease = session.haulLease;
+  // P5 clean break: every haul session owns a lease and every haul packet must carry the
+  // matching lease. Missing/malformed leases and lease-less sessions are rejected outright.
+  const lease = input.lease ?? null;
+  if (!sessionLease || !isHaulLease(sessionLease)) return { ok: false, reason: 'lease_mismatch' };
+  if (!lease || !isHaulLease(lease)) return { ok: false, reason: 'lease_mismatch' };
+  if (lease.leaderId !== session.leaderId || lease.sessionId !== sessionLease.sessionId) {
+    return { ok: false, reason: 'lease_mismatch' };
+  }
+  const sessionActive = isHaulLeaseActive(sessionLease, input.now);
 
   if (input.kind === 'haul_pose') {
-    if (input.announcedLeaderId !== input.sender || session.leaderId !== input.sender) {
-      return { ok: false, reason: 'not_leader' };
-    }
-    if (!leasePresentAndMatches) return { ok: false, reason: 'lease_mismatch' };
-    if (!sessionActive && !legacySession) return { ok: false, reason: 'lease_expired' };
-    if (lease && input.now >= lease.expiresAt) return { ok: false, reason: 'lease_expired' };
+    if (!sessionActive || input.now >= lease.expiresAt) return { ok: false, reason: 'lease_expired' };
     return { ok: true };
   }
 
   if (input.kind === 'finish_haul') {
-    if (session.leaderId !== input.sender) return { ok: false, reason: 'not_leader' };
-    if (!leasePresentAndMatches) return { ok: false, reason: 'lease_mismatch' };
-    if (!sessionActive && !legacySession) return { ok: false, reason: 'lease_expired' };
-    if (lease && input.now >= lease.expiresAt) return { ok: false, reason: 'lease_expired' };
+    if (!sessionActive || input.now >= lease.expiresAt) return { ok: false, reason: 'lease_expired' };
     return { ok: true };
   }
 
   if (input.kind === 'assist_haul') {
-    // Helpers may join any live session; only the leader's own packets are lease-gated.
+    // Helpers may join any leased session; the matching lease is already verified above.
     return { ok: true };
   }
 
   // leave_haul: the leader may end the session; helpers may always drop themselves.
-  if (session.leaderId === input.sender) {
-    // Leave stays backward compatible for legacy leaders, but a present lease must still match.
-    if (!leaseCompatible) return { ok: false, reason: 'lease_mismatch' };
-    return { ok: true };
-  }
   return { ok: true };
 };

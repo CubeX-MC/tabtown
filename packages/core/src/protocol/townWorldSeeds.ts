@@ -1,8 +1,7 @@
-import { resolveArtifactPhysics, withResolvedPhysics, type ArtifactPhysics } from './physics.js';
+import { resolveArtifactPhysics, type ArtifactPhysics } from './physics.js';
 import { STARTER_ARCHIVE_POS, STARTER_MEDIA_IDS } from './mediaRelic.js';
 import { emptyBookshelf, emptyGramophone, emptyLectern, stationForCatalog } from './stations.js';
 import type { SemanticArtifact } from './v2_1.js';
-import type { PlacedProp } from './types.js';
 import type { ChunkKey } from '../adapters/index.js';
 
 import { SYSTEM_PEER } from './world.js';
@@ -141,50 +140,4 @@ export const generateSeedTownArtifacts = (
     bookshelf: emptyBookshelf(),
   }));
   return out;
-};
-
-export const migrateLegacyProp = (prop: PlacedProp, chunk: ChunkKey): SemanticArtifact =>
-  withResolvedPhysics({
-    artifactId: `prop_${prop.id}`.slice(0, 64),
-    name: (prop.label || prop.prefabId).slice(0, 32),
-    parentKind: 'chunk_ground',
-    parentId: chunk,
-    pos: { ...prop.pos },
-    creatorPeerId: prop.creatorPeerId,
-    holderPeerId: prop.creatorPeerId,
-    stateText: (prop.text || prop.label || prop.prefabId).slice(0, 120),
-    accessRule: prop.isLocked ? 'holder_only' : 'public',
-    portable: false,
-    createdAt: prop.createdAt,
-    lastMutatedAt: prop.createdAt,
-    lastWitnessedAt: prop.lastWitnessedAt ?? prop.createdAt,
-    recentWitnesses: [],
-    historyTail: [],
-    propKind: prop.prefabId,
-    rot: prop.rotY,
-    physics: resolveArtifactPhysics({
-      artifactId: prop.id,
-      name: prop.prefabId,
-      parentKind: 'chunk_ground',
-      parentId: chunk,
-      creatorPeerId: prop.creatorPeerId,
-      holderPeerId: prop.creatorPeerId,
-      stateText: prop.prefabId,
-      accessRule: 'public',
-      portable: false,
-      createdAt: prop.createdAt,
-      lastMutatedAt: prop.createdAt,
-      lastWitnessedAt: prop.createdAt,
-      recentWitnesses: [],
-      historyTail: [],
-      propKind: prop.prefabId,
-    }),
-  });
-
-export const migratedPropIds = (artifacts: readonly SemanticArtifact[]): Set<string> => {
-  const ids = new Set<string>();
-  for (const artifact of artifacts) {
-    if (artifact.artifactId.startsWith('prop_')) ids.add(artifact.artifactId.slice(5));
-  }
-  return ids;
 };

@@ -13,7 +13,6 @@ import {
 import { generateSeedTownArtifacts } from '../packages/core/src/protocol/townWorldSeeds';
 import { defaultVitals } from '../packages/core/src/protocol/vitals';
 import { filterHiddenArtifacts, hideArtifactLocally, unhideAllArtifacts } from '../src/state/hiddenArtifacts';
-import { migrateLegacyProp } from '../src/world/worldSeeds';
 import type { SemanticArtifact } from '../src/types/protocol';
 
 const healthy = () => defaultVitals(1);
@@ -115,13 +114,10 @@ describe('unified continuous physics', () => {
     expect(slottedRelicsOf(shelf())).toHaveLength(1);
   });
 
-  test('legacy props migrate and hidden artifacts stay local', () => {
-    const migrated = migrateLegacyProp({
-      id: 'bench9', prefabId: 'bench', pos: { x: 1, y: 0, z: 2 }, rotY: 0, colorHex: '#fff',
-      creatorPeerId: 'b'.repeat(64), createdAt: 5,
-    }, '0_0');
-    expect(migrated.artifactId).toBe('prop_bench9');
-    expect(migrated.physics?.massKg).toBeGreaterThan(5);
+  test('seed artifacts resolve physics and hidden artifacts stay local', () => {
+    const bench = generateSeedTownArtifacts('0_0').find((a) => a.propKind === 'bench')!;
+    expect(bench.artifactId).toBe('world_0_0_bench_1');
+    expect(bench.physics?.massKg).toBeGreaterThan(5);
     unhideAllArtifacts();
     hideArtifactLocally('secret');
     expect(filterHiddenArtifacts([{ artifactId: 'secret' }, { artifactId: 'seen' }]).map((a) => a.artifactId)).toEqual(['seen']);

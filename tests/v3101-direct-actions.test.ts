@@ -99,6 +99,7 @@ const makeHaul = (over: Partial<HaulSession> = {}): HaulSession => ({
   loadRatio: 0.5,
   massKg: 42,
   hungerDrainPerMin: 1,
+  haulLease: { sessionId: 'test-haul', leaderId: 'peer_other', expiresAt: Number.MAX_SAFE_INTEGER },
   ...over,
 });
 
@@ -478,6 +479,8 @@ describe('station panel UX, keyboard controls & lock-hint suppression', () => {
     const actorMesh = readFileSync(resolve(root, 'src/world/ActorMesh.tsx'), 'utf8');
     expect(townClient).toContain('if (!canPocketArtifact(a))');
     expect(townClient).toContain('if (a.relic) return liveClient ? liveClient.pickupRelicArtifact(id)');
-    expect(actorMesh).toContain('!(isSelf && (isOverview || isSelfFp))');
+    // P5 self-visibility contract: ActorMesh hides self in 1P/overview through the shared LOD policy.
+    expect(actorMesh).toContain('isSelfHiddenInView');
+    expect(actorMesh).toContain('resolveActorVisibility');
   });
 });

@@ -56,6 +56,19 @@ export const roomSeats = (kind: RoomKind, size: Size): RoomSeat[] => {
   return [{ x: w / 2 - 1.75, z: 0.1, rotY: Math.PI / 2, y: 0.45 }, { x: -w / 2 + 1.35, z: -d / 2 + 1.35, rotY: Math.PI / 2, y: 0.5 }];
 };
 
+/** 凳子坐面的碰撞半边长（米）；绘制与碰撞都从同一份 roomStoolSeats 派生 */
+export const roomSeatObstacleHalfExtentM = 0.24;
+
+/** 画面里真正画出圆凳的座位（床边 y=0.5 的坐位没有凳子模型） */
+export const roomStoolSeats = (kind: RoomKind, size: Size): RoomSeat[] =>
+  roomSeats(kind, size).filter((seat) => seat.y === 0.45);
+
+/** 室内凳子对应的静态碰撞块；与 buildings.ts 的 stools() 共用 roomStoolSeats，避免“可见却可穿过” */
+export const roomStoolSlabs = (kind: RoomKind, size: Size): Slab[] =>
+  roomStoolSeats(kind, size).map((seat) => ({
+    x: seat.x, z: seat.z, hx: roomSeatObstacleHalfExtentM, hz: roomSeatObstacleHalfExtentM,
+  }));
+
 /** 随建筑一起转向（只会是 90° 的整数倍）并平移 */
 export const turnSlab = (slab: Slab, x: number, z: number, rotY: number): Slab => {
   const [c, s] = [Math.round(Math.cos(rotY)), Math.round(Math.sin(rotY))];

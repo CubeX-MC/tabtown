@@ -156,7 +156,7 @@ describe('v2.1 可变语义物件与存在代谢验收', () => {
     const a = await makePeer(bus, 'BuilderA', now);
     const b = await makePeer(bus, 'WitnessB', now);
 
-    const bp = await a.callTool('build_blueprint', { blueprintId: 'pavilion', x: 5, z: 5, label: '古亭' });
+    const bp = await a.callTool('build_blueprint', { blueprintId: 'signpost', x: 2, z: 5, label: '古亭' });
     const propId = (bp.data as { propId: string }).propId;
 
     // Advance 80 hours -> phantom stage; creator self-fix is clamped to 48h floor (and at faint 2.0x decay, effective stage remains phantom!)
@@ -178,6 +178,8 @@ describe('v2.1 可变语义物件与存在代谢验收', () => {
     await vi.waitFor(() => {
       const ruins = a.readResource('town://ruins') as { id: string }[];
       expect(ruins.some((r) => r.id === propId)).toBe(false);
+      // Virtual seed furniture is timeless and never reported as a fading ruin.
+      expect(ruins.some((r) => r.id.startsWith('world_0_0_bench_'))).toBe(false);
     });
     expect(computeSelfRestoreTimestamp(t - 48 * HOUR_MS, t, false)).toBe(t);
 

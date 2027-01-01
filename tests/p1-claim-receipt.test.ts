@@ -350,12 +350,12 @@ describe('P1.2 Daemon solo take_output (claim receipt + immediate redemption)', 
       });
       expect(created.ok).toBe(true);
       const artifactId = (created.data as { artifactId: string }).artifactId;
-      const baked = await daemon.callTool('bake_bread', { artifactId });
+      const baked = await daemon.callTool('artifact_action', { artifactId, action: 'bake_bread' });
       expect(baked.ok).toBe(true);
       const count = () => countItemInInventory(daemon.readResource('town://inventory') as ActorInventory, 'bread');
       expect(count()).toBe(0); // baking only places the output on the surface
 
-      const taken = await daemon.callTool('take_output', { artifactId });
+      const taken = await daemon.callTool('artifact_action', { artifactId, action: 'take_output' });
       expect(taken.ok).toBe(true);
       const data = taken.data as { claimed?: boolean; pending?: boolean; batchId?: string };
       expect(data.claimed).toBe(true);
@@ -366,7 +366,7 @@ describe('P1.2 Daemon solo take_output (claim receipt + immediate redemption)', 
         .find((a) => a.artifactId === artifactId)?.production?.output ?? null).toBeNull();
 
       // No output remains: replaying take_output neither errors as a duplicate grant nor adds bread.
-      const again = await daemon.callTool('take_output', { artifactId });
+      const again = await daemon.callTool('artifact_action', { artifactId, action: 'take_output' });
       expect(again.ok).toBe(false);
       expect(count()).toBe(1);
     } finally {

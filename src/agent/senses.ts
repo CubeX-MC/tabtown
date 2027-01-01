@@ -26,6 +26,7 @@ import { actors, type ActorRuntime } from '../state/actors';
 import { ageOf, stageAt, type DecayStage } from '../state/decay';
 import { describePlot } from '../state/voxelSync';
 import { canNudge } from '../state/overlays';
+import { artifactWorldPos } from '../../packages/core/src/protocol/artifactView';
 import { useTownStore } from '../state/useTownStore';
 import { answerTag, QUESTION_TAG } from '../types/tags';
 import type { BulletinNote, ChunkKey, CitizenKind, PeerId, PlacedProp } from '../types/protocol';
@@ -172,7 +173,7 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
       });
 
   const artifactBriefs = (actor: ActorRuntime, nowMs: number): ArtifactBrief[] => {
-    const { artifacts, props, activeHauls, mediaSeedersByCid } = useTownStore.getState();
+    const { artifacts, activeHauls, mediaSeedersByCid } = useTownStore.getState();
     const isBlobAvailable = (cid: string) => (mediaSeedersByCid[cid] ?? 0) > 0;
     // 1) 半径查询取候选，再并入不能按距离剔除的物件（搬运中、随身、留声机、无坐标）
     const index = syncArtifactIndex(artifacts);
@@ -191,7 +192,7 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
     // 2) 对候选做 salience 排序，再仅对最终 Top-14 构造完整 brief
     const ranked = rankArtifactsBySalience(candidates, actor.pos, activeHauls, nowMs, {
       maxDist: 22,
-      fallbackPos: (a) => (a.parentKind === 'prop' ? props.find((p) => p.id === a.parentId)?.pos : undefined),
+      fallbackPos: (a) => artifactWorldPos(a, artifacts),
       isBlobAvailable,
     });
     const scored = ranked.map((r) => {

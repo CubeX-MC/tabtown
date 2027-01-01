@@ -1,11 +1,11 @@
 import { SELF_RESTORE_FLOOR_AGE_MS } from '../../packages/core/src/protocol/v2_1';
 import type { ActivationRecord, BulletinNote, PeerId, PlacedProp, PortalAnchor, PoseRecord, WitnessRecord } from '../types/protocol';
-import { chunkAt, MAX_NUDGE_M, MOVABLE_PREFABS, PREFABS, RESONATORS, RITUAL_PREFABS } from '../types/world';
+import { chunkAt, MAX_NUDGE_M, MOVABLE_PREFABS, PREFABS, RESONATORS } from '../types/world';
 import { isBuildable } from '../world/layout';
 
 /**
- * 摆件、留言都由作者签名，别人改不了。铭记、竣工、挪动因此各存为一条独立的签名记录，
- * 读取时合并到实体上；合并是纯函数，所有客户端对同一份数据得出相同结果。
+ * 摆件、留言都由作者签名，别人改不了。铭记、竣工因此各存为一条独立的签名记录；
+ * PlacedProp 视图由 P5 起只从活 SemanticArtifact 派生（见 state/artifactProps.ts）。
  */
 
 interface Tally {
@@ -41,35 +41,6 @@ export const isValidPose = (prop: PlacedProp, pose: Pick<PoseRecord, 'pos'>): bo
     canNudge(prop) && Math.hypot(pose.pos.x - origin.x, pose.pos.z - origin.z) <= MAX_NUDGE_M &&
     chunkAt(pose.pos) === chunkAt(origin) && isBuildable(pose.pos.x, pose.pos.z, PREFABS[prop.prefabId].radius)
   );
-};
-
-export interface Overlays {
-  witness: readonly WitnessRecord[];
-  activations: readonly ActivationRecord[];
-  poses: readonly PoseRecord[];
-}
-
-export const composeProps = (props: readonly PlacedProp[], { witness, activations, poses }: Overlays): PlacedProp[] => {
-  const tallies = tallyWitnesses(witness, 'prop', new Map(props.map((p) => [p.id, p.creatorPeerId])));
-  const activated = new Map(activations.map((a) => [a.id, a]));
-  const moved = new Map(poses.map((p) => [p.id, p]));
-  return props.map((raw) => {
-    const prop: PlacedProp = { ...raw, originPos: undefined, movedBy: undefined };
-    const tally = tallies.get(prop.id);
-    const activation = activated.get(prop.id);
-    // 作者自称已激活不算数，必须有竣工记录
-    const isRitual = RITUAL_PREFABS.includes(prop.prefabId);
-    const isActive = !isRitual || (!!activation && activation.resonators.length >= requiredOf(prop));
-    const pose = moved.get(prop.id);
-    const isMoved = !!pose && isValidPose(prop, pose);
-    return {
-      ...prop,
-      lastWitnessedAt: Math.max(prop.createdAt, tally?.lastAt ?? 0, activation?.createdAt ?? 0),
-      witnessCount: tally?.count ?? 0,
-      activationState: isActive ? 'active' : 'blueprint',
-      ...(isMoved && { pos: { ...pose.pos, y: 0 }, rotY: pose.rotY, originPos: prop.pos, movedBy: pose.actorId }),
-    };
-  });
 };
 
 export const composePortals = (portals: readonly PortalAnchor[], activations: readonly ActivationRecord[]): PortalAnchor[] => {

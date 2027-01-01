@@ -5,15 +5,11 @@ import {
   buildingPhysicsForRole,
   canonicalBuildingKind,
   generateSeedTownArtifacts,
-  migratedPropIds,
-  migrateLegacyProp,
 } from '../../packages/core/src/protocol/townWorldSeeds';
 import type { ChunkKey, PeerId, SemanticArtifact } from '../types/protocol';
 import { chunkCenter, TOWN_SEED } from '../types/world';
 import { layoutOf } from './layout';
 import { buildingsOfChunk, seedBuildingArtifacts } from './townBuildings';
-
-export { migratedPropIds, migrateLegacyProp };
 
 import { SYSTEM_PEER } from '../../packages/core/src/protocol/world';
 const SYSTEM: PeerId = SYSTEM_PEER;

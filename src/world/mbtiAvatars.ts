@@ -34,6 +34,31 @@ const tmpBox = new THREE.Box3();
 const tmpSize = new THREE.Vector3();
 const tmpCenter = new THREE.Vector3();
 
+/**
+ * Measure real skinned vertex bounds in world space.
+ * `Box3.setFromObject` only transforms each geometry's unskinned bounding box, which for the
+ * packed GLB templates misses skeleton/armature offsets and produces badly centered rigs.
+ */
+const measureMeshBounds = (root: THREE.Object3D): THREE.Box3 => {
+  root.updateMatrixWorld(true);
+  const box = new THREE.Box3();
+  const vertex = new THREE.Vector3();
+  let any = false;
+  root.traverse((object) => {
+    const mesh = object as THREE.Mesh;
+    if (!mesh.isMesh || !mesh.geometry) return;
+    const position = mesh.geometry.getAttribute('position');
+    if (!position) return;
+    for (let i = 0; i < position.count; i += 1) {
+      mesh.getVertexPosition(i, vertex);
+      vertex.applyMatrix4(mesh.matrixWorld);
+      box.expandByPoint(vertex);
+      any = true;
+    }
+  });
+  return any ? box : new THREE.Box3(new THREE.Vector3(-0.5, 0, -0.5), new THREE.Vector3(0.5, TARGET_HEIGHT_M, 0.5));
+};
+
 /** 把 GLB 的 KHR_materials_unlit (MeshBasicMaterial) 升级为带柔和自发光的 PBR 材质，保留色彩并吃进阳光与阴影 */
 const upgradeMaterial = (mat: THREE.Material): THREE.Material => {
   const cached = upgradedMaterials.get(mat);
@@ -300,24 +325,28 @@ export const buildMbtiRig = (template: THREE.Object3D): MbtiRig => {
   let bounds = cachedTemplateBounds.get(template);
   if (!bounds) {
     holder.updateMatrixWorld(true);
-    tmpBox.setFromObject(cloned);
+    // Measure real skinned rest-pose bounds (grid-packed GLB templates carry large armature offsets).
+    tmpBox.copy(measureMeshBounds(holder));
     tmpBox.getSize(tmpSize);
-    tmpBox.getCenter(tmpCenter);
     const scale = tmpSize.y > 0.001 ? TARGET_HEIGHT_M / tmpSize.y : 1;
+    cloned.scale.multiplyScalar(scale);
+    holder.updateMatrixWorld(true);
+    // Re-measure after scaling so the holder-space translation centers the real rendered vertices.
+    tmpBox.copy(measureMeshBounds(holder));
+    tmpBox.getCenter(tmpCenter);
     bounds = {
       scale,
-      ox: -tmpCenter.x * scale,
-      oy: -tmpBox.min.y * scale,
-      oz: -tmpCenter.z * scale,
+      ox: -tmpCenter.x,
+      oy: -tmpBox.min.y,
+      oz: -tmpCenter.z,
     };
     cachedTemplateBounds.set(template, bounds);
+  } else {
+    cloned.scale.multiplyScalar(bounds.scale);
   }
-  cloned.scale.multiplyScalar(bounds.scale);
-  cloned.position.set(
-    cloned.position.x + bounds.ox,
-    cloned.position.y + bounds.oy,
-    cloned.position.z + bounds.oz,
-  );
+  cloned.position.x += bounds.ox;
+  cloned.position.y += bounds.oy;
+  cloned.position.z += bounds.oz;
 
   // 节点名经 GLTFLoader sanitize 后空格变成下划线（arm l 1 → arm_l_1），兼容两种形式
   const bones: MbtiRig['bones'] = {

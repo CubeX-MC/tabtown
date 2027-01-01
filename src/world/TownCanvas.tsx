@@ -6,10 +6,10 @@ import { PerfSampler } from '../state/perfSampler';
 import { AmbientAudioDriver } from './AmbientAudioDriver';
 import { AmbientMotes } from './AmbientMotes';
 import { AnimalsLayer } from './AnimalsLayer';
+import { ArtifactPropsLayer } from './ArtifactPropsLayer';
 import { ArtifactsLayer } from './ArtifactsLayer';
 import { AtmosphereLayer } from './AtmosphereLayer';
 import { BuildingsLayer } from './BuildingsLayer';
-import { UnifiedPropsLayer } from './UnifiedPropsLayer';
 import { FarmingLayer } from './FarmingLayer';
 import { MeadowDecorLayer } from './MeadowDecorLayer';
 import { setFinish } from './atmosphere';
@@ -26,7 +26,6 @@ import { MemoryRipple } from './MemoryRipple';
 import { MeshOverlay } from './MeshOverlay';
 import { NativeBeams } from './NativeBeams';
 import { Photographer } from './Photographer';
-import { PlacedPropsLayer } from './PlacedPropsLayer';
 import { PlayerController } from './PlayerController';
 import { PlotsLayer } from './PlotsLayer';
 import { PostPipeline } from './PostPipeline';
@@ -86,8 +85,7 @@ export const TownCanvas = () => {
       {profile.hasPost && <PostPipeline />}
       <LampLight />
       <BuildingsLayer />
-      <UnifiedPropsLayer />
-      <PlacedPropsLayer />
+      <ArtifactPropsLayer />
       <WorldItemsLayer />
       <FarmingLayer />
       <AnimalsLayer />

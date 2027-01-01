@@ -190,7 +190,7 @@ export const MediaStationModal = () => {
               {r ? (
                 <>
                   <span aria-hidden="true" className="shelf-icon">
-                    {r.form === 'disc' || (r.form as string) === 'cassette' ? '💿' : r.form === 'floppy' ? '💾' : '📖'}
+                    {r.form === 'disc' ? '💿' : r.form === 'floppy' ? '💾' : '📖'}
                   </span>
                   <small className="slot-relic-title" title={r.title}>{r.title}</small>
                   <div className="shelf-btns">

@@ -98,11 +98,11 @@ describe('portal_arch universal recognition across all chunks', () => {
     expect(miss).toBeNull();
   });
 
-  it('wires ArtifactStage [E] Open Portal action, UnifiedPropsLayer direct open, and PortalModal Esc/E close', () => {
+  it('wires ArtifactStage [E] Open Portal action, ArtifactPropsLayer direct open, and PortalModal Esc/E close', () => {
     const stage = readFileSync(resolve(process.cwd(), 'src/ui/ArtifactStage.tsx'), 'utf8');
     const modal = readFileSync(resolve(process.cwd(), 'src/ui/Modal.tsx'), 'utf8');
     const portalModal = readFileSync(resolve(process.cwd(), 'src/ui/PortalModal.tsx'), 'utf8');
-    const propsLayer = readFileSync(resolve(process.cwd(), 'src/world/UnifiedPropsLayer.tsx'), 'utf8');
+    const propsLayer = readFileSync(resolve(process.cwd(), 'src/world/ArtifactPropsLayer.tsx'), 'utf8');
 
     expect(stage).toContain('isPortalArtifact(artifact)');
     expect(stage).toContain("t('开启传送门')");

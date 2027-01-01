@@ -106,7 +106,7 @@ try {
   await c.page.context().setOffline(true); // 避免邻居立即把世界同步回来
   await c.page.evaluate(() => window.__town.post('notes', { title: '将被清空', body: 'x', tags: [] }));
   await until(c, () => window.__town.debug().state.notes.some((n) => n.title === '将被清空')); await sleep(600);
-  const count = () => c.page.evaluate(async () => (await indexedDB.databases()).filter((d) => d.name.startsWith('town-v1-chunk-')).length);
+    const count = () => c.page.evaluate(async () => (await indexedDB.databases()).filter((d) => d.name.startsWith('town-v2-chunk-')).length);
   const dbs = await count();
   await c.page.context().setOffline(false);
   await c.page.getByRole('button', { name: '设置' }).click();

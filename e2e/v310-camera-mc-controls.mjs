@@ -232,8 +232,8 @@ try {
   const dbsB = await wB.page.evaluate(async () => (await indexedDB.databases()).map((d) => d.name ?? ''));
   report.check(
     'room-scoped chunk DBs isolate custom rooms cleanly',
-    dbsA.some((n) => n.startsWith(`town-v1-room-${ROOM_A}-chunk-`)) &&
-    dbsB.some((n) => n.startsWith(`town-v1-room-${ROOM_B}-chunk-`)),
+    dbsA.some((n) => n.startsWith(`town-v2-room-${ROOM_A}-chunk-`)) &&
+    dbsB.some((n) => n.startsWith(`town-v2-room-${ROOM_B}-chunk-`)),
     JSON.stringify({ roomA: dbsA.filter((n) => n.includes(ROOM_A)).slice(0, 2), roomB: dbsB.filter((n) => n.includes(ROOM_B)).slice(0, 2) }),
   );
   await wB.ctx.close();

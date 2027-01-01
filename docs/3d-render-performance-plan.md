@@ -114,7 +114,7 @@
 - `ActorMesh`（[ActorMesh.tsx](../src/world/ActorMesh.tsx#L144-L243)）每个角色一个 `useFrame`：每帧读取整个 store（`useTownStore.getState()` 解构 9 个字段），`activeHauls.find(...)` 线性扫描，创建 `haulAnim` 对象，计算标签与 `bubbleLift`。
 - `bubbleLift`（[bubblePick.ts](../src/world/bubblePick.ts#L30-L39)）对每个说话角色遍历全部 `actors`；所有 agent 同时说话时是 **O(N²)/帧**；每个可见角色每帧还会调用 `activityLabel` 读取 store。
 - `useHaulTransform`（[ArtifactsLayer.tsx](../src/world/ArtifactsLayer.tsx#L70-L105)）被 7 类 artifact 节点使用：每帧 `getState().activeHauls.find(...)`、重算 `lerpAngle`、`computeDropSquash`、写入 `position/rotation/scale`，无论是否在搬运、是否在镜头内。
-- 同样的“按实例 `useFrame`”还出现在：`PropMesh`（[UnifiedPropsLayer.tsx](../src/world/UnifiedPropsLayer.tsx#L130-L150)）、`BuildingMesh`（[BuildingsLayer.tsx](../src/world/BuildingsLayer.tsx#L37-L51)）、`CropMesh`（[FarmingLayer.tsx](../src/world/FarmingLayer.tsx#L20-L33)）、`AnimalMesh`（[AnimalsLayer.tsx](../src/world/AnimalsLayer.tsx#L38-L195)）、`ArtifactTotem`、`ArtifactStatusPill`、`CookingFeedback`、`GroundDropMesh` 等。全项目静态 `useFrame(` 调用点 43 处，实际回调数量 = O(actors + artifacts + props + buildings + crops + animals + chunks)。
+- 同样的“按实例 `useFrame`”还出现在：`PropMesh`（[ArtifactPropsLayer.tsx](../src/world/ArtifactPropsLayer.tsx#L130-L150)）、`BuildingMesh`（[BuildingsLayer.tsx](../src/world/BuildingsLayer.tsx#L37-L51)）、`CropMesh`（[FarmingLayer.tsx](../src/world/FarmingLayer.tsx#L20-L33)）、`AnimalMesh`（[AnimalsLayer.tsx](../src/world/AnimalsLayer.tsx#L38-L195)）、`ArtifactTotem`、`ArtifactStatusPill`、`CookingFeedback`、`GroundDropMesh` 等。全项目静态 `useFrame(` 调用点 43 处，实际回调数量 = O(actors + artifacts + props + buildings + crops + animals + chunks)。
 - `ArtifactStatusPill` 与 `CookingFeedback` 每帧调用 `sprite.set(...)`/`artifactProductionView`；`CookingFeedback` 即便没有烹饪也每帧计算并保留一个 `pointLight`。
 - 生成类工作（世界种子、`heightAt` 等）虽已多数缓存，但 `syncStatus` 每 500ms 对多个大对象做 `JSON.stringify` 深比较（[useTownStore.ts](../src/state/useTownStore.ts#L442-L446)），且每 500ms 重建 `avatarSeeds` 对象（[townClient.ts](../src/app/townClient.ts#L2921-L2952)）。
 
@@ -131,7 +131,7 @@ normal 档空场景实测 337 draw calls/帧，基线世界（3 个 actor）：1
 
 - `WorldItemsLayer`（[WorldItemsLayer.tsx](../src/world/WorldItemsLayer.tsx#L106-L142)）：每个资源点 3 个网格（接触阴影面、光环环、资源体），且**每个节点内联 new 几何体与材质**；171 个资源点 ≈ 513 个网格组件。
 - `BuildingsLayer`（[BuildingsLayer.tsx](../src/world/BuildingsLayer.tsx#L78-L85)）：40 栋建筑每栋独立 `BuildingMesh`（实体 + 发光 + 阴影），共约 80+ 绘制调用。
-- `UnifiedPropsLayer`（[UnifiedPropsLayer.tsx](../src/world/UnifiedPropsLayer.tsx#L197-L210)）：同 prefab 的 40 盏路灯、9 个门拱也各自构建几何体、各自 `PropMesh` 网格（每个 1–2 个网格 + 阴影）；只有 `PlacedPropsLayer` 做到了按区块合并（[PlacedPropsLayer.tsx](../src/world/PlacedPropsLayer.tsx#L91-L109)），可作为范本。
+- `UnifiedPropsLayer`（[ArtifactPropsLayer.tsx](../src/world/ArtifactPropsLayer.tsx#L197-L210)）：同 prefab 的 40 盏路灯、9 个门拱也各自构建几何体、各自 `PropMesh` 网格（每个 1–2 个网格 + 阴影）；只有 `PlacedPropsLayer` 做到了按区块合并（[ArtifactPropsLayer.tsx](../src/world/ArtifactPropsLayer.tsx#L91-L109)），可作为范本。
 - `ArtifactsLayer`（[ArtifactsLayer.tsx](../src/world/ArtifactsLayer.tsx#L754-L798)）：每个 artifact 1–6 个网格；`ArtifactTotem` 每个实例单独 `new OctahedronGeometry/TorusGeometry/RingGeometry/CylinderGeometry` 并挂 2 个独立材质（[ArtifactsLayer.tsx](../src/world/ArtifactsLayer.tsx#L697-L751)）；`MicroGeometryMesh` 每个 part 一个网格，最多 12 个 part（[MicroGeometryMesh.tsx](../src/world/MicroGeometryMesh.tsx#L86-L120)），自建微雕即可产生 24 次绘制（含阴影）。
 - 地形每个 chunk 4–5 个网格（地面/实体/植被/发光，ultra 另有叶片）× 9 个可见 chunk；远处虽然有视锥剔除，但很多细小物件仍共享刷新。
 
@@ -251,7 +251,7 @@ normal 档空场景实测 337 draw calls/帧，基线世界（3 个 actor）：1
    - 掉落物（`GroundDropMesh`）与容器合并为实例批；只有新掉落/拾取时重建实例表；去掉每件发光掉落物的 `pointLight`（改成自发光 + 地面光斑贴片）。
 2. **建筑、道具与地形按块合并**
    - `BuildingsLayer`：对当前窗口内建筑按其材质变体（full/worn/crit）分别合并为几何体，glow 合并为一个网格；40 栋建筑 → 每块约 2 个 draw（solid/glow），只在建筑集合或磨损档变化时重建。
-   - `UnifiedPropsLayer`：把同 prefab 重复物（40 盏路灯、9 个门拱、栅栏、长椅）改为实例化或按 chunk 合并（参照 `PlacedPropsLayer.tsx` 的 `buildLayers`）；仅把需要动态状态的小部件（灯泡、门口光效）拆成独立小层。
+   - `UnifiedPropsLayer`：把同 prefab 重复物（40 盏路灯、9 个门拱、栅栏、长椅）改为实例化或按 chunk 合并（参照 `ArtifactPropsLayer.tsx` 的 `buildLayers`）；仅把需要动态状态的小部件（灯泡、门口光效）拆成独立小层。
    - 地形：把 9 个 chunk 同材质（ground/solid/foliage/glow）合并成 4–5 个跨块几何，窗口切换时重建；树冠叶片仍只在 ultra/对应档位生成。
 3. **Artifact 层**
    - `ArtifactTotem`：共享 4 个几何体与 4 种规则色材质（模块级），所有 totem 改为按颜色分组的 `InstancedMesh`；悬浮/旋转动画由中心更新器按实例矩阵写，只更新相机附近（≤45m）实例；4 次总绘制替代 3–4×N 次。

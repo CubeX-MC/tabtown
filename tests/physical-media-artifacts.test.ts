@@ -50,16 +50,22 @@ const makeRelic = async (title: string, kind: 'text' | 'midi' | 'pointer', form:
 };
 
 describe('v3.6 Unified Physical Media & Non-Stackable Inventory', () => {
-  it('normalizes legacy cassette form to disc and generates deterministic label colors', () => {
-    expect(normalizeRelicForm('cassette')).toBe('disc');
+  it('accepts only canonical relic forms (legacy cassette is rejected, not normalized) and generates deterministic label colors', () => {
+    expect(normalizeRelicForm('cassette')).toBe('book');
     expect(normalizeRelicForm('disc')).toBe('disc');
     expect(normalizeRelicForm('floppy')).toBe('floppy');
     expect(normalizeRelicForm('book')).toBe('book');
     expect(inferRelicForm('midi')).toBe('disc');
-    expect(itemIdForRelicForm('cassette')).toBe('disc_relic');
     expect(itemIdForRelicForm('disc')).toBe('disc_relic');
     expect(itemIdForRelicForm('floppy')).toBe('floppy_relic');
     expect(itemIdForRelicForm('book')).toBe('book_relic');
+    const meta = {
+      id: 'relic-1', chunkKey: '0_0' as const, x: 0, z: 0, title: 'Tape', kind: 'midi' as const,
+      form: 'disc' as const, ext: '.mid', cid: 'a'.repeat(64), byteLength: 16, authorId: '1'.repeat(64), authorName: 'A',
+      createdAt: 1, lastTouchedAt: 1,
+    };
+    expect(isMediaRelicMeta(meta)).toBe(true);
+    expect(isMediaRelicMeta({ ...meta, form: 'cassette' })).toBe(false);
     expect(discLabelColor('abc')).toBe(discLabelColor('abc'));
     for (const id of MEDIA_RELIC_ITEM_IDS) {
       expect(ITEM_SPECS[id].maxStack).toBe(1);

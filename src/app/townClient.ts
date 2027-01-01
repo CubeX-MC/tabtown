@@ -112,8 +112,10 @@ import {
   resolveArtifactCollider,
   type PlacedCollider,
 } from '../../packages/core/src/protocol/collision';
+import { artifactWorldPos } from '../../packages/core/src/protocol/artifactView';
 import { layoutOf, resolveCollisions, setLiveColliderProvider, type Collider } from '../world/layout';
 import { buildingsOfChunk } from '../world/townBuildings';
+import { actorVisualSnapshot } from '../world/actorVisualDebug';
 import { createAgentController } from '../agent/agentController';
 import { browserArtifactCopy } from '../agent/artifactText';
 import type { EngineConfig } from '../agent/types';
@@ -146,7 +148,6 @@ import {
   canOpenContainer,
   CONTAINER_BASE_DURABILITY,
   CONTAINER_RANGE_M,
-  CRAFT_RECIPES,
   craftItemInInventory,
   equipInventorySlot,
   GATHER_RANGE_M,
@@ -209,7 +210,6 @@ import {
   createPoiseTracker,
   DAMAGE_PROP_RANGE_M,
   DAMAGE_PROP_STAMINA_COST,
-  effectiveDurability,
   HEAR_COMBAT_RADIUS_M,
   HEAR_PILFER_RADIUS_M,
   MAX_POISE,
@@ -218,7 +218,6 @@ import {
   POISE_REGEN_DELAY_MS,
   POISE_REGEN_PER_SEC,
   propDamageFor,
-  spillMaterialsOnBreak,
   STAGGER_DURATION_MS,
   STAMINA_REGEN_PER_SEC,
   STRIKE_COOLDOWN_MS,
@@ -258,7 +257,7 @@ import { claimableOutputOf, createOutputClaimCoordinator, OUTPUT_CLAIM_WINDOW_MS
 import { artifactMutatePayload } from '../../packages/core/src/protocol/artifactMutate';
 import { redeemOutputClaim } from '../../packages/core/src/protocol/outputClaimFlow';
 import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
-import { createHaulLease, evaluateHaulLease, HAUL_LEASE_TTL_MS, isHaulLease, refreshHaulLease } from '../../packages/core/src/protocol/haulLease';
+import { createHaulLease, evaluateHaulLease, HAUL_LEASE_TTL_MS, refreshHaulLease } from '../../packages/core/src/protocol/haulLease';
 import { type TraitActionId, type WorldActorContext, type WorldCommand, type WorldCommandOutcome, type WorldCommandSnapshot, type WorldCommandValidation } from '../../packages/core/src/protocol/commands';
 import { browserCommandEntryOf, runBrowserWorldCommand, validateBrowserWorldCommand, type BrowserCommandEntry } from './worldCommandGateway';
 import { seatNear } from './seats';
@@ -614,6 +613,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       for (const id of artifactIdentity.keys()) if (!keep.has(id)) artifactIdentity.delete(id);
     }
     // 逐切片比较，只写入真正变化的部分；未变化的数组保持旧引用，避免订阅者无谓重渲染。
+    // P5: world.view(...).props is already a pure projection of live artifacts + witness/activation
+    // overlays (no legacy Yjs props track), so blueprints/ritual state stay correct in the store.
     publish('props', world.allProps().filter((p) => !social.isHidden(p.creatorPeerId) && !destroyedIds.has(`prop_${p.id}`)));
     publish('notes', town.notes.filter(visible));
     publish('knowledge', town.knowledge.filter(visible));
@@ -722,7 +723,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const now = Date.now();
     lastHaulPoseAt = now;
     const haulLease = refreshHaulLease(
-      session.haulLease ?? createHaulLease(`${session.artifactId}:${peerId.slice(0, 12)}:${now}`, peerId, now),
+      session.haulLease,
       now,
     );
     hauls.set(session.artifactId, { ...session, haulLease });
@@ -815,7 +816,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       : session;
     hauls.set(artifactId, next);
     publishHauls();
-    broadcast({ type: 'assist_haul', artifactId, chunk: chunkOfArtifact(artifact), ...(session.haulLease ? { haulLease: session.haulLease } : {}) });
+    broadcast({ type: 'assist_haul', artifactId, chunk: chunkOfArtifact(artifact), haulLease: session.haulLease });
     return null;
   };
 
@@ -825,7 +826,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (session.leaderId !== peerId) {
       hauls.set(artifactId, { ...session, helperIds: session.helperIds.filter((id) => id !== peerId) });
       publishHauls();
-      broadcast({ type: 'leave_haul', artifactId, chunk: aoi.current() });
+      broadcast({ type: 'leave_haul', artifactId, chunk: aoi.current(), haulLease: session.haulLease });
       return null;
     }
     const artifact = artifactOf(artifactId);
@@ -839,7 +840,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const next = { ...artifact, pos: { x: safe.x, y: 0, z: safe.z }, rot: session.rot, lastMutatedAt: Date.now() };
       world.putArtifact(chunkOfArtifact(artifact), next);
       haulYjsWrites += 1;
-      broadcast({ type: 'finish_haul', artifactId, x: safe.x, z: safe.z, rot: session.rot, chunk: chunkOfArtifact(artifact), ...(session.haulLease ? { haulLease: session.haulLease } : {}) });
+      broadcast({ type: 'finish_haul', artifactId, x: safe.x, z: safe.z, rot: session.rot, chunk: chunkOfArtifact(artifact), haulLease: session.haulLease });
       playHaulDrop();
       syncWorldView();
       resolveAntiTrapSelf();
@@ -892,7 +893,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (now - lastHaulPoseAt >= HAUL_POSE_INTERVAL_MS) {
         lastHaulPoseAt = now;
         const haulLease = refreshHaulLease(
-          evaluated.haulLease ?? createHaulLease(`${id}:${peerId.slice(0, 12)}:${now}`, peerId, now),
+          evaluated.haulLease,
           now,
         );
         hauls.set(id, { ...evaluated, haulLease });
@@ -1164,11 +1165,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (isLandmarkEligible(artifact)) {
       world.destroyLandmark(chunkOfArtifact(artifact), { landmarkId: artifact.artifactId, destroyedAt: gone.lastMutatedAt, ruinPos: artifact.pos });
     }
-    if (artifact.artifactId.startsWith('prop_')) {
-      const legacyId = artifact.artifactId.slice(5);
-      const legacyProp = world.allProps().find((p) => p.id === legacyId && p.creatorPeerId === peerId);
-      if (legacyProp) world.removeProp(legacyProp);
-    }
     haulYjsWrites += 1;
     ejectRelics(artifact, slottedRelicsOf(artifact));
     broadcast({ type: 'remove_artifact', artifactId, chunk: chunkOfArtifact(artifact) });
@@ -1362,7 +1358,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   const materials = createMaterials(stored.materials, Date.now, stored.roomId);
   // v2.4: physical vitals, resource cooldowns, and witness poise anti-cheat tracker
   const nodeReadyAt = new Map<string, number>();
-  const propDurability = new Map<string, number>();
   const poiseTracker = createPoiseTracker();
   let lastStaminaAt = Date.now();
   let lastHitAt = 0;
@@ -2063,7 +2058,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'artifact_mutate': {
         const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === payload.artifactId);
         if (!existing) return undefined;
-        const propPos = existing.pos ?? (existing.parentKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === existing.parentId)?.pos : undefined);
+        const propPos = artifactWorldPos(existing, useTownStore.getState().artifacts);
         const actor = actors.get(actorIdFor(senderPeerId, 'self', link.device));
         const now = Date.now();
         const verdict = validateWorldCommand(
@@ -2391,9 +2386,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         });
         if (!verdict.ok) return undefined;
         if (artifact?.pos) {
-          const haulLease = payload.haulLease && isHaulLease(payload.haulLease)
-            ? { ...payload.haulLease, leaderId: env.senderPeerId, expiresAt: Math.min(payload.haulLease.expiresAt, now + HAUL_LEASE_TTL_MS) }
-            : createHaulLease(`${payload.artifactId}:${env.senderPeerId.slice(0, 12)}:${now}`, env.senderPeerId, now);
+          const haulLease = { ...payload.haulLease, leaderId: env.senderPeerId, expiresAt: Math.min(payload.haulLease.expiresAt, now + HAUL_LEASE_TTL_MS) };
           const physics = resolveArtifactPhysics(artifact);
           hauls.set(payload.artifactId, {
             artifactId: payload.artifactId, leaderId: env.senderPeerId, helperIds: [],
@@ -2458,9 +2451,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           announcedLeaderId: payload.leaderId,
         });
         if (!verdict.ok || !prev) return undefined;
-        const haulLease = payload.haulLease && isHaulLease(payload.haulLease)
-          ? payload.haulLease
-          : refreshHaulLease(prev.haulLease!, now);
+        const haulLease = payload.haulLease;
         hauls.set(payload.artifactId, {
           ...prev,
           artifactId: payload.artifactId,
@@ -2648,7 +2639,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
 
   // ---------- P1.2 Claim-by-Receipt: exclusive output redemption ----------
   // Durable idempotency keys (room-scoped) so a page refresh after redeeming can never grant twice.
-  const OUTPUT_REDEEMED_KEY = `tabtown-output-redeemed:${stored.roomId}`;
+  const OUTPUT_REDEEMED_KEY = `tabtown-v2-output-redeemed:${stored.roomId}`;
   const readRedeemedOutputs = (): string[] => {
     try {
       if (typeof localStorage === 'undefined') return [];
@@ -2859,7 +2850,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     mutateArtifactAs: (actor, artifactId, actionVerb, newStateText) => {
       const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
       if (!existing) return;
-      const spot = existing.pos ?? (existing.parentKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === existing.parentId)?.pos : undefined);
+      const spot = artifactWorldPos(existing, useTownStore.getState().artifacts);
       const command: WorldCommand = { type: 'mutate_artifact', actorId: actor.id, artifactId, actionVerb, newStateText };
       const verdict = validateWorldCommand(worldCommandSnapshot(), actorCommandContext(actor), command, browserEntryFor(actor));
       if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
@@ -3843,7 +3834,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     mutateArtifact: (artifactId: string, actionVerb: string, newStateText: string, microGeo?: SemanticArtifact['microGeo']): string | null => {
       const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
       if (!existing) return 'NOT_FOUND';
-      const spot = existing.pos ?? (existing.parentKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === existing.parentId)?.pos : undefined);
+      const spot = artifactWorldPos(existing, useTownStore.getState().artifacts);
       const attachedClaim = existing.accessRule === 'claim_gated' || existing.constraint?.bailIssuerPeerId ? exchange.claimFrom(existing.gateIssuerPeerId ?? existing.constraint?.bailIssuerPeerId) : undefined;
       const now = Date.now();
       const ctx = actorCommandContext(self, { now, ...(attachedClaim ? { attachedClaim } : {}) });
@@ -4084,28 +4075,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         logIncident(buildIncidentEvidence({ id: `dmg:${env.seq}:${peerId.slice(0, 8)}`, kind: 'damage_prop', perpetratorPeerId: peerId, targetId: cont.id, chunk: cont.chunk, pos: { ...cont.pos }, eventSeq: env.seq, eventSignature: env.signature, detail: `damage_prop container dmg=${dmg}`, ts: at }));
         return null;
       }
-      const prop = useTownStore.getState().props
-        .map((p) => ({ p, d: Math.hypot(self.pos.x - p.pos.x, self.pos.z - p.pos.z) }))
-        .filter((x) => x.d <= DAMAGE_PROP_RANGE_M)
-        .sort((a, b) => a.d - b.d)[0]?.p;
-      if (!prop) return t('3 米内没有可破坏的物件或容器');
-      self.lastSwingAt = at;
-      patchTown((s) => ({ stamina: Math.max(0, s.stamina - DAMAGE_PROP_STAMINA_COST) }));
-      const maxDur = effectiveDurability(CONTAINER_BASE_DURABILITY, useTownStore.getState().metabolicByPeer[prop.creatorPeerId]?.tier);
-      const nextDur = Math.max(0, (propDurability.get(prop.id) ?? maxDur) - dmg);
-      if (nextDur <= 0) {
-        propDurability.delete(prop.id);
-        world.removeProp(prop);
-        for (const r of spillMaterialsOnBreak(CRAFT_RECIPES.crate.ingredients, prop.id.charCodeAt(0))) {
-          dropToGround({ kind: 'item', itemId: r.itemId, qty: r.qty }, prop.pos, 'spill', chunkAt(prop.pos));
-        }
-      } else {
-        propDurability.set(prop.id, nextDur);
-      }
-      const env = transport.broadcast({ type: 'damage_prop', targetKind: 'prop', targetId: prop.id, damage: dmg, pos: { ...prop.pos }, chunk: chunkAt(prop.pos) });
-      emitSound('damage_prop', prop.id, prop.pos, HEAR_COMBAT_RADIUS_M);
-      logIncident(buildIncidentEvidence({ id: `dmg:${env.seq}:${peerId.slice(0, 8)}`, kind: 'damage_prop', perpetratorPeerId: peerId, targetId: prop.id, chunk: chunkAt(prop.pos), pos: { ...prop.pos }, eventSeq: env.seq, eventSignature: env.signature, detail: `damage_prop prop dmg=${dmg}`, ts: at }));
-      return null;
+      // P5 clean break: props only exist as artifacts and are damaged through the unified
+      // WorldCommand artifact pipeline above; there is no legacy prop durability map.
+      return t('3 米内没有可破坏的物件或容器');
     },
     pilferTarget: (targetKind: 'actor' | 'container', targetId: string, slotIndex: number): string | null => {
       if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
@@ -4990,6 +4962,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       actors: [...actors.values()].map((a) => ({ id: a.id, name: a.name, kind: a.kind, anim: a.anim, pose: a.pose, pos: { ...a.pos }, bubble: a.bubble, emote: Date.now() < a.emoteUntil ? a.emote : null, restingSince: a.restingSince, hp: a.hp, hunger: a.hunger, vitalState: a.vitalState })),
       animalsLive: liveAnimals().map((a) => ({ id: a.id, species: a.species, x: a.x, z: a.z, alive: a.alive, bornAt: a.bornAt })),
       state: useTownStore.getState(),
+      actorVisuals: actorVisualSnapshot(self.id),
     }),
   };
   liveClient = client;

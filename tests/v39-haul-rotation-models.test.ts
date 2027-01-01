@@ -101,6 +101,7 @@ const baseSession = (overrides: Partial<HaulSession> = {}): HaulSession => ({
   loadRatio: 0.3,
   massKg: 38,
   hungerDrainPerMin: 3,
+  haulLease: { sessionId: 'test-haul', leaderId: PEER, expiresAt: Number.MAX_SAFE_INTEGER },
   ...overrides,
 });
 

@@ -439,7 +439,7 @@ const fmtSec = (sec: number): string => {
 export const summarizeStationForAgents = (artifact: SemanticArtifact, nowMs: number): string => {
   if (artifact.relic) {
     const fade = computeFadeForProfile(artifact.relic.lastTouchedAt, nowMs, artifact.relic.kind === 'midi' ? 'midi_tape' : 'text_ink');
-    const kindLabel = artifact.relic.form === 'disc' || (artifact.relic.form as string) === 'cassette' ? 'Disc' : artifact.relic.form === 'floppy' ? 'Floppy' : 'Book';
+    const kindLabel = artifact.relic.form === 'disc' ? 'Disc' : artifact.relic.form === 'floppy' ? 'Floppy' : 'Book';
     return `${kindLabel} on ground: "${artifact.relic.title}" (${fade.tier})`;
   }
   const station = artifact.station ?? stationForCatalog(artifact.catalogId, nowMs);

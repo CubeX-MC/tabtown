@@ -27,7 +27,7 @@ import {
 } from '../src/world/controls/wheelHotbar';
 import { resolveCrosshairTarget } from '../src/world/crosshairTarget';
 import type { SemanticArtifact } from '../src/types/protocol';
-import { makeProp, newSigner, wait } from './helpers';
+import { newSigner, wait } from './helpers';
 
 const baseLockState = (over: Partial<PointerLockGuardState> = {}): PointerLockGuardState => ({
   cameraMode: '3d',
@@ -290,13 +290,13 @@ describe('v3.10 room-scoped chunk IndexedDB persistence', () => {
     expect(sanitizeRoomId('bad room/name!')).toBeNull();
     expect(sanitizeRoomId('a'.repeat(80))).toBeNull();
 
-    expect(chunkDbPrefix(undefined)).toBe('town-v1-chunk-');
-    expect(chunkDbPrefix('main')).toBe('town-v1-chunk-');
-    expect(chunkDbPrefix('default')).toBe('town-v1-chunk-');
-    expect(chunkDbPrefix('town')).toBe('town-v1-chunk-');
-    expect(chunkDbName('0_0')).toBe('town-v1-chunk-0_0');
-    expect(chunkDbName('0_0', 'town')).toBe('town-v1-chunk-0_0');
-    expect(chunkDbName('0_0', 'qa-lab')).toBe('town-v1-room-qa-lab-chunk-0_0');
+    expect(chunkDbPrefix(undefined)).toBe('town-v2-chunk-');
+    expect(chunkDbPrefix('main')).toBe('town-v2-chunk-');
+    expect(chunkDbPrefix('default')).toBe('town-v2-chunk-');
+    expect(chunkDbPrefix('town')).toBe('town-v2-chunk-');
+    expect(chunkDbName('0_0')).toBe('town-v2-chunk-0_0');
+    expect(chunkDbName('0_0', 'town')).toBe('town-v2-chunk-0_0');
+    expect(chunkDbName('0_0', 'qa-lab')).toBe('town-v2-room-qa-lab-chunk-0_0');
 
     const sA = newSigner();
     const sB = newSigner();
@@ -305,19 +305,25 @@ describe('v3.10 room-scoped chunk IndexedDB persistence', () => {
     wA.setWindow(['0_0']);
     wB.setWindow(['0_0']);
     await wait(60);
-    wA.placeProp(makeProp(sA.peerId, { id: 'prop_alpha' }));
-    wB.placeProp(makeProp(sB.peerId, { id: 'prop_beta' }));
+    const seededArtifact = (signer: typeof sA, artifactId: string) => ({
+      artifactId, name: 'Bench', parentKind: 'chunk_ground' as const, parentId: '0_0' as const, pos: { x: 20, y: 0, z: 20 },
+      creatorPeerId: signer.peerId, holderPeerId: signer.peerId, stateText: 'Bench', accessRule: 'public' as const, portable: false,
+      createdAt: 10, lastMutatedAt: 10, lastWitnessedAt: 10, recentWitnesses: [], historyTail: [], propKind: 'bench', rot: 0,
+    });
+    expect(wA.putArtifact('0_0', seededArtifact(sA, 'prop_alpha'))).toBe(true);
+    expect(wB.putArtifact('0_0', seededArtifact(sB, 'prop_beta'))).toBe(true);
     await wait(60);
     const dbs = (await indexedDB.databases()).map((d) => d.name ?? '');
-    expect(dbs).toContain('town-v1-room-room-alpha-chunk-0_0');
-    expect(dbs).toContain('town-v1-room-room-beta-chunk-0_0');
+    expect(dbs).toContain('town-v2-room-room-alpha-chunk-0_0');
+    expect(dbs).toContain('town-v2-room-room-beta-chunk-0_0');
     wA.close();
     wB.close();
     await wait(40);
     await wipeLocalWorld('room-alpha');
     const afterWipeA = (await indexedDB.databases()).map((d) => d.name ?? '');
+    expect(afterWipeA).not.toContain('town-v2-room-room-alpha-chunk-0_0');
     expect(afterWipeA).not.toContain('town-v1-room-room-alpha-chunk-0_0');
-    expect(afterWipeA).toContain('town-v1-room-room-beta-chunk-0_0');
+    expect(afterWipeA).toContain('town-v2-room-room-beta-chunk-0_0');
     await wipeLocalWorld('room-beta');
   });
 });

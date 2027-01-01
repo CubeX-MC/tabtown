@@ -171,11 +171,11 @@ describe('自有设备同步', () => {
   });
   test('荒野快照：真实读写下只补对方缺少的，收下后可继续转交', async () => {
     const chunk = '7_7'; const me = newSigner(); const env = me.sign(makeProp(me.peerId, { pos: { x: 7 * 64, y: 0, z: 7 * 64 } })); const told: LinkPayload[] = [];
-    const source = new Y.Doc(); source.getMap('props').set('p', env); const world = { absorb: (key: string, update: Uint8Array) => writeCold(key as '7_7', (doc) => Y.applyUpdate(doc, update)), digestOf: () => null };
+    const source = new Y.Doc(); source.getMap('artifacts').set('p', env); const world = { absorb: (key: string, update: Uint8Array) => writeCold(key as '7_7', (doc) => Y.applyUpdate(doc, update)), digestOf: () => null };
     const pack = createBackpack({ world: () => world as unknown as YjsWorld, transport: () => ({ broadcast: (p: LinkPayload) => void told.push(p) }) as unknown as Transport, peerId: me.peerId, isSeeding: () => false, onSeeded: () => {}, onServed: () => {}, onRuins: () => {} });
     expect(await pack.vectors()).toEqual({}); await pack.adopt('0_0', Y.encodeStateAsUpdate(source)); expect(pack.carriedChunks()).toEqual([]);
     await pack.adopt(chunk, Y.encodeStateAsUpdate(source)); expect(pack.carriedChunks()).toEqual([chunk]); expect(told).toMatchObject([{ type: 'chunk_digest_gossip', chunk, propCount: 1 }]); await pack.adopt(chunk, Y.encodeStateAsUpdate(source)); expect(told).toHaveLength(1);
-    expect(await pack.updatesFor(await pack.vectors())).toEqual([]); const [missing] = await pack.updatesFor({}); const copy = new Y.Doc(); Y.applyUpdate(copy, missing!.update); expect(copy.getMap('props').get('p')).toEqual(env);
+    expect(await pack.updatesFor(await pack.vectors())).toEqual([]); const [missing] = await pack.updatesFor({}); const copy = new Y.Doc(); Y.applyUpdate(copy, missing!.update); expect(copy.getMap('artifacts').get('p')).toEqual(env);
   });
   test('只有删除记录的差异不算领先，避免两台设备互发不停', () => {
     const doc = new Y.Doc(); doc.getMap('m').set('k', 1); doc.getMap('m').delete('k'); const v = Y.decodeStateVector(Y.encodeStateVector(doc)); expect(isAheadOf(v, v)).toBe(false); expect(isAheadOf(v, new Map())).toBe(true);

@@ -24,19 +24,21 @@ afterEach(async () => {
 });
 
 describe('P0.5 room-scoped local persistence and memory slices', () => {
-  test('room KV helper prefixes custom rooms and falls back to legacy bare keys only for the default town', async () => {
-    expect(roomStorageKey('claims', 'qa-room')).toBe('qa-room:claims');
-    expect(roomStorageKey('claims', undefined)).toBe('town:claims');
+  test('room KV helper uses the v2 namespace and never falls back to legacy bare keys', async () => {
+    expect(roomStorageKey('claims', 'qa-room')).toBe('v2:qa-room:claims');
+    expect(roomStorageKey('claims', undefined)).toBe('v2:town:claims');
     await kvSet(roomStorageKey('claims', 'town'), { kind: 'town-new' });
     await kvSet('claims', { kind: 'legacy' });
     expect(await readRoomStorage('claims')).toEqual({ kind: 'town-new' });
-    await kvDelete(roomStorageKey('claims', 'town'));
-    expect(await readRoomStorage('claims')).toEqual({ kind: 'legacy' });
-    expect(await readRoomStorage('claims', 'town')).toEqual({ kind: 'legacy' });
+    expect(await readRoomStorage('claims', 'town')).toEqual({ kind: 'town-new' });
     expect(await readRoomStorage('claims', 'qa-room')).toBeUndefined();
+    await kvDelete(roomStorageKey('claims', 'town'));
+    expect(await readRoomStorage('claims')).toBeUndefined();
+    expect(await readRoomStorage('claims', 'town')).toBeUndefined();
     await writeRoomStorage('claims', 'qa-room', { kind: 'qa' });
     expect(await readRoomStorage('claims', 'qa-room')).toEqual({ kind: 'qa' });
     await kvDelete(roomStorageKey('claims', 'qa-room'));
+    await kvDelete('claims');
   });
 
   test('claims and materials for different rooms never overwrite each other', async () => {
@@ -51,7 +53,8 @@ describe('P0.5 room-scoped local persistence and memory slices', () => {
 
     const legacyMaterials = { blocks: 777, day: RENEW, visited: ['0_0'] as const };
     await kvSet('materials', legacyMaterials);
-    expect(await loadMaterials()).toEqual(legacyMaterials);
+    expect(await loadMaterials()).toBeUndefined();
+    expect(await kvGet(roomStorageKey('materials', 'mat-a'))).toBeUndefined();
 
     const matA = createMaterials({ blocks: 100, day: RENEW, visited: [] }, () => 0, 'mat-a');
     matA.earn('remember');
@@ -141,7 +144,7 @@ describe('P0.5 room-scoped local persistence and memory slices', () => {
     expect(MAX_CHUNKS).toBe(625);
     const validNames: string[] = [];
     for (let cx = -12; cx <= 12; cx += 1) {
-      for (let cz = -12; cz <= 12; cz += 1) validNames.push(`town-v1-chunk-${cx}_${cz}`);
+      for (let cz = -12; cz <= 12; cz += 1) validNames.push(`town-v2-chunk-${cx}_${cz}`);
     }
     expect(validNames).toHaveLength(MAX_CHUNKS);
     const fakeDatabases = [...validNames, validNames[0]!].map((name) => ({ name, version: 1 })) as IDBDatabaseInfo[];

@@ -10,10 +10,14 @@ import {
 } from '../src/state/hiddenArtifacts';
 import { createYjsWorld } from '../src/state/yjsWorld';
 import { layoutOf, resolveCollisions, setLiveColliderProvider } from '../src/world/layout';
-import { generateSeedWorldArtifacts, migrateLegacyProp, migratedPropIds } from '../src/world/worldSeeds';
+import { generateSeedWorldArtifacts } from '../src/world/worldSeeds';
+import { classifyArtifactRenderer } from '../packages/core/src/protocol/artifactView';
+import { createHaulLease } from '../packages/core/src/protocol/haulLease';
+import { derivePlacedPropsFromArtifacts } from '../src/state/artifactProps';
+import type { SemanticArtifact } from '../src/types/protocol';
 import { evaluateSession, slopeTanAt, surfaceAt, type HaulSession } from '../src/app/haulRuntime';
 import { defaultVitals } from '../packages/core/src/protocol/vitals';
-import { makeProp, newSigner, perception, wait } from './helpers';
+import { newSigner, perception, wait } from './helpers';
 
 const A = 'a'.repeat(64);
 
@@ -26,13 +30,14 @@ afterEach(() => {
 describe('unified world coverage', () => {
   test('haul and repair protocol payloads accept only bounded shapes', () => {
     const ok = (p: object, sender = A) => isLinkPayload(p, sender);
-    expect(ok({ type: 'start_haul', chunk: '0_0', artifactId: 'bench' })).toBe(true);
-    expect(ok({ type: 'assist_haul', chunk: '0_0', artifactId: 'bench' })).toBe(true);
-    expect(ok({ type: 'leave_haul', chunk: '0_0', artifactId: 'bench' })).toBe(true);
-    expect(ok({ type: 'finish_haul', chunk: '0_0', artifactId: 'bench', x: 1, z: 2, rot: 0 })).toBe(true);
-    expect(ok({ type: 'finish_haul', chunk: '0_0', artifactId: 'bench', x: 900, z: 2, rot: 0 })).toBe(false);
-    expect(ok({ type: 'haul_pose', artifactId: 'bench', leaderId: A, helperIds: [], x: 1, z: 2, rot: 0, strain01: 0.2 })).toBe(true);
-    expect(ok({ type: 'haul_pose', artifactId: 'bench', leaderId: 'b'.repeat(64), helperIds: [], x: 1, z: 2, rot: 0, strain01: 0.2 })).toBe(false);
+    const lease = createHaulLease('bench-session', A, 1_000);
+    expect(ok({ type: 'start_haul', chunk: '0_0', artifactId: 'bench', haulLease: lease })).toBe(true);
+    expect(ok({ type: 'assist_haul', chunk: '0_0', artifactId: 'bench', haulLease: lease })).toBe(true);
+    expect(ok({ type: 'leave_haul', chunk: '0_0', artifactId: 'bench', haulLease: lease })).toBe(true);
+    expect(ok({ type: 'finish_haul', chunk: '0_0', artifactId: 'bench', x: 1, z: 2, rot: 0, haulLease: lease })).toBe(true);
+    expect(ok({ type: 'finish_haul', chunk: '0_0', artifactId: 'bench', x: 900, z: 2, rot: 0, haulLease: lease })).toBe(false);
+    expect(ok({ type: 'haul_pose', artifactId: 'bench', leaderId: A, helperIds: [], x: 1, z: 2, rot: 0, strain01: 0.2, haulLease: lease })).toBe(true);
+    expect(ok({ type: 'haul_pose', artifactId: 'bench', leaderId: 'b'.repeat(64), helperIds: [], x: 1, z: 2, rot: 0, strain01: 0.2, haulLease: lease })).toBe(false);
     expect(ok({ type: 'damage_artifact', chunk: '0_0', artifactId: 'bench' })).toBe(true);
     expect(ok({ type: 'damage_artifact', chunk: '0_0', artifactId: 'bench', toolItemId: 'stone' })).toBe(true);
     expect(ok({ type: 'repair_artifact', chunk: '0_0', artifactId: 'bench', itemId: 'timber' })).toBe(true);
@@ -62,7 +67,7 @@ describe('unified world coverage', () => {
     expect(unhideAllArtifacts()).toEqual([]);
   });
 
-  test('world seeds cover town roles, outer chunks, and legacy props', () => {
+  test('world seeds cover town roles, outer chunks, and derived artifact props', () => {
     const town = generateSeedWorldArtifacts('0_0');
     expect(town.some((a) => a.buildingKind === 'town_hall')).toBe(true);
     expect(town.some((a) => a.buildingKind === 'library')).toBe(true);
@@ -73,9 +78,13 @@ describe('unified world coverage', () => {
     expect(skipped).toEqual([]);
     const outer = generateSeedWorldArtifacts('1_0');
     expect(outer.some((a) => a.buildingKind)).toBe(true);
-    const locked = migrateLegacyProp(makeProp(A, { id: 'lamp1', prefabId: 'lamp', label: 'Lamp', text: 'glow', isLocked: true }), '0_0');
-    expect(locked.accessRule).toBe('holder_only');
-    expect(migratedPropIds([locked, town[0]!]).has('lamp1')).toBe(true);
+    const bench = town.find((a) => a.artifactId === 'world_0_0_bench_1')!;
+    expect(classifyArtifactRenderer(bench)).toBe('props');
+    expect(derivePlacedPropsFromArtifacts([bench])).toMatchObject([{ id: 'world_0_0_bench_1', prefabId: 'bench', activationState: 'active' }]);
+    const gate: SemanticArtifact = {
+      ...bench, artifactId: 'prop_gate', propKind: 'portal_gate', name: 'Gate', pos: { x: 24, y: 0, z: 24 },
+    };
+    expect(derivePlacedPropsFromArtifacts([gate])[0]!.activationState).toBe('blueprint');
   });
 
   test('live colliders skip moved footprints and add sliding extras', () => {
@@ -105,6 +114,7 @@ describe('unified world coverage', () => {
     const session: HaulSession = {
       artifactId: artifact.artifactId, leaderId: A, helperIds: ['b'.repeat(64)],
       x: artifact.pos!.x, z: artifact.pos!.z, rot: 0, strain01: 0, speedMultiplier: 1, canMove: true, totalForce: 0, loadRatio: 0, massKg: 38, hungerDrainPerMin: 0,
+      haulLease: createHaulLease('seed-bench', A, 1_000),
     };
     const alone = evaluateSession(artifact, session, [
       { peerId: A, vitals: defaultVitals(1), x: artifact.pos!.x, z: artifact.pos!.z },
@@ -165,7 +175,7 @@ describe('unified world coverage', () => {
     expect(skipped.actions.some((a) => a.type === 'repair_artifact')).toBe(false);
   });
 
-  test('legacy props appear as migrated artifacts in the chunk view', async () => {
+  test('artifact writes appear in the chunk view and props are derived from them', async () => {
     const signer = newSigner();
     const world = createYjsWorld({
       signer,
@@ -175,11 +185,15 @@ describe('unified world coverage', () => {
     });
     world.setWindow(['0_0']);
     await wait(40);
-    const prop = makeProp(signer.peerId, { id: 'legacy-bench', prefabId: 'bench', pos: { x: 2, y: 0, z: 3 } });
-    expect(world.placeProp(prop)).toBe(true);
+    const built: SemanticArtifact = {
+      artifactId: 'prop_built-bench', name: 'Built Bench', parentKind: 'chunk_ground', parentId: '0_0', pos: { x: 2, y: 0, z: 3 },
+      creatorPeerId: signer.peerId, holderPeerId: signer.peerId, stateText: 'Built Bench', accessRule: 'public', portable: false,
+      createdAt: 10, lastMutatedAt: 10, lastWitnessedAt: 10, recentWitnesses: [], historyTail: [], propKind: 'bench', rot: 0,
+    };
+    expect(world.putArtifact('0_0', built)).toBe(true);
     world.flushView();
-    expect(world.view('0_0').artifacts.some((a) => a.artifactId === 'prop_legacy-bench')).toBe(true);
-    await vi.waitFor(() => expect(world.view('0_0').artifacts.some((a) => a.artifactId === 'prop_legacy-bench')).toBe(true));
+    expect(world.view('0_0').artifacts.some((a) => a.artifactId === 'prop_built-bench')).toBe(true);
+    expect(world.view('0_0').props.find((p) => p.id === 'built-bench')).toMatchObject({ prefabId: 'bench', pos: { x: 2, y: 0, z: 3 } });
     world.close();
   });
 });

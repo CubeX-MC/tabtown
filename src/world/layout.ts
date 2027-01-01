@@ -3,7 +3,7 @@ import { ROAD_HALF_WIDTH } from '../../packages/core/src/protocol/world';
 import type { ChunkKey, Vec3 } from '../types/protocol';
 import { CHUNK_SIZE, chunkAt, chunkCenter, parseChunkKey, PLOT_SIZE, TOWN_SEED, WORLD_LIMIT } from '../types/world';
 import { regionOf, type Biome, type RoofStyle, type Wonder } from './biomes';
-import { furnitureSlabs, roomSeats, turnSeat, turnSlab, wallSlabs, type RoomSeat, type Slab } from './rooms';
+import { furnitureSlabs, roomSeats, roomStoolSlabs, turnSeat, turnSlab, wallSlabs, type RoomSeat, type Slab } from './rooms';
 import { wallsNear } from './blockWalls';
 import { between, choose, hashSeed, mulberry32, type Rng } from './random';
 
@@ -133,8 +133,13 @@ const colliderOf = (it: LayoutItem): Collider | null => {
 const isRoom = (it: LayoutItem): it is LayoutItem & { kind: 'house' | 'library' } => it.kind === 'house' || it.kind === 'library';
 const obstaclesOf = (it: LayoutItem): Collider[] => {
   if (!isRoom(it)) return [colliderOf(it)].filter((c) => c !== null);
-  const slabs = [...wallSlabs(it.kind, it.size), ...Object.values(furnitureSlabs(it.kind, it.size))];
-  return slabs.map((s) => ({ type: 'box', ...turnSlab(s, it.x, it.z, it.rotY) }));
+  const slabs = [
+    ...wallSlabs(it.kind, it.size),
+    ...Object.values(furnitureSlabs(it.kind, it.size)),
+    // 室内圆凳：BuildingsLayer 的 stools() 与这里共用 roomStoolSlabs 的数据来源
+    ...roomStoolSlabs(it.kind, it.size),
+  ];
+  return slabs.map((s) => ({ type: 'box', ...turnSlab(s, it.x, it.z, it.rotY), kind: 'room_furniture' }));
 };
 
 const house = (rng: Rng, x: number, z: number): LayoutItem => {

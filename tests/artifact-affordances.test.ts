@@ -154,8 +154,8 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
     expect(bake.cost).toContain('Flour x1');
     expect(bake.yield).toContain('Bread x1');
     expect(mapAffordanceToTapTool(bake, '', nearPos)).toEqual({
-      tool: 'bake_bread',
-      args: { artifactId: stoveSeed.artifactId },
+      tool: 'artifact_action',
+      args: { artifactId: stoveSeed.artifactId, action: 'bake_bread' },
     });
   });
 
@@ -313,7 +313,7 @@ describe('two-stage SemanticArtifact affordances and deterministic baking', () =
       expect((await citizen.callTool('move_to', { x: wheatNode.pos.x, z: wheatNode.pos.z })).ok).toBe(true);
       expect((await citizen.callTool('gather_resource', { nodeId: wheatNode.nodeId })).ok).toBe(true);
       await citizen.callTool('move_to', { x: -10.2, z: 12.6 });
-      const crafted = await citizen.callTool('craft_recipe', { artifactId: workbenchId, recipeId: 'flour', count: 1 });
+      const crafted = await citizen.callTool('artifact_action', { artifactId: workbenchId, action: 'craft_recipe', recipeId: 'flour', count: 1 });
       expect(crafted.ok).toBe(true);
       const invAfterFlour = citizen.readResource('town://inventory') as { slots: Array<{ kind?: string; itemId?: string; qty?: number } | null> };
       expect(invAfterFlour.slots.some((s) => s?.kind === 'item' && s.itemId === 'flour' && (s.qty ?? 0) >= 1)).toBe(true);

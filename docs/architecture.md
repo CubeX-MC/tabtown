@@ -90,13 +90,14 @@ Full normative transport, storage, and security contracts live in [specs/persist
 
 | Map Name | Contents |
 | :--- | :--- |
-| `props` | Player-placed props and blueprints (`activationState: 'blueprint' \| 'active'`) |
 | `notes` / `knowledge` / `log` | Bulletin posts, library Q&A, and world log entries |
-| `witness` / `activations` / `poses` | Independent signatures for memory tending, ritual completion, and legacy prop moves |
+| `witness` / `activations` | Independent signatures for memory tending and ritual completion |
 | `voxels` / `voxelTags` | Sparse RLE-encoded 16×16×16 plot block deltas and text tags |
 | `disputes` | Signed claim conflict / double-spend evidence bundles |
-| `artifacts` / `artifactStates` | Unified `SemanticArtifact` bases & per-actor signed state overlays |
+| `artifacts` / `artifactStates` | Unified `SemanticArtifact` bases & per-actor signed state overlays — the single source for every prop, furniture, building, station and relic |
 | `groundItems` / `containers` / `incidents` | Dropped stacks, physical crates/lockboxes, and signed conflict evidence |
 | `crops` / `animals` | Timestamped farming plots and breeding fauna state records |
 | `relics` | Compact `MediaRelicMeta` pointers (`< 450 B`, **zero raw bytes**) |
 | `nativeAgents` / `nativeSponsors` | World-native `NativeRecord` (genesis + `≤ 24 KB` harness + recent commits) and sponsor claims |
+
+The legacy Yjs `props` map (and its `migrateLegacyProp` projection / `placeProp` / `removeProp` / `movePropTo` writers) is removed. Virtual seed props are part of the live artifact view; the `PlacedProp` list used by decay/ritual/seating UI is a pure projection of live artifacts. Rendering is partitioned by `classifyArtifactRenderer(artifact)` into exactly one of `buildings` (BuildingsLayer), `props` (ArtifactPropsLayer) or `special` (ArtifactsLayer), and collision/haul/spatial-index consume the same artifact poses.

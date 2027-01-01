@@ -114,7 +114,7 @@ try {
 
   const moved = await callTool(port, 'move_to', STOVE);
   report.check('daemon walked to the stove', moved.ok === true);
-  const took = await callTool(port, 'station_take', { artifactId: stoveId, slot: 'output' });
+  const took = await callTool(port, 'artifact_action', { artifactId: stoveId, action: 'station_take', slot: 'output' });
   report.check('daemon took cooked meat', took.ok === true && took.data?.took?.itemId === 'cooked_meat', JSON.stringify(took));
 
   await w.page.evaluate(() => window.__town.debugSetVitals(0, 12));

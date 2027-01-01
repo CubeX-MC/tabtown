@@ -70,7 +70,7 @@ describe('P0.5 yjsWorld per-chunk lifecycle lock', () => {
     const secondDoc = world.docOf('0_0');
     expect(secondDoc).toBeDefined();
     expect(secondDoc).not.toBe(firstDoc);
-    expect(h.instances[1]!.name).toMatch(/^town-v1-room-.*-chunk-0_0$/);
+    expect(h.instances[1]!.name).toMatch(/^town-v2-room-.*-chunk-0_0$/);
     await closeResult;
     const secondClose = world.close();
     await flush();

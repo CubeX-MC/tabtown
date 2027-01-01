@@ -396,19 +396,19 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   shelf_take: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && isIntUpTo(p.sourceSlotIndex, 5),
   start_haul: (p, s) =>
     isChunkKey(p.chunk) && isId(p.artifactId) &&
-    (p.haulLease === undefined || (isHaulLease(p.haulLease) && p.haulLease.leaderId === s)),
-  assist_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && (p.haulLease === undefined || isHaulLease(p.haulLease)),
-  leave_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && (p.haulLease === undefined || isHaulLease(p.haulLease)),
+    isHaulLease(p.haulLease) && p.haulLease.leaderId === s,
+  assist_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && isHaulLease(p.haulLease),
+  leave_haul: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && isHaulLease(p.haulLease),
   finish_haul: (p) =>
     isChunkKey(p.chunk) && isId(p.artifactId) && isNum(p.x) && isNum(p.z) &&
     Math.abs(p.x as number) <= WORLD_COORD_LIMIT && Math.abs(p.z as number) <= WORLD_COORD_LIMIT && isNum(p.rot) &&
-    (p.haulLease === undefined || isHaulLease(p.haulLease)),
+    isHaulLease(p.haulLease),
   haul_pose: (p, s) =>
     isId(p.artifactId) && p.leaderId === s && Array.isArray(p.helperIds) && (p.helperIds as unknown[]).length <= 64 &&
     (p.helperIds as unknown[]).every((id) => isPeerId(id)) && isNum(p.x) && isNum(p.z) &&
     Math.abs(p.x as number) <= WORLD_COORD_LIMIT && Math.abs(p.z as number) <= WORLD_COORD_LIMIT &&
     isNum(p.rot) && isNum(p.strain01) && (p.strain01 as number) >= 0 && (p.strain01 as number) <= 1 &&
-    (p.haulLease === undefined || (isHaulLease(p.haulLease) && p.haulLease.leaderId === s)),
+    isHaulLease(p.haulLease) && p.haulLease.leaderId === s,
   damage_artifact: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && (p.toolItemId === undefined || isStr(p.toolItemId, 32)),
   repair_artifact: (p) => isChunkKey(p.chunk) && isId(p.artifactId) && isStr(p.itemId, 32, 1),
   remove_artifact: (p) => isChunkKey(p.chunk) && isId(p.artifactId),

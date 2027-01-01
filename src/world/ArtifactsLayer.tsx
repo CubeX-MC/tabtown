@@ -21,6 +21,7 @@ import {
 import { evaluateGramophoneState, evaluateSmelterState, stationForCatalog } from '../../packages/core/src/protocol/stations';
 import { artifactProductionView, BAKE_BREAD_RECIPE } from '../../packages/core/src/protocol/production';
 import { resolveArtifactTraits } from '../../packages/core/src/protocol/traits';
+import { artifactWorldPos, classifyArtifactRenderer, isLiveArtifact } from '../../packages/core/src/protocol/artifactView';
 import { t } from '../i18n';
 import { artifactTitle, humanArtifactState } from '../app/artifactCopy';
 import { patchTown, useTownStore } from '../state/useTownStore';
@@ -776,16 +777,15 @@ const ArtifactTotem = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x:
 /** Unified 3D semantic artifacts, Archive Corner media furniture, hero fixtures, loose relics, and live haul preview. */
 export const ArtifactsLayer = () => {
   const artifacts = useTownStore((s) => s.artifacts);
-  const props = useTownStore((s) => s.props);
   return (
     <>
       <ArtifactFrameScheduler />
       {artifacts.map((a) => {
-        const spot = a.parentKind === 'chunk_ground'
-          ? a.pos
-          : a.parentKind === 'prop'
-            ? props.find((p) => p.id === a.parentId)?.pos
-            : undefined;
+        // P5: one owner per live artifact. Buildings/props are rendered by BuildingsLayer /
+        // ArtifactPropsLayer; this layer renders only the `special` bucket (stations, relics,
+        // catalog fixtures, trait fixtures, mounted items and generic semantic totems).
+        if (!isLiveArtifact(a) || classifyArtifactRenderer(a) !== 'special') return null;
+        const spot = artifactWorldPos(a, artifacts);
         if (!spot) return null;
         // Pure rendering-only spacing polish so sv_0_0_library_bookshelf stands cleanly clear of the Library column when unmoved.
         const isShelfAtSeed = a.artifactId === 'sv_0_0_library_bookshelf' && Math.hypot(spot.x - (-14.6), spot.z - (-11.8)) < 0.1;
@@ -807,7 +807,6 @@ export const ArtifactsLayer = () => {
         if (a.relic) {
           return <LooseRelicNode key={a.artifactId} artifact={a} relic={a.relic} x={x} z={z} />;
         }
-        if (a.buildingKind || a.propKind) return null;
         if (a.microGeo || hasCatalogHeroModel(a.catalogId)) {
           return <MicroArtifactNode key={a.artifactId} artifact={a} x={x} z={z} />;
         }
