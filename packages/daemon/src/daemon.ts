@@ -152,6 +152,8 @@ import {
   schedulerToServeMode,
   shouldRequireArtifactPow,
   toStateRecord,
+  composeArtifacts,
+  type ArtifactRecord,
   artifactClaimReceiptId,
   isArtifactOutputClaim,
   resolveOutputClaimWinners,
@@ -609,6 +611,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const BUILD_REACH_M = 12;
   const peerJoinedAt = new Map<PeerId, number>();
   const artifactBurstByPeer = new Map<PeerId, number[]>();
+  /** Artifacts whose in-memory entry is only a wire-notice preview; the durable Yjs replay supersedes it. */
+  const previewArtifactIds = new Set<string>();
   const echoLedger = createEchoLedger<ChatRecord>();
   const ritualTracker = createRitualTracker();
   const trustNet = createTrustNetwork(savedMutes);
@@ -1688,7 +1692,28 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         rot: propEnv?.payload?.rotY ?? 0,
       }));
     }
+    // A wire-notice preview must never outrank durable state: rebuild those artifacts with the shared
+    // replay (original/seed + valid records) instead of comparing against the local receipt time.
+    const previewReplayed = new Set<string>();
+    for (const id of previewArtifactIds) {
+      const recs = stateRecords.filter((r) => r.artifactId === id);
+      if (!recs.length) continue;
+      const orig = baseArtifacts.get(id);
+      const seed = orig ? undefined : (seedSv.find((s) => s.artifactId === id) ?? legacySeeds.find((s) => s.artifactId === id));
+      if (!orig && !seed) continue;
+      const composed = composeArtifacts(
+        orig ? [{ ...orig, id } as ArtifactRecord] : [],
+        recs,
+        seed ? [seed] : [],
+        positiveTrustOfHolder,
+      ).find((a) => a.artifactId === id);
+      if (!composed) continue;
+      artifacts.set(id, composed);
+      previewReplayed.add(id);
+      previewArtifactIds.delete(id);
+    }
     for (const r of stateRecords) {
+      if (previewReplayed.has(r.artifactId)) continue;
       let cur = artifacts.get(r.artifactId);
       if (!cur) {
         const seeded = seedSv.find((s) => s.artifactId === r.artifactId)
@@ -2774,6 +2799,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           ...(payload.station && isArtifactStation(payload.station) ? { station: payload.station } : {}),
         };
         artifacts.set(mergedArtifact.artifactId, mergedArtifact);
+        previewArtifactIds.add(mergedArtifact.artifactId);
         if (res.witnessed) recordPeerWitness(mergedArtifact.creatorPeerId, fromPeerId, 'restore_or_mutate');
         return;
       }
