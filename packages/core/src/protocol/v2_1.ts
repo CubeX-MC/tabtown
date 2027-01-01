@@ -4,7 +4,7 @@ import type { ArtifactPhysics } from './physics.js';
 import type { ArtifactDamageEvent, ArtifactRepairEvent } from './physics.js';
 import type { ArtifactOutputClaim, ArtifactOutputClaimWinner } from './artifactClaims.js';
 import type { ArtifactStationState } from './stations.js';
-import type { PeerId, Vec3 } from '../adapters/index.js';
+import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
 import { isCoreClaimAuthentic, holderOfCoreClaim, type CoreSignedClaim } from './claims.js';
 import {
@@ -67,6 +67,8 @@ export interface SemanticArtifact {
   name: string;                    // <= 32 chars (UNTRUSTED)
   parentKind: ArtifactParentKind;
   parentId: string;                // propId | chunkKey | actorPeerId
+  /** Stable chunk that owns this artifact's CRDT original/migration record. */
+  homeChunk?: ChunkKey;
   pos?: Vec3;                      // required when parentKind === 'chunk_ground'
   creatorPeerId: PeerId;
   holderPeerId: PeerId;

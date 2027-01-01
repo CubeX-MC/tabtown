@@ -4,6 +4,12 @@ import { EN_3 } from './en-c';
 import { EN_4 } from './en-d';
 
 const EN_V35: Readonly<Record<string, string>> = {
+  '写入失败，操作未生效': 'Write failed; nothing changed',
+  '当前窗口是只读观察者，无法操作': 'This window is a read-only observer and cannot act',
+  '这个区块你已经摆了 {0} 件，先拆一件': 'You already placed {0} items in this area; dismantle one first',
+  '操作失败：被别人抢先一步': 'Action failed: another player beat you to it',
+  '搬动物件已不在当前视野，已中止搬运': 'The hauled object left view; hauling was stopped',
+  '快搬出加载范围了，已自动放下': 'Near the load boundary; the object was safely set down',
   '热面包 ×{0} 已出炉': 'Hot bread ×{0} is ready',
   '台面有成品 ×{0}': 'Ready output on counter ×{0}',
   '烘焙中 {0}%': 'Baking {0}%',

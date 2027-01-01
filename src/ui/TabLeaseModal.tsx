@@ -1,4 +1,4 @@
-import { patchTown, useTownStore } from '../state/useTownStore';
+import { useTownStore } from '../state/useTownStore';
 import { t } from '../i18n';
 
 export interface TabLeaseModalProps {
@@ -21,19 +21,13 @@ export const TabLeaseModal = ({ onTakeOver, onWatchObserver, onJoinGuest }: TabL
           <button
             type="button"
             className="primary"
-            onClick={() => {
-              onTakeOver();
-              patchTown({ tabLeaseMode: 'active' });
-            }}
+            onClick={() => { void onTakeOver(); }}
           >
             {t('在此标签页接管角色')}
           </button>
           <button
             type="button"
-            onClick={() => {
-              onWatchObserver();
-              patchTown({ tabLeaseMode: 'observer', cameraMode: 'overview', viewMode: 'observer', isFirstPerson: false });
-            }}
+            onClick={() => onWatchObserver()}
           >
             {t('以只读观察者模式观看')}
           </button>

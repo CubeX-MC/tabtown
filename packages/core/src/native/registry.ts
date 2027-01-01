@@ -142,6 +142,7 @@ export const createNativeRegistry = (now: () => number = Date.now) => {
   };
 
   return {
+    now,
     ingest,
     addSponsor: (claim: CoreSignedClaim): boolean => {
       const id = claim?.terms?.beneficiaryPeerId;
@@ -197,11 +198,42 @@ export const readNativeDoc = (doc: Y.Doc, registry: NativeRegistry): boolean => 
   return changed;
 };
 
+/** Pre-write structural/signature validation for local native doc persistence. */
+export const isValidNativeRecordForWrite = (
+  record: unknown,
+  nativeId: NativeId,
+  now: number,
+): record is NativeRecord => {
+  const rec = record as Partial<NativeRecord> | null;
+  if (!rec || typeof rec !== 'object' || rec.state?.nativeId !== nativeId) return false;
+  if (byteSize(rec.state as NativeSwarmHarness) > MAX_NATIVE_BYTES) return false;
+  if (!rec.genesis || !verifyEnvelope(rec.genesis)) return false;
+  const born = verifyGenesis(rec.genesis, now);
+  if (!born || born.nativeId !== nativeId) return false;
+  if (!Array.isArray(rec.commits) || rec.commits.length > RECENT_COMMITS) return false;
+  return rec.commits.every((env) =>
+    !!env && verifyEnvelope(env) && env.payload.type === 'native_tick_commit' && env.payload.nativeId === nativeId,
+  );
+};
+
 /** Writes the accepted record, overwriting whatever a dishonest peer may have put there. */
-export const writeNativeDoc = (doc: Y.Doc, registry: NativeRegistry, nativeId: NativeId): void => {
+export const writeNativeDoc = (doc: Y.Doc, registry: NativeRegistry, nativeId: NativeId): boolean => {
   const record = registry.recordOf(nativeId);
+  const nowMs = registry.now();
+  if (!record || !isValidNativeRecordForWrite(record, nativeId, nowMs)) return false;
   const map = doc.getMap<NativeRecord>(NATIVE_MAP);
-  if (record && map.get(nativeId)?.state?.stateHash !== record.state.stateHash) map.set(nativeId, record);
+  let changed = false;
+  if (map.get(nativeId)?.state?.stateHash !== record.state.stateHash) {
+    map.set(nativeId, record);
+    changed = true;
+  }
   const sponsors = doc.getMap<CoreSignedClaim>(SPONSOR_MAP);
-  for (const claim of registry.sponsorsOf(nativeId)) if (!sponsors.has(claim.signature)) sponsors.set(claim.signature, claim);
+  for (const claim of registry.sponsorsOf(nativeId)) {
+    if (!isSponsorClaimFor(claim, nativeId, nowMs)) continue;
+    if (!sponsors.has(claim.signature)) {
+      sponsors.set(claim.signature, claim);
+      changed = true;
+    }
+  }
+  return changed;
 };

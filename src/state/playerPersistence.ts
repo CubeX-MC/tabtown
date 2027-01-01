@@ -375,6 +375,7 @@ export const createPlayerPersistence = (opts: {
   let timer: ReturnType<typeof setTimeout> | undefined;
   let pending: PersistedPlayerStateV1 | null = null;
   let closed = false;
+  let active = true;
 
   const commit = (snapshot: PersistedPlayerStateV1): Promise<void> => {
     pending = null;
@@ -388,7 +389,7 @@ export const createPlayerPersistence = (opts: {
   return {
     key: playerStateKey(opts.roomId, opts.actorId),
     schedule: (snapshot: PersistedPlayerStateV1): void => {
-      if (closed) return;
+      if (closed || !active) return;
       pending = snapshot;
       if (timer !== undefined) clearTimeout(timer);
       timer = setTimeout(() => {
@@ -397,15 +398,36 @@ export const createPlayerPersistence = (opts: {
       }, debounceMs);
     },
     flushNow: (snapshot?: PersistedPlayerStateV1): Promise<void> => {
+      if (closed || !active) return Promise.resolve();
       const next = snapshot ?? pending;
       if (!next) return Promise.resolve();
       return commit(next);
     },
     dispose: (snapshot?: PersistedPlayerStateV1): Promise<void> => {
+      if (!active) {
+        if (timer !== undefined) { clearTimeout(timer); timer = undefined; }
+        pending = null;
+        closed = true;
+        return Promise.resolve();
+      }
       const done = snapshot || pending ? commit(snapshot ?? pending!) : Promise.resolve();
       closed = true;
       return done;
     },
+    /** Stop all persistence immediately (observer/conflict tab); cancels queued writes. */
+    pause: (): void => {
+      active = false;
+      pending = null;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    },
+    resume: (): void => {
+      if (closed) return;
+      active = true;
+    },
+    isPaused: (): boolean => !active,
   };
 };
 

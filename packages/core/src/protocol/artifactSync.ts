@@ -10,6 +10,8 @@ import {
 } from './artifactClaims.js';
 import { enforceArtifactCaps, recordWitnessReceipt } from './v2_1.js';
 import { isSemanticArtifact } from './validator.js';
+import { chunkAt, isChunkKey } from './world.js';
+import type { ChunkKey } from './types.js';
 
 /**
  * Pure CRDT artifact state-record codec and deterministic replay composer.
@@ -43,6 +45,12 @@ export interface ArtifactStateRecord {
   buildingKind?: string;
   rot?: number;
   dismantled?: boolean;
+  /** Stable owning chunk of the artifact; carried through every state update. */
+  homeChunk?: ChunkKey;
+  /** Origin-side migration marker (the artifact moved to another chunk). */
+  migratedTo?: ChunkKey;
+  /** Full signed snapshot used as the base artifact when migrating across chunks. */
+  migratedArtifact?: SemanticArtifact;
   /** Own-authored monotonic damage receipts (Delta-Record model, P1.1). */
   damageDeltas?: ArtifactDamageEvent[];
   /** Own-authored monotonic repair receipts. */
@@ -55,6 +63,20 @@ export interface ArtifactStateRecord {
 }
 
 export type ArtifactRecord = SemanticArtifact & { id: string };
+
+/**
+ * Unique home-chunk resolver shared by browser/daemon state writers.
+ * `homeChunk` is authoritative once assigned; persisted originals and seeds
+ * fall back to their ground parent or world position.
+ */
+export const homeChunkOf = (
+  artifact: Pick<SemanticArtifact, 'homeChunk' | 'parentKind' | 'parentId' | 'pos'>,
+): ChunkKey => {
+  if (isChunkKey(artifact.homeChunk)) return artifact.homeChunk;
+  if (artifact.parentKind === 'chunk_ground' && isChunkKey(artifact.parentId)) return artifact.parentId;
+  if (artifact.pos) return chunkAt(artifact.pos);
+  return '0_0';
+};
 
 export const artifactStateId = (artifactId: string, actor: PeerId): string => `${artifactId}:${actor.slice(0, 12)}`;
 
@@ -90,6 +112,7 @@ export const toStateRecord = (a: SemanticArtifact, actor: PeerId, attachedClaim?
   ...(a.buildingKind && { buildingKind: a.buildingKind }),
   ...(a.rot !== undefined && { rot: a.rot }),
   ...(a.dismantled && { dismantled: true }),
+  ...(a.homeChunk && { homeChunk: a.homeChunk }),
   ...(a.damageDeltas?.some((e) => e.actorId === actor) && {
     damageDeltas: a.damageDeltas.filter((e) => e.actorId === actor),
   }),
@@ -115,9 +138,53 @@ export const toClaimReceiptRecord = (
   holderPeerId: artifact.holderPeerId,
   parentKind: artifact.parentKind,
   parentId: artifact.parentId,
+  ...(artifact.homeChunk && { homeChunk: artifact.homeChunk }),
   historyTail: [],
   claimOutput: claim,
 });
+
+/** Complete signed snapshot written into the destination chunk when an artifact migrates. */
+export const toMigrationSnapshotRecord = (
+  artifact: SemanticArtifact,
+  targetChunk: ChunkKey,
+  actor: PeerId,
+  now = Date.now(),
+): ArtifactStateRecord => {
+  const snapshot: SemanticArtifact = {
+    ...artifact,
+    parentKind: 'chunk_ground',
+    parentId: targetChunk,
+    homeChunk: targetChunk,
+    lastMutatedAt: Math.max(now, artifact.lastMutatedAt),
+  };
+  return {
+    ...toStateRecord(snapshot, actor),
+    homeChunk: targetChunk,
+    migratedArtifact: snapshot,
+  };
+};
+
+/** Origin-side marker left after a cross-chunk move so the old copy can never resurrect. */
+export const toMigrationMarkerRecord = (
+  artifact: SemanticArtifact,
+  targetChunk: ChunkKey,
+  actor: PeerId,
+  now = Date.now(),
+): ArtifactStateRecord => {
+  const origin = homeChunkOf(artifact);
+  return {
+    ...toStateRecord({
+      ...artifact,
+      parentKind: 'chunk_ground',
+      parentId: targetChunk,
+      homeChunk: origin,
+      lastMutatedAt: Math.max(now, artifact.lastMutatedAt),
+      dismantled: true,
+    }, actor),
+    homeChunk: origin,
+    migratedTo: targetChunk,
+  };
+};
 
 export const isArtifactStateRecord = (v: unknown): v is ArtifactStateRecord => {
   const r = v as Partial<ArtifactStateRecord> | null;
@@ -129,6 +196,11 @@ export const isArtifactStateRecord = (v: unknown): v is ArtifactStateRecord => {
     if (r.createdAt !== r.claimOutput.ts) return false;
   } else if (r.id !== artifactStateId(r.artifactId, r.actorPeerId)) {
     return false;
+  }
+  if (r.homeChunk !== undefined && !isChunkKey(r.homeChunk)) return false;
+  if (r.migratedTo !== undefined && !isChunkKey(r.migratedTo)) return false;
+  if (r.migratedArtifact !== undefined) {
+    if (!isSemanticArtifact(r.migratedArtifact) || r.migratedArtifact.artifactId !== r.artifactId) return false;
   }
   if (r.attachedClaim !== undefined && !isSignedClaim(r.attachedClaim)) return false;
   return isSemanticArtifact({
@@ -202,6 +274,7 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
     ...(record.propKind && { propKind: record.propKind }),
     ...(record.buildingKind && { buildingKind: record.buildingKind }),
     ...(record.rot !== undefined && { rot: record.rot }),
+    ...(record.homeChunk && { homeChunk: record.homeChunk }),
     ...(damageDeltas.length ? { damageDeltas } : {}),
     ...(repairDeltas.length ? { repairDeltas } : {}),
     ...(dismantled && { dismantled: true }),
@@ -237,19 +310,41 @@ export const composeArtifacts = (
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
   const byArtifact = new Map<string, ArtifactStateRecord[]>();
   const claimsByArtifact = new Map<string, ArtifactOutputClaim[]>();
+  const latestMigration = new Map<string, ArtifactStateRecord>();
   for (const s of ordered) {
     if (s.claimOutput) {
       claimsByArtifact.set(s.artifactId, [...(claimsByArtifact.get(s.artifactId) ?? []), s.claimOutput]);
       continue;
     }
     byArtifact.set(s.artifactId, [...(byArtifact.get(s.artifactId) ?? []), s]);
+    if (s.migratedArtifact) {
+      const prev = latestMigration.get(s.artifactId);
+      if (!prev || s.createdAt > prev.createdAt || (s.createdAt === prev.createdAt && s.id > prev.id)) {
+        latestMigration.set(s.artifactId, s);
+      }
+    }
   }
   const own = originals.map((a) => ({
     ...a, recentWitnesses: [], historyTail: a.historyTail.filter((h) => h.actorPeerId === a.creatorPeerId),
   }));
-  const touched = seeds.filter((s) => byArtifact.has(s.artifactId) && !own.some((a) => a.artifactId === s.artifactId));
-  const composed = [...own, ...touched].map((base) => {
+  const ownIds = new Set(own.map((a) => a.artifactId));
+  const touched = seeds.filter((s) => (byArtifact.has(s.artifactId) || latestMigration.has(s.artifactId)) && !ownIds.has(s.artifactId));
+  const bases = new Map<string, { base: SemanticArtifact; since: number }>();
+  for (const base of own) bases.set(base.artifactId, { base, since: -Infinity });
+  for (const base of touched) bases.set(base.artifactId, { base, since: -Infinity });
+  for (const [artifactId, migration] of latestMigration) {
+    const snapshot = migration.migratedArtifact!;
+    const existing = bases.get(artifactId);
+    // A migration may only replace an existing original/seed with the same stable identity;
+    // otherwise it is a candidate base only for a chunk that did not already own the artifact.
+    if (existing && (existing.base.creatorPeerId !== snapshot.creatorPeerId || existing.base.createdAt !== snapshot.createdAt)) {
+      continue;
+    }
+    bases.set(artifactId, { base: snapshot, since: migration.createdAt });
+  }
+  const composed = [...bases.values()].map(({ base, since }) => {
     const folded = (byArtifact.get(base.artifactId) ?? [])
+      .filter((record) => !record.migratedArtifact && record.createdAt >= since)
       .reduce((acc, record) => (isAllowed(acc, record, trustedBy) ? apply(acc, record) : acc), base as SemanticArtifact);
     const winners: ArtifactOutputClaimWinner[] = resolveOutputClaimWinners(claimsByArtifact.get(base.artifactId) ?? []);
     return winners.length ? { ...folded, claimWinners: winners } : folded;

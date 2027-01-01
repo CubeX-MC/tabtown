@@ -4,7 +4,7 @@ import { pruneMoved } from '../../packages/core/src/native/crowding';
 import { createNativeBirth, MAX_ENDOWMENT, type BirthDeps, type NativeDraft } from './nativeBirth';
 import { issueSponsorClaim } from '../../packages/core/src/native/market';
 import type { NativeSensoryContext, PromptMessage } from '../../packages/core/src/native/prompt';
-import { createNativeRegistry, readNativeDoc, writeNativeDoc, NATIVE_MAP, type NativeRecord } from '../../packages/core/src/native/registry';
+import { createNativeRegistry, readNativeDoc, writeNativeDoc, NATIVE_MAP, SPONSOR_MAP, type NativeRecord } from '../../packages/core/src/native/registry';
 import type {
   ComputeRentalConfig, NativeId, NativeSwarmHarness, NativeTickCommitPayload,
 } from '../../packages/core/src/protocol/v2_2';
@@ -151,10 +151,26 @@ export const createNatives = (deps: NativeDeps) => {
     doc.destroy();
   };
   const takeDocState = (chunk: ChunkKey, update: string) => {
+    const temp = new Y.Doc();
     try {
+      Y.applyUpdate(temp, fromBase64(update));
+      // Validate the untrusted reply in a temporary document first. Only known native
+      // maps are considered; any unknown root collection is ignored, never copied/merged.
+      const changed = readNativeDoc(temp, registry);
+      const validIds = new Set<string>();
+      for (const [key, record] of temp.getMap<NativeRecord>(NATIVE_MAP).entries()) {
+        if (registry.recordOf(key as never) && record?.state?.nativeId === key) validIds.add(key);
+      }
+      for (const claim of temp.getMap<{ terms?: { beneficiaryPeerId?: string }; signature?: string }>(SPONSOR_MAP).values()) {
+        const beneficiary = claim?.terms?.beneficiaryPeerId;
+        if (typeof beneficiary !== 'string' || typeof claim.signature !== 'string') continue;
+        if (registry.sponsorsOf(beneficiary as never).some((c) => c.signature === claim.signature)) validIds.add(beneficiary);
+      }
+      if (!validIds.size) return;
       const doc = docFor(chunk);
-      Y.applyUpdate(doc, fromBase64(update));
-      if (!readNativeDoc(doc, registry)) return;
+      let wrote = false;
+      for (const nativeId of validIds) wrote = writeNativeDoc(doc, registry, nativeId as never) || wrote;
+      if (!changed && !wrote) return;
       if (!deps.window().includes(chunk) && doc.getMap(NATIVE_MAP).size) {
         watched.add(chunk);
         deps.transport().setWatch([...watched]);
@@ -162,6 +178,8 @@ export const createNatives = (deps: NativeDeps) => {
       deps.onChange();
     } catch (err) {
       console.warn('[natives] 丢弃无法解析的原住民数据', err);
+    } finally {
+      temp.destroy();
     }
   };
 
@@ -185,7 +203,14 @@ export const createNatives = (deps: NativeDeps) => {
         }
         case 'native_claim_redeem': return void desk.handle(link.peerId, payload);
         case 'native_doc_request': return answerDocRequest(payload.chunk, link);
-        case 'native_doc_state': return takeDocState(payload.chunk, payload.update);
+        case 'native_doc_state': {
+          // Only accept a one-shot reply to a request this node actually sent to that peer.
+          const key = `${link.peerId}|${payload.chunk}`;
+          const requestedAt = asked.get(key);
+          if (requestedAt === undefined || now() - requestedAt > DISCOVER_MS) return;
+          asked.delete(key);
+          return takeDocState(payload.chunk, payload.update);
+        }
         case 'native_cosign_request': return birth.onRequest(payload, link);
         case 'native_cosign': return birth.onCosign(payload.nativeId, payload.signature, link);
       }
