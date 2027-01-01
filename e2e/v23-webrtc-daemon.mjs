@@ -145,7 +145,7 @@ try {
   await w.page.evaluate((text) => window.__town.say(text), browserLine);
   await waitFor(async () => {
     const chat = await readResource(port, 'town://chat');
-    return chat.some((c) => c.peerId === browserPeerId && c.text === browserLine);
+    return chat.some((c) => c.peerId === browserPeerId && c.text.includes(browserLine));
   }, 'daemon town://chat sees browser message', 15_000);
   report.check('daemon town://chat reflects browser chat', true);
 
@@ -159,7 +159,7 @@ try {
 
   await waitFor(async () => {
     const board = await readResource(port, 'town://board');
-    return board.some((n) => n.title === 'BrowserNote' && n.authorPeerId === browserPeerId);
+    return board.some((n) => n.title.includes('BrowserNote') && n.authorPeerId === browserPeerId);
   }, 'daemon town://board sees browser note', 15_000);
   report.check('daemon town://board reflects browser note via Yjs', true);
 
@@ -234,13 +234,13 @@ try {
   await w.page.evaluate(() => window.__town.say('Fresh chat for echo!'));
   await waitFor(async () => {
     const chatList = await readResource(port, 'town://chat');
-    return chatList.some((c) => c.peerId === browserPeerId && c.text === 'Fresh chat for echo!');
+    return chatList.some((c) => c.peerId === browserPeerId && c.text.includes('Fresh chat for echo!'));
   }, 'daemon town://chat sees fresh echo message', 10_000);
   const freshSeq = await readResource(port, 'town://chat').then((list) =>
-    list.find((c) => c.peerId === browserPeerId && c.text === 'Fresh chat for echo!')?.seq,
+    list.find((c) => c.peerId === browserPeerId && c.text.includes('Fresh chat for echo!'))?.seq,
   );
   const boardNotes = await readResource(port, 'town://board');
-  const browserNoteId = boardNotes.find((n) => n.title === 'BrowserNote' && n.authorPeerId === browserPeerId)?.id;
+  const browserNoteId = boardNotes.find((n) => n.title.includes('BrowserNote') && n.authorPeerId === browserPeerId)?.id;
   const echoRes = await callTool(port, 'echo_chat', { targetPeerId: browserPeerId, targetSeq: freshSeq });
   const freshPropCooldown = await callTool(port, 'restore_ruin', { targetKind: 'prop', targetId: propId });
   const restoreRes = await callTool(port, 'restore_ruin', { targetKind: 'note', targetId: browserNoteId });

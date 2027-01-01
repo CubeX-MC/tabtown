@@ -240,9 +240,17 @@ export const UNTRUSTED_FENCE_START = '<<<UNTRUSTED_WORLD_TEXT';
 export const UNTRUSTED_FENCE_END = 'UNTRUSTED_WORLD_TEXT>>>';
 
 export const fenceWorldText = (label: string, raw: unknown, maxLen = 160): string => {
-  const safeLabel = escapeUntrustedWorldText(label, 32).replace(/UNTRUSTED_WORLD_TEXT/g, 'WORLD_TEXT') || 'data';
-  const safeBody = escapeUntrustedWorldText(String(raw ?? ''), maxLen).replace(/UNTRUSTED_WORLD_TEXT/g, 'WORLD_TEXT');
+  const safeLabel = escapeUntrustedWorldText(label, 32).replace(/(?:UNTRUSTED_)+WORLD_TEXT/g, 'WORLD_TEXT') || 'data';
+  const safeBody = escapeUntrustedWorldText(String(raw ?? ''), maxLen).replace(/(?:UNTRUSTED_)+WORLD_TEXT/g, 'WORLD_TEXT');
   return `${UNTRUSTED_FENCE_START} (${safeLabel}): ${safeBody} ${UNTRUSTED_FENCE_END}`;
+};
+
+/** 整串恰好是一个围栏，内部没有任何分隔符残片。用于避免重复围栏，不能用 includes 代替。 */
+export const isFencedWorldText = (value: string): boolean => {
+  if (!value.startsWith(UNTRUSTED_FENCE_START) || !value.endsWith(UNTRUSTED_FENCE_END)) return false;
+  if (value.length < UNTRUSTED_FENCE_START.length + UNTRUSTED_FENCE_END.length) return false;
+  const inner = value.slice(UNTRUSTED_FENCE_START.length, -UNTRUSTED_FENCE_END.length);
+  return !/<<<|>>>|UNTRUSTED_WORLD_TEXT/.test(inner);
 };
 
 export interface FencedArtifactText {

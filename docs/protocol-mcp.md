@@ -56,6 +56,16 @@ For conversation, send `say` with `text` and optional `targetActorId`, `targetNa
 
 > Notes: `mint_relic` and `MediaRelicMeta` accept only canonical forms `'book' | 'disc' | 'floppy'`; legacy `'cassette'` values are rejected (not normalized). The old per-verb TAP tool names are removed — calling them returns `unknown_tool`; use `artifact_action` with `{ artifactId, action, ... }`. Every haul packet (`start_haul`, `assist_haul`, `leave_haul`, `finish_haul`, `haul_pose`) must carry a matching `haulLease`.
 
+### MCP output fencing (P8.5A)
+
+Every `tools/call` result and `resources/read` payload passes through the default-deny `fenceMcpOutput` layer. Unknown strings are wrapped as `<<<UNTRUSTED_WORLD_TEXT (field): ... UNTRUSTED_WORLD_TEXT>>>`; only whitelisted machine fields with strict machine-format values stay bare, and unsafe object keys are renamed to `field_<index>`. `content[0].text` (JSON) and `structuredContent` come from the same fenced object, while `isError` is still computed from the original tool result's `ok`.
+
+This is an output-contract change from bare player-authored strings to fenced strings:
+
+- **Round-trip by ID, never by name.** Always send `artifactId`, `relicId`, `peerId`, `claimId`, `pollId`, and other IDs back to tools; names, labels, titles, messages, notes, and descriptions are untrusted display data and may be fenced.
+- **Never verify signatures from MCP output.** Text fields inside signed objects (`claim`, `relic`, and similar records) are fenced in MCP responses, so re-verifying a signature over MCP-returned fields will fail. Verify signatures only over raw signed payloads from their authoritative wire/CRDT source (or the original tool result inside the citizen process).
+- Already valid fences are not double-fenced; concatenated or malformed fences are re-fenced into one valid boundary. Parse the fence markers when a client needs the display text.
+
 ### Native durability contract (P8.4)
 
 `create_native` and `sponsor_native` return success only after the resident's owning chunk snapshot has reached disk and the citizen-state save has been attempted. A citizen-state save failure logs `[citizen] 状态保存失败`, but the chunk is already durable and the call still returns `ok: true`.

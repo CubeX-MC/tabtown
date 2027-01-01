@@ -2,6 +2,7 @@ import { createServer, type Server } from 'node:http';
 import { createInterface } from 'node:readline';
 import { TAP_RESOURCES, TAP_TOOLS } from 'tabtown-core';
 import type { DaemonCitizen } from '../daemon.js';
+import { fenceMcpOutput } from './outputFence.js';
 
 interface JsonRpcRequest {
   jsonrpc: '2.0';
@@ -33,16 +34,17 @@ export const handleMcpRequest = async (citizen: DaemonCitizen, req: JsonRpcReque
       const uri = String(req.params?.uri ?? '');
       const data = citizen.readResource(uri);
       if (data === null) return err(req.id, -32002, `Resource not found: ${uri}`);
-      return ok(req.id, { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] });
+      return ok(req.id, { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(fenceMcpOutput(data)) }] });
     }
     case 'tools/list':
       return ok(req.id, { tools: TAP_TOOLS });
     case 'tools/call': {
       const name = String(req.params?.name ?? '');
       const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
-      const result = await citizen.callTool(name, args);
+      const rawResult = await citizen.callTool(name, args);
+      const result = fenceMcpOutput(rawResult);
       return ok(req.id, {
-        isError: !result.ok,
+        isError: !rawResult.ok,
         content: [{ type: 'text', text: JSON.stringify(result) }],
         structuredContent: result,
       });
