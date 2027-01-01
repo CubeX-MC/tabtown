@@ -268,6 +268,7 @@ import { emptyInventory, BACKPACK_SLOTS, type ActorInventory } from '../../packa
 import { claimableOutputOf, createOutputClaimCoordinator, OUTPUT_CLAIM_WINDOW_MS, type OutputClaimCoordinator } from '../../packages/core/src/protocol/production';
 import { artifactMutatePayload } from '../../packages/core/src/protocol/artifactMutate';
 import { homeChunkOf } from '../../packages/core/src/protocol/artifactSync';
+import { canonicalBuildingRotOf, encodeBuildingRot } from '../../packages/core/src/protocol/townWorldSeeds';
 import { MAX_ARTIFACTS_PER_AUTHOR } from '../../packages/core/src/protocol/constants';
 import { redeemOutputClaim } from '../../packages/core/src/protocol/outputClaimFlow';
 import { createSharedMutationCoordinator, sharedRecordRevision, SHARED_MUTATION_WINDOW_MS, type SharedMutationStamp } from '../../packages/core/src/protocol/sharedResource';
@@ -994,6 +995,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     // P1-22：先校验墙体/约束再写记录、删会话；失败时会话保留，玩家可以继续搬或换个位置。
     const blockedReason = haulPlacementReason(artifact, safe.x, safe.z, finalRot, useTownStore.getState().artifacts, { holderPos });
     if (blockedReason) return blockedReason;
+    const writeRot = encodeBuildingRot(artifact, finalRot);
     const targetChunk = chunkAt({ x: safe.x, z: safe.z });
     const home = homeChunkOf(artifact);
     const now = Date.now();
@@ -1003,7 +1005,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       parentId: targetChunk,
       homeChunk: home,
       pos: { x: safe.x, y: 0, z: safe.z },
-      rot: finalRot,
+      rot: writeRot,
       lastMutatedAt: now,
     };
     const saved: SemanticArtifact = { ...next, homeChunk: targetChunk };
@@ -1014,7 +1016,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     hauls.delete(artifactId);
     publishHauls();
     haulYjsWrites += 1;
-    broadcast({ type: 'finish_haul', artifactId, x: safe.x, z: safe.z, rot: finalRot, chunk: targetChunk, haulLease: session.haulLease });
+    broadcast({ type: 'finish_haul', artifactId, x: safe.x, z: safe.z, rot: writeRot, chunk: targetChunk, haulLease: session.haulLease });
     playHaulDrop();
     syncWorldView();
     resolveAntiTrapSelf();
@@ -1193,7 +1195,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const origin = landOriginFor(artifact.artifactId, chunk);
       const ox = origin?.x ?? x;
       const oz = origin?.z ?? z;
-      const moved = Math.hypot(x - ox, z - oz) > 0.15 || !!artifact.dismantled || physics.durability <= 0;
+      const canonicalRot = artifact.buildingKind ? canonicalBuildingRotOf(artifact) : null;
+      const rotated = canonicalRot !== null && Math.abs(Math.sin((rot - canonicalRot) / 2)) > 0.005;
+      const moved = Math.hypot(x - ox, z - oz) > 0.15 || !!artifact.dismantled || physics.durability <= 0 || rotated;
       const navMeta = {
         ownerId: artifact.creatorPeerId,
         destructible: Number.isFinite(physics.maxDurability) && physics.durability > 0,

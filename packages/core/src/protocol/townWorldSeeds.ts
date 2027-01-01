@@ -4,7 +4,7 @@ import { emptyBookshelf, emptyGramophone, emptyLectern, stationForCatalog } from
 import type { SemanticArtifact } from './v2_1.js';
 import type { ChunkKey } from '../adapters/index.js';
 
-import { SYSTEM_PEER } from './world.js';
+import { chunkCenter, SYSTEM_PEER } from './world.js';
 const SYSTEM = SYSTEM_PEER;
 
 /** Canonical buildingKind mapping shared across browser and daemon. */
@@ -24,6 +24,47 @@ export const buildingPhysicsForRole = (role: string, w: number, d: number): Arti
     hardness: 3.8,
     footprintRadiusM: Math.max(w, d) / 2,
   };
+};
+
+/** 门朝最近道路。localX/localZ 是区块局部坐标。图书馆固定朝 +Z。 */
+export const seedBuildingRotY = (kind: string, localX: number, localZ: number): number => {
+  if (kind === 'library') return 0;
+  if (Math.abs(localX) < Math.abs(localZ)) return localX > 0 ? -Math.PI / 2 : Math.PI / 2;
+  return localZ > 0 ? Math.PI : 0;
+};
+
+const SEED_BUILDING_ID = /^bldg_(-?\d+_-?\d+):/;
+const UNMOVED_M = 0.15;
+const FULL_TURN = Math.PI * 2;
+
+/** 注册种子建筑的规范朝向；不是种子建筑或缺少 originPos 时返回 null。 */
+export const canonicalBuildingRotOf = (artifact: SemanticArtifact): number | null => {
+  if (!artifact.buildingKind || artifact.createdAt !== 0 || artifact.creatorPeerId !== SYSTEM || !artifact.originPos) return null;
+  const match = SEED_BUILDING_ID.exec(artifact.artifactId);
+  if (!match) return null;
+  const center = chunkCenter(match[1] as ChunkKey);
+  return seedBuildingRotY(artifact.buildingKind, artifact.originPos.x - center.x, artifact.originPos.z - center.z);
+};
+
+/** 旧版本把种子建筑的默认朝向写成 0。只修「从未搬动、rot 恰为 0」的注册建筑。 */
+export const normalizeSeedBuildingRot = (artifact: SemanticArtifact): SemanticArtifact => {
+  if (!artifact.buildingKind || !SEED_BUILDING_ID.test(artifact.artifactId)) return artifact;
+  if (artifact.createdAt !== 0 || artifact.creatorPeerId !== SYSTEM) return artifact;
+  if (artifact.rot !== undefined && artifact.rot !== 0) return artifact;
+  const { pos, originPos } = artifact;
+  if (!pos || !originPos) return artifact;
+  if (Math.hypot(pos.x - originPos.x, pos.z - originPos.z) > UNMOVED_M) return artifact;
+  const canonical = canonicalBuildingRotOf(artifact);
+  if (canonical === null || canonical === 0) return artifact;
+  return { ...artifact, rot: canonical };
+};
+
+/** 搬运落地编码：注册建筑被明确转回 0 时写 2π，避免下次读取被当成旧默认值归一。 */
+export const encodeBuildingRot = (artifact: SemanticArtifact, rot: number): number => {
+  const canonical = canonicalBuildingRotOf(artifact);
+  if (canonical === null || canonical === 0 || !Number.isFinite(rot)) return rot;
+  const wrapped = ((rot % FULL_TURN) + FULL_TURN) % FULL_TURN;
+  return wrapped < 1e-9 || FULL_TURN - wrapped < 1e-9 ? FULL_TURN : rot;
 };
 
 const seed = (
@@ -100,7 +141,7 @@ export const generateSeedTownArtifacts = (
   for (const building of buildings) {
     push(seed(`bldg_${building.id}`, building.name, chunk, building.x, building.z, {
       buildingKind: building.kind,
-      rot: 0,
+      rot: seedBuildingRotY(building.kind, building.x, building.z),
       physics: {
         massKg: building.mass,
         durability: building.hp,

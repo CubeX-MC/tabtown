@@ -309,6 +309,8 @@ import {
   gardenStateAt,
   generateSeedSmallvilleArtifacts,
   generateSeedTownArtifacts,
+  encodeBuildingRot,
+  normalizeSeedBuildingRot,
   applyArtifactDamage,
   applyArtifactRepair,
   computeArtifactDamage,
@@ -1913,6 +1915,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         ...(repairDeltas.length ? { repairDeltas } : {}),
         ...(dismantled && { dismantled: true }),
       });
+    }
+    // P8.2: old seed-building records may still carry the default rot 0; orient at read time only.
+    for (const artifactId of new Set(stateRecords.map((r) => r.artifactId))) {
+      const current = artifacts.get(artifactId);
+      if (!current) continue;
+      const oriented = normalizeSeedBuildingRot(current);
+      if (oriented !== current) artifacts.set(artifactId, oriented);
     }
     for (const [artifactId, winners] of claimWinnersByArtifact) {
       const cur = artifacts.get(artifactId);
@@ -6018,6 +6027,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const x = typeof args.x === 'number' ? args.x : haul.x;
           const z = typeof args.z === 'number' ? args.z : haul.z;
           const rot = typeof args.rot === 'number' && Number.isFinite(args.rot) ? args.rot : haul.rot;
+          let savedRot = rot;
           if (art && isConstraintViolated(art, { x, y: 0, z })) {
             return { ok: false, error: 'constraint_violated' };
           }
@@ -6026,13 +6036,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (art && (name === 'finish_haul' || haul.leaderId === peerId)) {
             const targetChunk = chunkAtPos({ x, z });
             const home = homeChunkOf(art);
+            savedRot = encodeBuildingRot(art, rot);
             const next: SemanticArtifact = {
               ...art,
               parentKind: 'chunk_ground',
               parentId: targetChunk,
               homeChunk: home,
               pos: { x, y: 0, z },
-              rot,
+              rot: savedRot,
               lastMutatedAt: now(),
             };
             if (isWebRtc) {
@@ -6052,9 +6063,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             syncNavObstacles();
           }
           const env = name === 'finish_haul'
-            ? emit({ type: 'finish_haul', artifactId, x, z, rot, chunk: finishChunk, haulLease: haul.haulLease })
+            ? emit({ type: 'finish_haul', artifactId, x, z, rot: savedRot, chunk: finishChunk, haulLease: haul.haulLease })
             : emit({ type: 'leave_haul', artifactId, chunk: currentChunk, haulLease: haul.haulLease });
-          return { ok: true, eventSeq: env.seq, data: { x, z, rot } };
+          return { ok: true, eventSeq: env.seq, data: { x, z, rot: savedRot } };
         }
         if (name === 'damage_artifact') {
           if (!art || !physics) return { ok: false, error: 'artifact_not_found' };

@@ -5,6 +5,7 @@ import {
   buildingPhysicsForRole,
   canonicalBuildingKind,
   generateSeedTownArtifacts,
+  seedBuildingRotY,
 } from '../../packages/core/src/protocol/townWorldSeeds';
 import type { ChunkKey, PeerId, SemanticArtifact } from '../types/protocol';
 import { chunkCenter, TOWN_SEED } from '../types/world';
@@ -106,15 +107,16 @@ export const generateSeedWorldArtifacts = (
     if (!existingIds.has(artifact.artifactId)) out.push(artifact);
   };
 
+  const layout = layoutOf(chunk);
   for (const building of buildingsOfChunk(chunk)) {
+    const item = layout.items[building.itemIndex];
     push(base(`bldg_${building.id}`, building.name, chunk, center.x + building.x, center.z + building.z, {
       buildingKind: canonicalBuildingKind(building.role),
-      rot: 0,
+      rot: item ? item.rotY : seedBuildingRotY(building.role === 'library' ? 'library' : 'house', building.x, building.z),
       physics: buildingPhysicsForRole(building.role, building.w, building.d),
     }));
   }
 
-  const layout = layoutOf(chunk);
   layout.items.forEach((item, index) => {
     if (item.kind === 'lamp' || item.kind === 'stall' || item.kind === 'fence') {
       const kind = item.kind;

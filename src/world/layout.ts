@@ -1,4 +1,5 @@
 import { resolveCircleVsCircle, resolveCircleVsOBB } from '../../packages/core/src/protocol/collision';
+import { seedBuildingRotY } from '../../packages/core/src/protocol/townWorldSeeds';
 import { ROAD_HALF_WIDTH } from '../../packages/core/src/protocol/world';
 import type { ChunkKey, Vec3 } from '../types/protocol';
 import { CHUNK_SIZE, chunkAt, chunkCenter, parseChunkKey, PLOT_SIZE, TOWN_SEED, WORLD_LIMIT } from '../types/world';
@@ -146,8 +147,7 @@ const obstaclesOf = (it: LayoutItem): Collider[] => {
 const house = (rng: Rng, x: number, z: number): LayoutItem => {
   const size = [between(rng, 5.5, 8), between(rng, 3, 5), between(rng, 5, 6.5)] as const;
   // 门朝向最近的道路
-  const isFacingX = Math.abs(x) < Math.abs(z);
-  const rotY = isFacingX ? (x > 0 ? -Math.PI / 2 : Math.PI / 2) : z > 0 ? Math.PI : 0;
+  const rotY = seedBuildingRotY('house', x, z);
   return item('house', x, z, size, choose(rng, WALLS), choose(rng, ROOFS), rotY);
 };
 
