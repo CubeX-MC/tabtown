@@ -18,8 +18,8 @@ import {
 import {
   evaluateSmelterState,
   insertSmelterSlot,
+  resolveArtifactStation,
   settleArtifactStation,
-  stationForCatalog,
   type ArtifactStationState,
   type StationSmelterState,
 } from './stations.js';
@@ -251,9 +251,8 @@ const mergeStack = (current: ArtifactTraitStack | null | undefined, incoming: Ar
 };
 
 const smelterOf = (artifact: ArtifactProductionLike): StationSmelterState | null => {
-  if (artifact.station?.kind === 'smelter') return artifact.station.smelter;
-  const generated = stationForCatalog(artifact.catalogId, artifact.lastMutatedAt ?? 0);
-  return generated?.kind === 'smelter' ? generated.smelter : null;
+  const station = resolveArtifactStation(artifact, artifact.lastMutatedAt ?? 0);
+  return station?.kind === 'smelter' ? station.smelter : null;
 };
 
 /** Pure read model used by prompts, menus and renderers. */
@@ -269,7 +268,6 @@ export const artifactProductionView = (artifact: ArtifactProductionLike, now: nu
     const view = evaluateSmelterState(smelter, now);
     output = cloneStack(view.nextState.output);
     fuel = cloneStack(view.nextState.fuel);
-    if (!output && production.output) output = cloneStack(production.output);
     if (view.isBurning) return {
       output,
       fuel,
@@ -327,7 +325,7 @@ export const claimableOutputOf = (
     if (settled.output) {
       const anchor = settled.outputBornAt ?? production.lastBakedAt ?? 0;
       return {
-        batchId: production.outputBatchId?.includes(':smelter:')
+        batchId: production.outputBatchId && (production.outputBatchId.includes(':smelter:') || !artifact.station)
           ? production.outputBatchId
           : makeOutputBatchId(artifactId, `smelter:${anchor}`),
         itemId: settled.output.itemId,
@@ -336,7 +334,8 @@ export const claimableOutputOf = (
       };
     }
   }
-  const output = production.output;
+  // A smelter (explicit or catalog-derived) is the only source of truth; never fall back to the mirror.
+  const output = smelter ? null : production.output;
   if (output) {
     return {
       batchId: production.outputBatchId
@@ -550,7 +549,7 @@ const cloneProduction = (artifact: SemanticArtifact): ArtifactProductionState =>
 });
 
 const currentSmelter = (artifact: SemanticArtifact, now: number): StationSmelterState | null => {
-  const station = artifact.station ?? stationForCatalog(artifact.catalogId, artifact.lastMutatedAt || now);
+  const station = resolveArtifactStation(artifact, now);
   if (station?.kind !== 'smelter') return null;
   return evaluateSmelterState(station.smelter, now).nextState;
 };

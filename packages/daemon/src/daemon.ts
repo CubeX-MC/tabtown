@@ -5147,7 +5147,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const qty = Math.max(1, Math.floor(Number(args.qty) || 1));
         const found = findArtifact(artifactId);
         if (!found) return { ok: false, error: 'artifact_not_found' };
-        const settled = settleArtifactStation(found.station ? found : { ...found, ...(stationForCatalog(found.catalogId, now()) ? { station: stationForCatalog(found.catalogId, now()) } : {}) }, now());
+        const settled = settleArtifactStation(found, now());
         if (settled.station?.kind !== 'smelter') return { ok: false, error: 'not_smelter' };
         const put = insertSmelterSlot(settled.station.smelter, slot, itemId, qty, now());
         if (!put.ok) return { ok: false, error: put.error };
@@ -5186,7 +5186,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             },
           };
         }
-        const settled = settleArtifactStation(found.station ? found : { ...found, ...(stationForCatalog(found.catalogId, now()) ? { station: stationForCatalog(found.catalogId, now()) } : {}) }, now());
+        const settled = settleArtifactStation(found, now());
         if (settled.station?.kind !== 'smelter') return { ok: false, error: 'not_smelter' };
         const took = takeSmelterSlot(settled.station.smelter, slot, now());
         if (!took.ok) return { ok: false, error: took.error };

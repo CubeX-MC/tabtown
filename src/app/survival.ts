@@ -9,7 +9,6 @@ import {
   craftWorkbenchRecipe,
   insertSmelterSlot,
   settleArtifactStation,
-  stationForCatalog,
   takeSmelterSlot,
 } from '../../packages/core/src/protocol/stations';
 import {
@@ -63,9 +62,6 @@ export const hurt = (vitals: ActorVitals, damage: number, now: number): ActorVit
   applyDamage(vitals, damage, now, 'combat');
 
 export const stationOf = (artifact: SemanticArtifact, now: number): SemanticArtifact =>
-  settleArtifactStation(
-    artifact.station ? artifact : { ...artifact, ...(stationForCatalog(artifact.catalogId, now) ? { station: stationForCatalog(artifact.catalogId, now) } : {}) },
-    now,
-  );
+  settleArtifactStation(artifact, now);
 
 export { craftWorkbenchRecipe, defaultVitals, insertSmelterSlot, takeSmelterSlot, validateRevive, addSlotToInventory };

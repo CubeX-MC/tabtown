@@ -509,8 +509,39 @@ export const takeSmelterSlot = (
   };
 };
 
+/**
+ * The single authoritative station for an artifact. Explicit `artifact.station` always wins (an
+ * explicitly empty smelter slot is a valid state). Only a legacy artifact with no station at all
+ * is derived from its catalog id, migrating a stale `production.output` into the generated smelter
+ * so every entry point (browser, daemon, TAP) starts from the same state.
+ */
+export const resolveArtifactStation = (
+  artifact: {
+    station?: ArtifactStationState;
+    catalogId?: string;
+    lastMutatedAt?: number;
+    production?: { output?: ItemStack | null; lastBakedAt?: number };
+  },
+  nowMs: number,
+): ArtifactStationState | undefined => {
+  if (artifact.station) return artifact.station;
+  const generated = stationForCatalog(artifact.catalogId, artifact.lastMutatedAt || nowMs);
+  const legacy = artifact.production?.output;
+  if (generated?.kind === 'smelter' && legacy && stackOf(legacy)) {
+    return {
+      kind: 'smelter',
+      smelter: {
+        ...generated.smelter,
+        output: { itemId: legacy.itemId, qty: legacy.qty },
+        outputBornAt: artifact.production?.lastBakedAt ?? artifact.lastMutatedAt ?? 0,
+      },
+    };
+  }
+  return generated;
+};
+
 export const settleArtifactStation = (artifact: SemanticArtifact, nowMs: number): SemanticArtifact => {
-  const station = artifact.station ?? stationForCatalog(artifact.catalogId, artifact.lastMutatedAt || nowMs);
+  const station = resolveArtifactStation(artifact, nowMs);
   if (!station) return artifact;
   if (station.kind !== 'smelter') return artifact.station ? artifact : { ...artifact, station };
   const view = evaluateSmelterState(station.smelter, nowMs);
