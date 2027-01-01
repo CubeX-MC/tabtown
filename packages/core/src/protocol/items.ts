@@ -492,6 +492,13 @@ export const canOpenContainer = (
 export const spillContainerSlots = (container: PhysicalContainer): ItemSlot[] =>
   container.slots.filter((s): s is ItemSlot => s !== null).map((s) => ({ ...s }));
 
+/** A break whose drops were refused does not finish: the crate stays at 1 durability holding what is left, so it can be struck again. */
+export const retainUnspilledSlots = (container: PhysicalContainer, unspilled: readonly ItemSlot[]): PhysicalContainer => ({
+  ...container,
+  durability: 1,
+  slots: Array.from({ length: container.capacity }, (_, i) => unspilled[i] ?? null),
+});
+
 /** Cap ground items per chunk at MAX_GROUND_ITEMS_PER_CHUNK, evicting oldest loose resources first. */
 export const evictOverflowGroundItems = (items: readonly GroundItemRecord[]): string[] => {
   if (items.length <= MAX_GROUND_ITEMS_PER_CHUNK) return [];

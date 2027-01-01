@@ -170,6 +170,7 @@ import {
   RESOURCE_RESPAWN_MS,
   consumeItemCount,
   resourceNodesForChunk,
+  retainUnspilledSlots,
   spillContainerSlots,
   type ContainerKind,
   type ContainerLockKind,
@@ -1875,7 +1876,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       reason,
       createdAt: Date.now(),
     };
-    world.putGroundItem(chunk, rec);
+    if (!world.putGroundItem(chunk, rec)) return t('写入失败，操作未生效');
     patchTown((s) => ({ groundItems: [...s.groundItems, rec] }));
     return rec;
   };
@@ -1924,16 +1925,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     }
     const added = addSlotToInventory(state.inventory, item.slot);
     if (added.slotIndex < 0) return t('背包已满');
-    patchTown({ inventory: added.inventory });
-    syncSelfHeld();
+    // 先改世界再改背包。地面记录归掉落者签名，拾不完的余量另写一条本人的记录，而不是改别人的。
     if (added.remainder > 0 && item.slot.kind === 'item') {
-      const updated: GroundItemRecord = { ...item, slot: { ...item.slot, qty: added.remainder } };
-      world.putGroundItem(item.chunk, updated);
-      patchTown((s) => ({ groundItems: s.groundItems.map((x) => (x.id === item.id ? updated : x)) }));
-    } else {
-      world.removeGroundItem(item.chunk, item.id);
-      patchTown((s) => ({ groundItems: s.groundItems.filter((x) => x.id !== item.id) }));
+      const rest = dropToGround({ ...item.slot, qty: added.remainder }, item.pos, item.reason, item.chunk);
+      if (typeof rest === 'string') return rest;
     }
+    if (!world.removeGroundItem(item.chunk, item.id)) return t('写入失败，操作未生效');
+    patchTown((s) => ({ inventory: added.inventory, groundItems: s.groundItems.filter((x) => x.id !== item.id) }));
+    syncSelfHeld();
     return null;
   };
 
@@ -2021,7 +2020,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
     sharedMutationGuard.schedule(stamp, () => {
       if (nextDur <= 0) {
-        spillContainerSlots(cont).forEach((s, i) => dropToGround(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
+        const unspilled = spillContainerSlots(cont).filter((s, i) => typeof dropToGround(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk) === 'string');
+        if (unspilled.length) {
+          const kept = withSharedOp({ ...retainUnspilledSlots(updated, unspilled), lastMutatedAt: nextSharedTime(updated.lastMutatedAt) }, newSharedOpId());
+          if (!world.putContainer(cont.chunk, kept)) console.warn('[town] 容器掉落与回写均失败', cont.id, unspilled);
+          showToast(t('写入失败，操作未生效'));
+        }
       }
       emitSound('damage_prop', cont.id, cont.pos, HEAR_COMBAT_RADIUS_M);
       syncWorldView();
@@ -4846,19 +4850,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         .filter(v => v.d<=PICKUP_RANGE_M).sort((a,b) => a.d-b.d)[0];
       if (nearby && (!item || nearby.d<=Math.hypot(item.pos.x-self.pos.x,item.pos.z-self.pos.z))) return pickupArtifact(nearby.a.artifactId);
       if (!item) return t('脚边没有可拾取的物品');
-      const added = addSlotToInventory(useTownStore.getState().inventory, item.slot);
-      if (added.slotIndex < 0) return t('背包已满');
-      patchTown({ inventory: added.inventory });
-      syncSelfHeld();
-      if (added.remainder > 0 && item.slot.kind === 'item') {
-        const updated: GroundItemRecord = { ...item, slot: { ...item.slot, qty: added.remainder } };
-        world.putGroundItem(item.chunk, updated);
-        patchTown((s) => ({ groundItems: s.groundItems.map((x) => (x.id === item.id ? updated : x)) }));
-      } else {
-        world.removeGroundItem(item.chunk, item.id);
-        patchTown((s) => ({ groundItems: s.groundItems.filter((x) => x.id !== item.id) }));
-      }
-      return null;
+      return pickupGroundRecord(item.id);
     },
     pickupGroundItem: (groundItemId: string): string | null => pickupGroundRecord(groundItemId),
     giveItem: (targetPeerId: PeerId, slotIndex: number, qty?: number): string | null => {

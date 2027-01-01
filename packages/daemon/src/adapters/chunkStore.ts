@@ -1,8 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import * as Y from 'yjs';
 import { normalizeRoomId, type ChunkKey } from 'tabtown-core';
+import { backupCorruptFile, isMissingFile } from './corruptBackup.js';
 
 export const CHUNK_STORE_DEBOUNCE_MS = 4_000;
 
@@ -153,9 +154,18 @@ export const createChunkStore = (options: ChunkStoreOptions): ChunkStore => {
     }
     const writing = inflight.get(chunk);
     if (writing) return copyBytes(writing);
+    const path = pathFor(chunk);
     try {
-      return new Uint8Array(readFileSync(pathFor(chunk)));
-    } catch {
+      const bytes = new Uint8Array(readFileSync(path));
+      const probe = new Y.Doc();
+      try {
+        Y.applyUpdate(probe, bytes);
+      } finally {
+        probe.destroy();
+      }
+      return bytes;
+    } catch (error) {
+      if (!isMissingFile(error)) backupCorruptFile(path, error);
       return null;
     }
   };
@@ -290,7 +300,7 @@ export const createChunkStore = (options: ChunkStoreOptions): ChunkStore => {
     roomId,
     pathFor,
     loadSync,
-    load: async (chunk) => loadSync(chunk) ?? (await readFile(pathFor(chunk)).then((bytes) => new Uint8Array(bytes), () => null)),
+    load: async (chunk) => loadSync(chunk),
     markDirty,
     evict,
     flush,

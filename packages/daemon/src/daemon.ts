@@ -272,6 +272,7 @@ import {
   removeSlotFromInventory,
   RESOURCE_RESPAWN_MS,
   resourceNodesForChunk,
+  retainUnspilledSlots,
   spillContainerSlots,
   STAGGER_DURATION_MS,
   STAMINA_REGEN_PER_SEC,
@@ -1028,7 +1029,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     settleVitals();
   };
-  const dropGroundItem = (slot: ItemSlot, dropPos: Vec3, reason: GroundItemRecord['reason'] = 'drop', chunk: ChunkKey = currentChunk): GroundItemRecord => {
+  const dropGroundItem = (slot: ItemSlot, dropPos: Vec3, reason: GroundItemRecord['reason'] = 'drop', chunk: ChunkKey = currentChunk): GroundItemRecord | null => {
     const rec: GroundItemRecord = {
       id: randomUUID(),
       chunk,
@@ -1041,7 +1042,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     if (isWebRtc) {
       const doc = ensureChunkDoc(chunk);
       const env = signer.sign(rec);
-      if (!writeCollectionEntry(doc, 'groundItems', rec.id, env, { author: peerId })) return rec;
+      if (!writeCollectionEntry(doc, 'groundItems', rec.id, env, { author: peerId })) return null;
     } else {
       const chunkItems = [...groundItems.values(), rec].filter((g) => g.chunk === chunk);
       for (const oldId of evictOverflowGroundItems(chunkItems)) groundItems.delete(oldId);
@@ -2282,6 +2283,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     collection, chunk, id, actorPeerId: peerId, revision, opId,
   });
   const newSharedOpId = (): string => randomUUID().slice(0, 13);
+  /** Spill a broken container; returns the slots the world refused to take. */
+  const spillToGround = (cont: PhysicalContainer, spilled: GroundItemRecord[]): ItemSlot[] =>
+    spillContainerSlots(cont).filter((s, i) => {
+      if (s.kind === 'artifact') return !!moveSlot(s, 'chunk_ground', cont.chunk, cont.pos);
+      const drop = dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk);
+      if (drop) spilled.push(drop);
+      return !drop;
+    });
   /** Hand a slot to the citizen; what does not fit lands at their feet, so nothing is ever lost. */
   const giveSlotToSelf = (slot: ItemSlot): string | undefined => {
     const added = addSlotToInventory(inventory, slot);
@@ -3317,13 +3326,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (cont && cont.durability > 0) {
             const nextDur = Math.max(0, cont.durability - dmg);
             const updated: PhysicalContainer = { ...cont, durability: nextDur, lastMutatedAt: now(), ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}) };
-            if (nextDur <= 0) {
-              spillContainerSlots(cont).forEach((s, i) => {
-                if (s.kind==='artifact') return moveSlot(s,'chunk_ground',cont.chunk,cont.pos);
-                dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk);
-              });
-            }
-            saveContainer(updated);
+            const unspilled = nextDur <= 0 ? spillToGround(cont, []) : [];
+            saveContainer(unspilled.length ? retainUnspilledSlots(updated, unspilled) : updated);
           }
         }
         return;
@@ -5256,8 +5260,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           sendTransformNow();
           return {ok:true,data:{artifact:artifacts.get(rem.removed.artifactId),inventory}};
         }
-        inventory = rem.inventory;
-        const drop = dropGroundItem(rem.removed, { x: pos.x + 0.4, y: 0, z: pos.z + 0.4 }, 'drop');
+        const slot = rem.removed;
+        const drop = commitInventoryWithWorld(rem.inventory, () => dropGroundItem(slot, { x: pos.x + 0.4, y: 0, z: pos.z + 0.4 }, 'drop'));
+        if (!drop) return { ok: false, error: 'write_rejected' };
         sendTransformNow();
         return { ok: true, data: { groundItem: drop, inventory } };
       }
@@ -5269,17 +5274,15 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (Math.hypot(pos.x - item.pos.x, pos.z - item.pos.z) > PICKUP_RANGE_M) return { ok: false, error: 'too_far' };
         const added = addSlotToInventory(inventory, item.slot);
         if (added.slotIndex < 0) return { ok: false, error: 'backpack_full' };
-        inventory = added.inventory;
-        if (added.remainder > 0 && item.slot.kind === 'item') {
-          const updated: GroundItemRecord = { ...item, slot: { ...item.slot, qty: added.remainder } };
-          groundItems.set(id, updated);
-          if (isWebRtc) {
-            const env = signer.sign(updated);
-            writeCollectionEntry(ensureChunkDoc(item.chunk), 'groundItems', id, env, { author: peerId });
-          }
-        } else {
+        // The world changes first: a refused write leaves both the backpack and the ground as they were.
+        const remainder = added.remainder > 0 && item.slot.kind === 'item' ? { ...item.slot, qty: added.remainder } : null;
+        const written = commitInventoryWithWorld(added.inventory, () => {
+          // Records are owner-signed, so the remainder is a new record of mine rather than an edit of theirs.
+          if (remainder && !dropGroundItem(remainder, item.pos, item.reason, item.chunk)) return null;
           deleteGroundItem(id, item.chunk);
-        }
+          return true;
+        });
+        if (!written) return { ok: false, error: 'write_rejected' };
         sendTransformNow();
         return { ok: true, data: { picked: item.slot, remainder: added.remainder, inventory } };
       }
@@ -5473,23 +5476,16 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}),
           }, opId);
           if (!isWebRtc) {
-            if (nextDur <= 0) {
-              spillContainerSlots(cont).forEach((s, i) => {
-                if (s.kind==='artifact') return moveSlot(s,'chunk_ground',cont.chunk,cont.pos);
-                spilled.push(dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
-              });
-            }
+            if (nextDur <= 0) spillToGround(cont, spilled);
             containers.set(updated.id, updated);
           } else {
             if (!writeChunkRecord(cont.chunk, 'containers', updated)) return { ok: false, error: 'write_rejected' };
             const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
             settleSharedMutation(stamp, () => {
-              if (nextDur <= 0) {
-                spillContainerSlots(cont).forEach((s, i) => {
-                  if (s.kind==='artifact') return moveSlot(s,'chunk_ground',cont.chunk,cont.pos);
-                  spilled.push(dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
-                });
-              }
+              const unspilled = nextDur <= 0 ? spillToGround(cont, spilled) : [];
+              if (!unspilled.length) return;
+              const kept = withSharedOp({ ...retainUnspilledSlots(updated, unspilled), lastMutatedAt: nextSharedTime(updated.lastMutatedAt) }, newSharedOpId());
+              if (!saveContainer(kept)) console.warn('[daemon] 容器掉落与回写均失败', cont.id, unspilled);
             });
           }
           const env = emit({ type: 'damage_prop', targetKind: 'container', targetId: cont.id, damage: dmg, pos: { ...cont.pos }, chunk: cont.chunk });
