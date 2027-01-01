@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { Suspense, useEffect, useRef, useState } from 'react';
 import { t } from '../i18n';
 import { useTown } from '../app/context';
 import { cancelReviveHold, executeDirectDismantle, executeDirectHaul, executeDirectInspect, executeDropHeld, interact, noteDismantleKeyRelease, undoPendingDismantle } from '../app/interact';
@@ -9,38 +9,42 @@ import { isMcCameraMode } from '../state/cameraMode';
 import { isInputFocused, stepBuildRotation } from '../state/ux';
 import { executeMcRmb } from '../world/controls/lockedMouse';
 import { patchTown, showToast, useTownStore, type MeshLayers } from '../state/useTownStore';
-import { ActorCard } from './ActorCard';
-import { BellModal } from './BellModal';
-import { BuildToolbar } from './BuildToolbar';
-import { BulletinModal } from './BulletinModal';
 import { ChatPanel } from './ChatPanel';
-import { ChronicleDrawer } from './ChronicleDrawer';
-import { ClaimsModal } from './ClaimsModal';
-import { DebugPanel } from './DebugPanel';
 import { InventoryHotbar } from './InventoryHotbar';
 import { VitalsHud } from './VitalsHud';
-import { LandmarkModal } from './LandmarkModal';
-import { TownMapModal } from './TownMapModal';
-import { LibraryModal } from './LibraryModal';
 import { MobileControls } from './MobileControls';
-import { NoteBoxModal } from './NoteBoxModal';
-import { Onboarding } from './Onboarding';
-import { PixelBoardModal } from './PixelBoardModal';
 import { Crosshair, Hotbar, NearbyPrompt, RegionTitle } from './PlayOverlay';
-import { PortalModal } from './PortalModal';
 import { PoseMenu } from './PoseMenu';
-import { PostcardModal } from './PostcardModal';
 import { Banner, RitualHud } from './RitualHud';
-import { SettingsModal } from './SettingsModal';
-import { SignModal } from './SignModal';
 import { StatusCard } from './StatusCard';
 import { Toolbar, toggleBuild, toggleMesh, togglePoseMenu } from './Toolbar';
-import { TuringStallModal } from './TuringStallModal';
-import { RelicModal } from './RelicModal';
-import { ArchiveMintModal } from './ArchiveMintModal';
-import { MediaStationModal } from './MediaStationModal';
-import { ContainerModal } from './ContainerModal';
-import { HaulHud, StationHost } from './HaulHud';
+import {
+  ActorCard,
+  ArchiveMintModal,
+  BellModal,
+  BuildToolbar,
+  BulletinModal,
+  ChronicleDrawer,
+  ClaimsModal,
+  ContainerModal,
+  DebugPanel,
+  HaulHud,
+  LandmarkModal,
+  LibraryModal,
+  MediaStationModal,
+  NoteBoxModal,
+  Onboarding,
+  PixelBoardModal,
+  PortalModal,
+  PostcardModal,
+  RelicModal,
+  SettingsModal,
+  SignModal,
+  StationHost,
+  TownMapModal,
+  TuringStallModal,
+} from './lazyPanels';
+import { hasSeenOnboarding } from './onboardingState';
 
 const useHotkeys = () => {
   const town = useTown();
@@ -150,8 +154,25 @@ const Toast = () => {
   const toast = useTownStore((s) => s.toast);
   const action = useTownStore((s) => s.toastAction);
   const town = useTown();
+  const areaRef = useRef<HTMLDivElement>(null);
+  // P3-4: render in the browser top layer via the Popover API so native <dialog>
+  // backdrops and modal overlays can never dim or cover toast feedback.
+  useEffect(() => {
+    const area = areaRef.current;
+    if (!area) return;
+    if (area.getAttribute('popover') !== 'manual') area.setAttribute('popover', 'manual');
+    try {
+      if (toast) {
+        if (typeof area.showPopover === 'function' && !area.matches(':popover-open')) area.showPopover();
+      } else if (typeof area.hidePopover === 'function' && area.matches(':popover-open')) {
+        area.hidePopover();
+      }
+    } catch {
+      /* older browsers: CSS fixed + high z-index fallback still keeps the toast readable */
+    }
+  }, [toast]);
   return (
-    <div className="toast-area" role="status">
+    <div ref={areaRef} className="toast-area" role="status" data-toast-layer="popover">
       {toast && (
         <p className="toast">
           {toast}
@@ -198,49 +219,69 @@ export const HudOverlay = () => {
   const isBuilding = useTownStore((s) => s.isBuilding);
   const isLocked = useTownStore((s) => s.isLocked);
   const postcard = useTownStore((s) => s.postcard);
+  const isChronicleOpen = useTownStore((s) => s.isChronicleOpen);
+  const inspectedRelicId = useTownStore((s) => s.inspectedRelicId);
+  const isArchiveMintOpen = useTownStore((s) => s.isArchiveMintOpen);
+  const mediaStationId = useTownStore((s) => s.mediaStationId);
+  const stationModalId = useTownStore((s) => s.stationModalId);
+  const containerModalId = useTownStore((s) => s.containerModalId);
+  const inspectedId = useTownStore((s) => s.inspectedId);
+  const inspectedArtifactId = useTownStore((s) => s.inspectedArtifactId);
+  const hasHaul = useTownStore((s) => s.activeHauls.length > 0);
+  const [showOnboarding] = useState(() => !hasSeenOnboarding());
   useHotkeys();
   return (
-    <div className="hud">
+    <div className="hud" data-chronicle-open={isChronicleOpen ? '1' : '0'} data-building={isBuilding ? '1' : '0'}>
       <StatusCard />
-      <Onboarding />
+      {showOnboarding && <Suspense fallback={null}><Onboarding /></Suspense>}
       <Toolbar />
-      <NearbyPrompt />
-      <ChatPanel />
       <MobileControls />
       <PoseMenu />
       <Hotbar />
-      <VitalsHud />
-      <InventoryHotbar />
       <Crosshair />
       <RegionTitle />
-      {isBuilding && !isLocked && <BuildToolbar />}
+      {/* P3-5: one bottom grid owns every docked block; top row holds contextual cues,
+          the lower rows dock chat / vitals / hotbar without independent offsets. */}
+      <div className="hud-bottom">
+        <div className="hud-bottom-top">
+          <NearbyPrompt />
+          <Suspense fallback={null}>
+            {isBuilding && !isLocked && <BuildToolbar />}
+          </Suspense>
+          {hasHaul && <Suspense fallback={null}><HaulHud /></Suspense>}
+        </div>
+        <ChatPanel />
+        <VitalsHud />
+        <InventoryHotbar />
+      </div>
       <RitualHud />
       <LayerBar />
-      <ActorCard />
-      <ChronicleDrawer />
+      {(inspectedId || inspectedArtifactId) && <Suspense fallback={null}><ActorCard /></Suspense>}
+      {isChronicleOpen && <Suspense fallback={null}><ChronicleDrawer /></Suspense>}
       <Banner />
       <InferringNotice />
       <Toast />
-      {panel === 'bulletin' && <BulletinModal />}
-      {panel === 'library' && <LibraryModal />}
-      {panel === 'portal' && <PortalModal />}
-      {panel === 'landmark' && <LandmarkModal />}
-      {panel === 'map' && <TownMapModal />}
-      {panel === 'settings' && <SettingsModal />}
-      {panel === 'bell' && <BellModal />}
-      {panel === 'claims' && <ClaimsModal />}
-      {panel === 'debug' && <DebugPanel />}
-      {panel === 'pixel' && <PixelBoardModal />}
-      {panel === 'turing' && <TuringStallModal />}
-      <RelicModal />
-      <ArchiveMintModal />
-      <MediaStationModal />
-      <ContainerModal />
-      <StationHost />
-      <HaulHud />
-      {panel === 'notebox' && <NoteBoxModal />}
-      {panel === 'sign' && <SignModal />}
-      {postcard && <PostcardModal key={postcard.postcard.id} delivery={postcard} />}
+      <Suspense fallback={<div className="lazy-fallback" role="status">{t('载入中…')}</div>}>
+        {panel === 'bulletin' && <BulletinModal />}
+        {panel === 'library' && <LibraryModal />}
+        {panel === 'portal' && <PortalModal />}
+        {panel === 'landmark' && <LandmarkModal />}
+        {panel === 'map' && <TownMapModal />}
+        {panel === 'settings' && <SettingsModal />}
+        {panel === 'bell' && <BellModal />}
+        {panel === 'claims' && <ClaimsModal />}
+        {panel === 'debug' && <DebugPanel />}
+        {panel === 'pixel' && <PixelBoardModal />}
+        {panel === 'turing' && <TuringStallModal />}
+        {inspectedRelicId && <RelicModal />}
+        {isArchiveMintOpen && <ArchiveMintModal />}
+        {mediaStationId && <MediaStationModal />}
+        {containerModalId && <ContainerModal />}
+        {stationModalId && <StationHost />}
+        {panel === 'notebox' && <NoteBoxModal />}
+        {panel === 'sign' && <SignModal />}
+        {postcard && <PostcardModal key={postcard.postcard.id} delivery={postcard} />}
+      </Suspense>
     </div>
   );
 };

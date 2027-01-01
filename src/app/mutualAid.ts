@@ -1,6 +1,7 @@
 import type { AgentController } from '../agent/agentController';
 import type { ProxyRequest } from '../agent/types';
 import { readRoomStorage, writeRoomStorage } from '../state/roomStorage';
+import { isStartupWriteClosed } from '../crypto/writeGate';
 import { createReputation, type ReputationState } from '../net/reputation';
 import { actorIdFor } from '../net/validator';
 import type { AuthedLink, Transport } from '../net/transport';
@@ -63,6 +64,7 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
 
   const save = () => {
     clearTimeout(saveTimer);
+    if (isStartupWriteClosed('reputation')) return;
     saveTimer = setTimeout(() => {
       writeRoomStorage(STORE_KEY, deps.roomId, reputation.snapshot()).catch((err: unknown) => console.warn('[aid] 信誉保存失败', err));
     }, SAVE_DEBOUNCE_MS);

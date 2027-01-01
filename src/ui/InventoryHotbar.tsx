@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { CRAFT_RECIPES, heldItemOf, type CraftableItemId, type ItemId } from '../../packages/core/src/protocol/items';
 import { useTown } from '../app/context';
+import { itemName } from '../app/itemCopy';
 import { t } from '../i18n';
 import { keyCombo, keyLabel } from '../state/keymap';
 import { isInputFocused } from '../state/ux';
@@ -95,7 +96,7 @@ export const InventoryHotbar = () => {
   const flashPill = (slotIdx: number) => {
     const slot = inv.slots[slotIdx];
     const name = slot
-      ? (slot.kind === 'item' ? (slot.relic?.title ?? slot.label ?? ITEM_VISUALS[slot.itemId]?.label ?? slot.itemId) : slot.name)
+      ? (slot.kind === 'item' ? (slot.relic?.title ?? slot.label ?? itemName(slot.itemId)) : slot.name)
       : '';
     if (!name) return;
     setPillText(name);
@@ -176,11 +177,11 @@ export const InventoryHotbar = () => {
           <div className="craft-grid">
             {CRAFT_LIST.map((id) => {
               const vis = ITEM_VISUALS[id];
-              const cost = Object.entries(CRAFT_RECIPES[id].ingredients).map(([k, v]) => `${k}×${v}`).join(' · ');
+              const cost = Object.entries(CRAFT_RECIPES[id].ingredients).map(([k, v]) => `${itemName(k as ItemId)}×${v}`).join(' · ');
               return (
                 <button key={id} type="button" title={cost} className="craft-btn" onClick={() => act(() => town.craftItem(id))}>
                   <ItemSvgIcon id={id} color={vis.primary} secondary={vis.secondary} outline={vis.outline} />
-                  <span>{vis.label}</span>
+                  <span>{itemName(id)}</span>
                   <small>{cost}</small>
                 </button>
               );
@@ -206,7 +207,7 @@ export const InventoryHotbar = () => {
                 type="button"
                 className={`hotbar-slot ${active ? 'active' : ''}`}
                 aria-pressed={active}
-                title={slot ? (slot.kind === 'item' ? `${slot.relic?.title ?? slot.label ?? vis?.label ?? slot.itemId} ×${slot.qty}` : slot.name) : `${idx + 1}`}
+                title={slot ? (slot.kind === 'item' ? `${slot.relic?.title ?? slot.label ?? itemName(slot.itemId)} ×${slot.qty}` : slot.name) : `${idx + 1}`}
                 onClick={() => { town.equipSlot(idx); flashPill(idx); }}
                 onContextMenu={(e) => {
                   e.preventDefault();

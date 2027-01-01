@@ -8,6 +8,7 @@ import {
   type RelayHealth,
 } from '../../packages/core/src/net/relays';
 import { kvGet, kvSet } from '../crypto/idb';
+import { isStartupWriteClosed } from '../crypto/writeGate';
 import type { RelayClient } from './relaySocket';
 
 export { DEFAULT_RELAYS, isValidRelayUrl, relayHealth, sanitizeRelayConfig, type RelayConfig, type RelayHealth };
@@ -25,6 +26,7 @@ export const loadRelayConfig = async (): Promise<RelayConfig> => {
 
 export const saveRelayConfig = async (config: RelayConfig): Promise<RelayConfig> => {
   const clean = sanitizeRelayConfig(config);
+  if (isStartupWriteClosed('relays')) return clean;
   await kvSet(STORAGE_KEY, clean);
   return clean;
 };

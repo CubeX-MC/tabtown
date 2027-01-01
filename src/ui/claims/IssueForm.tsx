@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react';
 import { useTown } from '../../app/context';
+import { actorDisplayName } from '../../app/actorCopy';
 import type { IssueDraft } from '../../app/exchange';
 import { CLAIM_KINDS, MAX_CLAIM_BLOCKS, MAX_CLAIM_TEXT } from '../../net/claimShape';
 import { useTownStore } from '../../state/useTownStore';
@@ -30,7 +31,7 @@ export const IssueForm = () => {
   return (
     <form className="stack" onSubmit={submit}>
       <div className="row">
-        <label>{t('给谁')}<select value={to} onChange={(e) => patch({ to: e.target.value })}>{present.map((p) => <option key={p.peerId} value={p.peerId}>{p.name}</option>)}</select></label>
+        <label>{t('给谁')}<select value={to} onChange={(e) => patch({ to: e.target.value })}>{present.map((p) => <option key={p.peerId} value={p.peerId}>{actorDisplayName(p.name)}</option>)}</select></label>
         <label>{t('承诺什么')}<select value={draft.kind} onChange={(e) => patch({ kind: e.target.value as ClaimKind })}>{CLAIM_KINDS.map((k) => <option key={k} value={k}>{KIND_LABEL[k]}</option>)}</select></label>
         {draft.kind === 'materials' && (
           <label>{t('数量')}<input type="number" min={1} max={MAX_CLAIM_BLOCKS} step={1} required value={draft.amount || ''} onChange={(e) => patch({ amount: Math.trunc(Number(e.target.value)) })} /></label>

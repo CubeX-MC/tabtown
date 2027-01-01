@@ -105,11 +105,12 @@ try {
 
   // Wait for debounced persistence (150ms) to write snapshot before reload
   const rawCheck = await waitFor(async () => {
-    const res = await w.page.evaluate(({ room, peerId }) => {
-      const key = `tabtown-player-v1:${room}:${peerId}`;
+    const res = await w.page.evaluate(({ room, actorId }) => {
+      // Keep in sync with playerStateKey(roomId, stableActorId) in src/state/playerPersistence.ts.
+      const key = `tabtown-player-v2:${room}:${actorId}`;
       const raw = localStorage.getItem(key);
       return raw ? { exists: true, hasRawBytes: /rawBytes|bytes":\[/.test(raw), len: raw.length, key, allKeys: Object.keys(localStorage) } : null;
-    }, { room: ROOM_ID, peerId: setup.peerId });
+    }, { room: ROOM_ID, actorId: setup.peerId });
     return res;
   }, 'debounced player snapshot in localStorage', 5_000, 100);
   report.check('persisted snapshot is compact with zero raw bytes', rawCheck.exists && !rawCheck.hasRawBytes && rawCheck.len < 4096, JSON.stringify(rawCheck));

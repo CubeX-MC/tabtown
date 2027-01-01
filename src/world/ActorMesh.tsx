@@ -2,6 +2,7 @@ import { useFrame } from '@react-three/fiber';
 import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useTown } from '../app/context';
+import { actorDisplayName } from '../app/actorCopy';
 import { restLabel } from '../agent/rest';
 import { actors, type ActorRuntime } from '../state/actors';
 import { clarityAt, clarityStep, garble } from '../state/hearing';
@@ -77,9 +78,10 @@ const contactShadowTexture = (): THREE.CanvasTexture | null => {
 /** 关掉图灵迷雾后，由模型操作的人在名字后面标明是哪一种 */
 const nameOf = (actor: ActorRuntime, isSelf: boolean, isTuring: boolean): string => {
   if (isSelf) return '';
-  if (isTuring || actor.kind === 'human') return actor.name;
-  if (actor.id.startsWith('native:')) return `${actor.name} · WORLD-NATIVE`;
-  return `${actor.name} · ${actor.restingSince ? t('休息中') : KIND_LABEL[actor.kind]}`;
+  const displayName = actorDisplayName(actor.name);
+  if (isTuring || actor.kind === 'human') return displayName;
+  if (actor.id.startsWith('native:')) return `${displayName} · WORLD-NATIVE`;
+  return `${displayName} · ${actor.restingSince ? t('休息中') : KIND_LABEL[actor.kind]}`;
 };
 /** 头顶显示什么：正在说的话，其次一个符号，再次休息标记 */
 const overheadOf = (actor: ActorRuntime, step: number, now: number): string => {

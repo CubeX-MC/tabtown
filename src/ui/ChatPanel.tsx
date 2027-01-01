@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTown } from '../app/context';
+import { actorDisplayName } from '../app/actorCopy';
 import { keyLabel } from '../state/keymap';
 import { actors } from '../state/actors';
 import { chatScopeAt, isInputFocused, QUICK_CHAT_CHIPS } from '../state/ux';
@@ -59,7 +60,7 @@ const ChatRows = memo(({ chat, items, expanded, onExpand, isFocused, isHovered, 
     const isIdle = !isFocused && !isHovered && !isSheetOpen && now - m.at > IDLE_FADE_MS;
     return (
       <li key={m.id} className={[m.isSelf && 'self', m.isAmplified && 'amplified', isIdle && 'idle-fade'].filter(Boolean).join(' ') || undefined}>
-        <b>{m.name}</b>
+        <b>{actorDisplayName(m.name)}</b>
         {!isTuring && m.kind !== 'human' && <i className={`kind ${m.kind}`}>{m.actorId.startsWith('native:') ? 'WORLD-NATIVE' : KIND_LABEL[m.kind]}</i>}
         {m.channel === 'chunk' && <i className="kind">{t('全区')}</i>}
         <span>{m.text}</span>
@@ -111,7 +112,7 @@ export const ChatPanel = () => {
   const scope = chatScopeAt(town.self.pos, microphones);
   const label = mode === 'proximity'
     ? (scope.isMic ? `🎙 ${t('全区')}` : t('附近 {0}m', PROXIMITY_RADIUS))
-    : { agent: t('问{0}', nearest?.name ?? ''), swarm: t('群议') }[mode];
+    : { agent: t('问{0}', actorDisplayName(nearest?.name ?? '')), swarm: t('群议') }[mode];
   const input = useRef<HTMLInputElement>(null);
   const log = useRef<HTMLOListElement>(null);
 
@@ -259,7 +260,7 @@ export const ChatPanel = () => {
           ))}
           {nearbyPeople.map((p) => (
             <button key={p.id} type="button" className="chip-btn mention" onMouseDown={(e) => e.preventDefault()} onClick={() => mention(p.name)}>
-              @{p.name}
+              @{actorDisplayName(p.name)}
             </button>
           ))}
         </div>

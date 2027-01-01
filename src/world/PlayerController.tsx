@@ -5,6 +5,7 @@ import { resourceNodesForChunk } from '../../packages/core/src/protocol/items';
 import { useTown } from '../app/context';
 import { playEffect } from '../app/sounds';
 import { artifactTitle } from '../app/artifactCopy';
+import { actorDisplayName } from '../app/actorCopy';
 import { t } from '../i18n';
 import { actors } from '../state/actors';
 import { isMcCameraMode } from '../state/cameraMode';
@@ -18,30 +19,29 @@ import { attachFreePointer } from './controls/freePointer';
 import { attachKeyboard } from './controls/keyboard';
 import { attachLockedMouse } from './controls/lockedMouse';
 import { createPicker, type Picker } from './controls/picker';
+import {
+  createZoomMemory,
+  getZoomDistance,
+  overviewAltitudeToDist,
+  overviewDistToAltitude,
+  scaleZoomDistance,
+  setZoomDistance,
+  zoomModeForCamera,
+} from './controls/zoomMemory';
 import { resolveCrosshairTarget, type CrosshairActorInput, type CrosshairTarget, type Ray3 } from './crosshairTarget';
-import { clampOverviewAltitude, clampOverviewPitch, formatDirectArtifactHint, OVERVIEW_Y_MAX, OVERVIEW_Y_MIN } from './directActions';
+import { clampOverviewAltitude, clampOverviewPitch, formatDirectArtifactHint } from './directActions';
 import { pointer } from './pointer';
 import { heightAt } from './relief';
 import { air } from './atmosphere';
 import { cameraObstaclesForBuilding } from './cameraObstacles';
 
 const MARKER_MS = 500;
-const ISO_DIST_MIN = 18;
-const ISO_DIST_MAX = 48;
 
 /** 重建画布（换画质）时保留视角 */
 const rig: Rig = { yaw: Math.PI / 4, pitch: 0.6, dist: 31 };
 
-const zoom = (factor: number) => {
-  const { cameraMode } = useTownStore.getState();
-  if (cameraMode === '2.5d') {
-    rig.dist = THREE.MathUtils.clamp(rig.dist * factor, ISO_DIST_MIN, ISO_DIST_MAX);
-    return;
-  }
-  if (cameraMode === 'overview') {
-    rig.dist = THREE.MathUtils.clamp(rig.dist * factor, OVERVIEW_Y_MIN, OVERVIEW_Y_MAX);
-  }
-};
+/** P3-9：各视角独立记忆的缩放（2.5D 轨道距离 / 俯瞰高度映射）；3D 固定 4.2m，1P 无缩放。 */
+const zoomMemory = createZoomMemory();
 
 const formatCrosshairHint = (target: CrosshairTarget | null, peerId: string): string => {
   if (!target) return '';
@@ -69,7 +69,7 @@ const formatCrosshairHint = (target: CrosshairTarget | null, peerId: string): st
       return t('左键 打猎 {0}', name);
     }
     case 'actor':
-      return target.isDowned ? t('右键 救助 {0}', target.actor.name) : t('右键 查看名片 · 左键 击打');
+      return target.isDowned ? t('右键 救助 {0}', actorDisplayName(target.actor.name)) : t('右键 查看名片 · 左键 击打');
     case 'container':
       return t('右键 打开容器 · 左键 敲击');
     case 'ground_item':
@@ -121,6 +121,22 @@ export const PlayerController = () => {
   const raycaster = useMemo(() => new THREE.Raycaster(), []);
   const centerNdc = useMemo(() => new THREE.Vector2(0, 0), []);
 
+  /**
+   * P3-9：滚轮 / 双指 / ± 键共用。按当前视角缩放并写入该视角的记忆：
+   * - 2.5D：轨道距离 18..48m；
+   * - 俯瞰：rig.dist 只是 observerPos.y / 0.85 的映射，缩放必须同步改实际高度，否则会被帧循环覆盖。
+   */
+  const zoom = (factor: number) => {
+    const mode = zoomModeForCamera(useTownStore.getState().cameraMode);
+    if (!mode) return;
+    const dist = scaleZoomDistance(zoomMemory, mode, factor);
+    rig.dist = dist;
+    if (mode === 'overview') {
+      const pos = observerPos.current;
+      pos.y = clampOverviewAltitude(overviewDistToAltitude(dist), heightAt(pos.x, pos.z));
+    }
+  };
+
   useEffect(() => {
     const keys = attachKeyboard(town, zoom);
     keyboard.current = keys;
@@ -154,10 +170,10 @@ export const PlayerController = () => {
         } else if (s.cameraMode === '1p') {
           rig.pitch = clampPitch(0.0, { isFirstPerson: true, isLocked: s.isLocked });
         } else if (s.cameraMode === '2.5d') {
-          rig.dist = 31;
+          rig.dist = getZoomDistance(zoomMemory, '2.5d');
           rig.pitch = 0.6;
         } else if (s.cameraMode === 'overview') {
-          rig.dist = 32;
+          rig.dist = getZoomDistance(zoomMemory, 'overview');
           rig.pitch = clampOverviewPitch(0.68);
         }
       }
@@ -194,11 +210,13 @@ export const PlayerController = () => {
       air.focus.value.w = 0;
       if (!wasOverview.current) {
         wasOverview.current = true;
+        const remembered = getZoomDistance(zoomMemory, 'overview');
         observerPos.current.set(
           self.pos.x + Math.sin(yaw) * 28,
-          clampOverviewAltitude(Math.max(24, rig.dist * 0.85), heightAt(self.pos.x, self.pos.z)),
+          clampOverviewAltitude(overviewDistToAltitude(remembered), heightAt(self.pos.x, self.pos.z)),
           self.pos.z + Math.cos(yaw) * 28,
         );
+        rig.dist = remembered;
       }
       const stepDt = Math.min(dt, 0.1);
       const speed = 20 * stepDt;
@@ -213,7 +231,9 @@ export const PlayerController = () => {
         observerPos.current.y + vertical * 18 * stepDt,
         heightAt(observerPos.current.x, observerPos.current.z),
       );
-      rig.dist = observerPos.current.y / 0.85;
+      // rig.dist 始终是 observerPos.y / 0.85 的映射；升降或滚轮缩放后写回记忆，下次进入俯瞰恢复。
+      rig.dist = overviewAltitudeToDist(observerPos.current.y);
+      setZoomDistance(zoomMemory, 'overview', rig.dist);
       town.input.x = 0;
       town.input.z = 0;
       stepSim(dt);
@@ -243,7 +263,7 @@ export const PlayerController = () => {
     if (cameraMode === '2.5d') {
       const isoYaw = rig.yaw;
       const isoPitch = THREE.MathUtils.clamp(rig.pitch, 0.48, 0.88);
-      const isoDist = THREE.MathUtils.clamp(rig.dist, ISO_DIST_MIN, ISO_DIST_MAX);
+      const isoDist = getZoomDistance(zoomMemory, '2.5d');
       rig.pitch = isoPitch;
       rig.dist = isoDist;
       town.input.x = right * Math.cos(isoYaw) - forward * Math.sin(isoYaw);

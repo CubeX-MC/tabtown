@@ -126,9 +126,12 @@ import { buildingsOfChunk } from '../world/townBuildings';
 import { actorVisualSnapshot } from '../world/actorVisualDebug';
 import { createAgentController } from '../agent/agentController';
 import { browserArtifactCopy, browserItemLabel } from '../agent/artifactText';
+import { itemName } from './itemCopy';
+import { actorDisplayName } from './actorCopy';
 import type { EngineConfig } from '../agent/types';
 import { stripThinking } from '../../packages/core/src/thinking';
 import { kvSet } from '../crypto/idb';
+import { isStartupWriteClosed } from '../crypto/writeGate';
 import { sanitizeName, saveIdentity, type Identity } from '../crypto/identity';
 import { createSigner } from '../crypto/signing';
 import { createSovereignIdentity, saveSovereignIdentity, setSovereignDeployment, type SovereignIdentity } from '../crypto/sovereign';
@@ -1870,7 +1873,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     patchTown({ inventory: added.inventory });
     syncSelfHeld();
     if (added.remainder > 0) dropToGround({ kind: 'item', itemId: hit.itemId, qty: added.remainder }, hit.pos, 'harvest', chunk);
-    showToast(t('采集到 {0} ×{1}', hit.itemId, hit.yieldQty - added.remainder));
+    showToast(t('采集到 {0} ×{1}', itemName(hit.itemId), hit.yieldQty - added.remainder));
     return null;
   };
 
@@ -2436,7 +2439,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const carrier = actors.get(actorIdFor(link.peerId, 'self', link.device));
     const origin = carrier?.pos ?? self.pos;
     pushRipple(origin.x, origin.z);
-    showToast(t('旅人 {0} 带回了 {1} 条遗失的街区记忆', carrier?.name ?? t('远方来客'), count));
+      showToast(t('旅人 {0} 带回了 {1} 条遗失的街区记忆', actorDisplayName(carrier?.name ?? t('远方来客')), count));
   };
 
   // ---------- 网络 ----------
@@ -2795,7 +2798,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         patchTown({ inventory: added.inventory });
         syncSelfHeld();
         if (!added.ok) dropToGround(payload.slot, self.pos, 'drop');
-        showToast(t('收到物品：{0}', payload.slot.itemId));
+        showToast(t('收到物品：{0}', itemName(payload.slot.itemId)));
         return undefined;
       }
       case 'sensory_sound': {
@@ -2920,7 +2923,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           ].slice(-30),
         }));
         if (Math.hypot(payload.pos.x - self.pos.x, payload.pos.z - self.pos.z) <= DISTRESS_RANGE_M) {
-          showToast(t('{0} 倒下了，需要帮助', who?.name ?? t('有人')));
+        showToast(t('{0} 倒下了，需要帮助', actorDisplayName(who?.name ?? t('有人'))));
         }
         return undefined;
       }
@@ -3300,9 +3303,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           if (actor.id !== self.id) return;
           clearPendingOutputClaim(artifact.artifactId);
           const winnerName = winner
-            ? ([...actors.values()].find((a) => a.ownerPeerId === winner.claimedBy)?.name ?? winner.claimedBy.slice(0, 6))
+            ? actorDisplayName([...actors.values()].find((a) => a.ownerPeerId === winner.claimedBy)?.name ?? winner.claimedBy.slice(0, 6))
             : t('别人');
-          showToast(t('被 {0} 抢先了一步', winnerName));
+      showToast(t('被 {0} 抢先了一步', winnerName));
         },
       });
       outputClaimCoordinators.set(actor.id, coordinator);
@@ -4191,7 +4194,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     patchTown({ inventory: nextInv, crops: [...s.crops.filter((c) => c.id !== plot.id), plot] });
     syncSelfHeld();
     broadcast({ type: 'plant_crop', actorId: self.id, x, z, cropType: seed, chunk });
-    showToast(t('种下了 {0}', seed));
+    showToast(t('种下了 {0}', itemName(seed)));
     return null;
   };
   const waterPlot = (plotId: string): string | null => {
@@ -4239,7 +4242,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       syncSelfHeld();
       broadcast({ type: 'harvest_crop', actorId: self.id, plotId, chunk: plot.chunkKey });
       playHarvestPop();
-      const label = yields.map((y) => `+${y.qty} ${y.itemId}`).join(', ');
+      const label = yields.map((y) => t('+{0} {1}', y.qty, itemName(y.itemId))).join(t('、'));
       showToast(label);
       noteEcology(t('Bountiful wheat harvest'));
       syncWorldView();
@@ -4298,7 +4301,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       }
       syncSelfHeld();
       broadcast({ type: 'collect_animal', actorId: self.id, animalId, chunk: durable.chunkKey });
-      showToast(t('收取到 {0} ×{1}', got.itemId, got.qty));
+      showToast(t('收取到 {0} ×{1}', itemName(got.itemId), got.qty));
       syncWorldView();
     }, () => sharedMutationLose(t('操作失败：被别人抢先一步')));
     return null;
@@ -4451,7 +4454,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     /** 本区块内可召唤的智能体 */
     summonable: () => charactersWithin(self, CHUNK_SIZE, social.isHidden, false),
     summon: (target: { id: string; name: string }) =>
-      showToast(aid.summon(target.id) ? t('已请 {0} 过来', target.name) : t('{0} 刚刚离开了', target.name)),
+      showToast(aid.summon(target.id) ? t('已请 {0} 过来', actorDisplayName(target.name)) : t('{0} 刚刚离开了', actorDisplayName(target.name))),
     setTrusted: (id: PeerId, isTrusted: boolean) => decide({ kind: 'trust', peerId: id, value: Number(isTrusted) }),
     /** 参考某人公开的名单；权重 0 即取消，影响立即消失 */
     followList: (id: PeerId, weight: number) => decide({ kind: 'follow', peerId: id, value: weight }),
@@ -4465,6 +4468,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     setSelfSync: devices.setEnabled,
     setSeeding: (isSeeding: boolean) => {
       patchTown({ isSeeding });
+      if (isStartupWriteClosed('isSeeding')) return;
       kvSet(SEEDING_KEY, isSeeding).catch((err: unknown) => console.warn('[backpack] 设置保存失败', err));
     },
     packMemory: () => packMemorySlice(stored.roomId),
@@ -4702,7 +4706,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (!res.ok) return res.error === 'backpack_full' ? t('背包已满') : t('材料不足');
       patchTown({ inventory: res.inventory });
       syncSelfHeld();
-      showToast(t('已合成 {0}', itemId));
+      showToast(t('已合成 {0}', itemName(itemId)));
       return null;
     },
     equipSlot: (slotIndex: number) => {
@@ -5087,7 +5091,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       syncSelfHeld();
       broadcast({ type: 'revive_actor', actorId: self.id, targetActorId: target.id, itemId, pos: { ...self.pos }, chunk: aoi.current() });
       playWarmChord();
-      showToast(t('救起了 {0}', target.name));
+      showToast(t('救起了 {0}', actorDisplayName(target.name)));
       return null;
     },
     distressCall: (): string | null => {
@@ -5186,7 +5190,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       patchTown({ inventory: made.inventory });
       syncSelfHeld();
       broadcast({ type: 'craft_recipe', actorId: self.id, artifactId, recipeId, count, chunk: aoi.current() });
-      showToast(t('已合成 {0}', made.output.itemId));
+      showToast(t('已合成 {0}', itemName(made.output.itemId)));
       return null;
     },
     setSurvivalOnline: (online: boolean) => { survivalOnline = online; },

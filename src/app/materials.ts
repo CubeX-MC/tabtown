@@ -1,4 +1,5 @@
 import { readRoomStorage, writeRoomStorage } from '../state/roomStorage';
+import { isStartupWriteClosed } from '../crypto/writeGate';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { ChunkKey } from '../types/protocol';
 import { t } from '../i18n';
@@ -46,6 +47,8 @@ export const createMaterials = (stored: unknown, now: () => number = Date.now, r
     if (next === state) return;
     state = next;
     patchTown({ blocks: state.blocks });
+    // P3-10：启动读取失败后本次会话内存生效，但不回写覆盖原存档。
+    if (isStartupWriteClosed('materials')) return;
     writeRoomStorage(KEY, roomId, state).catch((err: unknown) => console.warn('[materials] 保存失败', err));
   };
   const gain = (next: MaterialState, kind: Gain) => {

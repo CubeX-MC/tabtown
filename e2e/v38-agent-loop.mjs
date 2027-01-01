@@ -111,7 +111,7 @@ try {
   );
   const browserPeerId = (await debug(w)).peerId;
 
-  // 3. Daemon tactile tools (toggle_lamp, play_piano, sit) + real haul surface/slopeTan kinesthetics
+  // 3. Daemon artifact_action verbs (toggle_lamp, play_piano), sit, and real haul surface/slopeTan kinesthetics
   await callTool(port1, 'move_to', { x: 11.4, z: 4.7 });
   const lampRes = await callTool(port1, 'artifact_action', { artifactId: 'world_0_0_lamp_12', action: 'toggle_lamp' });
   await callTool(port1, 'move_to', { x: -6.8, z: -10.0 });
@@ -120,7 +120,7 @@ try {
   const haulStart = await callTool(port1, 'start_haul', { artifactId: 'world_0_0_bench_1' });
   await callTool(port1, 'leave_haul', { artifactId: 'world_0_0_bench_1' });
   const sitRes = await callTool(port1, 'sit', { artifactId: 'world_0_0_bench_1' });
-  report.check('daemon toggle_lamp, play_piano, haul kinesthetics, and sit succeed',
+  report.check('daemon artifact_action toggle_lamp/play_piano, haul kinesthetics, and sit succeed',
     lampRes.ok && pianoRes.ok && haulStart.ok && haulStart.data?.haul?.surface === 'plaza' && typeof haulStart.data?.haul?.slopeTan === 'number' && sitRes.ok,
     JSON.stringify({ lampRes, pianoRes, haul: haulStart.data?.haul, sitRes }),
   );

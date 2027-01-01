@@ -4,6 +4,7 @@ import { canPocketArtifact, resolveArtifactPhysics } from '../../packages/core/s
 import { evaluateGramophoneState } from '../../packages/core/src/protocol/stations';
 import { isFountainArtifact, isLampArtifact, isPianoArtifact } from '../../packages/core/src/protocol/commands';
 import { artifactTitle, humanArtifactState, mutateHint } from '../app/artifactCopy';
+import { actorDisplayName } from '../app/actorCopy';
 import { useTown } from '../app/context';
 import { dismantleArtifactWithConfirm, noteDismantleKeyRelease, repairArtifactWithFeedback } from '../app/interact';
 import { lang, t } from '../i18n';
@@ -47,10 +48,10 @@ const resolvePeerName = (peerId: string | undefined, selfPeerId: string): string
   if (!peerId || peerId === 'world' || peerId === 'system' || peerId === 'seed') return null;
   if (peerId === selfPeerId) {
     const selfName = [...actors.values()].find((a) => a.ownerPeerId === selfPeerId)?.name;
-    return selfName ? cleanText(selfName) : peerId.slice(0, 6);
+    return selfName ? cleanText(actorDisplayName(selfName)) : peerId.slice(0, 6);
   }
   const hit = [...actors.values()].find((a) => a.ownerPeerId === peerId)?.name;
-  return hit ? cleanText(hit) : peerId.slice(0, 6);
+  return hit ? cleanText(actorDisplayName(hit)) : peerId.slice(0, 6);
 };
 
 const durabilityColor = (ratio: number): string => {

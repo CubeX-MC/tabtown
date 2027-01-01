@@ -5,7 +5,7 @@
  * - Ultra-soft daytime breeze crossfading into night crickets
  * - Smooth smart auto-ducking (~35%) whenever a nearby Gramophone is playing
  */
-import { isAmbienceOn, isSoundOn, soundContext } from '../state/audioState';
+import { isAmbientAudible, masterOutput, onAudioStateChange, soundContext } from '../state/audioState';
 import { getMasterVolume } from './foley';
 
 export const FOUNTAIN_HEAR_RADIUS_M = 14;
@@ -81,44 +81,48 @@ export const createAmbientSoundscape = (): AmbientSoundscape => {
   let crackleTimer = 0;
   let cricketTimer = 0;
   let disposed = false;
+  let lastInput: AmbientUpdateInput | null = null;
 
   const ensureStarted = (): AudioContext | null => {
-    if (disposed || !isAmbienceOn() || !isSoundOn()) return null;
+    if (disposed || !isAmbientAudible()) return null;
     try {
       if (!ctx) {
         const shared = soundContext();
         if (!shared || shared.state === 'closed') return null;
-        ctx = shared;
-        const pink = makePinkNoiseBuffer(ctx);
-        masterGain = ctx.createGain();
+        const output = masterOutput(shared);
+        if (!output) return null;
+        const audio = shared;
+        const pink = makePinkNoiseBuffer(audio);
+        masterGain = audio.createGain();
         masterGain.gain.value = 0.0001;
-        masterGain.connect(ctx.destination);
+        masterGain.connect(output);
 
         // 1. Fountain water murmur (bandpass pink noise)
-        const fSrc = ctx.createBufferSource();
+        const fSrc = audio.createBufferSource();
         fSrc.buffer = pink;
         fSrc.loop = true;
-        const fFilter = ctx.createBiquadFilter();
+        const fFilter = audio.createBiquadFilter();
         fFilter.type = 'bandpass';
         fFilter.frequency.value = 620;
         fFilter.Q.value = 0.7;
-        fountainGain = ctx.createGain();
+        fountainGain = audio.createGain();
         fountainGain.gain.value = 0;
         fSrc.connect(fFilter).connect(fountainGain).connect(masterGain);
         fSrc.start();
 
         // 2. Soft daytime breeze (gentle low-mid filtered pink noise)
-        const bSrc = ctx.createBufferSource();
+        const bSrc = audio.createBufferSource();
         bSrc.buffer = pink;
         bSrc.loop = true;
-        const bFilter = ctx.createBiquadFilter();
+        const bFilter = audio.createBiquadFilter();
         bFilter.type = 'lowpass';
         bFilter.frequency.value = 340;
-        breezeGain = ctx.createGain();
+        breezeGain = audio.createGain();
         breezeGain.gain.value = 0;
         bSrc.connect(bFilter).connect(breezeGain).connect(masterGain);
         bSrc.start();
 
+        ctx = audio;
         nodesToStop = [fSrc, bSrc];
       }
       return ctx;
@@ -162,16 +166,12 @@ export const createAmbientSoundscape = (): AmbientSoundscape => {
     }
   };
 
-  const update = (input: AmbientUpdateInput) => {
-    if (disposed) return;
-    const enabled = isAmbienceOn() && isSoundOn();
-    if (!enabled) {
-      if (ctx && masterGain) {
-        masterGain.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.08);
-      }
-      return;
-    }
-    const audio = ensureStarted();
+  const silence = () => {
+    if (ctx && masterGain) masterGain.gain.setTargetAtTime(0, ctx.currentTime, 0.08);
+  };
+
+  const applyInput = (input: AmbientUpdateInput) => {
+    const audio = ctx;
     if (!audio || !masterGain || !fountainGain || !breezeGain) return;
     const duck = ambientDuckFactor(input.gramophonePlaying);
     const master = getMasterVolume() * duck * 0.72;
@@ -195,8 +195,29 @@ export const createAmbientSoundscape = (): AmbientSoundscape => {
     }
   };
 
+  const update = (input: AmbientUpdateInput) => {
+    if (disposed) return;
+    lastInput = input;
+    if (!isAmbientAudible()) {
+      silence();
+      return;
+    }
+    if (!ensureStarted()) return;
+    applyInput(input);
+  };
+
+  const unsubscribeAudio = onAudioStateChange(() => {
+    if (disposed) return;
+    if (!isAmbientAudible()) {
+      silence();
+      return;
+    }
+    if (lastInput && ensureStarted()) applyInput(lastInput);
+  });
+
   const dispose = () => {
     disposed = true;
+    unsubscribeAudio();
     for (const node of nodesToStop) {
       try { node.stop(); } catch { /* ignore */ }
       try { node.disconnect(); } catch { /* ignore */ }

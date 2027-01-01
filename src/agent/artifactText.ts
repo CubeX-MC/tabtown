@@ -1,6 +1,7 @@
 import type { ProductionCopy } from '../../packages/core/src/protocol/production';
-import { ITEM_SPECS, type ItemId } from '../../packages/core/src/protocol/items';
+import type { ItemId } from '../../packages/core/src/protocol/items';
 import type { AffordanceKind, AffordanceLabels } from '../../packages/core/src/agent/affordances';
+import { itemName } from '../app/itemCopy';
 import { t } from '../i18n';
 
 /**
@@ -8,20 +9,8 @@ import { t } from '../i18n';
  * arrived-artifact menu. Chinese source strings live in `t(...)` keys and are
  * translated through `src/i18n/en.ts`; core defaults stay language-neutral English.
  */
-const ITEM_LABELS: Partial<Record<ItemId, string>> = {
-  flour: t('面粉'),
-  bread: t('热面包'),
-  wheat: t('小麦'),
-  timber: t('木柴'),
-  stick: t('树枝'),
-  charcoal: t('木炭'),
-  raw_meat: t('生肉'),
-  cooked_meat: t('熟肉'),
-  egg: t('鸡蛋'),
-  cooked_egg: t('熟蛋'),
-};
-
-export const browserItemLabel = (itemId: ItemId): string => ITEM_LABELS[itemId] ?? ITEM_SPECS[itemId].label;
+/** P3-8: every item goes through the shared localized vocabulary (no English-only fallback in ZH). */
+export const browserItemLabel = (itemId: ItemId): string => itemName(itemId);
 
 export const browserArtifactCopy = (): ProductionCopy => ({
   itemLabel: browserItemLabel,

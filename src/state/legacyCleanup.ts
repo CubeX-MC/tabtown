@@ -1,4 +1,5 @@
 import { kvDeleteWhere } from '../crypto/idb';
+import { chunkDbPrefix } from './coldStore';
 
 /** Pre-P5 browser keys/databases. They are deleted silently and never read or migrated. */
 export const LEGACY_V1_DB_PREFIXES = ['town-v1-chunk-', 'town-v1-room-'] as const;
@@ -7,6 +8,15 @@ const LEGACY_V1_ROOM_BASES = new Set(['backpack', 'claims', 'materials', 'reputa
 
 export const isLegacyV1DatabaseName = (name: string): boolean =>
   LEGACY_V1_DB_PREFIXES.some((prefix) => name.startsWith(prefix));
+
+/**
+ * Legacy v1 chunk-database prefix for one room. v1 shared v2's room namespacing
+ * (`town-v1-chunk-` for the main room, `town-v1-room-<id>-chunk-` for custom rooms),
+ * so only the version token differs. Used exclusively by `wipeLocalWorld` to remove
+ * v1 residue for a targeted room; legacy DBs are never opened for reads.
+ */
+export const legacyV1ChunkDbPrefixForRoom = (roomId?: string): string =>
+  chunkDbPrefix(roomId).replace(/^town-v2/, 'town-v1');
 
 export const isLegacyV1LocalKey = (key: string): boolean =>
   LEGACY_V1_LOCAL_PREFIXES.some((prefix) => key.startsWith(prefix));

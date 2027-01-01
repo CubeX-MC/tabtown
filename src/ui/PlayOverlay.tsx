@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { artifactTitle } from '../app/artifactCopy';
+import { actorDisplayName } from '../app/actorCopy';
+import { itemName } from '../app/itemCopy';
 import { useTown } from '../app/context';
 import { interact } from '../app/interact';
 import { cancelReviveHold, getReviveHoldProgress, startReviveHold, subscribeReviveHold } from '../app/reviveHold';
@@ -209,7 +211,7 @@ export const useNearbyPrompt = () => {
     };
   }
   if (nearby === 'revive') {
-    const who = nearbyId ? actors.get(nearbyId)?.name ?? t('有人') : t('有人');
+    const who = actorDisplayName(nearbyId ? actors.get(nearbyId)?.name ?? t('有人') : t('有人'));
     return { icon: '✚', shortLabel: t('救助'), text: t('救助 {0}（绷带或熟食）', who) };
   }
   if (nearby === 'haul') {
@@ -263,12 +265,12 @@ export const useNearbyPrompt = () => {
   if (nearby === 'pickup') {
     if (!groundItem) return null;
     const label = groundItem.slot.kind === 'item'
-      ? `${ITEM_VISUALS[groundItem.slot.itemId]?.label ?? groundItem.slot.itemId} ×${groundItem.slot.qty}`
+      ? `${itemName(groundItem.slot.itemId)} ×${groundItem.slot.qty}`
       : groundItem.slot.name;
     return { icon: '✋', shortLabel: t('拾取'), text: t('拾取 {0}', label) };
   }
   if (nearby === 'gather') {
-    const label = nearbyId && nearbyId in ITEM_VISUALS ? ITEM_VISUALS[nearbyId as keyof typeof ITEM_VISUALS].label : t('资源');
+    const label = nearbyId && nearbyId in ITEM_VISUALS ? itemName(nearbyId) : t('资源');
     return { icon: '⛏', shortLabel: t('采集'), text: t('采集 {0}', label) };
   }
   if (nearby === 'crop') {

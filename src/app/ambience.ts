@@ -1,4 +1,4 @@
-import { noiseOf } from './sounds';
+import { isAmbientAudible, masterOutput, noiseOf, onAudioStateChange } from '../state/audioState';
 
 /** 环境声：风、雨、水与虫鸟，全部现场合成，不下载任何音频文件。 */
 export interface SoundScene {
@@ -87,20 +87,36 @@ const BIRD_CHANCE = 0.16;
 const CRICKET_CHANCE = 0.55;
 
 export const createAmbience = (ctx: AudioContext) => {
+  let closed = false;
+  let lastScene: SoundScene | null = null;
   const master = ctx.createGain();
   master.gain.value = MASTER;
-  master.connect(ctx.destination);
+  const output = masterOutput(ctx);
+  if (output) master.connect(output);
   const beds = { wind: createBed(ctx, master, 'wind'), rain: createBed(ctx, master, 'rain'), water: createBed(ctx, master, 'water') };
   const apply = (mix: SoundMix) => (Object.keys(beds) as Bed[]).forEach((kind) => beds[kind].gain.setTargetAtTime(mix[kind], ctx.currentTime, FADE_S / 3));
+  const applyScene = (scene: SoundScene | null, chirpNow: boolean) => {
+    const mix = scene && isAmbientAudible() ? mixOf(scene) : SILENT;
+    apply(mix);
+    if (!chirpNow || !isAmbientAudible()) return;
+    if (mix.birds > 0.05 && Math.random() < BIRD_CHANCE) chirp(ctx, master, mix.birds);
+    if (mix.crickets > 0.05 && Math.random() < CRICKET_CHANCE) trill(ctx, master, mix.crickets);
+  };
+  const unsubscribe = onAudioStateChange(() => {
+    if (closed) return;
+    // 环境声开关 / 全局静音 / 前后台切换时立刻跟着变，不等下一次轮询
+    applyScene(lastScene, false);
+  });
   return {
     /** 每半秒左右调用一次；传 null 表示静音 */
     update: (scene: SoundScene | null) => {
-      const mix = scene ? mixOf(scene) : SILENT;
-      apply(mix);
-      if (mix.birds > 0.05 && Math.random() < BIRD_CHANCE) chirp(ctx, master, mix.birds);
-      if (mix.crickets > 0.05 && Math.random() < CRICKET_CHANCE) trill(ctx, master, mix.crickets);
+      if (closed) return;
+      if (scene) lastScene = scene;
+      applyScene(scene, true);
     },
     close: () => {
+      closed = true;
+      unsubscribe();
       Object.values(beds).forEach((bed) => bed.stop());
       master.disconnect();
     },

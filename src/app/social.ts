@@ -1,4 +1,5 @@
 import { kvGet, kvSet } from '../crypto/idb';
+import { isStartupWriteClosed } from '../crypto/writeGate';
 import type { Transport } from '../net/transport';
 import { isOpposed } from '../net/policy';
 import type { Reputation } from '../net/reputation';
@@ -45,6 +46,7 @@ export const createSocial = (stored: StoredMutes, { peerId, transport, currentCh
   const isHidden = (id: PeerId): boolean => trust.isHidden(id, activePeers(), useTownStore.getState().useConsensus, isListed(id));
 
   const persist = () => {
+    if (isStartupWriteClosed('mutes')) return;
     const ids = trust.mutedList();
     Promise.all([kvSet(MUTED_KEY, ids), kvSet(NAMES_KEY, Object.fromEntries(ids.map((id) => [id, nameOf(id)])))])
       .catch((err: unknown) => console.warn('[trust] 拉黑名单保存失败', err));

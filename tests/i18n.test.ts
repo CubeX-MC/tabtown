@@ -7,8 +7,8 @@ import { EN } from '../src/i18n/en';
 
 const HAN = /[\u4e00-\u9fff]/;
 const PLACEHOLDER = /\{\d\}/g;
-/** 这些文件里的中文是程序内部用的：着色器注释、地名双语表、小精灵的识别名 */
-const INTERNAL = /i18n[\\/]|biomes\.ts$|quirkProfile\.ts$|groundMaterial|waterMaterial|richShading|sky\.ts$|postShaders|atmosphere|AmbientMotes|PostPipeline|voxel\.ts$/;
+/** 这些文件里的中文是程序内部用的：着色器注释、地名双语表、小精灵的识别名、NPC/系统种子名对照表 */
+const INTERNAL = /i18n[\\/]|biomes\.ts$|quirkProfile\.ts$|actorCopy\.ts$|seedCopy\.ts$|groundMaterial|waterMaterial|richShading|sky\.ts$|postShaders|atmosphere|AmbientMotes|PostPipeline|voxel\.ts$/;
 
 const sources = (readdirSync('src', { recursive: true }) as string[]).filter((f) => /\.tsx?$/.test(f)).map((f) => join('src', f));
 const parse = (file: string) => ts.createSourceFile(file, readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, file.endsWith('x') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);

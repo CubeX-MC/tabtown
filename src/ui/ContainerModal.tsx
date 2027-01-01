@@ -1,16 +1,16 @@
 import { useEffect } from 'react';
 import type { ItemSlot } from '../../packages/core/src/protocol/items';
 import { useTown } from '../app/context';
+import { itemName } from '../app/itemCopy';
 import { t } from '../i18n';
 import { keyLabel } from '../state/keymap';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
-import { ITEM_VISUALS } from '../world/itemCatalog';
 import { isArtifactStageInputElement } from '../world/directActions';
 
 const slotLabel = (slot: ItemSlot | null): string => {
   if (!slot) return '';
   if (slot.kind === 'artifact') return slot.name;
-  return slot.relic?.title ?? slot.label ?? ITEM_VISUALS[slot.itemId]?.label ?? t('物品');
+  return slot.relic?.title ?? slot.label ?? itemName(slot.itemId);
 };
 
 const slotQty = (slot: ItemSlot | null): number =>

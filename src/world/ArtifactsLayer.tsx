@@ -24,6 +24,7 @@ import { resolveArtifactTraits } from '../../packages/core/src/protocol/traits';
 import { artifactWorldPos, classifyArtifactRenderer, isLiveArtifact } from '../../packages/core/src/protocol/artifactView';
 import { t } from '../i18n';
 import { artifactTitle, humanArtifactState } from '../app/artifactCopy';
+import { actorDisplayName } from '../app/actorCopy';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import { allowWorldClick } from './clickGuard';
 import type { ArtifactAccessRule, SemanticArtifact } from '../types/protocol';
@@ -668,7 +669,7 @@ const MicroArtifactNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact
   const showPill = hovered || isSelected || (isActive && !showFireFx && kind !== 'idle' && artifact.lastMutatedAt > 0);
   const shown = humanArtifactState(artifact, now);
   const shortState = shown.length > 22 ? `${shown.slice(0, 21)}…` : shown;
-  const pillText = `${artifactTitle(artifact)} · ${shortState}${artifact.lastActorName ? ` (${artifact.lastActorName})` : ''}`;
+  const pillText = `${artifactTitle(artifact)} · ${shortState}${artifact.lastActorName ? ` (${actorDisplayName(artifact.lastActorName)})` : ''}`;
 
   return (
     <group

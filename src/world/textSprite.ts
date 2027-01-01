@@ -6,6 +6,27 @@ const SCALE = 2;
 export const FONT = '"PingFang SC","Microsoft YaHei","Noto Sans SC",system-ui,sans-serif';
 export const WORLD_PER_PX = 0.0125;
 
+/** P3-1: never let a world-space name label cover more than this share of the viewport height. */
+export const MAX_LABEL_SCREEN_FRACTION = 0.075;
+
+/**
+ * Pure screen-space cap for a label whose unscaled world height is `baseHeightWorld`.
+ * The label keeps its authored size at normal distance and shrinks when the camera
+ * gets close enough that it would otherwise dominate the view (e.g. 2.5D zoom or
+ * an overhead label right in front of the lens).
+ */
+export const labelScreenScale = (
+  baseHeightWorld: number,
+  distanceM: number,
+  fovDeg: number,
+  maxFraction = MAX_LABEL_SCREEN_FRACTION,
+): number => {
+  if (!(baseHeightWorld > 0) || !(distanceM > 0) || !(fovDeg > 0) || !(maxFraction > 0)) return 1;
+  const visibleHeight = 2 * distanceM * Math.tan((fovDeg * Math.PI) / 360);
+  const allowed = (visibleHeight * maxFraction) / baseHeightWorld;
+  return Math.min(1, Math.max(0.05, allowed));
+};
+
 export interface TextStyle {
   size: number;
   weight: number;
@@ -113,6 +134,8 @@ export interface TextSprite {
   set: (text: string, badge?: string) => void;
   setOpacity: (opacity: number) => void;
   setScale: (multiplier: number) => void;
+  /** P3-1: shrink toward `labelScreenScale` so near labels never exceed the viewport cap. */
+  fitToCamera: (camera: THREE.Camera, maxFraction?: number) => void;
   dispose: () => void;
 }
 
@@ -126,6 +149,7 @@ export const createTextSprite = (style: TextStyle): TextSprite => {
   let baseW = 0;
   let baseH = 0;
   let scaleMul = 1;
+  const worldPos = new THREE.Vector3();
 
   const draw = (text: string, badgeColor?: string) => {
     if (typeof ctx.setTransform === 'function') ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -161,6 +185,16 @@ export const createTextSprite = (style: TextStyle): TextSprite => {
       if (Math.abs(scaleMul - multiplier) < 0.01) return;
       scaleMul = multiplier;
       if (baseW > 0) sprite.scale.set(baseW * scaleMul, baseH * scaleMul, 1);
+    },
+    fitToCamera: (camera, maxFraction = MAX_LABEL_SCREEN_FRACTION) => {
+      if (!(baseH > 0) || !(baseW > 0)) return;
+      const perspective = camera as THREE.PerspectiveCamera;
+      const fov = Number.isFinite(perspective.fov) && perspective.fov > 0 ? perspective.fov : 50;
+      sprite.getWorldPosition(worldPos);
+      const next = labelScreenScale(baseH, camera.position.distanceTo(worldPos), fov, maxFraction);
+      if (Math.abs(next - scaleMul) < 0.005) return;
+      scaleMul = next;
+      sprite.scale.set(baseW * scaleMul, baseH * scaleMul, 1);
     },
     dispose: () => {
       material.map?.dispose();

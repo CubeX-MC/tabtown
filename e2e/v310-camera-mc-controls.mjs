@@ -265,10 +265,18 @@ try {
     if (bench?.pos) {
       window.__town.self.pos.x = bench.pos.x + 1.25;
       window.__town.self.pos.z = bench.pos.z + 1.25;
-      // Clear any open card
-      window.__town.debugClose?.();
     }
   });
+  // Clear any open card with the real in-app cancel binding (Esc closes ArtifactStage / station panels).
+  const cardOpen = await w.page.evaluate(() => {
+    const s = window.__town.debug().state;
+    return Boolean(
+      s.inspectedArtifactId || s.inspectedRelicId || s.inspectedId
+      || s.stationModalId || s.mediaStationId || s.containerModalId || s.panel !== 'none'
+      || s.isArchiveMintOpen || s.isChronicleOpen || s.isChatSheetOpen || s.isPoseMenuOpen || s.isCraftOpen,
+    );
+  });
+  if (cardOpen) await w.page.keyboard.press('Escape');
   await sleep(350);
 
   // LMB click in 1P must NEVER open ArtifactStage!

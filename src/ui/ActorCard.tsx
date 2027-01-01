@@ -1,4 +1,5 @@
 import { useTown } from '../app/context';
+import { actorDisplayName } from '../app/actorCopy';
 import type { Guess } from '../app/turing';
 import { holderOf } from '../net/claims';
 import { actors, type ActorRuntime } from '../state/actors';
@@ -18,7 +19,7 @@ const TIER_BADGE = {
 
 const originOf = ({ kind, ownerPeerId, restingSince }: ActorRuntime): string => {
   const owner = [...actors.values()].find((a) => a.ownerPeerId === ownerPeerId && a.kind !== 'agent' && a.kind !== 'sprite');
-  if (kind === 'agent') return t('主权公民：由{0}接上的模型扮演，有自己的密钥与信用账本。', owner ? t('“{0}”', owner.name) : t('一位访客'));
+  if (kind === 'agent') return t('主权公民：由{0}接上的模型扮演，有自己的密钥与信用账本。', owner ? t('“{0}”', actorDisplayName(owner.name)) : t('一位访客'));
   if (kind === 'hybrid_afk') return restingSince ? t('玩家自己的角色：主人暂时离开，正在休息。') : t('玩家自己的角色：此刻由主人接上的模型代玩。');
   return kind === 'human' ? t('玩家自己的角色：本人正在操作。') : '';
 };
@@ -99,7 +100,7 @@ const ActorCardBody = () => {
     <section className="card actor-card inspector" aria-label={t('名片')}>
       <header>
         <span className="inspector-title">
-          <strong>{actor.kind === 'sprite' ? t(actor.name) : actor.name}</strong>
+          <strong>{actorDisplayName(actor.name)}</strong>
           <em className="mini-pill">{mbti}</em>
           {meta && <em className={`mini-pill tier-${meta.tier}`}>{TIER_BADGE[meta.tier]}</em>}
         </span>

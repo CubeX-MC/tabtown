@@ -1,4 +1,5 @@
 import { kvGet, kvSet } from './idb';
+import { isSovereignWriteClosed } from './writeGate';
 import { createSigner } from './signing';
 import type { PeerId } from '../types/protocol';
 
@@ -41,6 +42,8 @@ export const readStoredSovereignPeerId = async (): Promise<PeerId | null> =>
   parseIdentity(await kvGet<StoredSovereign | null>(SOVEREIGN_KEY))?.peerId ?? null;
 
 const applyDeployment = async (enabled: boolean): Promise<SovereignIdentity | null> => {
+  // P3-10：身份行读取失败时，本会话禁止用新生成/暂停态覆盖可能仍有效的旧密钥。
+  if (isSovereignWriteClosed()) return null;
   const stored = parseIdentity(await kvGet<StoredSovereign | null>(SOVEREIGN_KEY));
   if (!enabled) {
     if (stored) await kvSet(SOVEREIGN_KEY, { ...stored, isPaused: true });
@@ -61,5 +64,6 @@ export const setSovereignDeployment = (enabled: boolean): Promise<SovereignIdent
 };
 
 export const saveSovereignIdentity = async (identity: SovereignIdentity | null): Promise<void> => {
+  if (isSovereignWriteClosed()) return;
   await kvSet(SOVEREIGN_KEY, identity);
 };
