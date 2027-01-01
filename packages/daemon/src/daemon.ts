@@ -3913,6 +3913,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!mutateQuota.ok) return { ok: false, error: mutateQuota.reason, data: { action: requestedArtifactAction, artifactId } };
       }
       inventory = result.inventory;
+      if (result.changed) scheduleCitizenSave(); // backpack snapshot must survive a crash before the next periodic save
       let eventSeq: number | undefined;
       if (result.changed) {
         artifacts.set(result.artifact.artifactId, result.artifact);
@@ -4752,6 +4753,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         });
         if (!res.ok) return { ok: false, error: res.error };
         inventory = res.inventory;
+        scheduleCitizenSave();
         sendTransformNow();
         return { ok: true, data: { itemId, slotIndex: res.slotIndex, inventory } };
       }
@@ -5198,6 +5200,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const nextInv = consumeItemCount(inventory, itemId as never, qty);
         if (!nextInv) return { ok: false, error: 'missing_item' };
         inventory = nextInv;
+        scheduleCitizenSave();
         const nextArt = { ...settled, station: { kind: 'smelter' as const, smelter: put.state }, lastMutatedAt: now(), lastActionVerb: 'load' };
         artifacts.set(artifactId, nextArt);
         writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(nextArt, peerId));
@@ -5237,6 +5240,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const added = addSlotToInventory(inventory, { kind: 'item', itemId: took.stack.itemId, qty: took.stack.qty });
         if (added.remainder > 0) return { ok: false, error: 'backpack_full' };
         inventory = added.inventory;
+        scheduleCitizenSave();
         const nextArt = { ...settled, station: { kind: 'smelter' as const, smelter: took.state }, lastMutatedAt: now(), lastActionVerb: 'take' };
         artifacts.set(artifactId, nextArt);
         writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(nextArt, peerId));
@@ -5255,6 +5259,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const made = craftWorkbenchRecipe(inventory, recipeId, count);
         if (!made.ok) return { ok: false, error: made.error };
         inventory = made.inventory;
+        scheduleCitizenSave();
         sendTransformNow();
         return { ok: true, data: { output: made.output, inventory } };
       }
