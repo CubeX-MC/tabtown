@@ -152,6 +152,12 @@ import {
   shouldRequireArtifactPow,
   toStateRecord,
   composeArtifacts,
+  homeChunkOf,
+  isArtifactStateRecord,
+  isChunkKey,
+  toMigrationMarkerRecord,
+  toMigrationSnapshotRecord,
+  enforceReadCaps,
   isArtifactRecordFromFuture,
   type ArtifactRecord,
   artifactClaimReceiptId,
@@ -167,7 +173,8 @@ import {
   createHaulLease,
   refreshHaulLease,
   isHaulLease,
-  HAUL_LEASE_TTL_MS,
+  isHaulLeaseActive,
+  renewHaulLeaseOnReceipt,
   type HaulLease,
   executeWorldCommand,
   validateWorldCommand,
@@ -182,6 +189,7 @@ import {
   verifyPow,
   createChunkFirewall,
   writeCollectionEntry,
+  writeCollectionEntryResult,
   type ChunkFirewall,
   type ReputationState,
   type Subscription,
@@ -221,6 +229,10 @@ import {
   createOutputClaimCoordinator,
   OUTPUT_CLAIM_WINDOW_MS,
   type OutputClaimCoordinator,
+  createSharedMutationCoordinator,
+  sharedRecordRevision,
+  SHARED_MUTATION_WINDOW_MS,
+  type SharedMutationStamp,
   artifactMutatePayload,
   planOutputClaimReceipt,
   outputClaimReceiptKeysToPrune,
@@ -784,6 +796,39 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const incomingSyncFrames = createSyncFrameReassembler({ now });
   const legacySeenSeq = new Map<PeerId, number[]>();
   const daemonHauls = new Map<string, { artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; canMove: boolean; speedMultiplier: number; totalForce: number; loadRatio: number; haulLease: HaulLease }>();
+  const expiredDaemonHauls = new Map<string, { sessionId: string; leaderId: PeerId; at: number }>();
+  const EXPIRED_DAEMON_HAUL_GRACE_MS = 30_000;
+  const rememberExpiredDaemonHaul = (id: string, haul: { haulLease: HaulLease; leaderId: PeerId }, at: number) => {
+    if (haul.leaderId === peerId) return;
+    expiredDaemonHauls.set(id, { sessionId: haul.haulLease.sessionId, leaderId: haul.leaderId, at });
+    while (expiredDaemonHauls.size > 128) {
+      const oldest = expiredDaemonHauls.keys().next().value;
+      if (oldest === undefined) break;
+      expiredDaemonHauls.delete(oldest);
+    }
+  };
+  const sweepDaemonHauls = (at = now()): void => {
+    for (const [id, haul] of [...daemonHauls]) {
+      const connected = haul.leaderId === peerId || opts.transport.peers().includes(haul.leaderId);
+      if (isHaulLeaseActive(haul.haulLease, at) && connected) continue;
+      daemonHauls.delete(id);
+      if (connected) rememberExpiredDaemonHaul(id, haul, at);
+      else expiredDaemonHauls.delete(id);
+    }
+    for (const [id, entry] of [...expiredDaemonHauls]) {
+      if (at - entry.at > EXPIRED_DAEMON_HAUL_GRACE_MS) expiredDaemonHauls.delete(id);
+    }
+  };
+  const dropPeerDaemonHauls = (gonePeerId: PeerId): void => {
+    for (const [id, haul] of [...daemonHauls]) {
+      if (haul.leaderId === gonePeerId) {
+        daemonHauls.delete(id);
+        expiredDaemonHauls.delete(id);
+      } else if (haul.helperIds.includes(gonePeerId)) {
+        haul.helperIds = haul.helperIds.filter((p) => p !== gonePeerId);
+      }
+    }
+  };
   let lastArtifactDamageAt = 0;
   const voxels = new Map<string, { material: number; ownerPeerId: PeerId }>();
   const groundItems = new Map<string, GroundItemRecord>();
@@ -980,7 +1025,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
   const saveContainer = (container: PhysicalContainer) => {
     containers.set(container.id, container);
-    if (isWebRtc) writeChunkRecord(container.chunk, 'containers', container);
+    if (isWebRtc && !writeChunkRecord(container.chunk, 'containers', container)) {
+      refreshChunkDocView(container.chunk, ensureChunkDoc(container.chunk));
+      return false;
+    }
+    return true;
   };
   const recordIncident = (inc: IncidentEvidence) => {
     if (incidents.some((x) => x.id === inc.id)) return;
@@ -1066,18 +1115,20 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     microSummary: summarizeMicroGeometry(a.microGeo), microBounds: computeMicroBounds(a.microGeo), partCount: a.microGeo.parts.length,
   } : {};
   const seedArtifacts = (chunk: ChunkKey, ids: ReadonlySet<string> = new Set()) => {
+    const withHome = (artifact: SemanticArtifact): SemanticArtifact =>
+      artifact.homeChunk ? artifact : { ...artifact, homeChunk: chunk };
     const base = [
       ...generateSeedSmallvilleArtifacts(chunk, ids),
       ...generateSeedTownArtifacts(chunk, ids),
     ];
-    if (chunk !== '0_0' || !starterMediaArtifacts.length) return base;
+    if (chunk !== '0_0' || !starterMediaArtifacts.length) return base.map(withHome);
     const starterById = new Map(starterMediaArtifacts.map((s) => [s.artifactId, s]));
     const replaced = base.map((a) => (!ids.has(a.artifactId) && starterById.has(a.artifactId) ? starterById.get(a.artifactId)! : a));
     const seen = new Set(replaced.map((a) => a.artifactId));
     for (const sm of starterMediaArtifacts) {
       if (!ids.has(sm.artifactId) && !seen.has(sm.artifactId)) replaced.push(sm);
     }
-    return replaced;
+    return replaced.map(withHome);
   };
   const findArtifact = (id: string): SemanticArtifact | undefined =>
     artifacts.get(id) ?? seedArtifacts(currentChunk).find((s) => s.artifactId === id);
@@ -1512,8 +1563,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     return true;
   };
   /** Persist a claim-only receipt; it never mutates production or the actor's state snapshot. */
-  const writeArtifactClaimReceipt = (chunk: ChunkKey, artifact: SemanticArtifact, batchId: string) => {
-    const doc = ensureChunkDoc(chunk);
+  const writeArtifactClaimReceipt = (artifact: SemanticArtifact, batchId: string) => {
+    const home = homeChunkOf(artifact);
+    const doc = ensureChunkDoc(home);
     const states = doc.getMap<unknown>('artifactStates');
     const plan = planOutputClaimReceipt({
       artifact,
@@ -1523,25 +1575,26 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       existing: states.entries(),
     });
     if (plan.staleKeys.length) doc.transact(() => { for (const key of plan.staleKeys) states.delete(key); });
-    writeChunkRecord(chunk, 'artifactStates', plan.record);
+    writeChunkRecord(home, 'artifactStates', plan.record);
     return plan.claim;
   };
   const redeemOutputBatchForSelf = (artifact: SemanticArtifact, batchId: string): boolean => {
     const current = artifacts.get(artifact.artifactId) ?? artifact;
+    const home = homeChunkOf(current);
     const redemption = redeemOutputClaim({
       artifact: current,
       inventory,
       actorId: peerId,
       actorName: displayName,
       batchId,
-      chunk: currentChunk,
+      chunk: home,
       now: now(),
     });
     if (!redemption) return false;
+    if (!writeChunkRecord(home, 'artifactStates', redemption.stateRecord)) return false;
     inventory = redemption.inventory;
     artifacts.set(redemption.artifact.artifactId, redemption.artifact);
-    writeChunkRecord(currentChunk, 'artifactStates', redemption.stateRecord);
-    pruneArtifactClaimReceipts(currentChunk, redemption.artifact.artifactId);
+    pruneArtifactClaimReceipts(home, redemption.artifact.artifactId);
     emit(redemption.event);
     scheduleCitizenSave();
     return true;
@@ -1640,6 +1693,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (a.microGeo !== undefined && !isWireMicroGeometry(a.microGeo)) continue;
       baseArtifacts.set(key, {
         ...a,
+        homeChunk: a.homeChunk ?? chunk,
         recentWitnesses: [],
         historyTail: Array.isArray(a.historyTail) ? a.historyTail.filter((h) => h.actorPeerId === a.creatorPeerId).slice(-5) : [],
       });
@@ -1661,6 +1715,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (r.microGeo !== undefined && !isWireMicroGeometry(r.microGeo)) continue;
       // Same clock tolerance as the browser reader and the inbound firewall.
       if (isArtifactRecordFromFuture(r.createdAt, now())) continue;
+      if (r.migratedArtifact && !isArtifactStateRecord(r)) continue;
       stateRecords.push(r);
     }
     const claimWinnersByArtifact = new Map<string, ArtifactOutputClaimWinner[]>();
@@ -1670,13 +1725,54 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         resolveOutputClaimWinners(claimReceipts.filter((c) => c.artifactId === artifactId).map((c) => c.claim)),
       );
     }
+    const cappedStateRecords = enforceReadCaps(stateRecords, {
+      collection: 'artifactStates',
+      authorOf: (r) => r.actorPeerId,
+      timestampOf: (r) => r.createdAt,
+      idOf: (r) => r.id,
+      protectedOf: (r) => r.dismantled === true || r.migratedTo !== undefined || r.migratedArtifact !== undefined,
+    });
+    stateRecords.length = 0;
+    stateRecords.push(...cappedStateRecords);
     stateRecords.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+    const tombstonedIds = new Set(
+      stateRecords.filter((r) => r.dismantled === true || r.migratedTo !== undefined).map((r) => r.artifactId),
+    );
+    const cappedBaseArtifacts = enforceReadCaps([...baseArtifacts.values()], {
+      collection: 'artifacts',
+      authorOf: (a) => a.creatorPeerId,
+      timestampOf: (a) => a.createdAt,
+      idOf: (a) => a.artifactId,
+      protectedOf: (a) => a.dismantled === true || tombstonedIds.has(a.artifactId),
+    });
+    baseArtifacts.clear();
+    for (const a of cappedBaseArtifacts) baseArtifacts.set(a.artifactId, a);
+    const latestMigrationByArtifact = new Map<string, ArtifactStateRecord>();
+    for (const r of stateRecords) {
+      if (!r.migratedArtifact) continue;
+      const prev = latestMigrationByArtifact.get(r.artifactId);
+      if (!prev || r.createdAt > prev.createdAt || (r.createdAt === prev.createdAt && r.id > prev.id)) {
+        latestMigrationByArtifact.set(r.artifactId, r);
+      }
+    }
     for (const [id, orig] of baseArtifacts) {
       const existing = artifacts.get(id);
       if (!existing || orig.lastMutatedAt >= existing.lastMutatedAt) artifacts.set(id, orig);
     }
     // Signed state for starter stations must overlay the same seeds that perception exposes.
     const seedSv = seedArtifacts(chunk);
+    const migrationSince = new Map<string, number>();
+    for (const [artifactId, migration] of latestMigrationByArtifact) {
+      const snapshot = migration.migratedArtifact!;
+      const base = baseArtifacts.get(artifactId);
+      const seed = base ? undefined : seedSv.find((s) => s.artifactId === artifactId);
+      const existing = base ?? seed;
+      if (existing && (existing.creatorPeerId !== snapshot.creatorPeerId || existing.createdAt !== snapshot.createdAt)) {
+        continue;
+      }
+      artifacts.set(artifactId, snapshot);
+      migrationSince.set(artifactId, migration.createdAt);
+    }
     // A wire-notice preview must never outrank durable state: rebuild those artifacts with the shared
     // replay (original/seed + valid records) instead of comparing against the local receipt time.
     const previewReplayed = new Set<string>();
@@ -1700,6 +1796,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     for (const r of stateRecords) {
       if (previewReplayed.has(r.artifactId)) continue;
+      if (r.migratedArtifact) continue;
+      const since = migrationSince.get(r.artifactId);
+      if (since !== undefined && r.createdAt < since) continue;
       let cur = artifacts.get(r.artifactId);
       if (!cur) {
         const seeded = seedSv.find((s) => s.artifactId === r.artifactId);
@@ -1762,6 +1861,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         ...(r.propKind && { propKind: r.propKind }),
         ...(r.buildingKind && { buildingKind: r.buildingKind }),
         ...(r.rot !== undefined && { rot: r.rot }),
+        ...(r.homeChunk && { homeChunk: r.homeChunk }),
         ...(damageDeltas.length ? { damageDeltas } : {}),
         ...(repairDeltas.length ? { repairDeltas } : {}),
         ...(dismantled && { dismantled: true }),
@@ -1774,26 +1874,41 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     observeOutputClaimsForChunk(chunk);
     // v2.4: sync ground items, physical containers, and incident evidence from Yjs
     const gMap = doc.getMap<unknown>('groundItems');
-    const seenGround = new Set<string>();
+    const groundRecords: GroundItemRecord[] = [];
     for (const [key, raw] of gMap.entries()) {
       const env = raw as SignedEnvelope<GroundItemRecord>;
       const g = env?.payload;
       if (!g || g.id !== key || g.droppedByPeerId !== env.senderPeerId || !isGroundItemRecord(g) || !verifyEnvelope(env)) continue;
-      seenGround.add(key);
-      groundItems.set(key, g);
+      groundRecords.push(g);
+    }
+    const cappedGround = enforceReadCaps(groundRecords, {
+      collection: 'groundItems', authorOf: (g) => g.droppedByPeerId, timestampOf: (g) => g.createdAt, idOf: (g) => g.id,
+    });
+    const seenGround = new Set<string>();
+    for (const g of cappedGround) {
+      seenGround.add(g.id);
+      groundItems.set(g.id, g);
     }
     for (const [id, existing] of groundItems) {
       if (existing.chunk === chunk && !seenGround.has(id)) groundItems.delete(id);
     }
     const cMap = doc.getMap<unknown>('containers');
-    const seenContainers = new Set<string>();
+    const containerRecords: PhysicalContainer[] = [];
     for (const [key, raw] of cMap.entries()) {
       const env = raw as SignedEnvelope<PhysicalContainer>;
       const c = env?.payload;
       if (!c || c.id !== key || !isPhysicalContainer(c) || !verifyEnvelope(env)) continue;
-      seenContainers.add(key);
-      const prev = containers.get(key);
-      if (!prev || c.lastMutatedAt >= prev.lastMutatedAt) containers.set(key, c);
+      containerRecords.push(c);
+    }
+    const cappedContainers = enforceReadCaps(containerRecords, {
+      collection: 'containers', authorOf: (c) => c.creatorPeerId,
+      timestampOf: (c) => Math.max(c.createdAt, c.lastMutatedAt), idOf: (c) => c.id,
+    });
+    const seenContainers = new Set<string>();
+    for (const c of cappedContainers) {
+      seenContainers.add(c.id);
+      const prev2 = containers.get(c.id);
+      if (!prev2 || c.lastMutatedAt >= prev2.lastMutatedAt) containers.set(c.id, c);
     }
     for (const [id, existing] of containers) {
       if (existing.chunk === chunk && !seenContainers.has(id)) containers.delete(id);
@@ -1820,7 +1935,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (!rec || rec.id !== key || rec.authorPeerId !== env.senderPeerId || !isCropPlotRecord(rec) || !verifyEnvelope(env)) continue;
       storedCrops.push(rec);
     }
-    const composedCrops = composeCropPlots(storedCrops, chunk, now());
+    const composedCrops = composeCropPlots(enforceReadCaps(storedCrops, {
+      collection: 'crops', authorOf: (c) => c.authorPeerId, timestampOf: (c) => c.createdAt, idOf: (c) => c.id,
+    }), chunk, now());
     const cropKeep = new Set(composedCrops.map((c) => c.id));
     for (const rec of composedCrops) crops.set(rec.id, rec);
     for (const [id, rec] of crops) {
@@ -1833,17 +1950,25 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (!rec || rec.id !== key || rec.authorPeerId !== env.senderPeerId || !isAnimalRecord(rec) || !verifyEnvelope(env)) continue;
       storedAnimals.push(rec);
     }
-    const composedAnimals = composeAnimals(storedAnimals, chunk, now());
+    const composedAnimals = composeAnimals(enforceReadCaps(storedAnimals, {
+      collection: 'animals', authorOf: (a) => a.authorPeerId, timestampOf: (a) => a.createdAt, idOf: (a) => a.id,
+    }), chunk, now());
     const animalKeep = new Set(composedAnimals.map((a) => a.id));
     for (const rec of composedAnimals) animals.set(rec.id, rec);
     for (const [id, rec] of animals) {
       if (rec.chunkKey === chunk && !animalKeep.has(id)) animals.delete(id);
     }
+    const chunkIncidents: IncidentEvidence[] = [];
     for (const [key, raw] of doc.getMap<unknown>('incidents').entries()) {
       const env = raw as SignedEnvelope<IncidentEvidence>;
       const inc = env?.payload;
       if (!inc || inc.id !== key || !isIncidentEvidence(inc) || !verifyEnvelope(env)) continue;
-      if (!incidents.some((x) => x.id === key)) {
+      chunkIncidents.push(inc);
+    }
+    for (const inc of enforceReadCaps(chunkIncidents, {
+      collection: 'incidents', authorOf: (i) => i.perpetratorPeerId, timestampOf: (i) => i.ts, idOf: (i) => i.id,
+    })) {
+      if (!incidents.some((x) => x.id === inc.id)) {
         incidents.push(inc);
         if (incidents.length > 80) incidents.shift();
       }
@@ -1920,11 +2045,85 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     opts.transport.send(toPeerId, env);
   };
 
-  const writeChunkRecord = <T extends { id: string }>(chunk: ChunkKey, mapName: string, record: T) => {
-    const doc = ensureChunkDoc(chunk);
+  let lastArtifactWriteError: 'full_author' | 'full_chunk' | 'author_locked' | 'invalid_collection' | null = null;
+  const artifactWriteError = (fallback: string): string => lastArtifactWriteError ?? fallback;
+  const writeChunkRecord = <T extends { id: string; homeChunk?: ChunkKey }>(chunk: ChunkKey, mapName: string, record: T): SignedEnvelope<T> | null => {
+    // Artifact state/original records always land in their owning home chunk, regardless
+    // of the player's current chunk passed by legacy callers.
+    const routedChunk = (mapName === 'artifacts' || mapName === 'artifactStates') && isChunkKey(record.homeChunk)
+      ? record.homeChunk
+      : chunk;
+    const doc = ensureChunkDoc(routedChunk);
     const env = signer.sign(record);
-    writeCollectionEntry(doc, mapName as Parameters<typeof writeCollectionEntry>[1], record.id, env);
-    return env;
+    const isArtifactCollection = mapName === 'artifacts' || mapName === 'artifactStates';
+    if (!isArtifactCollection) {
+      return writeCollectionEntry(doc, mapName as Parameters<typeof writeCollectionEntry>[1], record.id, env, { author: peerId }) ? env : null;
+    }
+    const result = writeCollectionEntryResult(doc, mapName as Parameters<typeof writeCollectionEntry>[1], record.id, env, { author: peerId, pruneOwn: false });
+    lastArtifactWriteError = result.ok ? null : result.reason;
+    return result.ok ? env : null;
+  };
+  const writeArtifactStateRecord = (artifact: SemanticArtifact, attachedClaim?: CoreSignedClaim) =>
+    writeChunkRecord(homeChunkOf(artifact), 'artifactStates', toArtifactStateRecord(artifact, peerId, attachedClaim));
+  const migrateArtifactRecord = (targetChunk: ChunkKey, artifact: SemanticArtifact): boolean => {
+    const from = homeChunkOf(artifact);
+    if (from === targetChunk) return writeArtifactStateRecord(artifact) !== null;
+    if (!isWebRtc) return true;
+    const source = ensureChunkDoc(from);
+    const target = ensureChunkDoc(targetChunk);
+    const nowMs = Math.max(now(), artifact.lastMutatedAt || 0, 1);
+    const snapshot: SemanticArtifact = {
+      ...artifact,
+      parentKind: 'chunk_ground',
+      parentId: targetChunk,
+      homeChunk: targetChunk,
+    };
+    const snapshotRecord = toMigrationSnapshotRecord(snapshot, targetChunk, peerId, nowMs);
+    const snapshotEnv = signer.sign(snapshotRecord);
+    const snapshotWrite = writeCollectionEntryResult(target, 'artifactStates', snapshotRecord.id, snapshotEnv, { author: peerId, pruneOwn: false });
+    if (!snapshotWrite.ok) { lastArtifactWriteError = snapshotWrite.reason; return false; }
+    const markerRecord = toMigrationMarkerRecord(artifact, targetChunk, peerId, nowMs);
+    const markerEnv = signer.sign(markerRecord);
+    const markerWrite = writeCollectionEntryResult(source, 'artifactStates', markerRecord.id, markerEnv, { author: peerId, pruneOwn: false });
+    if (!markerWrite.ok) {
+      lastArtifactWriteError = markerWrite.reason;
+      target.transact(() => { target.getMap('artifactStates').delete(snapshotRecord.id); });
+      return false;
+    }
+    lastArtifactWriteError = null;
+    return true;
+  };
+
+  // ---------- P0-1 browser/daemon shared-resource convergence guard ----------
+  const sharedMutationGuard = createSharedMutationCoordinator({
+    hasPeers: () => opts.transport.peers().length > 0,
+    windowMs: SHARED_MUTATION_WINDOW_MS,
+    setTimer: (fn, ms) => setTimeout(fn, ms),
+    clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    currentRaw: (stamp) => chunkDocs.get(stamp.chunk)?.getMap(stamp.collection).get(stamp.id),
+  });
+  const nextSharedTime = (previous: number): number => Math.max(now(), previous + 1);
+  const sharedMutationStamp = (
+    collection: SharedMutationStamp['collection'],
+    chunk: ChunkKey,
+    id: string,
+    revision: number,
+  ): SharedMutationStamp => ({
+    collection, chunk, id, actorPeerId: peerId, revision,
+  });
+  const settleSharedMutation = (
+    stamp: SharedMutationStamp,
+    onWin: () => void,
+    onLose?: () => void,
+  ): void => {
+    if (!isWebRtc) {
+      onWin();
+      return;
+    }
+    sharedMutationGuard.schedule(stamp, onWin, () => {
+      refreshChunkDocView(stamp.chunk, ensureChunkDoc(stamp.chunk));
+      onLose?.();
+    });
   };
 
   const applyIncomingCrdtBytes = (chunk: ChunkKey, updateBytes: Uint8Array, fromPeerId: PeerId) => {
@@ -1985,10 +2184,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   // Slot changes and semantic mount changes must succeed together. Only ids
   // travel in physical inventories, the signed artifact carries the geometry.
   const storeTransfer = (a:SemanticArtifact) => {
-    artifacts.set(a.artifactId,a);
-    if (isWebRtc) writeChunkRecord(currentChunk,'artifactStates',toArtifactStateRecord(a,peerId));
+    const home = homeChunkOf(a);
+    const targetChunk = a.parentKind === 'chunk_ground' && a.pos ? chunkAtPos(a.pos) : home;
+    let saved: SemanticArtifact = { ...a, homeChunk: home };
+    if (targetChunk !== home) {
+      if (isWebRtc && !migrateArtifactRecord(targetChunk, a)) return null;
+      saved = { ...a, parentId: targetChunk, homeChunk: targetChunk };
+    } else if (isWebRtc && !writeArtifactStateRecord(a)) {
+      return null;
+    }
+    artifacts.set(saved.artifactId, saved);
     return emit({ type:'artifact_transfer', artifactId:a.artifactId, targetKind:a.parentKind,
-      targetId:a.parentId, ...(a.pos && {pos:a.pos}), chunk:currentChunk });
+      targetId:a.parentId, ...(a.pos && {pos:a.pos}), chunk:homeChunkOf(saved) });
   };
   const moveSlot = (slot:ItemSlot, kind:ArtifactParentKind, id:string, point?:Vec3) => {
     if (slot.kind !== 'artifact') return undefined;
@@ -1996,7 +2203,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     if (!a) return 'artifact_not_found';
     const moved = transferArtifactIfAllowed(a,kind,id,point,artifactDistance(a,peerId),artifacts.values(),now(),peerId);
     if (!moved.ok) return moved.error;
-    storeTransfer(moved.artifact);
+    if (!storeTransfer(moved.artifact)) return artifactWriteError('write_rejected');
     return undefined;
   };
   const receivePortable = (a:SemanticArtifact) => {
@@ -2340,6 +2547,16 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           ts: env.timestamp || now(),
         });
         if (recentSounds.length > 60) recentSounds.shift();
+        return;
+      }
+      case 'actor_leave': {
+        const leaving = typeof payload.actorId === 'string' ? payload.actorId : '';
+        if (leaving.endsWith(':self')) dropPeerDaemonHauls(fromPeerId);
+        else {
+          for (const haul of daemonHauls.values()) {
+            haul.helperIds = haul.helperIds.filter((p) => p !== fromPeerId);
+          }
+        }
         return;
       }
       case 'crdt_state_vector': {
@@ -3031,7 +3248,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         });
         if (!verdict.ok) return;
         if (found?.pos) {
-          const haulLease: HaulLease = { ...incomingLease, leaderId: fromPeerId, expiresAt: Math.min(incomingLease.expiresAt, tnow + HAUL_LEASE_TTL_MS) };
+          const haulLease: HaulLease = renewHaulLeaseOnReceipt({ ...incomingLease, leaderId: fromPeerId }, tnow);
+          expiredDaemonHauls.delete(artifactId);
           daemonHauls.set(artifactId, {
             artifactId, leaderId: fromPeerId, helperIds: [], x: found.pos.x, z: found.pos.z, rot: found.rot ?? 0,
             strain01: 0, canMove: true, speedMultiplier: 1, totalForce: 0, loadRatio: 0,
@@ -3058,32 +3276,60 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           kind: 'leave_haul', sender: fromPeerId, now: now(), session: haul, lease: payload.haulLease as HaulLease | undefined,
         });
         if (!verdict.ok) return;
-        if (haul.leaderId === fromPeerId) daemonHauls.delete(artifactId);
+        if (haul.leaderId === fromPeerId) {
+          daemonHauls.delete(artifactId);
+          expiredDaemonHauls.delete(artifactId);
+        }
         else haul.helperIds = haul.helperIds.filter((id) => id !== fromPeerId);
         return;
       }
       case 'finish_haul': {
         const artifactId = String(payload.artifactId ?? '');
         const haul = daemonHauls.get(artifactId);
-        if (!haul) return;
-        // P1.3: non-leader or expired-lease finish_haul packets are ignored.
+        // P0-3: a valid leader finish is accepted even after the local session was swept.
         const verdict = evaluateHaulLease({
           kind: 'finish_haul', sender: fromPeerId, now: now(), session: haul, lease: payload.haulLease as HaulLease | undefined,
         });
         if (!verdict.ok) return;
+        expiredDaemonHauls.delete(artifactId);
         if (haul?.leaderId === fromPeerId) daemonHauls.delete(artifactId);
         return;
       }
       case 'haul_pose': {
         const artifactId = String(payload.artifactId ?? '');
-        const prev = daemonHauls.get(artifactId);
         const tnow = now();
+        let prev = daemonHauls.get(artifactId);
+        if (!prev) {
+          const tomb = expiredDaemonHauls.get(artifactId);
+          const artifact = findArtifact(artifactId);
+          const lease = payload.haulLease as HaulLease | undefined;
+          if (
+            tomb && artifact?.pos && isHaulLease(lease) &&
+            tomb.sessionId === lease.sessionId &&
+            tomb.leaderId === lease.leaderId &&
+            tomb.leaderId === fromPeerId
+          ) {
+            prev = {
+              artifactId, leaderId: tomb.leaderId, helperIds: [],
+              x: artifact.pos.x, z: artifact.pos.z, rot: artifact.rot ?? 0,
+              strain01: 0, canMove: true, speedMultiplier: 1, totalForce: 0, loadRatio: 0,
+              haulLease: { ...lease, expiresAt: 0 },
+            };
+            daemonHauls.set(artifactId, prev);
+            expiredDaemonHauls.delete(artifactId);
+          }
+        }
+        if (!prev) return;
         const verdict = evaluateHaulLease({
-          kind: 'haul_pose', sender: fromPeerId, now: tnow, session: prev ?? null, lease: payload.haulLease as HaulLease | undefined,
+          kind: 'haul_pose', sender: fromPeerId, now: tnow, session: prev, lease: payload.haulLease as HaulLease | undefined,
           announcedLeaderId: payload.leaderId as PeerId,
         });
-        if (!verdict.ok || !prev) return;
-        const haulLease = payload.haulLease as HaulLease;
+        if (!verdict.ok) return;
+        const haulLease = renewHaulLeaseOnReceipt(prev.haulLease, tnow);
+        if (verdict.renewOnly) {
+          daemonHauls.set(artifactId, { ...prev, haulLease });
+          return;
+        }
         daemonHauls.set(artifactId, {
           ...prev,
           artifactId,
@@ -3198,6 +3444,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   let stepTimer: ReturnType<typeof setInterval> | undefined;
   let transformTimer: ReturnType<typeof setInterval> | undefined;
   let navTimer: ReturnType<typeof setInterval> | undefined;
+  let haulSweepTimer: ReturnType<typeof setInterval> | undefined;
 
   const unsubscribe = opts.transport.onMessage((env, fromPeerId) => {
     void handleIncoming(env, fromPeerId);
@@ -3263,6 +3510,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
   });
   const offLinkDown = extTransport.onLinkDown?.((remotePeerId) => {
+    dropPeerDaemonHauls(remotePeerId);
     for (const [k, a] of remoteActors) {
       if (a.ownerPeerId === remotePeerId) remoteActors.delete(k);
     }
@@ -3680,10 +3928,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const finishPureTraitCommand = (action: TraitActionId, outcome: WorldCommandOutcome): TapToolResult => {
     const updated = outcome.artifact;
     if (!updated) return { ok: false, error: 'command_rejected' };
+    if (!writeArtifactStateRecord(updated)) return { ok: false, error: artifactWriteError('write_rejected') };
     artifacts.set(updated.artifactId, updated);
-    writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
     if (updated.creatorPeerId !== peerId) recordPeerWitness(updated.creatorPeerId, peerId, 'restore_or_mutate');
-    const env = emit(artifactMutatePayload(updated, currentChunk, {
+    const env = emit(artifactMutatePayload(updated, homeChunkOf(updated), {
       actionVerb: updated.lastActionVerb ?? action,
       lastActorName: displayName,
     }));
@@ -3826,7 +4074,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         }
         const mutateQuota = budget.checkArtifactMutate();
         if (!mutateQuota.ok) return { ok: false, error: mutateQuota.reason };
-        const claim = writeArtifactClaimReceipt(currentChunk, existing, claimable.batchId);
+        const claim = writeArtifactClaimReceipt(existing, claimable.batchId);
         budget.consumeArtifactMutate();
         // Solo nodes redeem synchronously inside the doc observer; with peers the coordinator waits
         // for the convergence window (or an explicit sync confirmation) before granting the items.
@@ -3871,13 +4119,15 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (result.changed) scheduleCitizenSave(); // backpack snapshot must survive a crash before the next periodic save
       let eventSeq: number | undefined;
       if (result.changed) {
+        // Persist to the artifact's own home chunk, not the actor's current chunk.
+        if (!writeArtifactStateRecord(result.artifact, attachedClaim)) {
+          return { ok: false, error: artifactWriteError('write_rejected'), data: { action: requestedArtifactAction, artifactId } };
+        }
         artifacts.set(result.artifact.artifactId, result.artifact);
-        // Persist to the local chunk doc in every transport mode (loopback too), not only WebRTC.
-        writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(result.artifact, peerId, attachedClaim));
         if (result.artifact.creatorPeerId !== peerId) {
           recordPeerWitness(result.artifact.creatorPeerId, peerId, 'restore_or_mutate');
         }
-        const env = emit(artifactMutatePayload(result.artifact, currentChunk, {
+        const env = emit(artifactMutatePayload(result.artifact, homeChunkOf(result.artifact), {
           actionVerb: result.artifact.lastActionVerb ?? requestedArtifactAction,
           ...(attachedClaim ? { attachedClaim } : {}),
           lastActorName: displayName,
@@ -4152,6 +4402,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             createdAt: note.createdAt,
             tags: note.tags,
           });
+          if (!env) return { ok: false, error: 'write_rejected' };
           return { ok: true, eventSeq: env.seq, data: { noteId: note.id } };
         }
         return { ok: true, data: { noteId: note.id } };
@@ -4176,6 +4427,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             tags: ['answer'],
             isPoeticReplyTo: questionId,
           });
+          if (!env) return { ok: false, error: 'write_rejected' };
           return { ok: true, eventSeq: env.seq };
         }
         return { ok: true, data: { answerId } };
@@ -4287,7 +4539,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             const doc = ensureChunkDoc(targetChunk);
             const env = signer.sign({ ...artifact, id: artifact.artifactId });
             doc.transact(() => {
-              writeCollectionEntry(doc, 'artifacts', artifact!.artifactId, env, { author: peerId });
+              writeCollectionEntry(doc, 'artifacts', artifact!.artifactId, env, { author: peerId, pruneOwn: false });
               if (lmEntry && !doc.getMap(LANDMARKS_MAP_NAME).has(lmEntry.id)) {
                 writeCollectionEntry(doc, 'landmarks', lmEntry.id, signer.sign(lmEntry), { author: peerId });
               }
@@ -4351,6 +4603,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             authorPeerId: peerId,
             createdAt: now(),
           });
+          if (!env) return { ok: false, error: 'write_rejected' };
           return { ok: true, eventSeq: env.seq, data: { chunk: targetChunk, x: vx, y: vy, z: vz, material: mat, materials } };
         }
         const env = emit({ type: 'place_voxel', chunk: targetChunk, x: vx, y: vy, z: vz, material: mat });
@@ -4471,6 +4724,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         disputes.push(disputeRecord);
         if (isWebRtc) {
           const env = writeChunkRecord('0_0', 'disputes', disputeRecord);
+          if (!env) return { ok: false, error: 'write_rejected' };
           return { ok: true, eventSeq: env.seq, data: { disputeId } };
         }
         return { ok: true, data: { disputeId, dispute: disputeRecord } };
@@ -4563,6 +4817,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           now: now(),
         }, artifacts.values());
         if (!created.ok) return { ok: false, error: created.error };
+        const saved = { ...created.artifact, homeChunk: homeChunkOf(created.artifact) };
+        const home = homeChunkOf(saved);
         if (created.artifact.parentKind === 'chunk_ground' && created.artifact.pos) {
           syncNavObstacles();
           const col = resolveArtifactCollider(created.artifact);
@@ -4573,28 +4829,26 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           }, currentChunk, { allowFlush });
           if (!clearance.ok) return { ok: false, error: 'narrow_gap_blocked', data: clearance };
         }
-        if (!receivePortable(created.artifact)) return {ok:false,error:'backpack_full'};
-        artifacts.set(created.artifact.artifactId, created.artifact);
-        if (isLandmarkEligible(created.artifact)) {
-          const lmChunk = chunkAtPos(created.artifact.pos ?? pos);
-          const lmBase = artifactToLandmarkBase(created.artifact, lmChunk, { source: 'built' });
+        if (!receivePortable(saved)) return {ok:false,error:'backpack_full'};
+        if (isWebRtc && !writeChunkRecord(home, 'artifacts', {
+          ...saved,
+          id: saved.artifactId,
+          recentWitnesses: saved.recentWitnesses.slice(-16),
+          historyTail: saved.historyTail.slice(-5),
+        })) return { ok: false, error: artifactWriteError('write_rejected') };
+        artifacts.set(saved.artifactId, saved);
+        if (isLandmarkEligible(saved)) {
+          const lmChunk = homeChunkOf(saved);
+          const lmBase = artifactToLandmarkBase(saved, lmChunk, { source: 'built' });
           if (lmBase) {
             recordLandmarkEntry(lmBase, lmChunk);
             mind.knownLandmarks.noteBuilt(lmBase.id, now());
           }
         }
         syncNavObstacles();
-        if (isWebRtc) {
-          writeChunkRecord(currentChunk, 'artifacts', {
-            ...created.artifact,
-            id: created.artifact.artifactId,
-            recentWitnesses: created.artifact.recentWitnesses.slice(-16),
-            historyTail: created.artifact.historyTail.slice(-5),
-          });
-        }
-        const { recentWitnesses: _rw, historyTail: _ht, ...wireArtifact } = created.artifact;
-        const env = emit({ type: 'artifact_create', artifact: wireArtifact, chunk: currentChunk });
-        return { ok: true, eventSeq: env.seq, data: { artifactId: created.artifact.artifactId, artifact: created.artifact } };
+        const { recentWitnesses: _rw, historyTail: _ht, ...wireArtifact } = saved;
+        const env = emit({ type: 'artifact_create', artifact: wireArtifact, chunk: home });
+        return { ok: true, eventSeq: env.seq, data: { artifactId: saved.artifactId, artifact: saved } };
       }
       case 'mutate_artifact': {
         const check = budget.consumeArtifactMutate();
@@ -4638,12 +4892,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           holderPositiveTrust: positiveTrustOfHolder(existing.holderPeerId),
         });
         if (!res.ok) return { ok: false, error: res.error, ...(res.cooldownMs ? { cooldownMs: res.cooldownMs } : {}) };
+        if (!writeArtifactStateRecord(res.artifact, attachedClaim)) return { ok: false, error: artifactWriteError('write_rejected') };
         artifacts.set(res.artifact.artifactId, res.artifact);
         if (res.witnessed) recordPeerWitness(res.artifact.creatorPeerId, peerId, 'restore_or_mutate');
-        if (isWebRtc) {
-          writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(res.artifact, peerId, attachedClaim));
-        }
-        const env = emit(artifactMutatePayload(res.artifact, currentChunk, {
+        const env = emit(artifactMutatePayload(res.artifact, homeChunkOf(res.artifact), {
           actionVerb: res.artifact.lastActionVerb ?? 'update',
           activityKind: nextKind,
           lastActorName: displayName,
@@ -4675,6 +4927,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (idx>=0) inventory = removeSlotFromInventory(inventory,idx).inventory;
         }
         const env = storeTransfer(res.artifact);
+        if (!env) return { ok: false, error: artifactWriteError('write_rejected') };
         sendTransformNow();
         return { ok: true, eventSeq: env.seq, data: { artifact: res.artifact } };
       }
@@ -4806,8 +5059,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             lastMutatedAt: now(),
           };
           const rem = removeSlotFromInventory(inventory, idx, 1);
+          if (!saveContainer(container)) return { ok: false, error: 'write_rejected' };
           inventory = rem.inventory;
-          saveContainer(container);
           sendTransformNow();
           return { ok: true, data: { container, inventory } };
         }
@@ -4824,15 +5077,37 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (emptyIdx < 0) return { ok: false, error: 'container_full' };
         const rem = removeSlotFromInventory(inventory, idx);
         if (!rem.ok || !rem.removed) return { ok: false, error: 'empty_slot' };
-        const error = moveSlot(rem.removed,'prop',cont.id);
-        if (error) return {ok:false,error};
-        inventory = rem.inventory;
         const nextSlots = [...cont.slots];
         nextSlots[emptyIdx] = rem.removed;
-        const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: now() };
-        saveContainer(updated);
-        sendTransformNow();
-        return { ok: true, data: { container: updated, slotIndex: emptyIdx, inventory } };
+        const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) };
+        if (!isWebRtc) {
+          const error = moveSlot(rem.removed,'prop',cont.id);
+          if (error) return {ok:false,error};
+          inventory = rem.inventory;
+          containers.set(updated.id, updated);
+          sendTransformNow();
+          return { ok: true, data: { container: updated, slotIndex: emptyIdx, inventory } };
+        }
+        if (!writeChunkRecord(cont.chunk, 'containers', updated)) return { ok: false, error: 'write_rejected' };
+        const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
+        settleSharedMutation(stamp, () => {
+          const fresh = removeSlotFromInventory(inventory, idx);
+          if (!fresh.ok || !fresh.removed) {
+            const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
+            if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
+            return;
+          }
+          const error = moveSlot(rem.removed!, 'prop', cont.id);
+          if (error) {
+            const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
+            if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
+            return;
+          }
+          inventory = fresh.inventory;
+          containers.set(updated.id, updated);
+          sendTransformNow();
+        });
+        return { ok: true, data: { container: updated, slotIndex: emptyIdx, inventory: rem.inventory } };
       }
       case 'container_withdraw': {
         if (isStaggered()) return { ok: false, error: 'staggered' };
@@ -4850,16 +5125,39 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!item) return { ok: false, error: 'empty_container_slot' };
         const added = addSlotToInventory(inventory, item);
         if (!added.ok) return { ok: false, error: 'backpack_full' };
-        const error = moveSlot(item,'actor_inventory',peerId);
-        if (error) return {ok:false,error};
-        inventory = added.inventory;
         const nextSlots = [...cont.slots];
         nextSlots[slotIdx] = null;
-        const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: now() };
-        saveContainer(updated);
-        emitSound('container_withdraw', cont.id, cont.pos, HEAR_PILFER_RADIUS_M);
-        sendTransformNow();
-        return { ok: true, data: { container: updated, withdrew: item, inventory } };
+        const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) };
+        if (!isWebRtc) {
+          const error = moveSlot(item,'actor_inventory',peerId);
+          if (error) return {ok:false,error};
+          inventory = added.inventory;
+          containers.set(updated.id, updated);
+          emitSound('container_withdraw', cont.id, cont.pos, HEAR_PILFER_RADIUS_M);
+          sendTransformNow();
+          return { ok: true, data: { container: updated, withdrew: item, inventory } };
+        }
+        if (!writeChunkRecord(cont.chunk, 'containers', updated)) return { ok: false, error: 'write_rejected' };
+        const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
+        settleSharedMutation(stamp, () => {
+          const addedNow = addSlotToInventory(inventory, item);
+          if (!addedNow.ok) {
+            const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
+            if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
+            return;
+          }
+          const error = moveSlot(item, 'actor_inventory', peerId);
+          if (error) {
+            const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
+            if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
+            return;
+          }
+          inventory = addedNow.inventory;
+          containers.set(updated.id, updated);
+          emitSound('container_withdraw', cont.id, cont.pos, HEAR_PILFER_RADIUS_M);
+          sendTransformNow();
+        });
+        return { ok: true, data: { container: updated, withdrew: item, inventory: added.inventory } };
       }
       case 'strike': {
         if (isStaggered()) return { ok: false, error: 'staggered' };
@@ -4917,16 +5215,30 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const updated: PhysicalContainer = {
             ...cont,
             durability: nextDur,
-            lastMutatedAt: tAt,
+            lastMutatedAt: nextSharedTime(cont.lastMutatedAt),
             ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}),
           };
-          if (nextDur <= 0) {
-            spillContainerSlots(cont).forEach((s, i) => {
-              if (s.kind==='artifact') return moveSlot(s,'chunk_ground',cont.chunk,cont.pos);
-              spilled.push(dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
+          if (!isWebRtc) {
+            if (nextDur <= 0) {
+              spillContainerSlots(cont).forEach((s, i) => {
+                if (s.kind==='artifact') return moveSlot(s,'chunk_ground',cont.chunk,cont.pos);
+                spilled.push(dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
+              });
+            }
+            containers.set(updated.id, updated);
+          } else {
+            if (!writeChunkRecord(cont.chunk, 'containers', updated)) return { ok: false, error: 'write_rejected' };
+            const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
+            settleSharedMutation(stamp, () => {
+              if (nextDur <= 0) {
+                spillContainerSlots(cont).forEach((s, i) => {
+                  if (s.kind==='artifact') return moveSlot(s,'chunk_ground',cont.chunk,cont.pos);
+                  spilled.push(dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
+                });
+              }
+              containers.set(updated.id, updated);
             });
           }
-          saveContainer(updated);
           const env = emit({ type: 'damage_prop', targetKind: 'container', targetId: cont.id, damage: dmg, pos: { ...cont.pos }, chunk: cont.chunk });
           emitSound('damage_prop', cont.id, cont.pos, HEAR_COMBAT_RADIUS_M);
           recordIncident(buildIncidentEvidence({
@@ -4961,12 +5273,34 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!item) return { ok: false, error: 'empty_container_slot' };
           const added = addSlotToInventory(inventory, item);
           if (!added.ok) return { ok: false, error: 'backpack_full' };
-          const error = moveSlot(item,'actor_inventory',peerId);
-          if (error) return {ok:false,error};
-          inventory = added.inventory;
           const nextSlots = [...cont.slots];
           nextSlots[slotIdx] = null;
-          saveContainer({ ...cont, slots: nextSlots, lastMutatedAt: now() });
+          const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) };
+          if (!isWebRtc) {
+            const error = moveSlot(item,'actor_inventory',peerId);
+            if (error) return {ok:false,error};
+            inventory = added.inventory;
+            containers.set(updated.id, updated);
+          } else {
+            if (!writeChunkRecord(cont.chunk, 'containers', updated)) return { ok: false, error: 'write_rejected' };
+            const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
+            settleSharedMutation(stamp, () => {
+              const addedNow = addSlotToInventory(inventory, item);
+              if (!addedNow.ok) {
+                const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
+                if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
+                return;
+              }
+              const error = moveSlot(item, 'actor_inventory', peerId);
+              if (error) {
+                const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
+                if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
+                return;
+              }
+              inventory = addedNow.inventory;
+              containers.set(updated.id, updated);
+            });
+          }
           const env = emit({ type: 'pilfer', targetKind: 'container', targetId: cont.id, slotIndex: slotIdx, pos: { ...cont.pos }, chunk: cont.chunk });
           emitSound('pilfer', cont.id, cont.pos, HEAR_PILFER_RADIUS_M);
           recordIncident(buildIncidentEvidence({
@@ -4981,7 +5315,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             detail: `pilfer container:${slotIdx}`,
             ts: now(),
           }));
-          return { ok: true, eventSeq: env.seq, data: { pilfered: item, inventory } };
+          return { ok: true, eventSeq: env.seq, data: { pilfered: item, inventory: isWebRtc ? inventory : added.inventory } };
         }
         const target = remoteActors.get(targetId) ?? actorOfPeer(targetId as PeerId);
         if (!target) return { ok: false, error: 'target_not_found' };
@@ -5126,11 +5460,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!put.ok) return { ok: false, error: put.error };
         const nextInv = consumeItemCount(inventory, itemId as never, qty);
         if (!nextInv) return { ok: false, error: 'missing_item' };
+        const nextArt = { ...settled, station: { kind: 'smelter' as const, smelter: put.state }, lastMutatedAt: now(), lastActionVerb: 'load' };
+        if (!writeArtifactStateRecord(nextArt)) return { ok: false, error: artifactWriteError('write_rejected') };
         inventory = nextInv;
         scheduleCitizenSave();
-        const nextArt = { ...settled, station: { kind: 'smelter' as const, smelter: put.state }, lastMutatedAt: now(), lastActionVerb: 'load' };
         artifacts.set(artifactId, nextArt);
-        writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(nextArt, peerId));
         sendTransformNow();
         return { ok: true, data: { station: nextArt.station, summary: summarizeStationForAgents(nextArt, now()) } };
       }
@@ -5144,7 +5478,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (slot === 'output') {
           const claimable = claimableOutputOf(withResolvedPhysics(found), now());
           if (!claimable) return { ok: false, error: 'empty_slot' };
-          const claim = writeArtifactClaimReceipt(currentChunk, found, claimable.batchId);
+          const claim = writeArtifactClaimReceipt(found, claimable.batchId);
           const after = artifacts.get(artifactId) ?? found;
           const pending = !outputClaimCoordinator.isRedeemed(claim.batchId) &&
             claimableOutputOf(withResolvedPhysics(after), now())?.batchId === claimable.batchId;
@@ -5169,8 +5503,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         inventory = added.inventory;
         scheduleCitizenSave();
         const nextArt = { ...settled, station: { kind: 'smelter' as const, smelter: took.state }, lastMutatedAt: now(), lastActionVerb: 'take' };
+        if (!writeArtifactStateRecord(nextArt)) return { ok: false, error: artifactWriteError('write_rejected') };
         artifacts.set(artifactId, nextArt);
-        writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(nextArt, peerId));
         sendTransformNow();
         return { ok: true, data: { took: took.stack, station: nextArt.station, summary: summarizeStationForAgents(nextArt, now()) } };
       }
@@ -5227,14 +5561,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const seedItem = seedItemForCrop(cropType);
         const nextInv = consumeItemCount(inventory, seedItem, 1);
         if (!nextInv) return { ok: false, error: 'missing_seed' };
-        inventory = nextInv;
         const tnow = now();
         const plot: CropPlotRecord = {
           id: makeCropPlotId(currentChunk, cropType, peerId, tnow, x, z),
           chunkKey: currentChunk, x, z, cropType, plantedAt: tnow, plantedBy: peerId, createdAt: tnow, authorPeerId: peerId,
         };
+        if (isWebRtc && !writeChunkRecord(currentChunk, 'crops', plot)) return { ok: false, error: 'write_rejected' };
+        inventory = nextInv;
         crops.set(plot.id, plot);
-        if (isWebRtc) writeChunkRecord(currentChunk, 'crops', plot);
         emit({ type: 'plant_crop', actorId, x, z, cropType, chunk: currentChunk });
         return { ok: true, data: { plot } };
       }
@@ -5245,10 +5579,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const plot = crops.get(plotId);
         if (!plot || plot.cleared) return { ok: false, error: 'plot_not_found' };
         if (Math.hypot(pos.x - plot.x, pos.z - plot.z) > CROP_REACH_M) return { ok: false, error: 'too_far' };
-        const tnow = now();
+        const tnow = nextSharedTime(plot.createdAt);
         const next = { ...plot, wateredAt: tnow, createdAt: tnow, authorPeerId: peerId };
+        if (isWebRtc && !writeChunkRecord(currentChunk, 'crops', next)) return { ok: false, error: 'write_rejected' };
         crops.set(plotId, next);
-        if (isWebRtc) writeChunkRecord(currentChunk, 'crops', next);
         emit({ type: 'water_crop', actorId, plotId, chunk: currentChunk });
         return { ok: true, data: { plot: next, stage: evaluateCropStage(next, tnow) } };
       }
@@ -5259,21 +5593,39 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const plot = crops.get(plotId);
         if (!plot) return { ok: false, error: 'plot_not_found' };
         if (Math.hypot(pos.x - plot.x, pos.z - plot.z) > CROP_REACH_M) return { ok: false, error: 'too_far' };
-        const tnow = now();
+        const tnow = nextSharedTime(plot.createdAt);
         const ready = canHarvestPlot(plot, tnow);
         if (!ready.ok) return { ok: false, error: ready.error };
-        let inv = inventory;
         const yields = harvestYieldsOf(plot);
+        let checkInv = inventory;
         for (const y of yields) {
-          const added = addSlotToInventory(inv, { kind: 'item', itemId: y.itemId, qty: y.qty });
+          const added = addSlotToInventory(checkInv, { kind: 'item', itemId: y.itemId, qty: y.qty });
           if (added.slotIndex < 0) return { ok: false, error: 'backpack_full' };
-          inv = added.inventory;
+          checkInv = added.inventory;
         }
-        inventory = inv;
         const next = applyHarvestPlot(plot, tnow, peerId);
-        crops.set(plotId, next);
-        if (isWebRtc) writeChunkRecord(currentChunk, 'crops', next);
-        emit({ type: 'harvest_crop', actorId, plotId, chunk: currentChunk });
+        if (!isWebRtc) {
+          let invNow = inventory;
+          for (const y of yields) invNow = addSlotToInventory(invNow, { kind: 'item', itemId: y.itemId, qty: y.qty }).inventory;
+          inventory = invNow;
+          crops.set(plotId, next);
+          emit({ type: 'harvest_crop', actorId, plotId, chunk: currentChunk });
+        } else {
+          if (!writeChunkRecord(currentChunk, 'crops', next)) return { ok: false, error: 'write_rejected' };
+          crops.set(plotId, next);
+          const stamp = sharedMutationStamp('crops', currentChunk, plotId, sharedRecordRevision('crops', next));
+          settleSharedMutation(stamp, () => {
+            let invNow = inventory;
+            for (const y of yields) {
+              const added = addSlotToInventory(invNow, { kind: 'item', itemId: y.itemId, qty: y.qty });
+              invNow = added.inventory;
+              if (added.remainder > 0) dropGroundItem({ kind: 'item', itemId: y.itemId, qty: added.remainder }, { x: plot.x, y: 0, z: plot.z }, 'harvest', currentChunk);
+            }
+            inventory = invNow;
+            emit({ type: 'harvest_crop', actorId, plotId, chunk: currentChunk });
+            scheduleCitizenSave();
+          });
+        }
         return { ok: true, data: { yields, plot: next } };
       }
       case 'feed_animal': {
@@ -5285,14 +5637,25 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!animal) return { ok: false, error: 'animal_not_found' };
         const wp = animalWaypoints.get(animalId) ?? animal;
         if (Math.hypot(pos.x - wp.x, pos.z - wp.z) > FEED_RANGE_M) return { ok: false, error: 'too_far' };
-        const fed = applyFeedAnimal(animal, itemId, now(), peerId);
+        const fed = applyFeedAnimal(animal, itemId, nextSharedTime(animal.createdAt), peerId);
         if (!fed.ok) return { ok: false, error: fed.error };
         const nextInv = consumeItemCount(inventory, itemId as never, 1);
         if (!nextInv) return { ok: false, error: 'missing_item' };
-        inventory = nextInv;
-        animals.set(animalId, fed.animal);
-        if (isWebRtc) writeChunkRecord(currentChunk, 'animals', fed.animal);
-        emit({ type: 'feed_animal', actorId, animalId, itemId: itemId as ItemId, chunk: currentChunk });
+        if (!isWebRtc) {
+          inventory = nextInv;
+          animals.set(animalId, fed.animal);
+          emit({ type: 'feed_animal', actorId, animalId, itemId: itemId as ItemId, chunk: currentChunk });
+        } else {
+          if (!writeChunkRecord(currentChunk, 'animals', fed.animal)) return { ok: false, error: 'write_rejected' };
+          animals.set(animalId, fed.animal);
+          const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', fed.animal));
+          settleSharedMutation(stamp, () => {
+            const fresh = consumeItemCount(inventory, itemId as never, 1);
+            if (fresh) inventory = fresh;
+            emit({ type: 'feed_animal', actorId, animalId, itemId: itemId as ItemId, chunk: currentChunk });
+            scheduleCitizenSave();
+          });
+        }
         return { ok: true, data: { animal: fed.animal } };
       }
       case 'collect_animal': {
@@ -5303,14 +5666,26 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!animal) return { ok: false, error: 'animal_not_found' };
         const wp = animalWaypoints.get(animalId) ?? animal;
         if (Math.hypot(pos.x - wp.x, pos.z - wp.z) > COLLECT_RANGE_M) return { ok: false, error: 'too_far' };
-        const got = applyCollectAnimal(animal, now(), peerId);
+        const got = applyCollectAnimal(animal, nextSharedTime(animal.createdAt), peerId);
         if (!got.ok) return { ok: false, error: got.error };
         const added = addSlotToInventory(inventory, { kind: 'item', itemId: got.itemId, qty: got.qty });
         if (added.slotIndex < 0) return { ok: false, error: 'backpack_full' };
-        inventory = added.inventory;
-        animals.set(animalId, got.animal);
-        if (isWebRtc) writeChunkRecord(currentChunk, 'animals', got.animal);
-        emit({ type: 'collect_animal', actorId, animalId, chunk: currentChunk });
+        if (!isWebRtc) {
+          inventory = added.inventory;
+          animals.set(animalId, got.animal);
+          emit({ type: 'collect_animal', actorId, animalId, chunk: currentChunk });
+        } else {
+          if (!writeChunkRecord(currentChunk, 'animals', got.animal)) return { ok: false, error: 'write_rejected' };
+          animals.set(animalId, got.animal);
+          const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', got.animal));
+          settleSharedMutation(stamp, () => {
+            const granted = addSlotToInventory(inventory, { kind: 'item', itemId: got.itemId, qty: got.qty });
+            inventory = granted.inventory;
+            if (granted.remainder > 0) dropGroundItem({ kind: 'item', itemId: got.itemId, qty: granted.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', currentChunk);
+            emit({ type: 'collect_animal', actorId, animalId, chunk: currentChunk });
+            scheduleCitizenSave();
+          });
+        }
         return { ok: true, data: { itemId: got.itemId, qty: got.qty, animal: got.animal } };
       }
       case 'hunt_animal': {
@@ -5321,17 +5696,26 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!animal) return { ok: false, error: 'animal_not_found' };
         const wp = animalWaypoints.get(animalId) ?? animal;
         if (Math.hypot(pos.x - wp.x, pos.z - wp.z) > HUNT_RANGE_M) return { ok: false, error: 'too_far' };
-        const hit = applyHuntAnimal(animal, now(), peerId);
+        const hit = applyHuntAnimal(animal, nextSharedTime(animal.createdAt), peerId);
         if (!hit.ok) return { ok: false, error: hit.error };
-        animals.set(animalId, hit.animal);
-        if (isWebRtc) writeChunkRecord(currentChunk, 'animals', hit.animal);
-        if (hit.died && hit.drop) {
-          const added = addSlotToInventory(inventory, { kind: 'item', itemId: hit.drop.itemId, qty: hit.drop.qty });
-          inventory = added.inventory;
+        const applyHuntOutcome = () => {
+          animals.set(animalId, hit.animal);
+          if (hit.died && hit.drop) {
+            const added = addSlotToInventory(inventory, { kind: 'item', itemId: hit.drop.itemId, qty: hit.drop.qty });
+            inventory = added.inventory;
+          }
+          if (hit.retaliation > 0) vitals = applyDamage(vitals, hit.retaliation, now(), 'combat');
+          emit({ type: 'hunt_animal', actorId, animalId, chunk: currentChunk });
+          sendTransformNow();
+          scheduleCitizenSave();
+        };
+        if (!isWebRtc) {
+          applyHuntOutcome();
+        } else {
+          if (!writeChunkRecord(currentChunk, 'animals', hit.animal)) return { ok: false, error: 'write_rejected' };
+          const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', hit.animal));
+          settleSharedMutation(stamp, applyHuntOutcome);
         }
-        if (hit.retaliation > 0) vitals = applyDamage(vitals, hit.retaliation, now(), 'combat');
-        emit({ type: 'hunt_animal', actorId, animalId, chunk: currentChunk });
-        sendTransformNow();
         return { ok: true, data: { animal: hit.animal, drop: hit.drop ?? null, retaliation: hit.retaliation, vitals } };
       }
       case 'mint_relic': {
@@ -5560,19 +5944,38 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (art && isConstraintViolated(art, { x, y: 0, z })) {
             return { ok: false, error: 'constraint_violated' };
           }
+          let finishChunk: ChunkKey = currentChunk;
+          let savedArt: SemanticArtifact | undefined;
+          if (art && (name === 'finish_haul' || haul.leaderId === peerId)) {
+            const targetChunk = chunkAtPos({ x, z });
+            const home = homeChunkOf(art);
+            const next: SemanticArtifact = {
+              ...art,
+              parentKind: 'chunk_ground',
+              parentId: targetChunk,
+              homeChunk: home,
+              pos: { x, y: 0, z },
+              rot,
+              lastMutatedAt: now(),
+            };
+            if (isWebRtc) {
+              const wrote = targetChunk !== home ? migrateArtifactRecord(targetChunk, next) : writeArtifactStateRecord(next) !== null;
+              if (!wrote) return { ok: false, error: artifactWriteError('write_rejected') };
+            }
+            savedArt = { ...next, homeChunk: targetChunk };
+            finishChunk = targetChunk;
+          }
           if (haul.leaderId === peerId) {
             daemonHauls.delete(artifactId);
           } else {
             haul.helperIds = haul.helperIds.filter((id) => id !== peerId);
           }
-          if (art && (name === 'finish_haul' || haul.leaderId === peerId)) {
-            const next = { ...art, pos: { x, y: 0, z }, rot, lastMutatedAt: now() };
-            artifacts.set(artifactId, next);
-            writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(next, peerId));
+          if (savedArt) {
+            artifacts.set(artifactId, savedArt);
             syncNavObstacles();
           }
           const env = name === 'finish_haul'
-            ? emit({ type: 'finish_haul', artifactId, x, z, rot, chunk: currentChunk, haulLease: haul.haulLease })
+            ? emit({ type: 'finish_haul', artifactId, x, z, rot, chunk: finishChunk, haulLease: haul.haulLease })
             : emit({ type: 'leave_haul', artifactId, chunk: currentChunk, haulLease: haul.haulLease });
           return { ok: true, eventSeq: env.seq, data: { x, z, rot } };
         }
@@ -5595,8 +5998,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const tool = typeof args.toolItemId === 'string' ? args.toolItemId : heldItemIdOf(inventory) ?? undefined;
           const dmg = computeArtifactDamage({ attackerVitals: vitals, toolItemId: tool, hardness: physics.hardness });
           const hit = applyArtifactDamage(art, dmg, now(), { actorId: peerId });
+          if (!writeArtifactStateRecord(hit.artifact)) return { ok: false, error: artifactWriteError('write_rejected') };
           artifacts.set(artifactId, hit.artifact);
-          writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(hit.artifact, peerId));
           if (hit.destroyed) {
             if (isLandmarkEligible(art)) {
               const tomb = destroyLandmarkInDoc(ensureChunkDoc(chunkAtPos(art.pos ?? pos)), {
@@ -5620,15 +6023,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
                 pos: { x: (art.pos?.x ?? pos.x) + 0.7, y: 0, z: art.pos?.z ?? pos.z },
                 lastMutatedAt: now(),
               });
-              artifacts.set(loose.artifactId, loose);
-              writeChunkRecord(currentChunk, 'artifacts', { ...loose, id: loose.artifactId });
+              const looseChunk = chunkAtPos(loose.pos ?? pos);
+              const looseSaved = { ...loose, parentId: looseChunk, homeChunk: looseChunk };
+              if (isWebRtc && !writeChunkRecord(looseChunk, 'artifacts', { ...looseSaved, id: looseSaved.artifactId })) return { ok: false, error: artifactWriteError('write_rejected') };
+              artifacts.set(looseSaved.artifactId, looseSaved);
             }
             for (const drop of computeSalvageDrops(physics.massKg, physics.hardness)) {
               const added = addSlotToInventory(inventory, { kind: 'item', itemId: drop.itemId, qty: drop.qty });
               if (added.ok) inventory = added.inventory;
             }
           }
-          const env = emit({ type: 'damage_artifact', artifactId, ...(tool && { toolItemId: tool }), chunk: currentChunk });
+          const env = emit({ type: 'damage_artifact', artifactId, ...(tool && { toolItemId: tool }), chunk: homeChunkOf(hit.artifact) });
           return { ok: true, eventSeq: env.seq, data: { durability: hit.artifact.physics?.durability, destroyed: hit.destroyed, ejected: hit.ejected } };
         }
         if (name === 'repair_artifact') {
@@ -5652,10 +6057,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!repaired.ok) return { ok: false, error: repaired.error };
           const nextInv = consumeItemCount(inventory, itemId as never, 1);
           if (!nextInv) return { ok: false, error: 'missing_item' };
+          if (!writeArtifactStateRecord(repaired.artifact)) return { ok: false, error: artifactWriteError('write_rejected') };
           inventory = nextInv;
           artifacts.set(artifactId, repaired.artifact);
-          writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(repaired.artifact, peerId));
-          const env = emit({ type: 'repair_artifact', artifactId, itemId, chunk: currentChunk });
+          const env = emit({ type: 'repair_artifact', artifactId, itemId, chunk: homeChunkOf(repaired.artifact) });
           return { ok: true, eventSeq: env.seq, data: { durability: repaired.artifact.physics?.durability } };
         }
         if (name === 'remove_artifact') {
@@ -5671,8 +6076,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             };
           }
           const gone = { ...art, dismantled: true, lastMutatedAt: now(), physics: { ...resolveArtifactPhysics(art), durability: 0 } };
+          if (!writeArtifactStateRecord(gone)) return { ok: false, error: artifactWriteError('write_rejected') };
           artifacts.set(artifactId, gone);
-          writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(gone, peerId));
           if (isLandmarkEligible(art)) {
             const tomb = destroyLandmarkInDoc(ensureChunkDoc(chunkAtPos(art.pos ?? pos)), {
               landmarkId: art.artifactId, destroyedBy: peerId, destroyedAt: now(), ruinPos: art.pos ?? pos,
@@ -5681,7 +6086,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             checkActiveNavDestroyed();
           }
           syncNavObstacles();
-          const env = emit({ type: 'remove_artifact', artifactId, chunk: currentChunk });
+          const env = emit({ type: 'remove_artifact', artifactId, chunk: homeChunkOf(gone) });
           return { ok: true, eventSeq: env.seq };
         }
         if (name === 'gramophone_insert') {
@@ -5708,9 +6113,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             lastActorName: displayName.slice(0, 24),
             station: { kind: 'gramophone', gramophone: { disc: slot.relic, playing: true, startedAt: now(), durationSec, loop: true } },
           });
+          if (!writeArtifactStateRecord(updated)) return { ok: false, error: artifactWriteError('write_rejected') };
           artifacts.set(updated.artifactId, updated);
-          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
-          const env = emit({ type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc: slot.relic, durationSec, chunk: currentChunk });
+          const env = emit({ type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc: slot.relic, durationSec, chunk: homeChunkOf(updated) });
           return { ok: true, eventSeq: env.seq, data: { artifactId, station: updated.station } };
         }
         if (name === 'gramophone_eject') {
@@ -5721,9 +6126,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!added.ok) return { ok: false, error: 'inventory_full' };
           inventory = added.inventory;
           const updated = withResolvedPhysics({ ...art, lastMutatedAt: now(), station: { kind: 'gramophone', gramophone: emptyGramophone() } });
+          if (!writeArtifactStateRecord(updated)) return { ok: false, error: artifactWriteError('write_rejected') };
           artifacts.set(updated.artifactId, updated);
-          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
-          const env = emit({ type: 'gramophone_eject', artifactId, chunk: currentChunk });
+          const env = emit({ type: 'gramophone_eject', artifactId, chunk: homeChunkOf(updated) });
           return { ok: true, eventSeq: env.seq, data: { artifactId, disc } };
         }
         if (name === 'gramophone_toggle') {
@@ -5737,9 +6142,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             lastMutatedAt: now(),
             station: { kind: 'gramophone', gramophone: { ...g, playing, startedAt: playing ? now() - view.offsetSec * 1000 : null } },
           });
+          if (!writeArtifactStateRecord(updated)) return { ok: false, error: artifactWriteError('write_rejected') };
           artifacts.set(updated.artifactId, updated);
-          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
-          const env = emit({ type: 'gramophone_toggle', artifactId, chunk: currentChunk });
+          const env = emit({ type: 'gramophone_toggle', artifactId, chunk: homeChunkOf(updated) });
           return { ok: true, eventSeq: env.seq, data: { playing } };
         }
         if (name === 'shelf_insert') {
@@ -5762,10 +6167,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           }
           const removed = removeSlotFromInventory(inventory, backpackSlotIndex, 1);
           if (!removed.ok) return { ok: false, error: 'missing_item' };
+          if (!writeArtifactStateRecord(updated)) return { ok: false, error: artifactWriteError('write_rejected') };
           inventory = removed.inventory;
           artifacts.set(updated.artifactId, updated);
-          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
-          const env = emit({ type: 'shelf_insert', artifactId, backpackSlotIndex, ...(typeof args.targetSlotIndex === 'number' ? { targetSlotIndex: args.targetSlotIndex } : {}), relic: slot.relic, chunk: currentChunk });
+          const env = emit({ type: 'shelf_insert', artifactId, backpackSlotIndex, ...(typeof args.targetSlotIndex === 'number' ? { targetSlotIndex: args.targetSlotIndex } : {}), relic: slot.relic, chunk: homeChunkOf(updated) });
           return { ok: true, eventSeq: env.seq, data: { artifactId, station: updated.station } };
         }
         if (name === 'shelf_take') {
@@ -5787,10 +6192,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           }
           const added = addSlotToInventory(inventory, { kind: 'item', itemId: itemIdForRelicForm(relic.form), qty: 1, label: relic.title.slice(0, 32), relic });
           if (!added.ok) return { ok: false, error: 'inventory_full' };
+          if (!writeArtifactStateRecord(updated)) return { ok: false, error: artifactWriteError('write_rejected') };
           inventory = added.inventory;
           artifacts.set(updated.artifactId, updated);
-          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(updated, peerId));
-          const env = emit({ type: 'shelf_take', artifactId, sourceSlotIndex, chunk: currentChunk });
+          const env = emit({ type: 'shelf_take', artifactId, sourceSlotIndex, chunk: homeChunkOf(updated) });
           return { ok: true, eventSeq: env.seq, data: { relic } };
         }
         if (name === 'pickup_relic_artifact') {
@@ -5798,11 +6203,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (dist > (physics?.footprintRadiusM ?? 0.35) + 2.4) return { ok: false, error: 'too_far' };
           const added = addSlotToInventory(inventory, { kind: 'item', itemId: itemIdForRelicForm(art.relic.form), qty: 1, label: art.relic.title.slice(0, 32), relic: art.relic });
           if (!added.ok) return { ok: false, error: 'inventory_full' };
-          inventory = added.inventory;
           const gone = withResolvedPhysics({ ...art, dismantled: true, lastMutatedAt: now(), physics: { ...resolveArtifactPhysics(art), durability: 0 } });
+          if (!writeArtifactStateRecord(gone)) return { ok: false, error: artifactWriteError('write_rejected') };
+          inventory = added.inventory;
           artifacts.set(artifactId, gone);
-          if (isWebRtc) writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(gone, peerId));
-          const env = emit({ type: 'pickup_relic_artifact', artifactId, chunk: currentChunk });
+          const env = emit({ type: 'pickup_relic_artifact', artifactId, chunk: homeChunkOf(gone) });
           return { ok: true, eventSeq: env.seq, data: { relic: art.relic } };
         }
         if (name === 'place_relic_artifact') {
@@ -5814,13 +6219,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!Number.isFinite(x) || !Number.isFinite(z) || Math.abs(x) > 850 || Math.abs(z) > 850) return { ok: false, error: 'bad_pose' };
           const removed = removeSlotFromInventory(inventory, slotIndex, 1);
           if (!removed.ok) return { ok: false, error: 'missing_item' };
-          inventory = removed.inventory;
+          const placedChunk = chunkAtPos({ x, z });
           const placed = withResolvedPhysics({
             artifactId: `relic_${slot.relic.id}`.slice(0, 64),
             name: slot.relic.title.slice(0, 32),
             catalogId: 'media_relic',
             parentKind: 'chunk_ground',
-            parentId: currentChunk,
+            parentId: placedChunk,
+            homeChunk: placedChunk,
             pos: { x, y: 0, z },
             creatorPeerId: peerId,
             holderPeerId: peerId,
@@ -5834,12 +6240,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             historyTail: [],
             relic: { ...slot.relic, x, z },
           });
-          artifacts.set(placed.artifactId, placed);
-          if (isWebRtc) {
-            writeChunkRecord(currentChunk, 'artifacts', { ...placed, id: placed.artifactId });
-            if (placed.relic && placed.relic.authorId === peerId) writeChunkRecord(currentChunk, 'relics', placed.relic);
+          if (isWebRtc && !writeChunkRecord(placedChunk, 'artifacts', { ...placed, id: placed.artifactId })) {
+            return { ok: false, error: artifactWriteError('write_rejected') };
           }
-          const env = emit({ type: 'place_relic_artifact', slotIndex, x, z, chunk: currentChunk });
+          inventory = removed.inventory;
+          artifacts.set(placed.artifactId, placed);
+          if (isWebRtc && placed.relic && placed.relic.authorId === peerId) writeChunkRecord(placedChunk, 'relics', placed.relic);
+          const env = emit({ type: 'place_relic_artifact', slotIndex, x, z, chunk: placedChunk });
           scheduleCitizenSave();
           return { ok: true, eventSeq: env.seq, data: { artifactId: placed.artifactId } };
         }
@@ -5997,6 +6404,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (opts.transport.peers().length > 0) sendTransformNow();
         }, TRANSFORM_INTERVAL_MS);
       }
+      haulSweepTimer = setInterval(() => sweepDaemonHauls(), 500);
+      (haulSweepTimer as { unref?: () => void }).unref?.();
       navTimer = setInterval(() => stepNavigation(), NAV_TICK_MS);
       (navTimer as { unref?: () => void }).unref?.();
       const stepMs = opts.nativeStepMs ?? 2_000;
@@ -6037,22 +6446,25 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         for (const [a, b] of findBreedingPairs(posed, tnow)) {
           if (livingCount(live) >= MAX_ANIMALS_PER_CHUNK) break;
           const born = createOffspring(a, b, tnow, peerId);
-          animals.set(born.parentA.id, born.parentA);
-          animals.set(born.parentB.id, born.parentB);
-          animals.set(born.baby.id, born.baby);
-          if (isWebRtc) {
-            writeChunkRecord(currentChunk, 'animals', born.parentA);
-            writeChunkRecord(currentChunk, 'animals', born.parentB);
-            writeChunkRecord(currentChunk, 'animals', born.baby);
+          const wrote = !isWebRtc || (
+            writeChunkRecord(currentChunk, 'animals', born.parentA) !== null &&
+            writeChunkRecord(currentChunk, 'animals', born.parentB) !== null &&
+            writeChunkRecord(currentChunk, 'animals', born.baby) !== null
+          );
+          if (wrote) {
+            animals.set(born.parentA.id, born.parentA);
+            animals.set(born.parentB.id, born.parentB);
+            animals.set(born.baby.id, born.baby);
           }
         }
         if (livingCount(live) < 3) lastEmptyAt ||= tnow;
         else lastEmptyAt = 0;
         const recovered = recoverySpawn(currentChunk, live, tnow, lastEmptyAt || undefined, peerId);
         if (recovered) {
-          animals.set(recovered.id, recovered);
-          if (isWebRtc) writeChunkRecord(currentChunk, 'animals', recovered);
-          lastEmptyAt = 0;
+          if (!isWebRtc || writeChunkRecord(currentChunk, 'animals', recovered) !== null) {
+            animals.set(recovered.id, recovered);
+            lastEmptyAt = 0;
+          }
         }
         const points = posed.filter((a) => a.alive).map((a) => nextWanderWaypoint(a, tnow, posed));
         for (const pt of points) animalWaypoints.set(pt.id, { x: pt.x, z: pt.z });
@@ -6061,6 +6473,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     },
     stop: async () => {
       if (transformTimer) clearInterval(transformTimer);
+      if (haulSweepTimer) clearInterval(haulSweepTimer);
       if (navTimer) clearInterval(navTimer);
       if (stepTimer) clearInterval(stepTimer);
       if (shepherdTimer) clearInterval(shepherdTimer);

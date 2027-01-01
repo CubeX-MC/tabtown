@@ -24,17 +24,18 @@ import {
   type SemanticLandmark,
 } from '../../packages/core/src/protocol/landmarks';
 import { composeAnimals, isAnimalRecord, MAX_ANIMALS_PER_CHUNK, type AnimalRecord } from '../../packages/core/src/protocol/ecology';
-import { SOFT_CAPS as CORE_SOFT_CAPS } from '../../packages/core/src/protocol/constants';
-import { createChunkFirewall, writeCollectionEntry, type ChunkFirewall } from '../../packages/core/src/protocol/crdtFirewall';
+import { CRDT_COLLECTIONS, createChunkFirewall, validateCrdtEntry, writeCollectionEntry, writeCollectionEntryResult, type ChunkFirewall, type WriteCollectionEntryError } from '../../packages/core/src/protocol/crdtFirewall';
+import { enforceReadCaps } from '../../packages/core/src/protocol/readCaps';
 import { createSyncFrameReassembler, encodeCrdtUpdatePayloads } from '../../packages/core/src/net/syncFrame';
 import { isMediaRelicMeta, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
-import { composeArtifacts, isArtifactStateRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
+import { composeArtifacts, homeChunkOf, isArtifactStateRecord, toMigrationMarkerRecord, toMigrationSnapshotRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
 import { derivePlacedPropsFromArtifacts } from './artifactProps';
 import { outputClaimReceiptKeysToPrune, planOutputClaimReceipt } from '../../packages/core/src/protocol/outputClaimFlow';
 import { composeNotes, composePortals } from './overlays';
 import { createRecordVerifier, readRecords, readSignedRecords } from './records';
 import { supersededEdits } from './voxelSync';
 import { t } from '../i18n';
+import { isEnvelopeShape } from '../crypto/signing';
 
 import { createCoalescedScheduler } from './syncCoalesce';
 import { cachedSeedArtifacts } from '../world/seedCache';
@@ -115,71 +116,150 @@ export interface WorldDeps {
 }
 
 const EMPTY_VIEW: ChunkView = { props: [], notes: [], knowledge: [], log: [], portals: [], voxels: [], voxelTags: [], disputes: [], artifacts: [], groundItems: [], containers: [], incidents: [], crops: [], animals: [], relics: [], landmarks: [] };
-const MAX_DISPUTES = CORE_SOFT_CAPS.disputes;
 /** 编辑记录超过此数时，顺手清掉已被完全覆盖的旧记录 */
 const VOXEL_PRUNE_ABOVE = 600;
 
-const byNewest = <T extends { createdAt: number }>(a: T, b: T) => b.createdAt - a.createdAt;
 /**
  * 每个区块一份 Y.Doc，经可靠通道做增量同步：
  *   状态向量 → 对方回传缺失的差异；若发现对方领先，再回以自己的状态向量索取。
  */
 export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onServed, onCold, roomId, trustedBy }: WorldDeps) => {
   const chunks = new Map<ChunkKey, ChunkDoc>();
+  /** Chunks currently in the AOI window; aggregates only expose these unless explicitly pinned. */
+  const activeWindow = new Set<ChunkKey>();
+  let hasActiveWindow = false;
+  /** Extra chunks kept open locally so a carried artifact can still be migrated out of its home chunk. */
+  const pinnedChunks = new Set<ChunkKey>();
+  const scopedEntries = (): Array<[ChunkKey, ChunkDoc]> =>
+    [...chunks.entries()].filter(([key]) => !hasActiveWindow || activeWindow.has(key));
   /** Serializes open/close lifecycle work per chunk key. */
   const chunkLocks = new Map<ChunkKey, Promise<void>>();
   const syncFrames = createSyncFrameReassembler();
   const restoring = new Map<string, { link: AuthedLink; chunk: ChunkKey; ids: Set<string>; isCarrier: boolean }>();
   const asked = new Set<string>(); // 主动向“见闻”持有者索取过的 区块|节点
+  let lastArtifactWriteError: WriteCollectionEntryError | null = null;
 
   /** 非地标切片（artifacts/notes/…）；landmarks 由 readLandmarkSlice 单独计算 */
   const readChunkSlices = (doc: Y.Doc, chunk: ChunkKey): ChunkView => {
     const entries = (name: Collection) => doc.getMap<unknown>(name).entries();
     const notesOf = (name: NoteCollection) =>
-      readRecords(entries(name), isBulletinNote, (n) => n.authorPeerId, verifier).sort(byNewest).slice(0, CORE_SOFT_CAPS.notes);
-    const witness = readRecords(entries('witness'), isWitnessRecord, (w) => w.witnessPeerId, verifier);
-    const activations = readRecords(entries('activations'), isActivationRecord, (a) => a.activatorPeerId, verifier);
+      enforceReadCaps(
+        readRecords(entries(name), isBulletinNote, (n) => n.authorPeerId, verifier),
+        { collection: name, authorOf: (n) => n.authorPeerId, timestampOf: (n) => n.createdAt, idOf: (n) => n.id },
+      );
+    const witness = enforceReadCaps(
+      readRecords(entries('witness'), isWitnessRecord, (w) => w.witnessPeerId, verifier),
+      { collection: 'witness', authorOf: (w) => w.witnessPeerId, timestampOf: (w) => w.createdAt, idOf: (w) => w.id },
+    );
+    const activations = enforceReadCaps(
+      readRecords(entries('activations'), isActivationRecord, (a) => a.activatorPeerId, verifier),
+      { collection: 'activations', authorOf: (a) => a.activatorPeerId, timestampOf: (a) => a.createdAt, idOf: (a) => a.id },
+    );
     // P5 clean break: no legacy `props` Y.Map is read, projected or migrated. Artifacts are the
     // single source; `props` below is only a derived PlacedProp view for gameplay/decay visuals.
     const seedArts = cachedSeedArtifacts(chunk);
-    const originalArtifactRecords = readRecords(
+    const artifactStateRecords = enforceReadCaps(
+      readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier),
+      {
+        collection: 'artifactStates',
+        authorOf: (r) => r.actorPeerId,
+        timestampOf: (r) => r.createdAt,
+        idOf: (r) => r.id,
+        protectedOf: (r) => r.dismantled === true || r.migratedTo !== undefined || r.migratedArtifact !== undefined,
+      },
+    );
+    const tombstonedArtifactIds = new Set(
+      artifactStateRecords.filter((r) => r.dismantled === true || r.migratedTo !== undefined).map((r) => r.artifactId),
+    );
+    const originalArtifactRecords = enforceReadCaps(readRecords(
       entries('artifacts'),
       (v): v is ArtifactRecord => isSemanticArtifact(v) && typeof (v as { id?: unknown }).id === 'string',
       (r) => r.creatorPeerId,
       verifier,
-    );
-    const artifactStateRecords = readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier);
+    ).map((r) => (r.homeChunk ? r : { ...r, homeChunk: chunk })), {
+      collection: 'artifacts',
+      authorOf: (r) => r.creatorPeerId,
+      timestampOf: (r) => r.createdAt,
+      idOf: (r) => r.artifactId,
+      protectedOf: (r) => r.dismantled === true || tombstonedArtifactIds.has(r.artifactId),
+    });
     const composedBase = composeArtifacts(originalArtifactRecords, artifactStateRecords, seedArts, trustedBy)
-      .map((artifact) => (artifact.physics ? artifact : withResolvedPhysics(artifact)));
+      .map((artifact) => {
+        const withHome = artifact.homeChunk ? artifact : { ...artifact, homeChunk: chunk };
+        return withHome.physics ? withHome : withResolvedPhysics(withHome);
+      });
     // P5: the live artifact view exposed by every chunk is complete — untouched virtual seeds
     // (zero-byte in Yjs) are part of the same single source renderers/colliders read.
     const composedIds = new Set(composedBase.map((artifact) => artifact.artifactId));
     const composedArtifacts = [
       ...composedBase,
-      ...seedArts.filter((seed) => !composedIds.has(seed.artifactId)).map((seed) => (seed.physics ? seed : withResolvedPhysics(seed))),
+      ...seedArts.filter((seed) => !composedIds.has(seed.artifactId)).map((seed) => {
+        const withHome = seed.homeChunk ? seed : { ...seed, homeChunk: chunk };
+        return withHome.physics ? withHome : withResolvedPhysics(withHome);
+      }),
     ];
     const props = derivePlacedPropsFromArtifacts(composedArtifacts, { witness, activations });
     return {
       props,
       notes: composeNotes(notesOf('notes'), witness),
       knowledge: notesOf('knowledge'),
-      log: readRecords(entries('log'), isWorldLogEntry, (e) => e.authorPeerId, verifier).sort(byNewest).slice(0, CORE_SOFT_CAPS.log),
-      portals: composePortals(readRecords(entries('portals'), isPortalAnchor, (a) => a.creatorPeerId, verifier), activations),
-      voxels: readRecords(entries('voxels'), isVoxelEditRecord, (r) => r.authorPeerId, verifier),
-      voxelTags: readRecords(entries('voxelTags'), isVoxelTagRecord, (r) => r.authorPeerId, verifier),
-      disputes: readRecords(entries('disputes'), isDisputeRecord, (d) => d.complainantPeerId, verifier).sort(byNewest).slice(0, MAX_DISPUTES),
+      log: enforceReadCaps(
+        readRecords(entries('log'), isWorldLogEntry, (e) => e.authorPeerId, verifier),
+        { collection: 'log', authorOf: (e) => e.authorPeerId, timestampOf: (e) => e.createdAt, idOf: (e) => e.id },
+      ),
+      portals: composePortals(enforceReadCaps(
+        readRecords(entries('portals'), isPortalAnchor, (a) => a.creatorPeerId, verifier),
+        { collection: 'portals', authorOf: (a) => a.creatorPeerId, timestampOf: (a) => a.createdAt, idOf: (a) => a.id },
+      ), activations),
+      voxels: enforceReadCaps(
+        readRecords(entries('voxels'), isVoxelEditRecord, (r) => r.authorPeerId, verifier),
+        { collection: 'voxels', authorOf: (r) => r.authorPeerId, timestampOf: (r) => r.createdAt, idOf: (r) => r.id },
+      ),
+      voxelTags: enforceReadCaps(
+        readRecords(entries('voxelTags'), isVoxelTagRecord, (r) => r.authorPeerId, verifier),
+        { collection: 'voxelTags', authorOf: (r) => r.authorPeerId, timestampOf: (r) => r.createdAt, idOf: (r) => r.id },
+      ),
+      disputes: enforceReadCaps(
+        readRecords(entries('disputes'), isDisputeRecord, (d) => d.complainantPeerId, verifier),
+        { collection: 'disputes', authorOf: (d) => d.complainantPeerId, timestampOf: (d) => d.createdAt, idOf: (d) => d.id },
+      ),
       artifacts: composedArtifacts,
-      groundItems: readRecords(entries('groundItems'), isGroundItemRecord, (g) => g.droppedByPeerId, verifier),
-      containers: readSignedRecords(entries('containers'), isPhysicalContainer, (c) => Math.max(c.createdAt, c.lastMutatedAt), verifier),
-      incidents: readSignedRecords(
+      groundItems: enforceReadCaps(
+        readRecords(entries('groundItems'), isGroundItemRecord, (g) => g.droppedByPeerId, verifier),
+        { collection: 'groundItems', authorOf: (g) => g.droppedByPeerId, timestampOf: (g) => g.createdAt, idOf: (g) => g.id },
+      ),
+      containers: enforceReadCaps(
+        readSignedRecords(entries('containers'), isPhysicalContainer, (c) => Math.max(c.createdAt, c.lastMutatedAt), verifier),
+        {
+          collection: 'containers',
+          authorOf: (c) => c.creatorPeerId,
+          timestampOf: (c) => Math.max(c.createdAt, c.lastMutatedAt),
+          idOf: (c) => c.id,
+        },
+      ),
+      incidents: enforceReadCaps(readSignedRecords(
         entries('incidents'),
         (v): v is IncidentEvidence => isIncidentEvidence(v),
         (i) => i.ts,
         verifier,
-      ).sort((a, b) => b.ts - a.ts).slice(0, CORE_SOFT_CAPS.incidents),
-      crops: composeCropPlots(readRecords(entries('crops'), isCropPlotRecord, (c) => c.authorPeerId, verifier), chunk),
-      animals: composeAnimals(readRecords(entries('animals'), isAnimalRecord, (a) => a.authorPeerId, verifier), chunk),
-      relics: readRecords(entries('relics'), isMediaRelicMeta, (r) => r.authorId, verifier),
+      ), {
+        collection: 'incidents',
+        authorOf: (i) => i.perpetratorPeerId,
+        timestampOf: (i) => i.ts,
+        idOf: (i) => i.id,
+      }),
+      crops: composeCropPlots(enforceReadCaps(
+        readRecords(entries('crops'), isCropPlotRecord, (c) => c.authorPeerId, verifier),
+        { collection: 'crops', authorOf: (c) => c.authorPeerId, timestampOf: (c) => c.createdAt, idOf: (c) => c.id },
+      ), chunk),
+      animals: composeAnimals(enforceReadCaps(
+        readRecords(entries('animals'), isAnimalRecord, (a) => a.authorPeerId, verifier),
+        { collection: 'animals', authorOf: (a) => a.authorPeerId, timestampOf: (a) => a.createdAt, idOf: (a) => a.id },
+      ), chunk),
+      relics: enforceReadCaps(
+        readRecords(entries('relics'), isMediaRelicMeta, (r) => r.authorId, verifier),
+        { collection: 'relics', authorOf: (r) => r.authorId, timestampOf: (r) => r.createdAt, idOf: (r) => r.id },
+      ),
       landmarks: [],
     };
   };
@@ -295,9 +375,26 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     }
     scheduleRefresh();
   };
-  const verifier = createRecordVerifier(() => {
-    for (const entry of chunks.values()) entry.dirtyRevision += 1;
-    scheduleRefresh();
+  const verifier = createRecordVerifier((verified) => {
+    if (!verified.length) return;
+    const pending = new Set<unknown>(verified);
+    let touched = false;
+    // Only the chunk(s) owning the completed envelopes need a recompose; marking
+    // every open chunk caused unrelated chunks to flash/reproject on each key.
+    for (const entry of chunks.values()) {
+      let owns = false;
+      for (const name of ALL_COLLECTIONS) {
+        for (const raw of entry.doc.getMap<unknown>(name).values()) {
+          if (pending.has(raw)) { owns = true; break; }
+        }
+        if (owns) break;
+      }
+      if (owns) {
+        entry.dirtyRevision += 1;
+        touched = true;
+      }
+    }
+    if (touched) scheduleRefresh();
   }, purgeInvalidEntry);
 
   const vectorPayload = (chunk: ChunkKey, doc: Y.Doc): LinkPayload => ({
@@ -414,18 +511,65 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     try {
       const metAt = Math.max(link.connectedAt, entry.openedAt);
       const before = historyKeys(entry.doc, metAt);
-      const verdict = entry.firewall.verify(update, {
-        origin: link,
-        onAcceptedEntry: (env) => verifier.trust(env),
-      });
+      const verdict = entry.firewall.verify(update, { origin: link });
       const added = [...historyKeys(entry.doc, metAt)].filter((id) => !before.has(id));
       trackAddedHistory(chunk, entry, added, link);
       if (!verdict.ok) {
         console.warn('[yjs] 拒绝入站 CRDT 更新', verdict.reason, verdict.detail);
         return;
       }
+      // Trust the actual liveDoc envelope objects (not the shadowDoc copies) so the
+      // first recompose after a remote strike keeps the new state instead of flashing back.
+      for (const { collection, key } of verdict.accepted ?? []) {
+        const raw = entry.doc.getMap<unknown>(collection).get(key);
+        if (isEnvelopeShape(raw)) verifier.trust(raw as SignedEnvelope<unknown>);
+      }
     } catch (err) {
       console.warn('[yjs] 丢弃无法解析的同步数据', err);
+    }
+  };
+
+  /** Memory slices must not smuggle malformed/unknown records into liveDoc; if any entry is
+   * invalid, rebuild a clean update containing only schema/signature-valid known entries. */
+  const sanitizeAbsorbUpdate = (update: Uint8Array): Uint8Array => {
+    const temp = new Y.Doc();
+    try {
+      Y.applyUpdate(temp, update);
+      const known = new Set<string>(CRDT_COLLECTIONS);
+      let mixed = false;
+      for (const name of temp.share.keys()) {
+        if (!known.has(name)) { mixed = true; break; }
+      }
+      if (!mixed) {
+        for (const name of CRDT_COLLECTIONS) {
+          const map = temp.getMap<unknown>(name);
+          for (const [key, raw] of map.entries()) {
+            if (!validateCrdtEntry(name, key, raw, Math.max(Date.now(), (raw as { timestamp?: number })?.timestamp ?? 0)).ok) {
+              mixed = true;
+              break;
+            }
+          }
+          if (mixed) break;
+        }
+      }
+      if (!mixed) return update;
+      const clean = new Y.Doc();
+      // Re-validate everything while copying only known, valid signed entries.
+      for (const name of CRDT_COLLECTIONS) {
+        const map = temp.getMap<unknown>(name);
+        for (const [key, raw] of map.entries()) {
+          if (validateCrdtEntry(name, key, raw, Math.max(Date.now(), (raw as { timestamp?: number })?.timestamp ?? 0)).ok) {
+            clean.getMap(name).set(key, raw);
+          }
+        }
+      }
+      const sanitized = Y.encodeStateAsUpdate(clean);
+      clean.destroy();
+      return sanitized;
+    } catch {
+      return update;
+    } finally {
+      temp.destroy();
     }
   };
 
@@ -433,8 +577,18 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     const entry = chunks.get(chunk);
     if (!entry) return false;
     const env = as.sign(record);
+    const verdict = validateCrdtEntry(name, record.id, env, Math.max(Date.now(), env.timestamp));
+    if (!verdict.ok) {
+      if (name === 'artifacts' || name === 'artifactStates') lastArtifactWriteError = null;
+      console.warn('[yjs] 拒绝本机 CRDT 写入', name, verdict.reason, verdict.detail);
+      return false;
+    }
     verifier.trust(env);
-    return writeCollectionEntry(entry.doc, name, record.id, env, { author: as.peerId });
+    const isArtifactCollection = name === 'artifacts' || name === 'artifactStates';
+    if (!isArtifactCollection) return writeCollectionEntry(entry.doc, name, record.id, env, { author: as.peerId });
+    const result = writeCollectionEntryResult(entry.doc, name, record.id, env, { author: as.peerId, pruneOwn: false });
+    lastArtifactWriteError = result.ok ? null : result.reason;
+    return result.ok;
   };
 
   /** 改动多个区块：已打开的实时同步，未打开的直接落盘，下次到访时随常规对账传播 */
@@ -448,7 +602,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
 
   const collectAllArtifacts = (): SemanticArtifact[] => {
     const merged = new Map<string, SemanticArtifact>();
-    for (const c of chunks.values()) {
+    for (const [, c] of scopedEntries()) {
       for (const a of c.view.artifacts) {
         const prev = merged.get(a.artifactId);
         if (!prev || a.lastMutatedAt >= prev.lastMutatedAt) merged.set(a.artifactId, a);
@@ -458,8 +612,25 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
   };
 
   return {
+    /** Open newly entered chunks before callers finalize hauls/migrations out of the old window. */
+    preloadWindow: (window: readonly ChunkKey[]) => {
+      window.forEach(open);
+    },
+    /** Keep carried artifacts' home chunks open without exposing their unrelated contents to the active window. */
+    setPinnedChunks: (keys: readonly ChunkKey[]) => {
+      const next = new Set(keys);
+      for (const key of next) void open(key);
+      for (const key of [...pinnedChunks]) {
+        if (!next.has(key) && !activeWindow.has(key)) void close(key);
+      }
+      pinnedChunks.clear();
+      next.forEach((key) => pinnedChunks.add(key));
+    },
     setWindow: (window: readonly ChunkKey[]) => {
-      [...chunks.keys()].filter((k) => !window.includes(k)).forEach(close);
+      hasActiveWindow = true;
+      activeWindow.clear();
+      window.forEach((key) => activeWindow.add(key));
+      [...chunks.keys()].filter((k) => !window.includes(k) && !pinnedChunks.has(k)).forEach(close);
       window.forEach(open);
       window.forEach((k) => shareVector(k, links()));
       scheduleRefresh();
@@ -502,12 +673,15 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     view: (chunk: ChunkKey): ChunkView => chunks.get(chunk)?.view ?? EMPTY_VIEW,
     /** 已打开区块的共享文档，世界原住民的工作区存在其中 */
     docOf: (chunk: ChunkKey): Y.Doc | undefined => chunks.get(chunk)?.doc,
-    allProps: (): PlacedProp[] => [...chunks.values()].flatMap((c) => c.view.props),
+    /** Raw winning envelope for one CRDT map key (used by shared-resource settlement guards). */
+    rawEntry: (chunk: ChunkKey, collection: Collection, id: string): unknown =>
+      chunks.get(chunk)?.doc.getMap(collection).get(id),
+    allProps: (): PlacedProp[] => scopedEntries().flatMap(([, c]) => c.view.props),
     allArtifacts: collectAllArtifacts,
-    allGroundItems: (): GroundItemRecord[] => [...chunks.values()].flatMap((c) => c.view.groundItems),
+    allGroundItems: (): GroundItemRecord[] => scopedEntries().flatMap(([, c]) => c.view.groundItems),
     allContainers: (): PhysicalContainer[] => {
       const merged = new Map<string, PhysicalContainer>();
-      for (const c of chunks.values()) {
+      for (const [, c] of scopedEntries()) {
         for (const box of c.view.containers) {
           const prev = merged.get(box.id);
           if (!prev || box.lastMutatedAt >= prev.lastMutatedAt) merged.set(box.id, box);
@@ -515,12 +689,12 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       }
       return [...merged.values()];
     },
-    allIncidents: (): IncidentEvidence[] => [...chunks.values()].flatMap((c) => c.view.incidents),
-    allCrops: (): CropPlotRecord[] => [...chunks.values()].flatMap((c) => c.view.crops),
-    allAnimals: (): AnimalRecord[] => [...chunks.values()].flatMap((c) => c.view.animals),
+    allIncidents: (): IncidentEvidence[] => scopedEntries().flatMap(([, c]) => c.view.incidents),
+    allCrops: (): CropPlotRecord[] => scopedEntries().flatMap(([, c]) => c.view.crops),
+    allAnimals: (): AnimalRecord[] => scopedEntries().flatMap(([, c]) => c.view.animals),
     allRelics: (): MediaRelicMeta[] => {
       const merged = new Map<string, MediaRelicMeta>();
-      for (const c of chunks.values()) {
+      for (const [, c] of scopedEntries()) {
         for (const r of c.view.relics) {
           const prev = merged.get(r.id);
           if (!prev || r.lastTouchedAt >= prev.lastTouchedAt) merged.set(r.id, r);
@@ -530,7 +704,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     },
     allLandmarks: (): SemanticLandmark[] => {
       const merged = new Map<string, SemanticLandmark>();
-      for (const c of chunks.values()) {
+      for (const [, c] of scopedEntries()) {
         for (const lm of c.view.landmarks) {
           const prev = merged.get(lm.id);
           if (!prev) { merged.set(lm.id, lm); continue; }
@@ -628,27 +802,76 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       write(chunk, 'incidents', { ...record, createdAt: record.ts }, as),
     /** 创建者首次落盘写原件；其后以及他人的改动写自己签名的状态记录，绝不重签别人的原件 */
     putArtifact: (chunk: ChunkKey, artifact: SemanticArtifact, as: EnvelopeSigner = signer, attachedClaim?: SignedClaim): boolean => {
-      const isOriginal = as.peerId === artifact.creatorPeerId && !chunks.get(chunk)?.doc.getMap('artifacts').has(artifact.artifactId);
-      if (!isOriginal) return write(chunk, 'artifactStates', toStateRecord(artifact, as.peerId, attachedClaim), as);
+      lastArtifactWriteError = null;
+      // `homeChunk` is authoritative: even if a legacy caller passes the player's current chunk,
+      // state updates still land in the chunk that owns the original/migration record.
+      const home = artifact.homeChunk ?? chunk;
+      const target = chunks.get(home);
+      if (!target) return false;
+      const normalized: SemanticArtifact = artifact.homeChunk === home ? artifact : { ...artifact, homeChunk: home };
+      const isOriginal = as.peerId === normalized.creatorPeerId && !target.doc.getMap('artifacts').has(normalized.artifactId);
+      if (!isOriginal) return write(home, 'artifactStates', toStateRecord(normalized, as.peerId, attachedClaim), as);
       const bounded: SemanticArtifact = {
-        ...artifact,
-        recentWitnesses: artifact.recentWitnesses.slice(-16),
-        historyTail: artifact.historyTail.slice(-5),
+        ...normalized,
+        recentWitnesses: normalized.recentWitnesses.slice(-16),
+        historyTail: normalized.historyTail.slice(-5),
       };
-      return write(chunk, 'artifacts', { ...bounded, id: bounded.artifactId, createdAt: bounded.createdAt }, as);
+      return write(home, 'artifacts', { ...bounded, id: bounded.artifactId, createdAt: bounded.createdAt }, as);
+    },
+    artifactWriteError: (): WriteCollectionEntryError | null => lastArtifactWriteError,
+    /**
+     * P0-5 cross-chunk placement: write a complete signed snapshot into the target chunk,
+     * then mark the origin copy dismantled/migrated. Any failure rolls the target write back.
+     */
+    migrateArtifact: (targetChunk: ChunkKey, artifact: SemanticArtifact, as: EnvelopeSigner = signer): boolean => {
+      const from = homeChunkOf(artifact);
+      if (from === targetChunk || !artifact.pos) return false;
+      const source = chunks.get(from);
+      const target = chunks.get(targetChunk);
+      if (!source || !target) return false;
+      const now = Math.max(Date.now(), artifact.lastMutatedAt || 0, 1);
+      const snapshot: SemanticArtifact = {
+        ...artifact,
+        parentKind: 'chunk_ground',
+        parentId: targetChunk,
+        homeChunk: targetChunk,
+      };
+      const snapshotRecord = toMigrationSnapshotRecord(snapshot, targetChunk, as.peerId, now);
+      const snapshotEnv = as.sign(snapshotRecord);
+      verifier.trust(snapshotEnv);
+      const snapshotWrite = writeCollectionEntryResult(target.doc, 'artifactStates', snapshotRecord.id, snapshotEnv, { author: as.peerId, pruneOwn: false });
+      if (!snapshotWrite.ok) {
+        lastArtifactWriteError = snapshotWrite.reason;
+        return false;
+      }
+      const markerRecord = toMigrationMarkerRecord(artifact, targetChunk, as.peerId, now);
+      const markerEnv = as.sign(markerRecord);
+      verifier.trust(markerEnv);
+      const markerWrite = writeCollectionEntryResult(source.doc, 'artifactStates', markerRecord.id, markerEnv, { author: as.peerId, pruneOwn: false });
+      if (!markerWrite.ok) {
+        lastArtifactWriteError = markerWrite.reason;
+        target.doc.transact(() => {
+          target.doc.getMap('artifactStates').delete(snapshotRecord.id);
+        });
+        return false;
+      }
+      lastArtifactWriteError = null;
+      flushView();
+      return true;
     },
     /**
      * Claim-by-Receipt (P1.2): persist a claim-only `claim_output` state record.
      * Never touches the actor's state snapshot or the artifact's production fields.
      */
     putArtifactClaim: (
-      chunk: ChunkKey,
+      _chunk: ChunkKey,
       artifact: SemanticArtifact,
       batchId: string,
       as: EnvelopeSigner = signer,
       now = Date.now(),
     ): boolean => {
-      const doc = chunks.get(chunk)?.doc;
+      const home = homeChunkOf(artifact);
+      const doc = chunks.get(home)?.doc;
       if (!doc) return false;
       const states = doc.getMap<unknown>('artifactStates');
       const plan = planOutputClaimReceipt({
@@ -662,7 +885,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       doc.transact(() => {
         for (const key of plan.staleKeys) states.delete(key);
       });
-      return write(chunk, 'artifactStates', plan.record, as);
+      return write(home, 'artifactStates', plan.record, as);
     },
     /** Drop redeemed claim receipts for an artifact so the bounded artifactStates map stays clean. */
     pruneArtifactClaims: (chunk: ChunkKey, artifactId: string) => {
@@ -726,8 +949,9 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     /** 载入记忆切片：已打开的区块实时合并并同步给邻居，其余直接落盘 */
     absorb: async (chunk: ChunkKey, update: Uint8Array) => {
       const entry = chunks.get(chunk);
-      if (entry) Y.applyUpdate(entry.doc, update, IMPORT_ORIGIN);
-      else await writeCold(chunk, (doc) => Y.applyUpdate(doc, update), roomId);
+      const safeUpdate = sanitizeAbsorbUpdate(update);
+      if (entry) Y.applyUpdate(entry.doc, safeUpdate, IMPORT_ORIGIN);
+      else await writeCold(chunk, (doc) => Y.applyUpdate(doc, safeUpdate), roomId);
     },
     /** 人在远处时直接落盘，下次到镇中心时随常规对账传播 */
     addDispute: async (chunk: ChunkKey, record: DisputeRecord) => {

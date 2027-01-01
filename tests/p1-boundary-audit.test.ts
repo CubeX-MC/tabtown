@@ -143,7 +143,7 @@ describe('Audit 1: P0 firewall × P1 delta/claim records', () => {
     live.destroy();
   });
 
-  test('artifactStates per-author quota counts both damage state records and claim receipts under the signing author', () => {
+  test('valid artifactStates over the soft author cap merge verbatim; read-side deterministic caps isolate authors', () => {
     expect(COLLECTION_LIMITS.artifactStates.maxPerAuthor).toBe(64);
     const live = new Y.Doc();
     const fill = new Y.Doc();
@@ -157,21 +157,21 @@ describe('Audit 1: P0 firewall × P1 delta/claim records', () => {
     }
     expect(verifyChunkUpdateOnce(live, Y.encodeStateAsUpdate(fill))).toMatchObject({ ok: true, changed: 64 });
 
-    // The 65th artifactStates entry by the same author is a claim receipt → rejected by per-author quota.
+    // The 65th artifactStates entry by the same author is a claim receipt: inbound valid,
+    // because soft caps are enforced at read time rather than by rejecting the partition merge.
     const claimOver = sA.sign(toClaimReceiptRecord(base, createOutputClaim(sA.peerId, 'out:wall_0:batch-1', 500, 'claim-over')));
     const overDoc = new Y.Doc();
     overDoc.getMap('artifactStates').set(claimOver.payload.id, claimOver);
     const over = verifyChunkUpdateOnce(live, Y.encodeStateAsUpdate(overDoc));
-    expect(over).toMatchObject({ ok: false, reason: 'quota' });
-    expect(over.detail).toContain('artifactStates:author');
-    expect(live.getMap('artifactStates').size).toBe(64);
+    expect(over).toMatchObject({ ok: true, changed: 1 });
+    expect(live.getMap('artifactStates').size).toBe(65);
 
     // A different author still has headroom (quota is per author, not global starvation).
     const claimOther = sD.sign(toClaimReceiptRecord(base, createOutputClaim(sD.peerId, 'out:wall_0:batch-1', 600, 'claim-other')));
     const otherDoc = new Y.Doc();
     otherDoc.getMap('artifactStates').set(claimOther.payload.id, claimOther);
     expect(verifyChunkUpdateOnce(live, Y.encodeStateAsUpdate(otherDoc))).toMatchObject({ ok: true, changed: 1 });
-    expect(live.getMap('artifactStates').size).toBe(65);
+    expect(live.getMap('artifactStates').size).toBe(66);
     fill.destroy();
     overDoc.destroy();
     otherDoc.destroy();

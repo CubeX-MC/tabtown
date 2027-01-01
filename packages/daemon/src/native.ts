@@ -2,7 +2,7 @@ import * as Y from 'yjs';
 import {
   createNativeRegistry, createRentalEngine, createSponsorDesk, escapeUntrustedWorldText, issueCoreClaim, issueSponsorClaim,
   MAX_NATIVE_STATE_B64,
-  nativeIdOf, pruneMoved, readNativeDoc, roomyChunk, shiftPos, writeNativeDoc, NATIVE_MAP,
+  nativeIdOf, pruneMoved, readNativeDoc, roomyChunk, shiftPos, writeNativeDoc, NATIVE_MAP, SPONSOR_MAP,
   type ChunkKey, type ComputeRentalConfig, type CoreSignedClaim, type EnvelopeSigner, type NativeClaimRedeemPayload,
   type NativeGenesisPayload, type NativeId, type NativeLeaseBidPayload, type NativeRecord, type NativeSwarmHarness, type NativeTickCommitPayload,
   type PeerId, type NativeSensoryContext, type PromptMessage, type SignedEnvelope, type StorageAdapter, type TransportAdapter, type Vec3,
@@ -52,7 +52,7 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
   const registry = createNativeRegistry(now);
   const fallbackDocs = new Map<ChunkKey, Y.Doc>();
   const borrowedChunks = new Set<ChunkKey>();
-  const requested = new Map<ChunkKey, number>();
+  const requested = new Map<string, number>();
   let lastBeaconAt = 0;
 
   const docOf = (chunk: ChunkKey): Y.Doc => {
@@ -68,15 +68,30 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
   const hasExistingDoc = (chunk: ChunkKey): boolean =>
     opts.hasDoc ? opts.hasDoc(chunk) : Boolean(opts.docOf) && borrowedChunks.has(chunk) || fallbackDocs.has(chunk);
   const applyState = (chunk: ChunkKey, update: string) => {
+    const temp = new Y.Doc();
     try {
+      Y.applyUpdate(temp, Buffer.from(update, 'base64'));
+      // Decode/validate in a temporary doc; known native maps only, unknown collections ignored.
+      readNativeDoc(temp, registry);
+      const validIds = new Set<string>();
+      for (const [key, record] of temp.getMap<NativeRecord>(NATIVE_MAP).entries()) {
+        if (registry.recordOf(key as NativeId) && record?.state?.nativeId === key) validIds.add(key);
+      }
+      for (const claim of temp.getMap<CoreSignedClaim>(SPONSOR_MAP).values()) {
+        const beneficiary = claim?.terms?.beneficiaryPeerId;
+        if (typeof beneficiary !== 'string') continue;
+        if (registry.sponsorsOf(beneficiary as NativeId).some((c) => c.signature === claim.signature)) validIds.add(beneficiary);
+      }
+      if (!validIds.size) return;
       const doc = docOf(chunk);
-      Y.applyUpdate(doc, Buffer.from(update, 'base64'));
-      readNativeDoc(doc, registry);
+      for (const id of validIds) writeNativeDoc(doc, registry, id as NativeId);
       // Repair our own replica if the peer's copy carried something we reject.
       pruneMoved(doc, chunk, registry);
       for (const s of registry.list(chunk)) writeNativeDoc(doc, registry, s.nativeId);
     } catch {
       // A malformed update from a stranger is dropped; our replica is unchanged.
+    } finally {
+      temp.destroy();
     }
   };
 
@@ -150,8 +165,9 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
   });
 
   const requestChunk = (chunk: ChunkKey, from: PeerId) => {
-    if (now() - (requested.get(chunk) ?? 0) < BEACON_MS) return;
-    requested.set(chunk, now());
+    const key = `${chunk}|${from}`;
+    if (now() - (requested.get(key) ?? 0) < BEACON_MS) return;
+    requested.set(key, now());
     send({ type: 'native_doc_request', chunk }, from);
   };
 
@@ -229,9 +245,16 @@ export const createNativeHost = async (opts: NativeHostOptions) => {
           if (doc?.getMap(NATIVE_MAP).size) send({ type: 'native_doc_state', chunk: p.chunk, update: encode(doc) }, from);
           return true;
         }
-        case 'native_doc_state':
-          if (p.chunk && typeof p.update === 'string' && p.update.length <= MAX_NATIVE_STATE_B64) applyState(p.chunk, p.update);
+        case 'native_doc_state': {
+          if (!p.chunk || typeof p.update !== 'string' || p.update.length > MAX_NATIVE_STATE_B64) return true;
+          // Only accept a one-shot reply to our own request to this exact peer.
+          const key = `${p.chunk}|${from}`;
+          const requestedAt = requested.get(key);
+          if (requestedAt === undefined || now() - requestedAt > BEACON_MS) return true;
+          requested.delete(key);
+          applyState(p.chunk, p.update);
           return true;
+        }
         case 'claim_transfer':
           if (p.claim?.terms?.claimId?.startsWith(REWARD_PREFIX) && p.claim.terms.beneficiaryPeerId === signer.peerId) engine.noteRedeemed();
           return false; // the citizen still files it among held claims

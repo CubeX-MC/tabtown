@@ -145,7 +145,7 @@ export const ground = (geometry: THREE.BufferGeometry): THREE.BufferGeometry => 
   return shade(geometry, (i) => 0.7 + 0.3 * Math.min(1, Math.max(0, at.getY(i)) / GROUNDING_M));
 };
 
-const surface = () => new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 6, specular: new THREE.Color('#1c1814') });
+export const surface = () => new THREE.MeshPhongMaterial({ vertexColors: true, shininess: 6, specular: new THREE.Color('#1c1814') });
 /** 角色与小物件共用材质：颜色全部来自顶点色 */
 export const flatMaterial = breathe(surface(), { look: 'matter' });
 const faceted = () => Object.assign(surface(), { flatShading: true });

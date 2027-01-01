@@ -6,6 +6,7 @@ import {
   isHaulLease,
   isHaulLeaseActive,
   refreshHaulLease,
+  renewHaulLeaseOnReceipt,
 } from '../packages/core/src/protocol/haulLease';
 import { isLinkPayload } from '../packages/core/src/protocol/validator';
 import type { HaulLease } from '../packages/core/src/protocol/types';
@@ -92,14 +93,14 @@ describe('P1.3 lease authority for haul_pose / finish_haul / start_haul', () => 
     expect(evaluateHaulLease({ kind: 'finish_haul', sender: A, now: NOW, session, lease: haulLease })).toEqual({ ok: true });
   });
 
-  test('expired leases reject haul_pose / finish_haul until refreshed by a valid leader packet', () => {
+  test('expired same-session leader pose resumes with renewOnly and finish stays acceptable', () => {
     const { leaderId, haulLease } = makeSession();
     const session = { leaderId, haulLease };
     const expiredAt = NOW + HAUL_LEASE_TTL_MS;
     expect(evaluateHaulLease({
       kind: 'haul_pose', sender: A, now: expiredAt, session, lease: haulLease, announcedLeaderId: A,
-    })).toEqual({ ok: false, reason: 'lease_expired' });
-    expect(evaluateHaulLease({ kind: 'finish_haul', sender: A, now: expiredAt, session, lease: haulLease })).toEqual({ ok: false, reason: 'lease_expired' });
+    })).toEqual({ ok: true, renewOnly: true });
+    expect(evaluateHaulLease({ kind: 'finish_haul', sender: A, now: expiredAt, session, lease: haulLease })).toEqual({ ok: true });
     // Refresh from a valid in-window pose keeps leadership alive.
     const refreshed = refreshHaulLease(haulLease, NOW + 1_000);
     expect(evaluateHaulLease({
@@ -115,6 +116,41 @@ describe('P1.3 lease authority for haul_pose / finish_haul / start_haul', () => 
     expect(evaluateHaulLease({
       kind: 'haul_pose', sender: A, now: NOW, session, lease: { ...haulLease, leaderId: B }, announcedLeaderId: A,
     })).toEqual({ ok: false, reason: 'lease_mismatch' });
+  });
+
+  test('receiver-local receipt time governs expiry regardless of sender/receiver clock skew', () => {
+    const senderLease = createHaulLease('skewed-haul', A, 1_000);
+    // Sender clock is far behind the receiver; the wire expiresAt already looks ancient locally.
+    const receivedAt = 1_000_000;
+    const localLease = renewHaulLeaseOnReceipt(senderLease, receivedAt);
+    expect(localLease.expiresAt).toBe(receivedAt + HAUL_LEASE_TTL_MS);
+    const session = { leaderId: A, haulLease: localLease };
+    expect(evaluateHaulLease({
+      kind: 'haul_pose', sender: A, now: receivedAt + 100, session, lease: senderLease, announcedLeaderId: A,
+    })).toEqual({ ok: true });
+    // After the receiver-local TTL lapses, the same session/leader may resume (renewOnly),
+    // and finish is accepted without needing an updated session.
+    expect(evaluateHaulLease({
+      kind: 'haul_pose', sender: A, now: receivedAt + HAUL_LEASE_TTL_MS + 1, session, lease: senderLease, announcedLeaderId: A,
+    })).toEqual({ ok: true, renewOnly: true });
+    expect(evaluateHaulLease({ kind: 'finish_haul', sender: A, now: receivedAt + HAUL_LEASE_TTL_MS + 1, session, lease: senderLease }))
+      .toEqual({ ok: true });
+    // A fresh receiver-local renewal restores active poses.
+    const renewed = renewHaulLeaseOnReceipt(localLease, receivedAt + HAUL_LEASE_TTL_MS + 1);
+    expect(evaluateHaulLease({
+      kind: 'haul_pose', sender: A, now: receivedAt + HAUL_LEASE_TTL_MS + 2,
+      session: { leaderId: A, haulLease: renewed }, lease: senderLease, announcedLeaderId: A,
+    })).toEqual({ ok: true });
+    // A valid leader finish is accepted even after the receiver swept the session.
+    expect(evaluateHaulLease({
+      kind: 'finish_haul', sender: A, now: receivedAt + HAUL_LEASE_TTL_MS + 2,
+      session: null, lease: senderLease,
+    })).toEqual({ ok: true });
+    // ...but an unrelated peer cannot finish using the leader's lease.
+    expect(evaluateHaulLease({
+      kind: 'finish_haul', sender: B, now: receivedAt + HAUL_LEASE_TTL_MS + 2,
+      session: null, lease: senderLease,
+    })).toEqual({ ok: false, reason: 'not_leader' });
   });
 
   test('a new start_haul cannot overwrite an unexpired lease; takeover succeeds after expiry', () => {

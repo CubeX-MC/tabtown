@@ -22,6 +22,7 @@ import { resolveCrosshairTarget, type CrosshairActorInput, type CrosshairTarget,
 import { clampOverviewAltitude, clampOverviewPitch, formatDirectArtifactHint, OVERVIEW_Y_MAX, OVERVIEW_Y_MIN } from './directActions';
 import { pointer } from './pointer';
 import { heightAt } from './relief';
+import { air } from './atmosphere';
 
 const MARKER_MS = 500;
 const ISO_DIST_MIN = 18;
@@ -187,6 +188,7 @@ export const PlayerController = () => {
     const { right = 0, forward = 0, isRunning = false, isSpaceHeld = false, isShiftHeld = false } = keyboard.current?.read() ?? {};
 
     if (cameraMode === 'overview') {
+      air.focus.value.w = 0;
       if (!wasOverview.current) {
         wasOverview.current = true;
         observerPos.current.set(
@@ -257,6 +259,7 @@ export const PlayerController = () => {
         camera.updateProjectionMatrix();
       }
       camera.lookAt(targetX, targetY, targetZ);
+      air.focus.value.set(targetX, targetY, targetZ, 1);
       pointer.crosshair = null;
       pointer.crosshairHint = '';
       if (marker.current) marker.current.visible = performance.now() < markerUntil.current;

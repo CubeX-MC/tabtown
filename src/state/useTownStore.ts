@@ -269,6 +269,8 @@ export interface TownState {
   stationModalId: string | null;
   activeHauls: HaulSession[];
   hiddenArtifactIds: string[];
+  /** Unified removed set: destroyed/dismantled artifacts + locally hidden artifacts. */
+  removedArtifactIds: string[];
   inventory: ActorInventory;
   groundItems: GroundItemRecord[];
   containers: PhysicalContainer[];
@@ -412,6 +414,7 @@ export const useTownStore = create<TownState>(() => ({
   stationModalId: null,
   activeHauls: [],
   hiddenArtifactIds: [],
+  removedArtifactIds: [],
   inventory: emptyInventory(BACKPACK_SLOTS),
   groundItems: [],
   containers: [],

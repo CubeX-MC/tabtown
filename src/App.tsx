@@ -61,6 +61,7 @@ const adoptDeviceCode = async (current: Identity): Promise<Identity> => {
 export const App = () => {
   const [town, setTown] = useState<TownClient | null>(null);
   const leaseRef = useRef<TabLeaseHandle | null>(null);
+  const clientRef = useRef<TownClient | null>(null);
   const status = useTownStore((s) => s.status);
   const error = useTownStore((s) => s.error);
 
@@ -110,6 +111,7 @@ export const App = () => {
       const turn = [...dedupedTurn.values()];
       if (isDisposed) return;
       client = createTownClient(identity, mergedRelays, { mutes, reputation, isSeeding: isSeeding === true, delegation, devices, device: sessionDeviceId(), turn, materials, claims, sovereign, sovereignKeyPeerId, playerState, ...(roomId && { roomId }) });
+      clientRef.current = client;
       window.__town = client;
       setTown(client);
     };
@@ -121,6 +123,7 @@ export const App = () => {
       isDisposed = true;
       leaseRef.current?.close();
       leaseRef.current = null;
+      clientRef.current = null;
       void client?.close();
     };
   }, []);
@@ -141,8 +144,17 @@ export const App = () => {
       <HudOverlay />
       {perfEnabled() && <PerfHud />}
       <TabLeaseModal
-        onTakeOver={() => leaseRef.current?.takeOver()}
-        onWatchObserver={() => leaseRef.current?.release()}
+        onTakeOver={() => {
+          void (async () => {
+            await clientRef.current?.prepareLeaseReacquire?.();
+            leaseRef.current?.takeOver();
+            patchTown({ tabLeaseMode: 'active' });
+          })();
+        }}
+        onWatchObserver={() => {
+          leaseRef.current?.release();
+          patchTown({ tabLeaseMode: 'observer', cameraMode: 'overview', viewMode: 'observer', isFirstPerson: false });
+        }}
         onJoinGuest={() => {
           const url = new URL(window.location.href);
           url.searchParams.set('guest', '1');

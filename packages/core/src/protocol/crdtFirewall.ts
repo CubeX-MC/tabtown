@@ -14,9 +14,13 @@ import { isArtifactRecordFromFuture, isArtifactStateRecord } from './artifactSyn
 import {
   collectionEntryAuthor,
   collectionEntryTimestamp,
+  isProtectedTombstone,
   writeCollectionEntry,
+  writeCollectionEntryResult,
   type CrdtCollectionName,
+  type WriteCollectionEntryError,
   type WriteCollectionEntryOptions,
+  type WriteCollectionEntryResult,
 } from './crdtQuota.js';
 import {
   isActivationRecord,
@@ -40,8 +44,8 @@ import { NATIVE_SERVICE_KIND } from './v2_2.js';
  * entries are schema/signature/quota checked before the live merge. The
  * tests for one-shot semantics build and destroy an ephemeral firewall.
  */
-export { collectionEntryAuthor, collectionEntryTimestamp, writeCollectionEntry };
-export type { CrdtCollectionName, WriteCollectionEntryOptions };
+export { collectionEntryAuthor, collectionEntryTimestamp, isProtectedTombstone, writeCollectionEntry, writeCollectionEntryResult };
+export type { CrdtCollectionName, WriteCollectionEntryError, WriteCollectionEntryOptions, WriteCollectionEntryResult };
 
 export type IncomingCrdtRejectReason =
   | 'invalid-update'
@@ -222,20 +226,17 @@ const validateEntry = (
   return { ok: true, author: raw.senderPeerId, envelope: raw };
 };
 
+/** Shared pre-write validation for local CRDT writes (signature/schema/author/clock). */
+export const validateCrdtEntry = (
+  collection: CrdtCollectionName,
+  key: string,
+  raw: unknown,
+  now = Date.now(),
+  maxFutureMs = MAX_FUTURE_MS,
+) => validateEntry(collection, key, raw, now, maxFutureMs);
+
 const INCOMING_ORIGIN = Symbol('chunk-firewall-incoming');
 const SHADOW_SYNC_ORIGIN = Symbol('chunk-firewall-sync');
-
-interface CollectionIndex {
-  authoredTotal: number;
-  perAuthor: Map<PeerId, number>;
-  keyAuthor: Map<string, PeerId>;
-}
-
-const emptyIndex = (): CollectionIndex => ({
-  authoredTotal: 0,
-  perAuthor: new Map(),
-  keyAuthor: new Map(),
-});
 
 /**
  * Stateful per-chunk firewall backed by a long-lived shadow document.
@@ -250,7 +251,6 @@ export class ChunkFirewall {
   readonly liveDoc: Y.Doc;
   shadowDoc: Y.Doc;
   private readonly options: Pick<VerifyIncomingChunkUpdateOptions, 'now' | 'maxFutureMs'>;
-  private readonly indexes = new Map<CrdtCollectionName, CollectionIndex>();
   private mapObservers: Array<{ map: Y.Map<unknown>; observer: (event: Y.YMapEvent<unknown>) => void }> = [];
   private collected = new Map<CrdtCollectionName, Set<string>>();
   private suppressedLiveOrigins: Array<{ origin: unknown }> = [];
@@ -265,7 +265,6 @@ export class ChunkFirewall {
   ) {
     this.liveDoc = liveDoc;
     this.options = options;
-    for (const collection of CRDT_COLLECTIONS) this.indexes.set(collection, emptyIndex());
     this.shadowDoc = new Y.Doc();
     this.attachObservers(this.shadowDoc);
     this.liveDoc.on('update', this.onLiveUpdate);
@@ -304,48 +303,9 @@ export class ChunkFirewall {
           }
           for (const key of event.keysChanged) changed.add(key);
         }
-        this.updateIndexForKeys(collection, event.keysChanged);
       };
       map.observe(observer);
       this.mapObservers.push({ map, observer });
-    }
-  }
-
-  private updateIndexForKeys(collection: CrdtCollectionName, keys: Iterable<string>): void {
-    const index = this.indexes.get(collection);
-    if (!index) return;
-    const map = this.shadowDoc.getMap<unknown>(collection);
-    for (const key of keys) {
-      const previousAuthor = index.keyAuthor.get(key);
-      if (previousAuthor) {
-        index.keyAuthor.delete(key);
-        index.authoredTotal -= 1;
-        const next = (index.perAuthor.get(previousAuthor) ?? 0) - 1;
-        if (next <= 0) index.perAuthor.delete(previousAuthor);
-        else index.perAuthor.set(previousAuthor, next);
-      }
-      const raw = map.get(key);
-      if (raw === undefined) continue;
-      const author = collectionEntryAuthor(collection, raw);
-      if (!author) continue;
-      index.keyAuthor.set(key, author);
-      index.authoredTotal += 1;
-      index.perAuthor.set(author, (index.perAuthor.get(author) ?? 0) + 1);
-    }
-  }
-
-  private rebuildIndexes(): void {
-    for (const collection of CRDT_COLLECTIONS) {
-      const index = emptyIndex();
-      const map = this.shadowDoc.getMap<unknown>(collection);
-      for (const [key, raw] of map.entries()) {
-        const author = collectionEntryAuthor(collection, raw);
-        if (!author) continue;
-        index.keyAuthor.set(key, author);
-        index.authoredTotal += 1;
-        index.perAuthor.set(author, (index.perAuthor.get(author) ?? 0) + 1);
-      }
-      this.indexes.set(collection, index);
     }
   }
 
@@ -358,7 +318,6 @@ export class ChunkFirewall {
     try {
       Y.applyUpdate(shadow, Y.encodeStateAsUpdate(this.liveDoc), SHADOW_SYNC_ORIGIN);
       this.shadowDoc = shadow;
-      this.rebuildIndexes();
       this.dirtyState = false;
       this.collected.clear();
     } catch (err) {
@@ -424,7 +383,7 @@ export class ChunkFirewall {
       const shadowMap = this.shadowDoc.getMap<unknown>(collection);
       for (const key of changedKeys) {
         const value = shadowMap.get(key);
-        if (value === undefined) continue; // deletion is allowed and already indexed
+        if (value === undefined) continue; // deletion is allowed
         const verdict = validateEntry(collection, key, value, now, maxFutureMs);
         if (!verdict.ok) {
           firstInvalid ??= { reason: verdict.reason, detail: verdict.detail };
@@ -434,42 +393,36 @@ export class ChunkFirewall {
       }
     }
 
-    // Quota checks are O(changed entries + touched authors) via incremental indexes,
-    // never a full collection scan on the normal path.
-    for (const entry of accepted) {
-      const limit = COLLECTION_LIMITS[entry.collection];
-      const index = this.indexes.get(entry.collection)!;
-      if (index.authoredTotal > limit.maxTotal) {
+    if (firstInvalid) {
+      this.dirtyState = true;
+      return {
+        ok: false,
+        reason: firstInvalid.reason,
+        detail: firstInvalid.detail,
+        changed: 0,
+      };
+    }
+
+    // Soft per-author/total caps are enforced at read/compose time. Only a generous
+    // hard ceiling stays here to stop memory-abuse batches; a legal signed batch is
+    // applied verbatim so the sender's Yjs clock remains intact across partitions.
+    for (const collection of CRDT_COLLECTIONS) {
+      const limit = COLLECTION_LIMITS[collection];
+      const hardCap = Math.max(1024, limit.maxTotal * 8);
+      const mapSize = this.shadowDoc.getMap(collection).size;
+      const changedCount = changedByCollection.get(collection)?.size ?? 0;
+      if (mapSize > hardCap || changedCount > hardCap) {
         this.dirtyState = true;
-        return { ok: false, reason: 'quota', detail: `${entry.collection}:total:${index.authoredTotal}>${limit.maxTotal}` };
-      }
-      const authored = index.perAuthor.get(entry.author) ?? 0;
-      if (authored > limit.maxPerAuthor) {
-        this.dirtyState = true;
-        return { ok: false, reason: 'quota', detail: `${entry.collection}:author:${entry.author.slice(0, 12)}:${authored}>${limit.maxPerAuthor}` };
+        return {
+          ok: false,
+          reason: 'quota',
+          detail: `${collection}:dos_hard_cap:${Math.max(mapSize, changedCount)}>${hardCap}`,
+        };
       }
     }
 
     for (const entry of accepted) {
       if (entry.envelope) verifyOptions.onAcceptedEntry?.(entry.envelope, entry.collection, entry.key);
-    }
-
-    if (firstInvalid) {
-      this.dirtyState = true;
-      const sanitized = accepted.map(({ collection, key, value }) => ({ collection, key, value }));
-      if (verifyOptions.apply !== false && sanitized.length > 0) {
-        this.liveDoc.transact(() => {
-          for (const entry of sanitized) this.liveDoc.getMap(entry.collection).set(entry.key, entry.value);
-        }, verifyOptions.origin);
-      }
-      return {
-        ok: false,
-        reason: firstInvalid.reason,
-        detail: firstInvalid.detail,
-        changed: sanitized.length,
-        salvaged: sanitized.length > 0,
-        ...(sanitized.length > 0 ? { accepted: sanitized } : {}),
-      };
     }
 
     if (verifyOptions.apply !== false) {
@@ -485,7 +438,13 @@ export class ChunkFirewall {
         if (index >= 0) this.suppressedLiveOrigins.splice(index, 1);
       }
     }
-    return { ok: true, changed: accepted.length };
+    return {
+      ok: true,
+      changed: accepted.length,
+      ...(accepted.length > 0
+        ? { accepted: accepted.map(({ collection, key, value }) => ({ collection, key, value })) }
+        : {}),
+    };
   }
 
   destroy(): void {
@@ -493,7 +452,6 @@ export class ChunkFirewall {
     this.destroyed = true;
     this.liveDoc.off('update', this.onLiveUpdate);
     this.mapObservers = [];
-    this.indexes.clear();
     this.collected.clear();
     this.suppressedLiveOrigins = [];
     this.shadowDoc.destroy();

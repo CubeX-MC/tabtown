@@ -37,6 +37,8 @@ export * from './protocol/crdtFirewall.js';
 export * from './protocol/artifactSync.js';
 export * from './protocol/artifactView.js';
 export * from './protocol/artifactClaims.js';
+export * from './protocol/sharedResource.js';
+export * from './protocol/readCaps.js';
 export * from './protocol/artifactMutate.js';
 export * from './protocol/outputClaimFlow.js';
 export * from './protocol/haulLease.js';

@@ -35,6 +35,16 @@ export const refreshHaulLease = (
   ttlMs: number = HAUL_LEASE_TTL_MS,
 ): HaulLease => ({ ...lease, expiresAt: now + Math.max(1, ttlMs) });
 
+/**
+ * Receiver-side renewal: lease expiry is measured from the local receipt time,
+ * never from the sender's wall clock. This makes hauling immune to clock skew.
+ */
+export const renewHaulLeaseOnReceipt = (
+  lease: HaulLease,
+  receivedAt: number,
+  ttlMs: number = HAUL_LEASE_TTL_MS,
+): HaulLease => ({ ...lease, expiresAt: receivedAt + Math.max(1, ttlMs) });
+
 export const isHaulLeaseActive = (lease: HaulLease | undefined | null, now: number): boolean =>
   !!lease && isHaulLease(lease) && now < lease.expiresAt;
 
@@ -59,10 +69,13 @@ export type HaulLeaseRejection =
   | 'lease_expired'
   | 'lease_mismatch';
 
-export type HaulLeaseVerdict = { ok: true } | { ok: false; reason: HaulLeaseRejection };
+export type HaulLeaseVerdict =
+  | { ok: true; renewOnly?: boolean }
+  | { ok: false; reason: HaulLeaseRejection };
 
 export const evaluateHaulLease = (input: HaulLeaseContext): HaulLeaseVerdict => {
   const session = input.session ?? null;
+  const lease = input.lease ?? null;
 
   if (input.kind === 'start_haul') {
     // A new haul request must not overwrite an unexpired lease; takeover waits for expiry.
@@ -71,7 +84,16 @@ export const evaluateHaulLease = (input: HaulLeaseContext): HaulLeaseVerdict => 
     }
     return { ok: true };
   }
-  if (!session) return { ok: false, reason: 'no_session' };
+  if (!session) {
+    // Another peer's session may already have expired and been cleaned up locally.
+    // A valid leader's finish is still accepted so the artifact never gets stuck in limbo.
+    if (input.kind === 'finish_haul') {
+      if (!lease || !isHaulLease(lease)) return { ok: false, reason: 'no_session' };
+      if (lease.leaderId !== input.sender) return { ok: false, reason: 'not_leader' };
+      return { ok: true };
+    }
+    return { ok: false, reason: 'no_session' };
+  }
   if (input.kind === 'haul_pose' && (input.announcedLeaderId !== input.sender || session.leaderId !== input.sender)) {
     return { ok: false, reason: 'not_leader' };
   }
@@ -81,7 +103,6 @@ export const evaluateHaulLease = (input: HaulLeaseContext): HaulLeaseVerdict => 
   const sessionLease = session.haulLease;
   // P5 clean break: every haul session owns a lease and every haul packet must carry the
   // matching lease. Missing/malformed leases and lease-less sessions are rejected outright.
-  const lease = input.lease ?? null;
   if (!sessionLease || !isHaulLease(sessionLease)) return { ok: false, reason: 'lease_mismatch' };
   if (!lease || !isHaulLease(lease)) return { ok: false, reason: 'lease_mismatch' };
   if (lease.leaderId !== session.leaderId || lease.sessionId !== sessionLease.sessionId) {
@@ -90,12 +111,14 @@ export const evaluateHaulLease = (input: HaulLeaseContext): HaulLeaseVerdict => 
   const sessionActive = isHaulLeaseActive(sessionLease, input.now);
 
   if (input.kind === 'haul_pose') {
-    if (!sessionActive || input.now >= lease.expiresAt) return { ok: false, reason: 'lease_expired' };
+    // Same sessionId + leader may resume after a short stall. The resuming pose only
+    // renews the receiver-local lease; another in-lease pose is needed before moving.
+    if (!sessionActive) return { ok: true, renewOnly: true };
     return { ok: true };
   }
 
   if (input.kind === 'finish_haul') {
-    if (!sessionActive || input.now >= lease.expiresAt) return { ok: false, reason: 'lease_expired' };
+    // Finishing is idempotent and safe even after the lease lapsed or was swept locally.
     return { ok: true };
   }
 

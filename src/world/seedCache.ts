@@ -12,7 +12,10 @@ const seedCache = new Map<ChunkKey, readonly SemanticArtifact[]>();
 export const cachedSeedArtifacts = (chunk: ChunkKey): readonly SemanticArtifact[] => {
   const hit = seedCache.get(chunk);
   if (hit) return hit;
-  const seeds = generateAllSeedArtifacts(chunk, new Set()).map((artifact) => (artifact.physics ? artifact : withResolvedPhysics(artifact)));
+  const seeds = generateAllSeedArtifacts(chunk, new Set()).map((artifact) => {
+    const withHome = artifact.homeChunk ? artifact : { ...artifact, homeChunk: chunk };
+    return withHome.physics ? withHome : withResolvedPhysics(withHome);
+  });
   seedCache.set(chunk, seeds);
   return seeds;
 };

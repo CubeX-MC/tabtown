@@ -467,6 +467,7 @@ export const isSemanticArtifact = (v: unknown): v is SemanticArtifact => {
   return (
     !!a && isId(a.artifactId) && isArtifactMeta(a as Record<string, unknown>) && (a.microGeo === undefined || isWireMicroGeometry(a.microGeo)) && isStr(a.name, 32, 1) && isStr(a.stateText, 120) &&
     (a.parentKind === 'prop' || a.parentKind === 'chunk_ground' || a.parentKind === 'actor_inventory') &&
+    (a.homeChunk === undefined || isChunkKey(a.homeChunk)) &&
     isId(a.parentId) && (a.pos === undefined || isVec3(a.pos)) &&
     isPeerId(a.creatorPeerId) && isPeerId(a.holderPeerId) &&
     (a.accessRule === 'public' || a.accessRule === 'holder_only' || a.accessRule === 'claim_gated' || a.accessRule === 'trust_gated') &&

@@ -7,16 +7,20 @@ import { patchTown, useTownStore } from '../state/useTownStore';
 import type { ChunkKey, SemanticArtifact } from '../types/protocol';
 import { chunkAt, chunkCenter } from '../types/world';
 import { house, library, type Parts } from './buildings';
+import { breathe } from './atmosphere';
 import { BoundedLruCache } from './boundedCache';
-import { glowMaterial, mergeParts } from './geometry';
+import { glowMaterial, mergeParts, surface } from './geometry';
 import { useBuildingHaulTransform } from './haulAnimator';
 import { layoutOf, type LayoutItem } from './layout';
 import { buildingsOfChunk } from './townBuildings';
 
-const WEAR_MAT_FULL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#ffffff' });
-const WEAR_MAT_WORN = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#c8b8a4' });
-const WEAR_MAT_CRIT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#6a5848' });
-const wearMaterial = (tier: number): THREE.MeshStandardMaterial => (tier === 2 ? WEAR_MAT_CRIT : tier === 1 ? WEAR_MAT_WORN : WEAR_MAT_FULL);
+export const WEAR_MAT_FULL = breathe(surface(), { isSeeThrough: true, look: 'matter' });
+WEAR_MAT_FULL.color.set('#ffffff');
+export const WEAR_MAT_WORN = breathe(surface(), { isSeeThrough: true, look: 'matter' });
+WEAR_MAT_WORN.color.set('#c8b8a4');
+export const WEAR_MAT_CRIT = breathe(surface(), { isSeeThrough: true, look: 'matter' });
+WEAR_MAT_CRIT.color.set('#6a5848');
+const wearMaterial = (tier: number): THREE.MeshPhongMaterial => (tier === 2 ? WEAR_MAT_CRIT : tier === 1 ? WEAR_MAT_WORN : WEAR_MAT_FULL);
 
 interface BuildingGeometry { solid: THREE.BufferGeometry; glow: THREE.BufferGeometry | null; }
 /**
@@ -194,6 +198,8 @@ const transformedClone = (geometry: THREE.BufferGeometry, x: number, z: number, 
 
 export const BuildingsLayer = () => {
   const windowKeys = useTownStore((s) => s.window);
+  const removedIds = useTownStore((s) => s.removedArtifactIds);
+  const removedSet = useMemo(() => new Set(removedIds), [removedIds]);
   // 只订阅建筑相关字段的签名，避免任何非建筑 artifact 变化都触发整层重渲染
   const buildingSig = useTownStore((s) => {
     let sig = '';
@@ -220,6 +226,7 @@ export const BuildingsLayer = () => {
       for (const building of buildingsOfChunk(chunk)) {
         const artifactId = `bldg_${building.id}`;
         registryIds.add(artifactId);
+        if (removedSet.has(artifactId)) continue;
         const artifact = artifactMap.get(artifactId);
         if (artifact && (artifact.dismantled || resolveArtifactPhysics(artifact).durability <= 0)) continue;
         if (haulingSet.has(artifactId)) {
@@ -247,6 +254,7 @@ export const BuildingsLayer = () => {
     }
     for (const artifact of artifacts) {
       if (!artifact.pos || !isLiveArtifact(artifact) || classifyArtifactRenderer(artifact) !== 'buildings') continue;
+      if (removedSet.has(artifact.artifactId)) continue;
       if (registryIds.has(artifact.artifactId) || !windowKeys.includes(chunkAt(artifact.pos))) continue;
       if (haulingSet.has(artifact.artifactId)) { loneExtra.push(artifact.artifactId); continue; }
       const geo = genericBuildingGeometryOf(artifact);
@@ -302,7 +310,7 @@ export const BuildingsLayer = () => {
       }
     }
     return { batches: built, individual: lone, extraIndividual: loneExtra };
-  }, [windowKeys, buildingSig, haulingSet]);
+  }, [windowKeys, buildingSig, haulingSet, removedSet]);
 
   return (
     <group>

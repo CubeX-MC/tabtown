@@ -69,7 +69,7 @@ describe('P0.1 inbound CRDT firewall', () => {
     live.destroy();
   });
 
-  test('salvages clean entries from a mixed batch while dropping invalid and unsigned entries', () => {
+  test('rejects a mixed batch wholesale without letting valid entries leak into the live document', () => {
     const author = createSigner(generateSecretKeyHex());
     const live = new Y.Doc();
     const good = author.sign(makeProp(author.peerId, 3));
@@ -78,22 +78,22 @@ describe('P0.1 inbound CRDT firewall', () => {
     batch.getMap('props').set(good.payload.id, good);
     batch.getMap('props').set(badProp.id, author.sign(badProp));
 
-    expect(verifyChunkUpdateOnce(live, encodeDoc(batch))).toMatchObject({ ok: false, reason: 'shape', salvaged: true, changed: 1 });
-    expect(live.getMap('props').size).toBe(1);
-    expect(live.getMap('props').has(good.payload.id)).toBe(true);
+    expect(verifyChunkUpdateOnce(live, encodeDoc(batch))).toMatchObject({ ok: false, reason: 'shape', changed: 0 });
+    expect(live.getMap('props').size).toBe(0);
+    expect(live.getMap('props').has(good.payload.id)).toBe(false);
     expect(live.getMap('props').has(badProp.id)).toBe(false);
 
     const raw = new Y.Doc();
     raw.getMap('props').set('raw', makeProp(author.peerId, 5));
     expect(verifyChunkUpdateOnce(live, encodeDoc(raw))).toMatchObject({ ok: false, reason: 'unsigned' });
-    expect(live.getMap('props').size).toBe(1);
+    expect(live.getMap('props').size).toBe(0);
     expect(live.getMap('props').has('raw')).toBe(false);
     batch.destroy();
     raw.destroy();
     live.destroy();
   });
 
-  test('enforces per-author and total collection caps inside the staging document', () => {
+  test('accepts valid over-soft-cap batches verbatim so partition clocks stay intact (read caps apply later)', () => {
     const author = createSigner(generateSecretKeyHex());
     const live = new Y.Doc();
     const tooMany = new Y.Doc();
@@ -101,8 +101,13 @@ describe('P0.1 inbound CRDT firewall', () => {
       const prop = makeProp(author.peerId, 10 + i);
       tooMany.getMap('props').set(prop.id, author.sign(prop));
     }
-    expect(verifyChunkUpdateOnce(live, encodeDoc(tooMany))).toMatchObject({ ok: false, reason: 'quota' });
-    expect(live.getMap('props').size).toBe(0);
+    expect(verifyChunkUpdateOnce(live, encodeDoc(tooMany))).toMatchObject({ ok: true, changed: COLLECTION_LIMITS.props.maxPerAuthor + 1 });
+    expect(live.getMap('props').size).toBe(COLLECTION_LIMITS.props.maxPerAuthor + 1);
+    // The stored envelopes are the sender's original objects, not rewritten copies.
+    for (const [key, raw] of live.getMap('props').entries()) {
+      expect((raw as { senderPeerId: string }).senderPeerId).toBe(author.peerId);
+      expect((raw as { payload: { id: string } }).payload.id).toBe(key);
+    }
     tooMany.destroy();
     live.destroy();
   });
