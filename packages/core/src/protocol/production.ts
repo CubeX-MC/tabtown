@@ -373,11 +373,31 @@ export const actionRequiresArtifactTraits = (action: ArtifactActionId, artifact:
   return ARTIFACT_ACTION_REQUIREMENTS[action].every((t) => traits.includes(t));
 };
 
-const firstStackOf = (inv: ActorInventory): { itemId: ItemId; qty: number } | null => {
-  for (const slot of inv.slots) {
-    if (slot?.kind === 'item' && ITEM_SPECS[slot.itemId]?.nonStackable !== true) return { itemId: slot.itemId, qty: slot.qty };
+/**
+ * First backpack slot a container can hold losslessly: a plain `{ itemId, qty }` stack.
+ * Slots carrying bindings, claim refs, labels or relic metadata cannot round-trip through a
+ * container's compact stack and are therefore never auto-selected.
+ */
+const firstStackOf = (inv: ActorInventory): { itemId: ItemId; qty: number; slotIndex: number } | null => {
+  for (let i = 0; i < inv.slots.length; i += 1) {
+    const slot = inv.slots[i];
+    if (slot?.kind !== 'item') continue;
+    if (ITEM_SPECS[slot.itemId]?.nonStackable === true) continue;
+    if (slot.boundContainerId !== undefined || slot.claimRef !== undefined || slot.relic !== undefined || slot.label !== undefined) continue;
+    return { itemId: slot.itemId, qty: slot.qty, slotIndex: i };
   }
   return null;
+};
+
+/** Remove one unit from exactly the selected slot (never by item id). */
+const takeOneFromSlot = (inv: ActorInventory, slotIndex: number, itemId: ItemId): ActorInventory | null => {
+  const slot = inv.slots[slotIndex];
+  if (slot?.kind !== 'item' || slot.itemId !== itemId || slot.qty < 1) return null;
+  const slots = inv.slots.map((s) => (s ? { ...s } : null));
+  const target = slots[slotIndex] as Extract<ActorInventory['slots'][number], { kind: 'item' }>;
+  target.qty -= 1;
+  if (target.qty <= 0) slots[slotIndex] = null;
+  return { ...inv, slots };
 };
 
 const firstFuelOf = (inv: ActorInventory): { itemId: ItemId; qty: number } | null => {
@@ -682,7 +702,7 @@ export const applyArtifactAction = (
   if (action === 'store_item') {
     const item = firstStackOf(inputInventory);
     if (!item) return fail(inputArtifact, inputInventory, copy.state.needStorable(0));
-    const nextInv = consumeItemCount(inputInventory, item.itemId, 1);
+    const nextInv = takeOneFromSlot(inputInventory, item.slotIndex, item.itemId);
     if (!nextInv) return fail(inputArtifact, inputInventory, copy.state.needStorable(0));
     const contents = (production.contents ?? []).map((s) => ({ ...s }));
     const idx = contents.findIndex((s) => s.itemId === item.itemId && s.qty < ITEM_SPECS[item.itemId].maxStack);
