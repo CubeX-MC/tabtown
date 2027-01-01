@@ -27,6 +27,28 @@ export interface DialogueTurn {
   text: string;
 }
 
+/**
+ * P1-20: the incoming line is already rendered as the current cue, so do not count its copy in the
+ * dialogue history block twice. Drops the most recent matching `other` turn only.
+ */
+export const dialogueHistoryWithoutCurrent = (
+  dialogue: readonly DialogueTurn[] | undefined,
+  currentText: string | undefined,
+): DialogueTurn[] | undefined => {
+  if (!dialogue) return undefined;
+  const copy = [...dialogue];
+  const cue = (currentText ?? '').trim();
+  if (!cue) return copy;
+  for (let i = copy.length - 1; i >= 0; i -= 1) {
+    const turn = copy[i]!;
+    if (turn.role === 'other' && turn.text.trim() === cue) {
+      copy.splice(i, 1);
+      break;
+    }
+  }
+  return copy;
+};
+
 export interface PromptContext {
   social?: SocialLedger;
   dialogue?: readonly DialogueTurn[];

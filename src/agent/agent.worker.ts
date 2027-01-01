@@ -21,15 +21,16 @@ import {
   buildPostcardPrompt, composeNarrative, fitNarrative, keepHighlight, makePostcard, pickHighlights, POSTCARD_TOKENS, quoteOf, SNAPSHOT_SALIENCE, strollHighlight, toHighlight,
 } from './postcard';
 import {
-  AFFORDANCE_SCHEMA, buildAffordancePrompt, buildPrompt, cleanOutput, MAX_TOKENS, parseAffordanceOutput, type DialogueTurn,
+  AFFORDANCE_SCHEMA, buildAffordancePrompt, buildPrompt, cleanOutput, dialogueHistoryWithoutCurrent, MAX_TOKENS, parseAffordanceOutput, type DialogueTurn,
 } from './prompt';
 import { stableActorId } from '../net/validator';
 import type { EpisodicHighlight } from '../types/protocol';
 import { DEFAULT_LOCAL_THOUGHTS_PER_MIN } from '../types/world';
 import type {
-  AgentAction, ChatMessage, EngineConfig, EngineReport, Episode, FromWorker, GenerationResult, HeardLine, HighlightEvent, Perception, ProxyRequest, TextEngine, ToWorker,
+  AgentAction, ChatMessage, EngineConfig, EnginePhase, EngineReport, Episode, FromWorker, GenerationResult, HeardLine, HighlightEvent, Perception, ProxyRequest, TextEngine, ToWorker,
 } from './types';
 import { t } from '../i18n';
+import { isAbortLikeError } from './loadPhase';
 
 /**
  * 智能体运行时（v2.0）：
@@ -48,7 +49,7 @@ const PROXY_GAP_MS = 1_200;
 const POSTCARD_TIMEOUT_MS = 15_000;
 const MIN_NARRATIVE_CHARS = 20;
 const CHAT_HIGHLIGHT_GAP_MS = 60_000;
-const MAX_DIALOGUE_HISTORY = 6;
+const MAX_DIALOGUE_HISTORY = 12;
 const AFFORDANCE_MIN_GAP_MS = 12_000;
 const MAX_PENDING_HUMANS = 3;
 /** If the main thread never replies (worker suspended / room torn down), drop the pending say. */
@@ -86,6 +87,8 @@ interface PendingSay {
 const agents = new Map<string, Agent>();
 let engine: TextEngine | null = null;
 let engineTier: 0 | 1 | 2 | 3 = 0;
+/** P1-15: true while a local (non-bridge) engine is loaded — inference on it triggers the frame governor. */
+let engineLocal = false;
 let engineToken = 0;
 let thoughtsPerMinute = DEFAULT_LOCAL_THOUGHTS_PER_MIN;
 let plannerEnabled = true;
@@ -129,7 +132,7 @@ const enqueueGenerateResult = (
       label,
       async () => {
         if (engine !== active) return reject(new Error('engine_replaced'));
-        if (active.usesGpu) {
+        if (active.usesGpu || engineLocal) {
           markGpuBusy(1);
         }
         try {
@@ -141,7 +144,7 @@ const enqueueGenerateResult = (
         } catch (err) {
           reject(err);
         } finally {
-          if (active.usesGpu) {
+          if (active.usesGpu || engineLocal) {
             markGpuBusy(-1);
           }
         }
@@ -171,46 +174,104 @@ const describeFailure = (err: unknown): string => {
   return /\p{Script=Han}/u.test(message) ? message : t('模型没能加载，可能是网络中断或显存不足');
 };
 
-const createEngine = (config: Exclude<EngineConfig, { tier: 0 }>, onProgress: (p: number, s: string) => void) =>
+const createEngine = (config: Exclude<EngineConfig, { tier: 0 }>, onProgress: (p: number, s: string, phase?: EnginePhase) => void) =>
   config.backend === 'bridge'
     ? createBridgeEngine(config.baseUrl, config.model, config.apiKey, { enableThinking: config.enableThinking })
     : config.backend === 'webllm'
       ? createWebllmEngine(config.modelId, onProgress, config.source)
       : createTransformersEngine(config.modelId, onProgress, config.source);
 
-const switchEngine = async (config: EngineConfig) => {
-  // Load + compile (WebGPU shader compile happens inside createEngine) and disposing a previous GPU engine
-  // are GPU-heavy: hold the inferring protection across the whole span, not just generation.
-  const holdsGpu = config.tier !== 0 && config.backend !== 'bridge';
-  const releasesGpu = !!engine?.usesGpu;
-  const protect = holdsGpu || releasesGpu;
-  if (protect) markGpuBusy(1);
-  try {
-    await switchEngineInner(config);
-  } finally {
-    if (protect) markGpuBusy(-1);
+// P1-15: cancellation must really stop background downloads. While a local engine is loading we
+// wrap fetch so the in-flight weight requests carry an AbortSignal tied to the current load token.
+let activeLoadAbort: AbortController | null = null;
+let fetchGuardDepth = 0;
+let originalFetch: typeof fetch | null = null;
+const installFetchGuard = () => {
+  fetchGuardDepth += 1;
+  if (fetchGuardDepth > 1 || typeof globalThis.fetch !== 'function') return;
+  originalFetch = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
+    const base = originalFetch!;
+    const signal = activeLoadAbort?.signal;
+    if (!signal) return base(input, init);
+    if (init?.signal) {
+      try {
+        return base(input, { ...init, signal: AbortSignal.any([init.signal, signal]) });
+      } catch {
+        // Older runtimes: fall back to the load signal alone.
+      }
+    }
+    return base(input, { ...init, signal });
+  }) as typeof fetch;
+};
+const uninstallFetchGuard = () => {
+  if (fetchGuardDepth <= 0) return;
+  fetchGuardDepth -= 1;
+  if (fetchGuardDepth === 0 && originalFetch) {
+    globalThis.fetch = originalFetch;
+    originalFetch = null;
   }
+};
+const beginLoadAbort = () => {
+  activeLoadAbort?.abort();
+  activeLoadAbort = new AbortController();
+  installFetchGuard();
+};
+const endLoadAbort = () => {
+  uninstallFetchGuard();
+};
+const abortActiveLoad = () => {
+  activeLoadAbort?.abort();
+  activeLoadAbort = null;
+};
+
+const switchEngine = async (config: EngineConfig) => {
+  await switchEngineInner(config);
 };
 
 const switchEngineInner = async (config: EngineConfig) => {
   const token = ++engineToken;
+  // P1-15: a new engine/cancel immediately aborts whatever the previous load was still fetching.
+  abortActiveLoad();
   const previous = engine;
   engine = null;
+  engineLocal = false;
   engineTier = 0;
   await previous?.dispose().catch((err: unknown) => console.warn('[agent] 释放引擎失败', err));
-  if (config.tier === 0) return report({ tier: 0, state: 'ready', progress: 1, message: '' });
-  report({ tier: config.tier, state: 'loading', progress: 0, message: t('正在连接') });
+  if (config.tier === 0) return report({ tier: 0, state: 'ready', progress: 1, message: '', phase: 'ready' });
+  report({ tier: config.tier, state: 'loading', progress: 0, message: t('正在连接'), phase: 'connect' });
+  const localLoad = config.backend !== 'bridge';
+  let compileBusy = false;
+  const setCompileBusy = (on: boolean) => {
+    if (on === compileBusy) return;
+    compileBusy = on;
+    markGpuBusy(on ? 1 : -1);
+  };
+  if (localLoad) beginLoadAbort();
   try {
-    const next = await createEngine(config, (progress, message) => {
-      if (token === engineToken) report({ tier: config.tier, state: 'loading', progress, message });
+    const next = await createEngine(config, (progress, message, phase) => {
+      if (token !== engineToken) return;
+      // P1-15: only compile (not weight download) slows rendering to 30fps.
+      setCompileBusy(phase === 'compile');
+      report({ tier: config.tier, state: 'loading', progress, message, ...(phase ? { phase } : {}) });
     });
     if (token !== engineToken) return void next.dispose();
     engine = next;
     engineTier = config.tier;
-    report({ tier: config.tier, state: 'ready', progress: 1, message: '' });
+    engineLocal = localLoad;
+    report({ tier: config.tier, state: 'ready', progress: 1, message: '', phase: 'ready' });
   } catch (err) {
-    console.warn('[agent] 引擎加载失败', err);
-    if (token === engineToken) report({ tier: 0, state: 'error', progress: 0, message: describeFailure(err) });
+    const stale = token !== engineToken;
+    if (!stale && isAbortLikeError(err)) {
+      // Cancelled by the user: stay quietly idle instead of surfacing an error.
+      report({ tier: 0, state: 'idle', progress: 0, message: '', phase: 'ready' });
+    } else if (!stale) {
+      console.warn('[agent] 引擎加载失败', err);
+      report({ tier: 0, state: 'error', progress: 0, message: describeFailure(err), phase: 'error' });
+    }
+  } finally {
+    if (compileBusy) markGpuBusy(-1);
+    if (localLoad) endLoadAbort();
   }
 };
 
@@ -402,7 +463,11 @@ const writeSpeech = async (me: Perception, agent: Agent, decision: Decision): Pr
   if (!active) return { actions: withoutSpeech(decision), thought: null };
   try {
     post({ type: 'actions', agentId: me.agentId, actions: [{ type: 'think' }] });
-    const dialogue = speech.toId ? agent.dialogues.get(speech.toId) : undefined;
+    // P1-20: the addressed line is the current cue; don't count its history copy twice.
+    const dialogue = dialogueHistoryWithoutCurrent(
+      speech.toId ? agent.dialogues.get(speech.toId) : undefined,
+      speech.kind === 'reply' ? speech.prompt : undefined,
+    );
     const messages = buildPrompt(me, agent.memory, speech, { social: agent.social, dialogue, peerNames: peerNamesOf(me) });
     const result = await enqueueGenerateResult(priorityForSpeech(me, decision), `speech:${me.agentId}`, active, messages, MAX_TOKENS[speech.kind]);
     const clean = cleanOutput(result.answer, speech.kind);
@@ -539,11 +604,13 @@ const think = async (seen: Perception) => {
   // A human message arriving during a slow generation waits in a short FIFO queue
   // (max 3 besides the active generation); over-limit speakers receive "busy".
   if (agent.isBusy && me.heard.some((h) => h.fromKind === 'human' && h.isAddressed)) {
+    const latest = me.heard.filter((h) => h.fromKind === 'human' && h.isAddressed).at(-1);
     if (agent.pendingHumans.length >= MAX_PENDING_HUMANS) {
-      const latest = me.heard.filter((h) => h.fromKind === 'human' && h.isAddressed).at(-1);
-      post({ type: 'busy', agentId: me.agentId, ...(latest?.fromId ? { toId: latest.fromId } : {}), reason: 'busy' });
+      post({ type: 'busy', agentId: me.agentId, ...(latest?.fromId ? { toId: latest.fromId } : {}), reason: 'busy', ahead: agent.pendingHumans.length + 1 });
     } else {
       agent.pendingHumans.push(me);
+      // P1-16: tell the queued human their place instead of only a 2-second “！” emote.
+      post({ type: 'busy', agentId: me.agentId, ...(latest?.fromId ? { toId: latest.fromId } : {}), reason: 'busy', ahead: agent.pendingHumans.length });
     }
     return;
   }

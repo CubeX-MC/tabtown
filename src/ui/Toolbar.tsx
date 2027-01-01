@@ -2,7 +2,8 @@ import { useState, type ReactNode } from 'react';
 import { useTown } from '../app/context';
 import { isAmbienceOn, isSoundOn, playEffect, setAmbienceOn, setSoundOn } from '../app/sounds';
 import { castsResident, castsSelf } from '../state/cast';
-import { aiStatusSummary } from '../state/ux';
+import { aiStatusSummary, formatAiStatusLabel } from '../state/ux';
+import { keyLabel } from '../state/keymap';
 import { cycleCameraMode, patchTown, useTownStore, type CameraMode, type Panel } from '../state/useTownStore';
 import { Icon, type IconName } from './Icon';
 import { t } from '../i18n';
@@ -30,15 +31,12 @@ const useAiSummary = () => {
     rentalOn: rentalEnabled,
     mcpConnectedCount: mcpCount,
   });
-  const text = summary.mode === 'loading'
-    ? t('AI：载入中…')
-    : summary.mode === 'local'
-      ? t('AI：本地 WebGPU · {0} 启用', summary.activeRoles)
-      : summary.mode === 'bridge'
-        ? t('AI：桥接 · {0} 启用', summary.activeRoles)
-        : summary.mode === 'mcp'
-          ? t('AI：MCP 已连接')
-          : t('AI：关闭（观察）');
+  const text = formatAiStatusLabel({
+    mode: summary.mode,
+    activeRoles: summary.activeRoles,
+    enginePhase: engine.phase,
+    engineProgress: engine.progress,
+  });
   return { ...summary, text };
 };
 
@@ -99,30 +97,35 @@ export const Toolbar = () => {
           className={`tool ai-status-pill tone-${ai.tone}`}
           data-testid="ai-status-pill"
           title={t('打开智能体与模型设置')}
-          onClick={() => { playEffect('tap'); openAiSettings(); }}
+          onClick={() => {
+            playEffect('tap');
+            // P1-15: the error pill says “点此重试” and actually retries the last model load.
+            if (ai.mode === 'error') town.retryEngine();
+            else openAiSettings();
+          }}
         >
           <i className={`ai-dot tone-${ai.tone}`} aria-hidden="true" />
           <span>{ai.text}</span>
         </button>
         <i className="divider" />
-        <Tool icon="build" name={t('建造')} hint={t('摆放物件、搭方块')} hotkey="B" isOn={isBuilding} onUse={toggleBuild} />
-        <Tool icon="pose" name={t('动作')} hint={t('坐下、躺下、跳舞……')} hotkey="X" isOn={isPosing} onUse={togglePoseMenu} />
+        <Tool icon="build" name={t('建造')} hint={t('摆放物件、搭方块')} hotkey={keyLabel('build')} isOn={isBuilding} onUse={toggleBuild} />
+        <Tool icon="pose" name={t('动作')} hint={t('坐下、躺下、跳舞……')} hotkey={keyLabel('poseMenu')} isOn={isPosing} onUse={togglePoseMenu} />
         <Tool icon="avatar" name={isAfk ? t('收回控制') : t('托管给分身')} hint={t('离开时让分身替你逛小镇')} isOn={isAfk} onUse={() => town.setAfk(!isAfk)} />
         <i className="divider" />
         <button
           type="button"
           className="tool pill-toggle camera-mode-pill"
           data-testid="camera-mode-btn"
-          aria-label={t('按 V 切换视角')}
-          title={t('按 V 切换视角')}
+          aria-label={t('按 {0} 切换视角', keyLabel('cycleView'))}
+          title={t('按 {0} 切换视角', keyLabel('cycleView'))}
           onClick={() => { playEffect('tap'); cycleCameraMode(); }}
         >
           <Icon name={cameraModeIcon(cameraMode)} />
           <span>{cameraModeLabel(cameraMode)}</span>
-          <kbd>V</kbd>
+          <kbd>{keyLabel('cycleView')}</kbd>
         </button>
-        <Tool isQuiet icon="beckon" name={t('招手')} hint={t('招呼附近的人过来（G）')} onUse={town.beckon} />
-        <Tool isQuiet icon="mesh" name={t('连接透视')} hint={t('显示四层宏观社会态势图（Tab）')} isOn={isMeshVisible} onUse={toggleMesh} />
+        <Tool isQuiet icon="beckon" name={t('招手')} hint={t('招呼附近的人过来')} onUse={town.beckon} />
+        <Tool isQuiet icon="mesh" name={t('连接透视')} hint={t('显示四层宏观社会态势图（{0}）', keyLabel('meshOverlay'))} isOn={isMeshVisible} onUse={toggleMesh} />
         <Tool isQuiet icon="claims" name={t('承诺函')} hint={t('签发、兑付与转让承诺')} onUse={() => togglePanel('claims')}>{pending > 0 && <b className="badge">{pending}</b>}</Tool>
         <button type="button" className="tool pill-toggle" aria-label={t('小镇日报')} title={t('只读小镇日报与状态检查点')} onClick={() => patchTown((s) => ({ isChronicleOpen: !s.isChronicleOpen }))}>
           <span>{t('日报')}</span>

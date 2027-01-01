@@ -5,6 +5,20 @@ export type Reach = 'unknown' | 'open' | 'local' | 'hidden';
 export type Trouble = 'none' | 'hidden' | 'local' | 'peer';
 export type DiagnosticHintCode = 'none' | 'no_signaling' | 'blocked_webrtc' | 'strict_nat' | 'peer_failed';
 
+/** P1-14：超过 8 秒仍无任何信令/直连时，状态卡切到“暂时连不上，正在单机游玩，重试中”。 */
+export const RELAY_CONNECT_TIMEOUT_MS = 8_000;
+export type ConnectionNoticeState = 'connecting' | 'connected' | 'timeout' | 'offline';
+
+export const connectionNotice = (input: {
+  hasSignal: boolean;
+  waitedMs: number;
+  online: boolean;
+}): ConnectionNoticeState => {
+  if (!input.online) return 'offline';
+  if (input.hasSignal) return 'connected';
+  return input.waitedMs >= RELAY_CONNECT_TIMEOUT_MS ? 'timeout' : 'connecting';
+};
+
 export interface RelayCountSummary {
   alive: number;
   total: number;

@@ -1,4 +1,9 @@
-import { useTownStore } from '../state/useTownStore';
+import { useEffect, useState } from 'react';
+import { useTown } from '../app/context';
+import { canSoloCrawlHome, hasNearbyRescuer, soloEscapeRemainingMs } from '../app/soloEscape';
+import { actors } from '../state/actors';
+import { keyLabel } from '../state/keymap';
+import { showToast, useTownStore } from '../state/useTownStore';
 import { t } from '../i18n';
 
 const Pips = ({ value, tone, shake }: { value: number; tone: 'hp' | 'food'; shake?: boolean }) => (
@@ -10,11 +15,28 @@ const Pips = ({ value, tone, shake }: { value: number; tone: 'hp' | 'food'; shak
   </div>
 );
 
-/** Hearts and hunger above the hotbar, plus the downed banner. No respawn control. */
+/** Hearts and hunger above the hotbar, plus the downed banner (P0-7 solo crawl-home exit). */
 export const VitalsHud = () => {
+  const town = useTown();
   const hp = useTownStore((s) => s.hp);
   const hunger = useTownStore((s) => s.hunger);
   const vitalState = useTownStore((s) => s.vitalState);
+  const downedAt = useTownStore((s) => s.downedAt);
+  const [now, setNow] = useState(() => Date.now());
+
+  useEffect(() => {
+    if (vitalState !== 'downed') return undefined;
+    setNow(Date.now());
+    const timer = window.setInterval(() => setNow(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [vitalState]);
+
+  const rescuersNearby = vitalState === 'downed'
+    ? hasNearbyRescuer(town.self.id, town.self.pos, actors.values())
+    : false;
+  const canCrawl = canSoloCrawlHome({ vitalState, downedAt, rescuersNearby, now });
+  const remainingSec = Math.max(1, Math.ceil(soloEscapeRemainingMs(vitalState, downedAt, now) / 1000));
+
   return (
     <>
       {hp < 20 && vitalState !== 'downed' && <div className="vital-vignette" aria-hidden="true" />}
@@ -24,7 +46,27 @@ export const VitalsHud = () => {
         <Pips value={hunger} tone="food" shake={hunger < 30} />
       </div>
       {vitalState === 'downed' && (
-        <p className="downed-banner" role="status">{t('你倒下了 — 按 [H] 呼救，等一位居民来救你')}</p>
+        <div className="downed-banner" role="status">
+          <p className="downed-banner-text">{t('你倒下了 — 按 {0} 呼救，等一位居民来救你', keyLabel('distress'))}</p>
+          {canCrawl && (
+            <button
+              type="button"
+              className="primary downed-crawl-btn"
+              onClick={() => {
+                const err = town.crawlBackToPlaza();
+                if (err) showToast(err);
+              }}
+            >
+              {t('撑着爬回广场')}
+            </button>
+          )}
+          {!canCrawl && !rescuersNearby && remainingSec > 0 && (
+            <p className="downed-banner-hint">{t('撑住：{0} 秒后可以爬回广场', remainingSec)}</p>
+          )}
+          {!canCrawl && rescuersNearby && (
+            <p className="downed-banner-hint">{t('附近有居民，等一等就能获救')}</p>
+          )}
+        </div>
       )}
     </>
   );

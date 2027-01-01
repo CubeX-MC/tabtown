@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { patchTown } from '../state/useTownStore';
 import { t } from '../i18n';
+import { keyLabel } from '../state/keymap';
 
 export const closePanel = () => patchTown({ panel: 'none' });
 
@@ -28,7 +29,7 @@ export const Modal = ({ title, children, onClose = closePanel }: { title: string
           <h2>{title}</h2>
           <button type="button" className="panel-close-btn" onClick={onClose} aria-label={t('关闭')}>
             <span className="close-x" aria-hidden="true">×</span>
-            <kbd>Esc</kbd>
+            <kbd>{keyLabel('cancel')}</kbd>
           </button>
         </header>
         {children}

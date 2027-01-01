@@ -7,8 +7,10 @@ import {
 } from '../../packages/core/src/protocol/stations';
 import { countItemInInventory, type ItemId } from '../../packages/core/src/protocol/items';
 import { useTown } from '../app/context';
+import { describeCommandError } from '../app/commandCopy';
 import { stationOf } from '../app/survival';
 import { t } from '../i18n';
+import { keyCombo, keyLabel } from '../state/keymap';
 import { showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
 import {
@@ -29,31 +31,36 @@ const Slot = ({
   label,
   hotkey,
   ready,
+  pending,
   onClick,
 }: {
   stack: ItemStack | null;
   label: string;
   hotkey?: string;
   ready?: boolean;
+  pending?: boolean;
   onClick: () => void;
 }) => (
   <button
     type="button"
-    className={`station-slot${ready ? ' ready' : ''}`}
+    className={`station-slot${ready ? ' ready' : ''}${pending ? ' pending' : ''}`}
     onClick={onClick}
+    aria-busy={pending || undefined}
+    aria-disabled={pending || undefined}
     aria-label={label}
     title={label}
   >
-    <small>{label}</small>
+    <small>{pending ? t('领取中…') : label}</small>
     {stack ? <Glyph itemId={stack.itemId} /> : <span className="slot-empty">·</span>}
     {stack && stack.qty > 1 && <span className="slot-count">×{stack.qty}</span>}
-    {hotkey && <kbd className="slot-hotkey">{hotkey}</kbd>}
+    {hotkey && !pending && <kbd className="slot-hotkey">{hotkey}</kbd>}
   </button>
 );
 
 const SmelterCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onClose?: () => void }) => {
   const town = useTown();
   const inv = useTownStore((s) => s.inventory);
+  const pending = useTownStore((s) => Boolean(s.pendingOutputClaims[artifact.artifactId]));
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     let raf = 0;
@@ -69,7 +76,7 @@ const SmelterCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onClos
   const view = smelter ? evaluateSmelterState(smelter, now) : null;
   const act = (fn: () => string | null) => {
     const err = fn();
-    if (err) showToast(err);
+    if (err) showToast(describeCommandError(err, t('使用')));
   };
   const insertFromPack = (idx: number, opts?: { shiftKey?: boolean; altKey?: boolean }) => {
     const slot = inv.slots[idx];
@@ -88,8 +95,10 @@ const SmelterCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onClos
     act(() => town.stationInsert(artifact.artifactId, plan.slot, slot.itemId, qty));
   };
   const collectOutput = () => {
-    if (!view?.nextState.output) return;
-    act(() => town.stationTake(artifact.artifactId, 'output'));
+    if (!view?.nextState.output || pending) return;
+    // P1-9：领取进入收敛窗口时按钮显示“领取中…”，结果落地后由 toast 明确告知。
+    const res = town.stationTakeOutput(artifact.artifactId);
+    if (res.error) showToast(res.error);
   };
 
   useEffect(() => {
@@ -122,7 +131,8 @@ const SmelterCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onClos
           stack={view.nextState.output}
           label={t('成品')}
           ready={outputReady}
-          hotkey={outputReady ? 'Space' : undefined}
+          pending={pending}
+          hotkey={outputReady ? keyLabel('stationConfirm') : undefined}
           onClick={collectOutput}
         />
       </div>
@@ -142,7 +152,7 @@ const SmelterCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onClos
         ))}
       </div>
       <p className="panel-key-hints">
-        <kbd>1-8</kbd>{t('放入材料')} · <kbd>Space</kbd>{t('收取成品')} · <kbd>E / Esc</kbd>{t('关闭')}
+        <kbd>{keyLabel('stationSlotRange')}</kbd>{t('放入材料')} · <kbd>{keyLabel('stationConfirm')}</kbd>{t('收取成品')} · <kbd>{keyCombo('inventory', 'cancel')}</kbd>{t('关闭')}
       </p>
     </div>
   );
@@ -179,7 +189,7 @@ const WorkbenchCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onCl
   const craftNow = () => {
     if (!recipe || !canMake(recipe.id)) return;
     const err = town.craftRecipe(artifact.artifactId, recipe.id, 1);
-    if (err) showToast(err);
+    if (err) showToast(describeCommandError(err, t('制作')));
     else setGrid(Array.from({ length: 9 }, () => null));
   };
   const insertFromPack = (idx: number) => {
@@ -242,12 +252,12 @@ const WorkbenchCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onCl
         >
           {recipe ? <Glyph itemId={recipe.output} /> : t('成品')}
           {recipe && <span>×{recipe.outputQty}</span>}
-          {craftReady && <kbd className="slot-hotkey">Space</kbd>}
+          {craftReady && <kbd className="slot-hotkey">{keyLabel('stationConfirm')}</kbd>}
         </button>
       </div>
       <p className="hint">{inv.slots.some(Boolean) ? t('点配方会按背包材料填入格子') : t('背包是空的')}</p>
       <p className="panel-key-hints">
-        <kbd>1-8</kbd>{t('填入材料')} · <kbd>Space</kbd>{t('合成制作')} · <kbd>E / Esc</kbd>{t('关闭')}
+        <kbd>{keyLabel('stationSlotRange')}</kbd>{t('填入材料')} · <kbd>{keyLabel('stationConfirm')}</kbd>{t('合成制作')} · <kbd>{keyCombo('inventory', 'cancel')}</kbd>{t('关闭')}
       </p>
     </div>
   );

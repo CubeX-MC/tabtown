@@ -1,4 +1,5 @@
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import { REACH } from '../../packages/core/src/protocol/reach';
 import { actors, type ActorRuntime } from '../state/actors';
 import { useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
@@ -6,7 +7,7 @@ import { chunkAt, chunkCenter } from '../types/world';
 import { layoutOf } from '../world/layout';
 import type { SeatSpot } from './body';
 
-const SEAT_REACH_M = 1.7;
+const SEAT_REACH_M = REACH.seat;
 const TAKEN_M = 0.55;
 export const SEAT_STAND_UP_M = 0.7;
 

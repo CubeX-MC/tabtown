@@ -7,6 +7,11 @@ import type { Collider } from '../world/layout';
 
 export type TouchControlsPref = 'auto' | 'on' | 'off';
 
+const RAW_ERROR_CODE = /^(?:[A-Z][A-Z0-9_]*|[a-z][a-z0-9_]*)$/;
+
+/** P1-8：判断一段文本是否是裸命令错误码（如 `ON_COOLDOWN`、`too_far`），toast 永不直接展示这类文本。 */
+export const isRawErrorCode = (text: string): boolean => RAW_ERROR_CODE.test(text);
+
 /** Check whether keyboard focus currently lives in an editable control or inside an open dialog/modal. */
 export const isInputFocused = (
   target: EventTarget | null,
@@ -146,7 +151,7 @@ export interface AiStatusInput {
 }
 
 export interface AiStatusSummary {
-  mode: 'off' | 'loading' | 'local' | 'bridge' | 'mcp';
+  mode: 'off' | 'loading' | 'local' | 'bridge' | 'mcp' | 'error';
   activeRoles: number;
   tone: 'muted' | 'amber' | 'teal';
 }
@@ -154,6 +159,8 @@ export interface AiStatusSummary {
 /** One-glance summary model for the top HUD AI status pill. */
 export const aiStatusSummary = (input: AiStatusInput): AiStatusSummary => {
   const activeRoles = Number(input.standInOn) + Number(input.sovereignOn) + Number(input.rentalOn);
+  // P1-15: a failed model load is an error state the player can act on, not "off".
+  if (input.engineState === 'error') return { mode: 'error', activeRoles, tone: 'amber' };
   if (input.engineState === 'loading') return { mode: 'loading', activeRoles, tone: 'amber' };
   if (input.engineState === 'ready' && input.engineTier > 0) {
     return {
@@ -164,6 +171,36 @@ export const aiStatusSummary = (input: AiStatusInput): AiStatusSummary => {
   }
   if ((input.mcpConnectedCount ?? 0) > 0) return { mode: 'mcp', activeRoles, tone: 'teal' };
   return { mode: 'off', activeRoles, tone: 'muted' };
+};
+
+/** P1-15: clamp a 0..1 engine progress value to an integer percent for the HUD. */
+export const engineProgressPercent = (progress: number | undefined): number => {
+  const value = typeof progress === 'number' && Number.isFinite(progress) ? progress : 0;
+  return Math.max(0, Math.min(100, Math.round(value * 100)));
+};
+
+export interface AiStatusLabelInput {
+  mode: AiStatusSummary['mode'];
+  activeRoles: number;
+  enginePhase?: 'connect' | 'download' | 'compile' | 'ready' | 'error';
+  engineProgress?: number;
+}
+
+/** Single source for the top-bar AI pill copy (download %, error retry hint, enabled roles). */
+export const formatAiStatusLabel = (input: AiStatusLabelInput): string => {
+  switch (input.mode) {
+    case 'loading': {
+      const pct = engineProgressPercent(input.engineProgress);
+      if (input.enginePhase === 'download') return t('AI：下载 {0}%', pct);
+      if (input.enginePhase === 'compile') return t('AI：编译模型 {0}%', pct);
+      return t('AI：载入中…');
+    }
+    case 'local': return t('AI：本地 WebGPU · {0} 启用', input.activeRoles);
+    case 'bridge': return t('AI：桥接 · {0} 启用', input.activeRoles);
+    case 'mcp': return t('AI：MCP 已连接');
+    case 'error': return t('AI：出错，点此重试');
+    default: return t('AI：关闭（观察）');
+  }
 };
 
 import { DEFAULT_ROOM_ID, normalizeRoomId } from '../../packages/core/src/net/relays';

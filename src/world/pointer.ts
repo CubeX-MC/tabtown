@@ -15,6 +15,10 @@ export const pointer: {
   handUseAt: number;
   crosshair: CrosshairTarget | null;
   crosshairHint: string;
+  /** P1-6：提示是否因超出可及半径而应为灰色（「再走近 X.X 米」）。 */
+  crosshairHintMuted: boolean;
+  /** P1-8：连击冷却结束的时间戳（毫秒）；> Date.now() 时准星画冷却圈而不是刷 toast。 */
+  cooldownUntil: number;
 } = {
   x: 0,
   z: 0,
@@ -28,4 +32,6 @@ export const pointer: {
   handUseAt: -10_000,
   crosshair: null,
   crosshairHint: '',
+  crosshairHintMuted: false,
+  cooldownUntil: 0,
 };

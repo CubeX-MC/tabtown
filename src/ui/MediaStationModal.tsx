@@ -10,6 +10,7 @@ import { BOOKSHELF_CAPACITY } from '../../packages/core/src/protocol/stations';
 import { useTown } from '../app/context';
 import { playPaperRustle } from '../audio/foley';
 import { t } from '../i18n';
+import { keyCombo, keyLabel } from '../state/keymap';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
 import { decideMediaStationKey, isArtifactStageInputElement } from '../world/directActions';
@@ -80,7 +81,7 @@ export const MediaStationModal = () => {
             </div>
             <button type="button" className="panel-close-btn relic-close" onClick={close} aria-label={t('关闭')}>
               <span className="close-x" aria-hidden="true">×</span>
-              <kbd>Esc</kbd>
+              <kbd>{keyLabel('cancel')}</kbd>
             </button>
           </div>
 
@@ -145,7 +146,7 @@ export const MediaStationModal = () => {
           </div>
 
           <p className="panel-key-hints">
-            <kbd>E / Esc</kbd>{t('关闭')}
+            <kbd>{keyCombo('inventory', 'cancel')}</kbd>{t('关闭')}
           </p>
         </div>
       </div>
@@ -180,7 +181,7 @@ export const MediaStationModal = () => {
           </div>
           <button type="button" className="panel-close-btn relic-close" onClick={close} aria-label={t('关闭')}>
             <span className="close-x" aria-hidden="true">×</span>
-            <kbd>Esc</kbd>
+            <kbd>{keyLabel('cancel')}</kbd>
           </button>
         </div>
 
@@ -247,7 +248,7 @@ export const MediaStationModal = () => {
         </div>
 
         <p className="panel-key-hints">
-          <kbd>E / Esc</kbd>{t('关闭')}
+          <kbd>{keyCombo('inventory', 'cancel')}</kbd>{t('关闭')}
         </p>
       </div>
     </div>

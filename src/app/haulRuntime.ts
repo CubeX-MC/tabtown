@@ -6,6 +6,7 @@ import {
   terrainSlopeTanAt,
   terrainSurfaceAt,
 } from '../../packages/core/src/protocol/salience';
+import { evaluateConstraint } from '../../packages/core/src/protocol/v2_1';
 import {
   evaluateHaulPhysics,
   resolveArtifactPhysics,
@@ -16,6 +17,8 @@ import type { PeerId, SemanticArtifact } from '../types/protocol';
 import { artifactSpatialIndexOf, queryArtifactIndices } from '../state/artifactSpatialIndex';
 import type { HaulSession } from '../state/haulSession';
 import { heightAt } from '../world/relief';
+import { turnSlab, wallSlabs } from '../world/rooms';
+import { t } from '../i18n';
 export type { HaulSession } from '../state/haulSession';
 
 export const HAUL_ROT_STEP_RAD = Math.PI / 4; // 45°
@@ -138,6 +141,37 @@ export const colliderSamplePoints = (
 /** Check whether a non-building artifact's rotated footprint touches any solid building wall. */
 const haulBlockCandidates: number[] = [];
 
+export interface HaulObstacle { x: number; z: number; hx: number; hz: number; rot: number }
+
+/**
+ * P1-22：搬运碰撞把建筑改用墙体板块（可穿过门洞把椅子/长椅搬进屋内），
+ * 而不是整栋实心 OBB。只有 library/house/cottage 这类可进入建筑拆成墙板；
+ * 其它不可进入的建筑保持整体阻挡。
+ */
+export const haulObstaclesForBuilding = (
+  other: SemanticArtifact,
+  bCol?: { halfW: number; halfD: number; rot: number },
+): HaulObstacle[] => {
+  if (!bCol) {
+    const col = resolveArtifactCollider(other);
+    if (!col.solid || col.shape !== 'obb') return [];
+    bCol = { halfW: col.halfW, halfD: col.halfD, rot: col.rot };
+  }
+  if (!other.pos) return [];
+  const kind = other.buildingKind;
+  // Wall slabs are axis-aligned after `turnSlab` (valid for 90° building rotations, which is how
+  // every walk-in building is placed). Non-cardinal rotations fall back to the solid footprint.
+  const cardinal = Math.abs(Math.sin(2 * bCol.rot)) < 1e-6;
+  if (cardinal && (kind === 'library' || kind === 'house' || kind === 'cottage')) {
+    const roomKind = kind === 'library' ? 'library' : 'house';
+    return wallSlabs(roomKind, [bCol.halfW * 2, 3, bCol.halfD * 2]).map((slab) => {
+      const turned = turnSlab(slab, other.pos!.x, other.pos!.z, bCol.rot);
+      return { x: turned.x, z: turned.z, hx: turned.hx, hz: turned.hz, rot: 0 };
+    });
+  }
+  return [{ x: other.pos.x, z: other.pos.z, hx: bCol.halfW, hz: bCol.halfD, rot: bCol.rot }];
+};
+
 export const checkHaulPlacementBlocked = (
   artifact: SemanticArtifact,
   x: number,
@@ -159,8 +193,10 @@ export const checkHaulPlacementBlocked = (
       if (!other.buildingKind || !other.pos || other.artifactId === artifact.artifactId || other.dismantled) continue;
       const bCol = resolveArtifactCollider(other);
       if (!bCol.solid || bCol.shape !== 'obb') continue;
-      if (resolveCircleVsOBB(px, pz, pr, other.pos.x, other.pos.z, bCol.halfW, bCol.halfD, bCol.rot).hit) {
-        return true;
+      for (const ob of haulObstaclesForBuilding(other, bCol)) {
+        if (resolveCircleVsOBB(px, pz, pr, ob.x, ob.z, ob.hx, ob.hz, ob.rot).hit) {
+          return true;
+        }
       }
     }
   }
@@ -186,19 +222,45 @@ export const resolveRotatedAgainstBuildings = (
       const bCol = resolveArtifactCollider(other);
       if (!bCol.solid || bCol.shape !== 'obb') continue;
       const pts = colliderSamplePoints(artifact, nx, nz, rot);
-      for (const [px, pz, pr] of pts) {
-        const res = resolveCircleVsOBB(px, pz, pr, other.pos.x, other.pos.z, bCol.halfW, bCol.halfD, bCol.rot);
-        if (res.hit) {
-          nx += res.x - px;
-          nz += res.z - pz;
-          anyHit = true;
-          moved = true;
+      for (const ob of haulObstaclesForBuilding(other, bCol)) {
+        for (const [px, pz, pr] of pts) {
+          const res = resolveCircleVsOBB(px, pz, pr, ob.x, ob.z, ob.hx, ob.hz, ob.rot);
+          if (res.hit) {
+            nx += res.x - px;
+            nz += res.z - pz;
+            anyHit = true;
+            moved = true;
+          }
         }
       }
     }
     if (!moved) break;
   }
   return { x: nx, z: nz, hit: anyHit };
+};
+
+/**
+ * P1-22：放置/搬运失败的具体原因（红色预览与 finishHaul 共用）。
+ * 返回 null 表示当前位置可以放下。
+ */
+export const haulPlacementReason = (
+  artifact: SemanticArtifact,
+  x: number,
+  z: number,
+  rot: number,
+  allArtifacts: readonly SemanticArtifact[],
+  opts: { holderPos?: { x: number; y: number; z: number }; now?: number } = {},
+): string | null => {
+  if (checkHaulPlacementBlocked(artifact, x, z, rot, allArtifacts)) {
+    return t('会撞到墙，换个位置放下');
+  }
+  if (artifact.constraint && artifact.constraint.kind !== 'none') {
+    const cv = evaluateConstraint(artifact.constraint, { x, y: 0, z }, opts.holderPos, opts.now ?? Date.now());
+    if (cv.status === 'violated') {
+      return t('受约束限制（{0}），无法放到这里', artifact.constraint.kind);
+    }
+  }
+  return null;
 };
 
 export const surfaceAt = (x: number, z: number): HaulSurface => terrainSurfaceAt(x, z);

@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest';
 import { resolveArtifactCollider, resolveCircleVsOBB } from '../packages/core/src/protocol/collision';
-import { checkHaulPlacementBlocked, colliderSamplePoints } from '../src/app/haulRuntime';
+import { checkHaulPlacementBlocked, colliderSamplePoints, haulObstaclesForBuilding } from '../src/app/haulRuntime';
 import { artifactSpatialIndexOf, queryArtifactIndices } from '../src/state/artifactSpatialIndex';
 import { checkCatalogPlacement } from '../src/state/ux';
 import type { SemanticArtifact } from '../src/types/protocol';
@@ -94,7 +94,7 @@ describe('P3.1 artifact spatial index (browser)', () => {
       makeArtifact({ artifactId: 'mover_a', pos: { x: 0, y: 0, z: 0 }, catalogId: 'bench', propKind: 'bench' }),
       makeArtifact({ artifactId: 'mover_b', pos: { x: 0, y: 0, z: 0 }, catalogId: 'crate', propKind: 'crate', physics: { massKg: 20, durability: 200, maxDurability: 200, hardness: 1, footprintRadiusM: 0.6 } } as Partial<SemanticArtifact> & { artifactId: string }),
     ];
-    // 原始线性实现（与 haulRuntime 修改前的判定逻辑一致）
+    // 线性实现：与 haulRuntime 使用同一套建筑墙体板块（P1-22：可进入建筑拆成墙板），只是不建空间索引。
     const reference = (artifact: SemanticArtifact, x: number, z: number, rot: number): boolean => {
       if (artifact.buildingKind) return false;
       const pts = colliderSamplePoints(artifact, x, z, rot);
@@ -102,8 +102,10 @@ describe('P3.1 artifact spatial index (browser)', () => {
         if (!other.buildingKind || !other.pos || other.artifactId === artifact.artifactId || other.dismantled) continue;
         const bCol = resolveArtifactCollider(other);
         if (!bCol.solid || bCol.shape !== 'obb') continue;
-        for (const [px, pz, pr] of pts) {
-          if (resolveCircleVsOBB(px, pz, pr, other.pos.x, other.pos.z, bCol.halfW, bCol.halfD, bCol.rot).hit) return true;
+        for (const ob of haulObstaclesForBuilding(other, bCol)) {
+          for (const [px, pz, pr] of pts) {
+            if (resolveCircleVsOBB(px, pz, pr, ob.x, ob.z, ob.hx, ob.hz, ob.rot).hit) return true;
+          }
         }
       }
       return false;

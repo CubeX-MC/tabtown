@@ -2,8 +2,9 @@ import { useFrame } from '@react-three/fiber';
 import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useTown } from '../app/context';
-import { checkHaulPlacementBlocked, lerpAngle } from '../app/haulRuntime';
-import { useTownStore } from '../state/useTownStore';
+import { haulPlacementReason, lerpAngle } from '../app/haulRuntime';
+import { patchTown, useTownStore } from '../state/useTownStore';
+import { t } from '../i18n';
 import { buildHaulPreviewGeos, disposeHaulPreviewGeos } from './haulPreviewGeometry';
 import { heightAt } from './relief';
 
@@ -24,11 +25,19 @@ export const HaulPreviewOverlay = () => {
   const fillMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const smoothRotRef = useRef(0);
   const lastIdRef = useRef<string | null>(null);
+  const lastIssueRef = useRef<string | null>(null);
 
   const geos = useMemo(() => (artifact ? buildHaulPreviewGeos(artifact) : null), [artifact?.artifactId]);
   useEffect(() => () => {
     if (geos) disposeHaulPreviewGeos(geos);
   }, [geos]);
+  useEffect(() => {
+    if (!haul || !artifact) {
+      lastIssueRef.current = null;
+      patchTown({ haulPlacementIssue: null });
+    }
+  }, [haul?.artifactId, artifact?.artifactId]);
+  useEffect(() => () => { patchTown({ haulPlacementIssue: null }); }, []);
 
   useFrame(({ clock }, dt) => {
     const g = groupRef.current;
@@ -41,7 +50,16 @@ export const HaulPreviewOverlay = () => {
       smoothRotRef.current = lerpAngle(smoothRotRef.current, haul.rot, alpha);
     }
     const all = useTownStore.getState().artifacts;
-    const blocked = !haul.canMove || checkHaulPlacementBlocked(artifact, haul.x, haul.z, haul.rot, all);
+    // P1-22：红色预览同时给出具体原因（合力不足 / 会撞墙 / 受约束限制），并与 finishHaul 共用同一判定。
+    const holderPos = artifact.holderPeerId === town.peerId ? town.self.pos : undefined;
+    const issue = !haul.canMove
+      ? t('合力不足：喊人搭把手')
+      : haulPlacementReason(artifact, haul.x, haul.z, haul.rot, all, { holderPos });
+    const blocked = !!issue;
+    if (lastIssueRef.current !== issue) {
+      lastIssueRef.current = issue;
+      patchTown({ haulPlacementIssue: issue });
+    }
     const tint = blocked ? BLOCKED_HEX : CLEAR_HEX;
     const pulse = 0.72 + Math.sin(clock.elapsedTime * 4.5) * 0.16;
     if (outlineMatRef.current) {

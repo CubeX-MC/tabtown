@@ -1,16 +1,23 @@
 import type { AnimalRecord } from '../../packages/core/src/protocol/ecology';
 import type { CropPlotRecord } from '../../packages/core/src/protocol/farming';
 import type { GroundItemRecord, PhysicalContainer, ResourceNode } from '../../packages/core/src/protocol/items';
+import { resolveArtifactCollider } from '../../packages/core/src/protocol/collision';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import { REACH } from '../../packages/core/src/protocol/reach';
 import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import type { SemanticArtifact } from '../types/protocol';
 import { artifactSpatialIndexOf, queryArtifactIndices } from '../state/artifactSpatialIndex';
+import { WALL_M, wallSlabs, type RoomKind, type Slab } from './rooms';
 
 /** 复用的候选下标缓冲（同步调用，无重入风险），避免每帧分配数组 */
 const artifactCandidates: number[] = [];
 
 export const CROSSHAIR_MAX_REACH_M = 4.5;
 export const CROSSHAIR_AIM_ASSIST_M = 0.28;
+/** P1-6：超出可及半径但在该范围内仍给出灰色的「再走近 X.X 米」提示。 */
+export const CROSSHAIR_OUT_OF_REACH_HINT_M = 2.0;
+/** 建筑墙体命中高度（米）。 */
+const BUILDING_WALL_HEIGHT_M = 3.2;
 
 export interface Ray3 {
   origin: { x: number; y: number; z: number };
@@ -26,14 +33,22 @@ export interface CrosshairActorInput {
   kind?: string;
 }
 
-export type CrosshairTarget =
+interface CrosshairMeta {
+  /** 射线打中了但超出可及半径：只用于显示「再走近 X.X 米」，不可执行动作。 */
+  outOfReach?: boolean;
+  /** 还差多少米（outOfReach 为 true 时有效）。 */
+  reachGapM?: number;
+}
+
+export type CrosshairTarget = (
   | { kind: 'artifact'; id: string; artifact: SemanticArtifact; dist: number }
   | { kind: 'animal'; id: string; animal: AnimalRecord; dist: number }
   | { kind: 'crop'; id: string; crop: CropPlotRecord; dist: number }
   | { kind: 'actor'; id: string; actor: CrosshairActorInput; isDowned: boolean; dist: number }
   | { kind: 'container'; id: string; container: PhysicalContainer; dist: number }
   | { kind: 'ground_item'; id: string; item: GroundItemRecord; dist: number }
-  | { kind: 'node'; id: string; node: ResourceNode; dist: number };
+  | { kind: 'node'; id: string; node: ResourceNode; dist: number }
+) & CrosshairMeta;
 
 const raySphereHitDist = (
   ray: Ray3,
@@ -116,6 +131,62 @@ const rayObbHitDist = (
   return hit;
 };
 
+/**
+ * Ray vs oriented box using Three.js Y-rotation convention
+ * (local→world: x' = x·cos + z·sin, z' = -x·sin + z·cos), used for building wall panels.
+ */
+export const rayWallPanelHit = (
+  ray: Ray3,
+  cx: number,
+  cy: number,
+  cz: number,
+  hx: number,
+  hy: number,
+  hz: number,
+  rotY: number,
+  maxReach: number,
+): number | null => {
+  const lenSq = ray.direction.x ** 2 + ray.direction.y ** 2 + ray.direction.z ** 2;
+  if (lenSq < 1e-8) return null;
+  const invLen = 1 / Math.sqrt(lenSq);
+  const dx = ray.direction.x * invLen;
+  const dy = ray.direction.y * invLen;
+  const dz = ray.direction.z * invLen;
+  const c = Math.cos(rotY);
+  const s = Math.sin(rotY);
+  const rx = ray.origin.x - cx;
+  const ry = ray.origin.y - cy;
+  const rz = ray.origin.z - cz;
+  // world → local (inverse of Three.js Y rotation)
+  const ox = rx * c - rz * s;
+  const oy = ry;
+  const oz = rx * s + rz * c;
+  const ldx = dx * c - dz * s;
+  const ldy = dy;
+  const ldz = dx * s + dz * c;
+
+  let tMin = 0;
+  let tMax = maxReach;
+  const slabs: ReadonlyArray<[number, number, number]> = [
+    [ox, ldx, hx],
+    [oy, ldy, hy],
+    [oz, ldz, hz],
+  ];
+  for (const [o, d, half] of slabs) {
+    if (Math.abs(d) < 1e-7) {
+      if (o < -half || o > half) return null;
+      continue;
+    }
+    let t1 = (-half - o) / d;
+    let t2 = (half - o) / d;
+    if (t1 > t2) [t1, t2] = [t2, t1];
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return null;
+  }
+  return tMin <= maxReach ? tMin : null;
+};
+
 const isPortalKind = (a: SemanticArtifact): boolean =>
   a.propKind === 'portal_arch'
   || a.propKind === 'portal'
@@ -158,9 +229,65 @@ const artifactHitRadius = (a: SemanticArtifact): { r: number; midY: number } => 
   }
 };
 
+/** 玩家是否站在建筑占地内（室内不把整栋房子当准星目标，P1-5）。 */
+export const isInsideBuildingFootprint = (artifact: SemanticArtifact, x: number, z: number): boolean => {
+  if (!artifact.buildingKind || !artifact.pos) return false;
+  const collider = resolveArtifactCollider(artifact);
+  if (!('shape' in collider) || collider.shape !== 'obb') return false;
+  const rot = artifact.rot ?? 0;
+  const c = Math.cos(rot);
+  const s = Math.sin(rot);
+  const dx = x - artifact.pos.x;
+  const dz = z - artifact.pos.z;
+  const lx = dx * c - dz * s;
+  const lz = dx * s + dz * c;
+  return Math.abs(lx) < collider.halfW && Math.abs(lz) < collider.halfD;
+};
+
+/** 建筑的墙体板块（本地坐标），与房间布局共用 wallSlabs；普通建筑用四面外墙。 */
+export const buildingWallSlabs = (artifact: SemanticArtifact, hw: number, hd: number): Slab[] => {
+  if (artifact.buildingKind === 'library' || artifact.buildingKind === 'house' || artifact.buildingKind === 'cottage') {
+    const roomKind: RoomKind = artifact.buildingKind === 'library' ? 'library' : 'house';
+    return wallSlabs(roomKind, [hw * 2, BUILDING_WALL_HEIGHT_M, hd * 2]);
+  }
+  const t = WALL_M / 2;
+  return [
+    { x: -hw + t, z: 0, hx: t, hz: hd },
+    { x: hw - t, z: 0, hx: t, hz: hd },
+    { x: 0, z: -hd + t, hx: hw, hz: t },
+    { x: 0, z: hd - t, hx: hw, hz: t },
+  ];
+};
+
+/** 射线与建筑墙体板块的最近命中距离；不在任何墙板上返回 null。 */
+export const rayHitBuildingWalls = (
+  artifact: SemanticArtifact,
+  ray: Ray3,
+  baseY: number,
+  maxDist: number,
+): number | null => {
+  if (!artifact.buildingKind || !artifact.pos) return null;
+  const collider = resolveArtifactCollider(artifact);
+  if (!('shape' in collider) || collider.shape !== 'obb') return null;
+  const rot = artifact.rot ?? 0;
+  const c = Math.cos(rot);
+  const s = Math.sin(rot);
+  const cy = baseY + BUILDING_WALL_HEIGHT_M / 2;
+  let best: number | null = null;
+  for (const slab of buildingWallSlabs(artifact, collider.halfW, collider.halfD)) {
+    const wx = artifact.pos.x + slab.x * c + slab.z * s;
+    const wz = artifact.pos.z - slab.x * s + slab.z * c;
+    const hit = rayWallPanelHit(ray, wx, cy, wz, slab.hx, BUILDING_WALL_HEIGHT_M / 2, slab.hz, rot, maxDist);
+    if (hit !== null && (best === null || hit < best)) best = hit;
+  }
+  return best;
+};
+
 /**
  * Pure NDC-(0,0) center crosshair target resolver with gentle aim-assist tolerance.
- * Tests player-to-target distance (for MC reach) and ray-sphere intersection distance.
+ * 每个目标类别统一用 REACH 表里的可及半径（P1-6）；建筑用墙体板块而非中心球，
+ * 玩家在建筑内部时跳过该建筑（P1-5）；传入 includeOutOfReach 时，超距但射线命中的目标
+ * 会带 outOfReach/reachGapM 返回，仅用于灰色「再走近 X.X 米」提示。
  */
 export const resolveCrosshairTarget = (input: {
   ray: Ray3;
@@ -176,15 +303,28 @@ export const resolveCrosshairTarget = (input: {
   maxReach?: number;
   aimAssist?: number;
   selfActorId?: string;
+  /** P1-6：把超出可及半径的射线命中也返回（带 outOfReach 标记），用于灰色距离提示。 */
+  includeOutOfReach?: boolean;
 }): CrosshairTarget | null => {
   const maxReach = input.maxReach ?? CROSSHAIR_MAX_REACH_M;
   const assist = input.aimAssist ?? CROSSHAIR_AIM_ASSIST_M;
   const h = input.heightOf ?? (() => 0);
   const camMax = maxReach + 6; // allows 3D over-shoulder camera behind player to reach <= maxReach from player
+  const hintSpan = input.includeOutOfReach ? CROSSHAIR_OUT_OF_REACH_HINT_M : 0;
   let best: { target: CrosshairTarget; rayDist: number } | null = null;
+  let nearMiss: { target: CrosshairTarget; rayDist: number; gap: number } | null = null;
 
-  const consider = (target: CrosshairTarget, rayDist: number) => {
-    if (!best || rayDist < best.rayDist) best = { target, rayDist };
+  const consider = (target: CrosshairTarget, rayDist: number, reach: number) => {
+    const gap = target.dist - reach;
+    if (gap <= 1e-9) {
+      if (!best || rayDist < best.rayDist) best = { target, rayDist };
+      return;
+    }
+    if (!input.includeOutOfReach) return;
+    const miss = { ...target, outOfReach: true, reachGapM: gap } as CrosshairTarget;
+    if (!nearMiss || gap < nearMiss.gap - 1e-9 || (Math.abs(gap - nearMiss.gap) <= 1e-9 && rayDist < nearMiss.rayDist)) {
+      nearMiss = { target: miss, rayDist, gap };
+    }
   };
   const distFromPlayer = (x: number, z: number) =>
     Math.hypot(x - input.playerPos.x, z - input.playerPos.z);
@@ -192,14 +332,25 @@ export const resolveCrosshairTarget = (input: {
   // P3.1：先用空间网格按玩家位置圈出可交互候选（半径取所有门控的上界），再做精确射线判定。
   // 候选按原数组下标升序，保证与线性遍历的同距离平局裁决一致。
   const artifactIndex = artifactSpatialIndexOf(input.artifacts);
-  const candidateReach = Math.max(maxReach + 2.2, artifactIndex.maxInteractionRadius);
+  const candidateReach = Math.max(maxReach + 2.2, artifactIndex.maxInteractionRadius) + hintSpan;
   queryArtifactIndices(artifactIndex, input.playerPos.x, input.playerPos.z, candidateReach, artifactCandidates, true);
   for (const idx of artifactCandidates) {
     const a = artifactIndex.source[idx]!;
     if (a.dismantled || a.parentKind !== 'chunk_ground' || !a.pos) continue;
-    const dPlayer = distFromPlayer(a.pos.x, a.pos.z);
+    if (a.buildingKind) {
+      // P1-5：室内不再把整栋房子当目标；室外只认墙体板块，不再用“中心球”。
+      if (isInsideBuildingFootprint(a, input.playerPos.x, input.playerPos.z)) continue;
+      const reach = resolveInteractionRadius(a);
+      const dPlayer = distFromPlayer(a.pos.x, a.pos.z);
+      if (dPlayer > reach + hintSpan) continue;
+      const rayD = rayHitBuildingWalls(a, input.ray, h(a.pos.x, a.pos.z), camMax);
+      if (rayD !== null) consider({ kind: 'artifact', id: a.artifactId, artifact: a, dist: dPlayer }, rayD, reach);
+      continue;
+    }
     if (isPortalKind(a)) {
-      if (dPlayer > maxReach + 2.2) continue;
+      const reach = REACH.portal;
+      const dPlayer = distFromPlayer(a.pos.x, a.pos.z);
+      if (dPlayer > reach + hintSpan) continue;
       const rayD = rayObbHitDist(
         input.ray,
         a.pos.x,
@@ -211,62 +362,65 @@ export const resolveCrosshairTarget = (input: {
         a.rot ?? 0,
         camMax,
       );
-      if (rayD !== null) consider({ kind: 'artifact', id: a.artifactId, artifact: a, dist: dPlayer }, rayD);
+      if (rayD !== null) consider({ kind: 'artifact', id: a.artifactId, artifact: a, dist: dPlayer }, rayD, reach);
       continue;
     }
+    const reach = resolveInteractionRadius(a);
+    const dPlayer = distFromPlayer(a.pos.x, a.pos.z);
+    if (dPlayer > reach + hintSpan) continue;
     const { r, midY } = artifactHitRadius(a);
-    // Same authoritative gate as validateWorldCommand: `artifact.interactionRadius ?? DEFAULT_REACH_M`.
-    if (dPlayer > resolveInteractionRadius(a)) continue;
     const rayD = raySphereHitDist(input.ray, a.pos.x, h(a.pos.x, a.pos.z) + midY, a.pos.z, r + assist, camMax);
-    if (rayD !== null) consider({ kind: 'artifact', id: a.artifactId, artifact: a, dist: dPlayer }, rayD);
+    if (rayD !== null) consider({ kind: 'artifact', id: a.artifactId, artifact: a, dist: dPlayer }, rayD, reach);
   }
 
   for (const cont of input.containers ?? []) {
     if (cont.durability <= 0) continue;
     const dPlayer = distFromPlayer(cont.pos.x, cont.pos.z);
-    if (dPlayer > maxReach) continue;
+    if (dPlayer > REACH.container + hintSpan) continue;
     const rayD = raySphereHitDist(input.ray, cont.pos.x, h(cont.pos.x, cont.pos.z) + 0.45, cont.pos.z, 0.58 + assist, camMax);
-    if (rayD !== null) consider({ kind: 'container', id: cont.id, container: cont, dist: dPlayer }, rayD);
+    if (rayD !== null) consider({ kind: 'container', id: cont.id, container: cont, dist: dPlayer }, rayD, REACH.container);
   }
 
   for (const g of input.groundItems ?? []) {
     const dPlayer = distFromPlayer(g.pos.x, g.pos.z);
-    if (dPlayer > maxReach) continue;
+    if (dPlayer > REACH.pickup + hintSpan) continue;
     const rayD = raySphereHitDist(input.ray, g.pos.x, h(g.pos.x, g.pos.z) + 0.25, g.pos.z, 0.4 + assist, camMax);
-    if (rayD !== null) consider({ kind: 'ground_item', id: g.id, item: g, dist: dPlayer }, rayD);
+    if (rayD !== null) consider({ kind: 'ground_item', id: g.id, item: g, dist: dPlayer }, rayD, REACH.pickup);
   }
 
   for (const crop of input.crops) {
     const dPlayer = distFromPlayer(crop.x, crop.z);
-    if (dPlayer > maxReach) continue;
+    if (dPlayer > REACH.crop + hintSpan) continue;
     const rayD = raySphereHitDist(input.ray, crop.x, h(crop.x, crop.z) + 0.35, crop.z, 0.5 + assist, camMax);
-    if (rayD !== null) consider({ kind: 'crop', id: crop.id, crop, dist: dPlayer }, rayD);
+    if (rayD !== null) consider({ kind: 'crop', id: crop.id, crop, dist: dPlayer }, rayD, REACH.crop);
   }
 
   for (const animal of input.animals) {
     if (!animal.alive) continue;
     const dPlayer = distFromPlayer(animal.x, animal.z);
-    if (dPlayer > maxReach) continue;
+    if (dPlayer > REACH.animal + hintSpan) continue;
     const rayD = raySphereHitDist(input.ray, animal.x, h(animal.x, animal.z) + 0.5, animal.z, 0.52 + assist, camMax);
-    if (rayD !== null) consider({ kind: 'animal', id: animal.id, animal, dist: dPlayer }, rayD);
+    if (rayD !== null) consider({ kind: 'animal', id: animal.id, animal, dist: dPlayer }, rayD, REACH.animal);
   }
 
   for (const actor of input.actors) {
     if (actor.id === input.selfActorId || actor.kind === 'sprite') continue;
     const dPlayer = distFromPlayer(actor.pos.x, actor.pos.z);
-    if (dPlayer > maxReach) continue;
+    const reach = actor.vitalState === 'downed' || actor.hp === 0 ? REACH.revive : REACH.attack;
+    if (dPlayer > reach + hintSpan) continue;
     const isDowned = actor.vitalState === 'downed' || actor.hp === 0;
     const midY = isDowned ? 0.35 : 0.95;
     const rayD = raySphereHitDist(input.ray, actor.pos.x, h(actor.pos.x, actor.pos.z) + actor.pos.y + midY, actor.pos.z, 0.55 + assist, camMax);
-    if (rayD !== null) consider({ kind: 'actor', id: actor.id, actor, isDowned, dist: dPlayer }, rayD);
+    if (rayD !== null) consider({ kind: 'actor', id: actor.id, actor, isDowned, dist: dPlayer }, rayD, reach);
   }
 
   for (const node of input.nodes ?? []) {
     const dPlayer = distFromPlayer(node.pos.x, node.pos.z);
-    if (dPlayer > maxReach) continue;
+    if (dPlayer > REACH.gather + hintSpan) continue;
     const rayD = raySphereHitDist(input.ray, node.pos.x, h(node.pos.x, node.pos.z) + 0.65, node.pos.z, 0.65 + assist, camMax);
-    if (rayD !== null) consider({ kind: 'node', id: node.nodeId, node, dist: dPlayer }, rayD);
+    if (rayD !== null) consider({ kind: 'node', id: node.nodeId, node, dist: dPlayer }, rayD, REACH.gather);
   }
 
-  return best ? (best as { target: CrosshairTarget }).target : null;
+  if (best) return (best as { target: CrosshairTarget }).target;
+  return nearMiss ? (nearMiss as { target: CrosshairTarget }).target : null;
 };

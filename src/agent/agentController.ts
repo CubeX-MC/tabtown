@@ -24,7 +24,7 @@ import { loadCasting } from '../state/cast';
 import { stageOf } from '../state/decay';
 import { clampBubble } from '../state/hearing';
 import { voxelAtWorld } from '../state/voxelSync';
-import { hasLiveModel, patchIfChanged, patchTown, useTownStore } from '../state/useTownStore';
+import { hasLiveModel, patchIfChanged, patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { BeckonIntent, ChatPayload, ChunkKey, CitizenKind, EpisodicHighlight, LinkPayload, PeerId, PlacedProp, PrefabId } from '../types/protocol';
 import { AGENT_SPEED, chunkAt, chunkCenter, PREFABS, PROXIMITY_RADIUS, RITUAL_RADIUS } from '../types/world';
 import { answerTag } from '../types/tags';
@@ -43,6 +43,8 @@ const PERCEIVE_MS = 1_000;
 const RESIDENT_CHECK_MS = 3_000;
 const WAVE_MS = 1_800;
 const THINK_MS = 8_000;
+/** P1-16: proxy thinking lasts until the reply arrives or the 60s request timeout — not 8s. */
+const PROXY_THINK_MS = 60_000;
 const BUILD_DISTANCE = 10;
 const SLOW_RATIO = 0.55;
 const BECKON_RANGE_M = 30;
@@ -748,6 +750,9 @@ export const createAgentController = (deps: AgentDeps) => {
           puppet.lastActionResult = 'FAILED: busy';
           showEmote(puppet.actor, '！');
         }
+        if (data.ahead !== undefined) {
+          showToast(t('居民正忙，前面还有 {0} 位，请稍等', Math.max(1, data.ahead)));
+        }
         return;
       }
       case 'landmark_named': {
@@ -832,13 +837,16 @@ export const createAgentController = (deps: AgentDeps) => {
     serve: (actorId: string, request: ProxyRequest): boolean => {
       const puppet = puppets.get(actorId);
       if (!puppet || residency.isRetiring(actorId)) return false;
-      puppet.thinkUntil = Date.now() + THINK_MS;
+      // P1-16: keep the thinking pose for the whole proxy wait (reply or 60s timeout).
+      puppet.thinkUntil = Date.now() + PROXY_THINK_MS;
       supportArc(puppet.actor, request.fromId);
       puppet.proxyPending++;
       puppet.conversation.end(Date.now());
       send({ type: 'proxy', request, perception: { ...senses.perceive(sensed(puppet), senses.survey()), lastActionResult: puppet.lastActionResult } });
       return true;
     },
+    /** P1-16: true when the worker queue is full so callers can decline with reason `busy`. */
+    isBusy: (actorId: string): boolean => (puppets.get(actorId)?.proxyPending ?? 0) >= 3,
     /** 召唤：走到对方身边 */
     summon: (actorId: string, toId: string) => {
       const puppet = puppets.get(actorId);
@@ -858,6 +866,8 @@ export const createAgentController = (deps: AgentDeps) => {
         const bye = puppet.conversation.tick(now, puppet.actor.pos, partner?.pos);
         if (bye && bye.reason !== 'idle_timeout') {
           deps.broadcast(toConvSignalPayload(puppet.actor.id, bye));
+          // P1-16: the local human walking out of the 8m conversation range gets an explicit hint.
+          if (bye.reason === 'out_of_range' && bye.partnerId === self.id) showToast(t('你走远了，对话结束'));
         }
         const speed = AGENT_SPEED * (puppet.isSlow ? SLOW_RATIO : 1);
         const targetId = puppet.activeNavTargetId ?? puppet.errands.current()?.targetId;

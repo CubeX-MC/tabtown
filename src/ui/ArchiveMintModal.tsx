@@ -19,6 +19,7 @@ import {
 import { isMidiHeader } from '../../packages/core/src/protocol/midiParser';
 import { useTown } from '../app/context';
 import { t } from '../i18n';
+import { keyLabel } from '../state/keymap';
 import { defaultMediaBlobStore, type StoredMediaBlob } from '../state/mediaBlobStore';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import { isArtifactStageInputElement } from '../world/directActions';
@@ -225,7 +226,7 @@ export const ArchiveMintModal = () => {
           <h2>📚 {t('铸造失落媒体')}</h2>
           <button type="button" className="panel-close-btn relic-close" onClick={close} aria-label={t('关闭')}>
             <span className="close-x" aria-hidden="true">×</span>
-            <kbd>Esc</kbd>
+            <kbd>{keyLabel('cancel')}</kbd>
           </button>
         </div>
 

@@ -9,6 +9,7 @@ import { artifactToPlacedProp } from '../state/artifactProps';
 import { artifactSpatialIndexOf, queryArtifactIndices } from '../state/artifactSpatialIndex';
 import { checkCatalogPlacement } from '../state/ux';
 import { patchTown, useTownStore } from '../state/useTownStore';
+import { allowWorldClick } from './clickGuard';
 import { plotOriginOf } from '../state/voxelSync';
 import type { PlacedProp, PortalAnchor, PrefabId, SemanticArtifact } from '../types/protocol';
 import { chunkAt, chunkCenter, PREFABS } from '../types/world';
@@ -359,8 +360,8 @@ const wearTierOf = (artifact: SemanticArtifact): number => {
 };
 const wearMaterial = (tier: number): THREE.MeshStandardMaterial => (tier === 2 ? PROP_WEAR_CRIT : tier === 1 ? PROP_WEAR_WORN : PROP_WEAR_FULL);
 
-const clickProp = (event: { instanceId?: number; stopPropagation: () => void }, items: readonly SemanticArtifact[]): void => {
-  if (useTownStore.getState().cameraMode !== '2.5d') return;
+const clickProp = (event: { instanceId?: number; delta?: number; stopPropagation: () => void }, items: readonly SemanticArtifact[]): void => {
+  if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(event)) return;
   event.stopPropagation();
   const artifact = items[event.instanceId ?? 0];
   if (!artifact) return;
@@ -382,7 +383,7 @@ const BatchedProps = memo(({ batches }: { batches: PropBatch[] }) => {
   return (
     <>
       {batches.map((batch, i) => (
-        <primitive key={i} object={batch.mesh} onClick={(event: { instanceId?: number; stopPropagation: () => void }) => clickProp(event, batch.items)} />
+        <primitive key={i} object={batch.mesh} onClick={(event: { instanceId?: number; delta?: number; stopPropagation: () => void }) => clickProp(event, batch.items)} />
       ))}
     </>
   );
@@ -412,7 +413,7 @@ const PropMesh = memo(({ artifact }: { artifact: SemanticArtifact }) => {
       position={[x, y, z]}
       rotation={[0, rot, 0]}
       onClick={(e) => {
-        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
         e.stopPropagation();
         patchInspect(artifact);
       }}

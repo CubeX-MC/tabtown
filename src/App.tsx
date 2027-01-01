@@ -20,6 +20,7 @@ import { DEFAULT_ROOM_ID, MAX_PER_KIND, MAX_TURN_SERVERS, normalizeRoomId } from
 import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { AmbientSound } from './ui/AmbientSound';
 import { CradleInviteCard } from './ui/CradleInviteCard';
+import { ErrorBoundary, WebGLUnavailable, probeWebGL } from './ui/ErrorBoundary';
 import { HudOverlay } from './ui/HudOverlay';
 import { PerfHud, perfEnabled } from './ui/PerfHud';
 import { TabLeaseModal } from './ui/TabLeaseModal';
@@ -60,12 +61,14 @@ const adoptDeviceCode = async (current: Identity): Promise<Identity> => {
 
 export const App = () => {
   const [town, setTown] = useState<TownClient | null>(null);
+  const [webglOk, setWebglOk] = useState(() => probeWebGL());
   const leaseRef = useRef<TabLeaseHandle | null>(null);
   const clientRef = useRef<TownClient | null>(null);
   const status = useTownStore((s) => s.status);
   const error = useTownStore((s) => s.error);
 
   useEffect(() => {
+    if (!webglOk) return;
     let client: TownClient | null = null;
     let isDisposed = false;
     const start = async () => {
@@ -126,8 +129,9 @@ export const App = () => {
       clientRef.current = null;
       void client?.close();
     };
-  }, []);
+  }, [webglOk]);
 
+  if (!webglOk) return <WebGLUnavailable onRetry={() => setWebglOk(probeWebGL())} />;
   if (status === 'error') {
     return (
       <main className="splash" role="alert">
@@ -140,7 +144,9 @@ export const App = () => {
   if (!town) return <main className="splash"><h1>TabTown</h1><p>{t('正在点亮路灯…')}</p></main>;
   return (
     <TownContext.Provider value={town}>
-      <TownCanvas />
+      <ErrorBoundary scope="canvas">
+        <TownCanvas />
+      </ErrorBoundary>
       <HudOverlay />
       {perfEnabled() && <PerfHud />}
       <TabLeaseModal

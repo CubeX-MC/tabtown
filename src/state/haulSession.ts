@@ -19,4 +19,10 @@ export interface HaulSession {
   strainWobbleUntil?: number;
   /** P5: every haul session owns a lease; only its unexpired leader may drive this haul. */
   haulLease: HaulLease;
+  /** P1-22: where the object was picked up — Esc cancels the haul and puts it back here. */
+  originX?: number;
+  originZ?: number;
+  originRot?: number;
+  /** P1-22: last time the leader's input tried to push into a blocked wall (ms). */
+  blockedAt?: number;
 }

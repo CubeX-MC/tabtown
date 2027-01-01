@@ -1,4 +1,5 @@
 import { ITEM_SPECS, isItemId, type ItemId } from './items.js';
+import { REACH } from './reach.js';
 
 /**
  * Survival vitals. Hunger, starvation, and regen are derived from timestamps
@@ -43,8 +44,8 @@ export const MAX_HP = 100;
 export const MAX_HUNGER = 100;
 export const SPRINT_LOCK = 30;
 export const WEAK_HP = 20;
-export const REVIVE_RANGE_M = 2.4;
-export const REVIVE_RANGE_SLACK_M = 2.6;
+export const REVIVE_RANGE_M = REACH.revive;
+export const REVIVE_RANGE_SLACK_M = REACH.revive;
 import { DISTRESS_CALL_RADIUS_M } from './salience.js';
 
 export const DISTRESS_RANGE_M = DISTRESS_CALL_RADIUS_M;

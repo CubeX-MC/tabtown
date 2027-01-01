@@ -6,6 +6,8 @@ import { interact } from '../app/interact';
 import { stageOf, STAGE_LABEL } from '../state/decay';
 import { actors } from '../state/actors';
 import { useTownStore } from '../state/useTownStore';
+import { keyLabel } from '../state/keymap';
+import { DAMAGE_COOLDOWN_MS } from '../../packages/core/src/protocol/physics';
 import { PREFABS } from '../types/world';
 import { regionName } from '../world/biomes';
 import { ITEM_VISUALS } from '../world/itemCatalog';
@@ -29,8 +31,10 @@ export const Crosshair = () => {
   const isPanelOpen = useTownStore(isAnyHudPanelOpen);
   const [isInputFocused, setInputFocused] = useState(false);
   const ringRef = useRef<SVGCircleElement>(null);
+  const cooldownRef = useRef<SVGCircleElement>(null);
   const wrapRef = useRef<HTMLDivElement>(null);
   const [targetHint, setTargetHint] = useState('');
+  const [targetMuted, setTargetMuted] = useState(false);
 
   useEffect(() => {
     const syncFocus = () => setInputFocused(isArtifactStageInputElement(document.activeElement));
@@ -46,17 +50,32 @@ export const Crosshair = () => {
   useEffect(() => {
     let raf = 0;
     let lastHint = '';
+    let lastMuted = false;
+    let lastCooldown = 0;
     const sync = () => {
+      const cooldownRemaining = Math.max(0, pointer.cooldownUntil - Date.now());
       if (wrapRef.current) {
         wrapRef.current.dataset.target = pointer.isInteractable ? '1' : '0';
         wrapRef.current.dataset.mining = pointer.mineProgress > 0.01 ? '1' : '0';
+        wrapRef.current.dataset.cooldown = cooldownRemaining > 0 ? '1' : '0';
       }
       if (ringRef.current) {
         ringRef.current.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - Math.min(1, pointer.mineProgress)));
       }
-      if (pointer.crosshairHint !== lastHint) {
+      // P1-8：连击冷却不再刷 toast，改为准星上的冷却圈从满到空地退去。
+      if (cooldownRef.current) {
+        const progress = Math.min(1, cooldownRemaining / DAMAGE_COOLDOWN_MS);
+        cooldownRef.current.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - progress));
+      }
+      if (cooldownRemaining !== lastCooldown) {
+        lastCooldown = cooldownRemaining;
+        if (wrapRef.current) wrapRef.current.dataset.cooldown = cooldownRemaining > 0 ? '1' : '0';
+      }
+      if (pointer.crosshairHint !== lastHint || pointer.crosshairHintMuted !== lastMuted) {
         lastHint = pointer.crosshairHint;
+        lastMuted = pointer.crosshairHintMuted;
         setTargetHint(lastHint);
+        setTargetMuted(lastMuted);
       }
       raf = requestAnimationFrame(sync);
     };
@@ -69,10 +88,10 @@ export const Crosshair = () => {
   if (cameraMode === 'overview') {
     const touch = isTouchDevice();
     const overviewPill = isLocked
-      ? t('鼠标转动视角 · WASD 飞行 · Space 上升 · Shift 下降 · V 返回 2.5D')
+      ? t('鼠标转动视角 · {0} 飞行 · {1} 上升 · {2} 下降 · {3} 返回 2.5D', keyLabel('move'), keyLabel('jump'), keyLabel('sprint'), keyLabel('cycleView'))
       : touch
-        ? t('拖动旋转视角 · 按 V 切换视角')
-        : t('点击画面锁定飞行视角 · V 返回 2.5D');
+        ? t('拖动旋转视角 · 按 {0} 切换视角', keyLabel('cycleView'))
+        : t('点击画面锁定飞行视角 · {0} 返回 2.5D', keyLabel('cycleView'));
     return (
       <p className="lock-hint">
         <span>{overviewPill}</span>
@@ -82,29 +101,35 @@ export const Crosshair = () => {
   if (!isMcCameraMode(cameraMode)) return null;
   const touch = isTouchDevice();
   const statusPill = isMasonry
-    ? t('左键拆 · 右键搭 · 中键吸管 · 滚轮换材质')
+    ? t('{0}拆 · {1}搭 · {2}吸管 · {3}换材质', keyLabel('pointerPrimary'), keyLabel('pointerSecondary'), keyLabel('pointerMiddle'), keyLabel('wheel'))
+    : isBuilding && !isLocked
+      ? ''
     : isBuilding
-      ? t('右键摆放 · R 旋转')
+      ? t('{0}摆放 · {1} 旋转', keyLabel('pointerSecondary'), keyLabel('rotateBuild'))
       : isLocked
-        ? t('左键 敲击/采集 · 右键 互动/使用 · Esc 松开鼠标')
+        ? t('{0} 敲击/采集 · {1} 互动/使用 · {2} 松开鼠标', keyLabel('pointerPrimary'), keyLabel('pointerSecondary'), keyLabel('cancel'))
         : touch
-          ? t('拖动旋转视角 · 按 V 切换视角')
-          : t('点击画面锁定准星 · 按 V 切换视角');
+          ? t('拖动旋转视角 · 按 {0} 切换视角', keyLabel('cycleView'))
+          : t('点击画面锁定准星 · 按 {0} 切换视角', keyLabel('cycleView'));
 
   return (
     <>
-      <div ref={wrapRef} className="reticle" data-target="0" data-mining="0" aria-hidden="true">
+      <div ref={wrapRef} className="reticle" data-target="0" data-mining="0" data-cooldown="0" aria-hidden="true">
         <svg viewBox="0 0 32 32" width="32" height="32">
+          <circle className="reticle-cooldown" cx="16" cy="16" r="13" fill="none" strokeWidth="2.4"
+            strokeDasharray={RING_CIRCUMFERENCE} strokeDashoffset={RING_CIRCUMFERENCE} ref={cooldownRef} />
           <circle className="reticle-ring" cx="16" cy="16" r="13" fill="none" strokeWidth="2.4"
             strokeDasharray={RING_CIRCUMFERENCE} strokeDashoffset={RING_CIRCUMFERENCE} ref={ringRef} />
           <circle className="reticle-dot" cx="16" cy="16" r="2.2" />
         </svg>
         <i className="reticle-cross" />
       </div>
-      {targetHint && <p className="crosshair-hint" role="status">{targetHint}</p>}
-      <p className="lock-hint">
-        <span>{statusPill}</span>
-      </p>
+      {targetHint && <p className={targetMuted ? 'crosshair-hint muted' : 'crosshair-hint'} role="status">{targetHint}</p>}
+      {statusPill && (
+        <p className="lock-hint">
+          <span>{statusPill}</span>
+        </p>
+      )}
     </>
   );
 };
@@ -205,7 +230,7 @@ export const useNearbyPrompt = () => {
       if (loaded) {
         return { icon: '⏏', shortLabel: t('弹唱片'), text: t('弹出唱片「{0}」', loaded.title) };
       }
-      return { icon: '📻', shortLabel: t('留声机'), text: t('留声机（手持黑胶唱片按 F 或右键播放）') };
+      return { icon: '📻', shortLabel: t('留声机'), text: t('留声机（手持黑胶唱片按 {0} 或 {1} 播放）', keyLabel('interact'), keyLabel('pointerSecondary')) };
     }
     if (artifact.station?.kind === 'lectern' || artifact.catalogId === 'lectern') {
       return { icon: '📖', shortLabel: t('讲台'), text: t('打开讲台') };
@@ -262,7 +287,7 @@ export const useNearbyPrompt = () => {
     if (held && isFavoriteFood(animal.species, held)) return { icon: '❤', shortLabel: t('喂食'), text: t('喂{0}（繁殖）', name) };
     if (yieldReady(animal, Date.now()) && animal.species === 'sheep') return { icon: '☁', shortLabel: t('剪毛'), text: t('剪羊毛') };
     if (yieldReady(animal, Date.now()) && animal.species === 'chicken') return { icon: '🥚', shortLabel: t('捡蛋'), text: t('捡鸡蛋') };
-    return { icon: '🐾', shortLabel: name, text: t('左键打猎 · 手持爱吃的食物可喂') };
+    return { icon: '🐾', shortLabel: name, text: t('{0}打猎 · 手持爱吃的食物可喂', keyLabel('pointerPrimary')) };
   }
   if (nearby === 'plant') {
     return { icon: '🌱', shortLabel: t('播种'), text: t('播种') };
@@ -291,6 +316,7 @@ export const NearbyPrompt = () => {
   const prompt = useNearbyPrompt();
   const nearby = useTownStore((s) => s.nearby);
   const cameraMode = useTownStore((s) => s.cameraMode);
+  const isBuilding = useTownStore((s) => s.isBuilding);
   const [hasCrosshairHint, setHasCrosshairHint] = useState(false);
   const [hold, setHold] = useState(0);
   const timer = useRef<number | null>(null);
@@ -302,7 +328,7 @@ export const NearbyPrompt = () => {
     const id = window.setInterval(() => setHasCrosshairHint(!!pointer.crosshairHint), 120);
     return () => window.clearInterval(id);
   }, [cameraMode]);
-  if (!prompt || cameraMode === 'overview' || (isMcCameraMode(cameraMode) && hasCrosshairHint)) return null;
+  if (!prompt || isBuilding || cameraMode === 'overview' || (isMcCameraMode(cameraMode) && hasCrosshairHint)) return null;
   const stop = () => {
     if (timer.current) window.clearInterval(timer.current);
     timer.current = null;
@@ -330,7 +356,7 @@ export const NearbyPrompt = () => {
       onPointerLeave={stop}
     >
       {nearby === 'revive' && <i className="revive-ring" style={{ ['--p' as string]: hold }} />}
-      <kbd>F</kbd> <span>{prompt.text}</span>
+      <kbd>{keyLabel('interact')}</kbd> <span>{prompt.text}</span>
     </button>
   );
 };

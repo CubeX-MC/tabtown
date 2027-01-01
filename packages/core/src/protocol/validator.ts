@@ -283,7 +283,8 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
     isStr(p.chunkB64, MAX_SYNC_FRAME_B64_CHARS, 1),
   self_sync: (p) => isStr(p.iv, 32, 16) && isStr(p.data, MAX_CRDT_B64, 1),
   trust_list: (p, s) => isStr(p.name, MAX_NAME_LENGTH, 1) && Array.isArray(p.entries) && p.entries.length <= MAX_TRUST_ENTRIES && p.entries.every((e) => isTrustEntry(e, s)),
-  proxy_decline: (p) => isId(p.requestId) && (p.reason === undefined || p.reason === 'failed' || p.reason === 'busy'),
+  proxy_decline: (p) => isId(p.requestId) && (p.reason === undefined || p.reason === 'failed' || p.reason === 'busy' || p.reason === 'not_hosted' || p.reason === 'untrusted'),
+  proxy_ack: (p) => isId(p.requestId),
   melody_play: (p, s) => isActorOf(p.actorId, s) && typeof p.code === 'string' && MELODY_CODE.test(p.code),
   claim_transfer: (p) => isSignedClaim(p.claim),
   claim_redeem_request: (p) => isSignedClaim(p.claim) && isId(p.requestId) &&

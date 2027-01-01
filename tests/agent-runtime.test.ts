@@ -128,7 +128,8 @@ describe('智能体 Worker', () => {
     expect(said('w-fifo').map((a) => (a.type === 'say' ? [a.toId, a.text] : []))).toEqual([
       ['u0', '回0'], ['u1', '回1'], ['u2', '回2'], ['u3', '回3'],
     ]);
-    expect(out.filter((m) => m.type === 'busy')).toContainEqual({ type: 'busy', agentId: 'w-fifo', toId: 'u4', reason: 'busy' });
+    // P1-16: queue feedback carries how many people are ahead; a full queue reports its overflow position.
+    expect(out.filter((m) => m.type === 'busy')).toContainEqual({ type: 'busy', agentId: 'w-fifo', toId: 'u4', reason: 'busy', ahead: 4 });
     send({ type: 'retire', agentId: 'w-fifo' });
     send({ type: 'engine', config: { tier: 0 } });
     await vi.waitFor(() => expect(engines().at(-1)).toMatchObject({ tier: 0 }));

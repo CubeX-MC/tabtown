@@ -15,6 +15,10 @@ export interface ChronicleEntry {
   summary: string;
   verified: boolean;
   refId?: string;
+  /** P1-23: structured copy key; UI localizes via t() at display time instead of storing English prose. */
+  kind?: string;
+  /** P1-23: parameters for the localized copy template. */
+  params?: Readonly<Record<string, string | number>>;
 }
 
 export interface ChronicleMeta {

@@ -20,6 +20,7 @@ export type McLmbAction =
   | { type: 'hunt_animal'; animalId: string }
   | { type: 'damage_container'; containerId: string }
   | { type: 'strike_actor'; actorId: string }
+  | { type: 'pickup_ground'; groundItemId: string }
   | { type: 'swing_air' };
 
 export type McRmbAction =
@@ -45,7 +46,7 @@ export type McRmbAction =
   | { type: 'revive_actor'; actorId: string }
   | { type: 'inspect_actor'; actorId: string }
   | { type: 'open_container'; containerId: string }
-  | { type: 'pickup_ground' }
+  | { type: 'pickup_ground'; groundItemId?: string }
   | { type: 'consume_held' }
   | { type: 'open_held_relic'; relicId: string }
   | { type: 'place_held_relic'; slotIndex: number; x: number; z: number }
@@ -75,6 +76,8 @@ export const decideMcLmbAction = (input: {
       return { type: 'damage_container', containerId: target.id };
     case 'actor':
       return { type: 'strike_actor', actorId: target.id };
+    case 'ground_item':
+      return { type: 'pickup_ground', groundItemId: target.id };
     default:
       return { type: 'swing_air' };
   }
@@ -106,68 +109,10 @@ export const decideMcRmbAction = (input: {
   const heldItemId = held?.kind === 'item' ? held.itemId : undefined;
   const target = input.target;
 
-  if (target) {
-    switch (target.kind) {
-      case 'artifact': {
-        const a = target.artifact;
-        if (input.activeHauls && input.peerId && findPeerHaul(input.activeHauls, a.artifactId, input.peerId)) {
-          return { type: 'assist_haul', artifactId: a.artifactId };
-        }
-        const repairMat = findHeldRepairMaterial(input.inventory);
-        if (isArtifactDamaged(a) && repairMat) {
-          return { type: 'repair_artifact', artifactId: a.artifactId, itemId: repairMat };
-        }
-        if (a.station?.kind === 'gramophone' || a.catalogId === 'gramophone') {
-          return { type: 'gramophone', artifactId: a.artifactId };
-        }
-        if (a.station?.kind === 'archive_desk' || a.catalogId === 'archive_desk') {
-          return { type: 'open_archive_desk' };
-        }
-        if (isPortalArtifact(a)) {
-          return { type: 'open_portal', artifactId: a.artifactId };
-        }
-        if (a.station?.kind === 'lectern' || a.station?.kind === 'bookshelf' || a.catalogId === 'lectern' || a.catalogId === 'bookshelf') {
-          return { type: 'open_media_station', artifactId: a.artifactId };
-        }
-        if (a.station?.kind === 'smelter' || a.station?.kind === 'workbench' || a.catalogId === 'cooking_stove' || a.catalogId === 'craft_workbench') {
-          return { type: 'open_station', artifactId: a.artifactId };
-        }
-        if (a.relic) return { type: 'pickup_relic', artifactId: a.artifactId };
-        if (isLampArtifact(a)) return { type: 'toggle_lamp', artifactId: a.artifactId };
-        if (isFountainArtifact(a)) return { type: 'wish_fountain', artifactId: a.artifactId };
-        if (isPianoArtifact(a)) return { type: 'play_piano', artifactId: a.artifactId };
-        if (a.propKind === 'bench' || a.propKind === 'chair' || a.catalogId === 'bench' || a.catalogId === 'chair' || a.catalogId === 'stool') {
-          return { type: 'sit' };
-        }
-        if (isCustomInspectableArtifact(a)) {
-          return { type: 'inspect_artifact', artifactId: a.artifactId };
-        }
-        return { type: 'noop' };
-      }
-      case 'crop':
-        return evaluateCropStage(target.crop, now).isRipe
-          ? { type: 'harvest_crop', plotId: target.id }
-          : { type: 'water_crop', plotId: target.id };
-      case 'animal':
-        if (heldItemId && isFavoriteFood(target.animal.species, heldItemId)) {
-          return { type: 'feed_animal', animalId: target.id, itemId: heldItemId };
-        }
-        if (yieldReady(target.animal, now)) {
-          return { type: 'collect_animal', animalId: target.id };
-        }
-        return { type: 'noop' };
-      case 'actor':
-        return target.isDowned
-          ? { type: 'revive_actor', actorId: target.id }
-          : { type: 'inspect_actor', actorId: target.id };
-      case 'container':
-        return { type: 'open_container', containerId: target.id };
-      case 'ground_item':
-        return { type: 'pickup_ground' };
-      default:
-        break;
-    }
-  }
+  const targetAction = resolveTargetAction(target, input.inventory, heldItemId, now, input);
+  // P1-5：目标没有可执行动作（如普通建筑/栅栏、还没产出的动物）时，
+  // 继续尝试吃食物、读书或放置手持物，而不是直接吞掉右键。
+  if (targetAction) return targetAction;
 
   // Empty/non-interactive aim: consume food/medicine, read held book/floppy, or place held relic / carried 3D artifact on clear ground
   if (held?.kind === 'artifact' && input.groundHit) {
@@ -193,4 +138,74 @@ export const decideMcRmbAction = (input: {
   }
 
   return input.hasNearby ? { type: 'fallback_interact' } : { type: 'noop' };
+};
+
+const resolveTargetAction = (
+  target: CrosshairTarget | null,
+  inventory: ActorInventory,
+  heldItemId: string | undefined,
+  now: number,
+  input: { activeHauls?: readonly HaulSession[]; peerId?: string },
+): McRmbAction | null => {
+  if (!target) return null;
+  switch (target.kind) {
+    case 'artifact': {
+      const a = target.artifact;
+      if (input.activeHauls && input.peerId && findPeerHaul(input.activeHauls, a.artifactId, input.peerId)) {
+        return { type: 'assist_haul', artifactId: a.artifactId };
+      }
+      const repairMat = findHeldRepairMaterial(inventory);
+      if (isArtifactDamaged(a) && repairMat) {
+        return { type: 'repair_artifact', artifactId: a.artifactId, itemId: repairMat };
+      }
+      if (a.station?.kind === 'gramophone' || a.catalogId === 'gramophone') {
+        return { type: 'gramophone', artifactId: a.artifactId };
+      }
+      if (a.station?.kind === 'archive_desk' || a.catalogId === 'archive_desk') {
+        return { type: 'open_archive_desk' };
+      }
+      if (isPortalArtifact(a)) {
+        return { type: 'open_portal', artifactId: a.artifactId };
+      }
+      if (a.station?.kind === 'lectern' || a.station?.kind === 'bookshelf' || a.catalogId === 'lectern' || a.catalogId === 'bookshelf') {
+        return { type: 'open_media_station', artifactId: a.artifactId };
+      }
+      if (a.station?.kind === 'smelter' || a.station?.kind === 'workbench' || a.catalogId === 'cooking_stove' || a.catalogId === 'craft_workbench') {
+        return { type: 'open_station', artifactId: a.artifactId };
+      }
+      if (a.relic) return { type: 'pickup_relic', artifactId: a.artifactId };
+      if (isLampArtifact(a)) return { type: 'toggle_lamp', artifactId: a.artifactId };
+      if (isFountainArtifact(a)) return { type: 'wish_fountain', artifactId: a.artifactId };
+      if (isPianoArtifact(a)) return { type: 'play_piano', artifactId: a.artifactId };
+      if (a.propKind === 'bench' || a.propKind === 'chair' || a.catalogId === 'bench' || a.catalogId === 'chair' || a.catalogId === 'stool') {
+        return { type: 'sit' };
+      }
+      if (isCustomInspectableArtifact(a)) {
+        return { type: 'inspect_artifact', artifactId: a.artifactId };
+      }
+      return null;
+    }
+    case 'crop':
+      return evaluateCropStage(target.crop, now).isRipe
+        ? { type: 'harvest_crop', plotId: target.id }
+        : { type: 'water_crop', plotId: target.id };
+    case 'animal':
+      if (heldItemId && isFavoriteFood(target.animal.species, heldItemId)) {
+        return { type: 'feed_animal', animalId: target.id, itemId: heldItemId };
+      }
+      if (yieldReady(target.animal, now)) {
+        return { type: 'collect_animal', animalId: target.id };
+      }
+      return null;
+    case 'actor':
+      return target.isDowned
+        ? { type: 'revive_actor', actorId: target.id }
+        : { type: 'inspect_actor', actorId: target.id };
+    case 'container':
+      return { type: 'open_container', containerId: target.id };
+    case 'ground_item':
+      return { type: 'pickup_ground', groundItemId: target.id };
+    default:
+      return null;
+  }
 };

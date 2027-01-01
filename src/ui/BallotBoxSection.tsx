@@ -21,6 +21,17 @@ export const BallotBoxSection = () => {
   const [durationMs, setDurationMs] = useState<number>(DURATIONS[0].ms);
   const [busy, setBusy] = useState(false);
   const [tallies, setTallies] = useState<Record<string, BallotTally>>({});
+  const [myChoices, setMyChoices] = useState<Record<string, number>>({});
+
+  // 选票内容在本地以 (choice, salt) 保存；只用于高亮自己那一票，不改变投票规则。
+  useEffect(() => {
+    let alive = true;
+    void import('../crypto/idb').then(({ kvGet }) => kvGet<Record<string, { choice: number; salt: string }>>('tabtown-ballot-secrets'))
+      .then((secrets) => { if (alive && secrets) setMyChoices(Object.fromEntries(Object.entries(secrets).map(([id, s]) => [id, s.choice]))); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [ballots, commits]);
+  const hasMyVote = (pollId: string, idx: number): boolean => myChoices[pollId] === idx;
 
   useEffect(() => {
     let alive = true;
@@ -74,14 +85,23 @@ export const BallotBoxSection = () => {
                 <button
                   key={`${poll.pollId}-${idx}`}
                   type="button"
-                  disabled={busy || phase !== 'open_commit'}
-                  onClick={() => void town.commitBallotVote(poll.pollId, idx).then(() => showToast(t('已提交密封选票')), () => showToast(t('操作失败')))}
+                  // P1-21：最早一票有效；投出后锁定选项，避免界面允许改票而链上仍按第一票计。
+                  disabled={busy || phase !== 'open_commit' || hasMyCommit}
+                  aria-pressed={hasMyCommit ? hasMyVote(poll.pollId, idx) : undefined}
+                  onClick={() => {
+                    if (hasMyCommit) return;
+                    void town.commitBallotVote(poll.pollId, idx).then(
+                      () => showToast(t('已提交密封选票')),
+                      (err: unknown) => showToast(err instanceof Error ? err.message : t('操作失败')),
+                    );
+                  }}
                 >
                   {opt}{phase !== 'open_commit' && tally ? ` (${tally.counts[idx] ?? 0})` : ''}
                 </button>
               ))}
             </div>
-            {hasMyCommit && !hasMyReveal && (
+            {hasMyCommit && <p className="hint ballot-sealed-note">{t('已密封，不可更改')}</p>}
+            {phase === 'open_reveal' && hasMyCommit && !hasMyReveal && (
               <button
                 type="button"
                 className="primary"

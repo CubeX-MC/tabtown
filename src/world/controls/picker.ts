@@ -9,6 +9,9 @@ import { groundHit, heightAt } from '../relief';
 
 const ACTOR_HEIGHT = 1.9;
 const ACTOR_PICK_RADIUS = 0.5;
+/** P1-10：点击上限量的是“角色到目标”，不再量镜头到目标（2.5D 镜头默认在 30m 外）。 */
+export const OBJECT_PICK_RANGE_M = 16;
+export const BUBBLE_PICK_RANGE_M = 28;
 
 export const isMasonry = (): boolean => {
   const { isBuilding, buildPrefab, buildCatalogId, buildMicroSpec } = useTownStore.getState();
@@ -32,9 +35,10 @@ export const createPicker = (canvas: HTMLCanvasElement, camera: THREE.Camera, to
     const { artifacts, containers, groundItems } = useTownStore.getState();
     let best: { kind: 'artifact' | 'container' | 'ground'; id: string; depth: number } | null = null;
     const probe = (kind: 'artifact' | 'container' | 'ground', id: string, px: number, py: number, pz: number, r: number) => {
+      // P1-10：拾取/点击上限按角色到目标的水平距离计算，而不是相机 depths。
+      if (Math.hypot(town.self.pos.x - px, town.self.pos.z - pz) > OBJECT_PICK_RANGE_M) return;
       foot.set(px, py, pz);
       const depth = raycaster.ray.origin.distanceTo(foot);
-      if (depth > 16) return;
       const distSq = raycaster.ray.distanceSqToPoint(foot);
       if (distSq <= r * r && (!best || depth < best.depth)) best = { kind, id, depth };
     };
@@ -73,9 +77,9 @@ export const createPicker = (canvas: HTMLCanvasElement, camera: THREE.Camera, to
       if (actor.id === town.self.id || town.isHidden(actor.ownerPeerId)) continue;
       const anchor = bubbleAnchor(actor, now);
       if (!anchor) continue;
+      if (Math.hypot(town.self.pos.x - anchor.x, town.self.pos.z - anchor.z) > BUBBLE_PICK_RANGE_M) continue;
       foot.set(anchor.x, anchor.y, anchor.z);
       const depth = raycaster.ray.origin.distanceTo(foot);
-      if (depth > 28) continue;
       if (raycaster.ray.distanceSqToPoint(foot) <= anchor.radius ** 2 && (!best || depth < best.depth)) best = { id: actor.id, depth };
     }
     return best?.id ?? null;

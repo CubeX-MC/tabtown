@@ -808,34 +808,50 @@ export interface OutputClaimCoordinatorOptions {
     winner: ArtifactOutputClaimWinner,
     output: { itemId: ItemId; qty: number },
   ) => boolean;
+  /**
+   * P1-9: called once when this actor had a pending claim for a batch but another actor won it
+   * (or the batch was consumed) before local redemption. `winner` may be null when no claim receipt
+   * was seen for the batch.
+   */
+  onClaimLost?: (
+    artifact: SemanticArtifact,
+    batchId: string,
+    winner: ArtifactOutputClaimWinner | null,
+  ) => void;
 }
 
 export interface OutputClaimCoordinator {
   /** Feed the latest composed artifact. Returns true when a redemption happened synchronously. */
   observe(artifact: SemanticArtifact): boolean;
-  /** Peer sync confirmation arrived: redeem a pending winner without waiting out the window. */
+  /** Peer sync confirmation arrived: redeem pending winners without waiting out the window. */
   flush(): boolean;
   /** Redeem immediately when currently entitled (used by callers after their own claim write). */
   redeemNow(): boolean;
   markRedeemed(batchId: string): void;
   isRedeemed(batchId: string): boolean;
   redeemedBatchIds(): string[];
-  pendingBatchId(): string | null;
+  /** Pending batch id for one object (P1-9), or the first pending batch id when omitted. */
+  pendingBatchId(artifactId?: string): string | null;
   reset(): void;
 }
 
 /**
- * Pure-TypeScript redemption scheduler shared by browser and Daemon:
+ * Pure-TypeScript redemption scheduler shared by browser and Daemon (P1.2 / P1-9):
+ * - pending redemptions are tracked per artifactId, so observing unrelated objects never cancels
+ *   another object's pending claim;
  * - solo (no connected peers): redeem as soon as compose shows `claimedBy === self`;
  * - with peers: wait `windowMs` (or an explicit flush/sync confirmation), then re-check
- *   the latest composed artifact before granting anything;
- * - only the deterministic winner ever redeems, and each batchId at most once locally.
+ *   the latest composed artifact for that object before granting anything;
+ * - only the deterministic winner ever redeems, and each batchId at most once locally;
+ * - if the winner flips away from this actor while pending, `onClaimLost` fires once so the UI
+ *   can tell the player who beat them to it.
  */
 export const createOutputClaimCoordinator = (opts: OutputClaimCoordinatorOptions): OutputClaimCoordinator => {
   const windowMs = Math.max(0, opts.windowMs ?? OUTPUT_CLAIM_WINDOW_MS);
   const redeemed = new Set<string>(opts.initialRedeemed ?? []);
-  let latest: SemanticArtifact | null = null;
-  let pending: { batchId: string; handle: unknown } | null = null;
+  const latestByArtifact = new Map<string, SemanticArtifact>();
+  const pending = new Map<string, { batchId: string; handle: unknown }>();
+  const lostReported = new Set<string>();
 
   const rememberRedeemed = (batchId: string): void => {
     if (redeemed.has(batchId)) return;
@@ -847,90 +863,130 @@ export const createOutputClaimCoordinator = (opts: OutputClaimCoordinatorOptions
     }
   };
 
-  const cancelPending = () => {
-    if (!pending) return;
-    opts.clearTimer(pending.handle);
-    pending = null;
+  const cancelPending = (artifactId: string): void => {
+    const item = pending.get(artifactId);
+    if (!item) return;
+    opts.clearTimer(item.handle);
+    pending.delete(artifactId);
   };
 
-  const entitled = (): {
-    artifact: SemanticArtifact;
-    batchId: string;
-    winner: ArtifactOutputClaimWinner;
-    output: { itemId: ItemId; qty: number };
-  } | null => {
-    const artifact = latest;
-    if (!artifact) return null;
+  const reportLost = (artifact: SemanticArtifact, batchId: string, winner: ArtifactOutputClaimWinner | null): void => {
+    if (redeemed.has(batchId) || lostReported.has(batchId)) return;
+    lostReported.add(batchId);
+    try {
+      opts.onClaimLost?.(artifact, batchId, winner);
+    } catch {
+      // UI notification failures must never break sync or redemption for other objects.
+    }
+  };
+
+  const tryRedeem = (artifactId: string): boolean => {
+    const artifact = latestByArtifact.get(artifactId);
+    if (!artifact) return false;
     const claimable = claimableOutputOf(artifact, opts.now());
-    if (!claimable || redeemed.has(claimable.batchId)) return null;
+    if (!claimable || redeemed.has(claimable.batchId)) return false;
     const winner = outputClaimWinnerFor(artifact, claimable.batchId);
-    if (!winner || winner.claimedBy !== opts.selfActorId) return null;
-    return {
-      artifact,
-      batchId: claimable.batchId,
-      winner,
-      output: { itemId: claimable.itemId, qty: claimable.qty },
-    };
-  };
-
-  const tryRedeem = (): boolean => {
-    const target = entitled();
-    if (!target) return false;
+    if (!winner || winner.claimedBy !== opts.selfActorId) return false;
     let ok = false;
     try {
-      ok = opts.onRedeem(target.artifact, target.batchId, target.winner, target.output);
+      ok = opts.onRedeem(artifact, claimable.batchId, winner, { itemId: claimable.itemId, qty: claimable.qty });
     } catch {
       ok = false;
     }
     if (ok) {
-      rememberRedeemed(target.batchId);
-      if (pending?.batchId === target.batchId) pending = null;
+      rememberRedeemed(claimable.batchId);
+      lostReported.delete(claimable.batchId);
+      if (pending.get(artifactId)?.batchId === claimable.batchId) pending.delete(artifactId);
     }
     return ok;
   };
 
   const observe = (artifact: SemanticArtifact): boolean => {
-    latest = artifact;
-    const target = entitled();
-    if (!target) {
-      cancelPending();
+    const artifactId = artifact.artifactId;
+    latestByArtifact.set(artifactId, artifact);
+    const pendingHere = pending.get(artifactId);
+    const claimable = claimableOutputOf(artifact, opts.now());
+    if (!claimable) {
+      if (pendingHere) {
+        // The pending batch is gone: someone else consumed it, or the output was replaced.
+        const winner = outputClaimWinnerFor(artifact, pendingHere.batchId);
+        if (!redeemed.has(pendingHere.batchId)) {
+          reportLost(artifact, pendingHere.batchId, winner && winner.claimedBy !== opts.selfActorId ? winner : null);
+        }
+        cancelPending(artifactId);
+      }
+      return false;
+    }
+    if (redeemed.has(claimable.batchId)) {
+      if (pendingHere) cancelPending(artifactId);
+      return false;
+    }
+    const winner = outputClaimWinnerFor(artifact, claimable.batchId);
+    const weWon = !!winner && winner.claimedBy === opts.selfActorId;
+    if (!weWon) {
+      if (pendingHere) {
+        if (pendingHere.batchId === claimable.batchId) {
+          // A later-arriving earlier receipt flipped the winner before our window closed.
+          reportLost(artifact, pendingHere.batchId, winner ?? null);
+        } else if (!redeemed.has(pendingHere.batchId)) {
+          reportLost(artifact, pendingHere.batchId, null);
+        }
+        cancelPending(artifactId);
+      }
       return false;
     }
     if (!opts.hasPeers()) {
-      cancelPending();
-      return tryRedeem();
+      cancelPending(artifactId);
+      return tryRedeem(artifactId);
     }
-    if (pending?.batchId === target.batchId) return false;
-    cancelPending();
-    const batchId = target.batchId;
+    if (pendingHere?.batchId === claimable.batchId) return false;
+    if (pendingHere) cancelPending(artifactId);
+    const batchId = claimable.batchId;
     const handle = opts.setTimer(() => {
-      if (!pending || pending.batchId !== batchId) return;
-      pending = null; // timer fired: should not be cleared from inside its own callback
-      tryRedeem();
+      const current = pending.get(artifactId);
+      if (!current || current.batchId !== batchId) return;
+      pending.delete(artifactId); // timer fired: should not be cleared from inside its own callback
+      tryRedeem(artifactId);
     }, windowMs);
-    pending = { batchId, handle };
+    pending.set(artifactId, { batchId, handle });
     return false;
   };
 
   return {
     observe,
     flush: () => {
-      if (!pending) return false;
-      cancelPending();
-      return tryRedeem();
+      const ids = [...pending.keys()];
+      for (const id of ids) {
+        const item = pending.get(id);
+        pending.delete(id);
+        if (item) opts.clearTimer(item.handle);
+      }
+      let any = false;
+      for (const id of ids) {
+        if (tryRedeem(id)) any = true;
+      }
+      return any;
     },
     redeemNow: () => {
-      cancelPending();
-      return tryRedeem();
+      const ids = [...latestByArtifact.keys()];
+      for (const id of ids) cancelPending(id);
+      let any = false;
+      for (const id of ids) {
+        if (tryRedeem(id)) any = true;
+      }
+      return any;
     },
     markRedeemed: (batchId) => rememberRedeemed(batchId),
     isRedeemed: (batchId) => redeemed.has(batchId),
     redeemedBatchIds: () => [...redeemed],
-    pendingBatchId: () => pending?.batchId ?? null,
+    pendingBatchId: (artifactId?: string) => artifactId !== undefined
+      ? pending.get(artifactId)?.batchId ?? null
+      : pending.values().next().value?.batchId ?? null,
     reset: () => {
-      cancelPending();
+      for (const id of [...pending.keys()]) cancelPending(id);
       redeemed.clear();
-      latest = null;
+      latestByArtifact.clear();
+      lostReported.clear();
     },
   };
 };

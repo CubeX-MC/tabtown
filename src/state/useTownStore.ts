@@ -5,7 +5,8 @@ import { loadFog, saveFog } from './fog';
 import { loadCasting, type Casting } from './cast';
 import type { BallotCommit, BallotPoll, BallotReveal } from '../../packages/core/src/protocol/commitReveal';
 import type { ChunkCheckpoint } from '../../packages/core/src/protocol/checkpoint';
-import { loadTouchPref, type TouchControlsPref } from './ux';
+import { isRawErrorCode, loadTouchPref, type TouchControlsPref } from './ux';
+import { t } from '../i18n';
 import { loadCameraMode, nextCameraMode, saveCameraMode, viewPatchForCameraMode, type CameraMode, type LegacyViewMode } from './cameraMode';
 import { create } from 'zustand';
 import type { PlotView } from './voxelSync';
@@ -133,6 +134,8 @@ export interface EngineStatus {
   state: 'idle' | 'loading' | 'ready' | 'error';
   progress: number;
   message: string;
+  /** P1-15: loading sub-phase so the HUD can show download % and keep 60fps while downloading. */
+  phase?: 'connect' | 'download' | 'compile' | 'ready' | 'error';
 }
 
 export interface TownState {
@@ -292,6 +295,12 @@ export interface TownState {
   vitalState: 'healthy' | 'weakened' | 'downed';
   lastVitalSyncAt: number;
   downedReason?: 'starvation' | 'combat' | 'hazard';
+  /** P0-7：倒地起始时间（毫秒）；跨刷新从持久化恢复。非倒地时为 null。 */
+  downedAt: number | null;
+  /** P1-9：等待领取结果落地的产物物件（artifactId → true），按钮据此显示“领取中…”。 */
+  pendingOutputClaims: Record<string, boolean>;
+  /** P1-22：当前搬运红色预览/放下失败的具体原因（null 表示可放置）。 */
+  haulPlacementIssue: string | null;
   soundEvents: { kind: string; actorPeerId: PeerId; actorName?: string; targetId?: string; label?: string; pos: Vec3; radiusM: number; ts: number }[];
   collisionBlockedAt: number;
   lastBlockedBy: string | null;
@@ -299,6 +308,14 @@ export interface TownState {
   metabolicByPeer: Record<string, MetabolicSnapshot>;
   isPoseMenuOpen: boolean;
   toast: string | null;
+  /** P1-4：toast 上的可点击操作（例如拆除后的 3 秒撤销）。 */
+  toastAction: ToastAction | null;
+}
+
+export interface ToastAction {
+  label: string;
+  kind: 'undo_dismantle';
+  artifactId: string;
 }
 
 const isCoarse = () => typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
@@ -435,6 +452,9 @@ export const useTownStore = create<TownState>(() => ({
   hunger: 100,
   vitalState: 'healthy',
   lastVitalSyncAt: Date.now(),
+  downedAt: null,
+  pendingOutputClaims: {},
+  haulPlacementIssue: null,
   soundEvents: [],
   collisionBlockedAt: 0,
   lastBlockedBy: null,
@@ -442,6 +462,7 @@ export const useTownStore = create<TownState>(() => ({
   metabolicByPeer: {},
   isPoseMenuOpen: false,
   toast: null,
+  toastAction: null,
 }));
 
 export const patchTown = useTownStore.setState;
@@ -488,10 +509,12 @@ export const pushChat = (entry: ChatEntry): void =>
   patchTown((s) => ({ chat: [...s.chat, entry].slice(-CHAT_HISTORY) }));
 
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
-export const showToast = (toast: string): void => {
+export const showToast = (toast: string, opts?: { action?: ToastAction; durationMs?: number }): void => {
   clearTimeout(toastTimer);
-  patchTown({ toast });
-  toastTimer = setTimeout(() => patchTown({ toast: null }), TOAST_MS);
+  // P1-8：toast 是最外层出口，任何调用方漏翻的裸错误码都在这里兜底替换掉。
+  const text = isRawErrorCode(toast) ? t('操作没有成功，请稍后再试') : toast;
+  patchTown({ toast: text, toastAction: opts?.action ?? null });
+  toastTimer = setTimeout(() => patchTown({ toast: null, toastAction: null }), opts?.durationMs ?? TOAST_MS);
 };
 
 /** 本机是否有真模型可用。没有时小镇不生成居民，也不替谁说话 */

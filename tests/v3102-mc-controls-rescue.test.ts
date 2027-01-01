@@ -230,7 +230,7 @@ describe('Part 3: MC-style Q drop, E Inventory/Craft toggle, and F interact', ()
   it('keeps PlayOverlay prompt badge on F, HudOverlay wired to E/Q/F, and EN keys complete', () => {
     const playOverlay = readFileSync(resolve(process.cwd(), 'src/ui/PlayOverlay.tsx'), 'utf8');
     const hud = readFileSync(resolve(process.cwd(), 'src/ui/HudOverlay.tsx'), 'utf8');
-    expect(playOverlay).toContain('<kbd>F</kbd>');
+    expect(playOverlay).toContain("<kbd>{keyLabel('interact')}</kbd>");
     expect(hud).toContain("decideGlobalKeyEAction");
     expect(hud).toContain("decideGlobalKeyFAction");
     expect(hud).toContain("executeDropHeld");

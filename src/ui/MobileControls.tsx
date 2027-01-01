@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type PointerEvent } from 'react';
 import { useTown } from '../app/context';
-import { interact } from '../app/interact';
+import { executeDirectHaul, executeDropHeld, interact } from '../app/interact';
 import { normalizeJoystickVector } from '../state/ux';
-import { patchTown, useTownStore } from '../state/useTownStore';
+import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import { useNearbyPrompt } from './PlayOverlay';
 import { t } from '../i18n';
 
@@ -41,6 +41,9 @@ export const MobileControls = () => {
   const prompt = useNearbyPrompt();
   const isBuilding = useTownStore((s) => s.isBuilding);
   const isChatOpen = useTownStore((s) => s.isChatSheetOpen);
+  const vitalState = useTownStore((s) => s.vitalState);
+  const cameraMode = useTownStore((s) => s.cameraMode);
+  const isMcMode = cameraMode === '3d' || cameraMode === '1p';
   const leadingHaul = useTownStore((s) => s.activeHauls.find((h) => h.leaderId === town.peerId));
   const knobRef = useRef<HTMLDivElement>(null);
   const ringRef = useRef<HTMLDivElement>(null);
@@ -58,6 +61,10 @@ export const MobileControls = () => {
   };
 
   useEffect(() => resetStick, [town]);
+  // P1-17: 打开聊天/切换建造/隐藏控件时立即把摇杆归零，手指松开后不会继续走。
+  useEffect(() => {
+    if (isChatOpen || isBuilding || !visible) resetStick();
+  }, [isChatOpen, isBuilding, visible, town]);
 
   if (!visible || isChatOpen || isBuilding) return null;
 
@@ -152,6 +159,29 @@ export const MobileControls = () => {
 
       {/* Right Thumb Zone: Ergonomic >= 44x44px Action Cluster */}
       <div className="mobile-action-cluster">
+        {isMcMode && vitalState !== 'downed' && (
+          <>
+            <button type="button" className="mobile-action-btn" aria-label={t('搬运')} onClick={() => executeDirectHaul(town)}>
+              <span className="m-ico">🤝</span>
+              <span className="m-lbl">{t('搬')}</span>
+            </button>
+            <button type="button" className="mobile-action-btn" aria-label={t('丢下')} onClick={() => { executeDropHeld(town); }}>
+              <span className="m-ico">👋</span>
+              <span className="m-lbl">{t('丢')}</span>
+            </button>
+          </>
+        )}
+        {vitalState === 'downed' && (
+          <button
+            type="button"
+            className="mobile-action-btn primary"
+            aria-label={t('呼救')}
+            onClick={() => { const err = town.distressCall(); if (err) showToast(err); }}
+          >
+            <span className="m-ico">🆘</span>
+            <span className="m-lbl">{t('呼救')}</span>
+          </button>
+        )}
         {!leadingHaul && prompt && (
           <button
             type="button"

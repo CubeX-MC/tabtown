@@ -1,4 +1,5 @@
 import { isItemId, ITEM_SPECS, type ItemId } from './items.js';
+import { REACH } from './reach.js';
 
 /**
  * Built-in SemanticArtifact traits that drive dynamic Affordance menus.
@@ -43,7 +44,7 @@ export interface ArtifactProductionState {
 export const ARTIFACT_STORE_CAPACITY = 24;
 export const ARTIFACT_STORE_MAX_SLOTS = 32;
 
-export const DEFAULT_INTERACTION_RADIUS_M = 2.8;
+export const DEFAULT_INTERACTION_RADIUS_M = REACH.artifact;
 export const MIN_INTERACTION_RADIUS_M = 2.0;
 export const MAX_INTERACTION_RADIUS_M = 6.0;
 

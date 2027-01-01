@@ -4,6 +4,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { classifyArtifactRenderer, isLiveArtifact } from '../../packages/core/src/protocol/artifactView';
 import { patchTown, useTownStore } from '../state/useTownStore';
+import { allowWorldClick } from './clickGuard';
 import type { ChunkKey, SemanticArtifact } from '../types/protocol';
 import { chunkAt, chunkCenter } from '../types/world';
 import { house, library, type Parts } from './buildings';
@@ -114,7 +115,7 @@ const BuildingMesh = memo(({ chunk, buildingId }: { chunk: string; buildingId: s
       position={[x, 0, z]}
       rotation={[0, rot, 0]}
       onClick={(e) => {
-        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
         e.stopPropagation();
         if (artifact) patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
       }}
@@ -149,7 +150,7 @@ const ExtraBuildingMesh = memo(({ artifactId }: { artifactId: string }) => {
       position={[x, 0, z]}
       rotation={[0, rot, 0]}
       onClick={(e) => {
-        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
         e.stopPropagation();
         patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
       }}
@@ -164,8 +165,8 @@ ExtraBuildingMesh.displayName = 'ExtraBuildingMesh';
 interface BuildingClickEntry { artifactId?: string; x: number; z: number; radius: number; }
 interface BuildingBatch { mesh: THREE.Mesh; entries: BuildingClickEntry[]; }
 
-const clickBuilding = (event: { point?: { x: number; z: number }; stopPropagation: () => void }, entries: BuildingClickEntry[]): void => {
-  if (useTownStore.getState().cameraMode !== '2.5d') return;
+const clickBuilding = (event: { point?: { x: number; z: number }; delta?: number; stopPropagation: () => void }, entries: BuildingClickEntry[]): void => {
+  if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(event)) return;
   event.stopPropagation();
   if (!event.point) return;
   let best: BuildingClickEntry | undefined;
@@ -182,7 +183,7 @@ const BatchedBuildings = memo(({ batches }: { batches: BuildingBatch[] }) => {
   return (
     <>
       {batches.map((batch, i) => (
-        <primitive key={i} object={batch.mesh} onClick={(event: { point?: { x: number; z: number }; stopPropagation: () => void }) => clickBuilding(event, batch.entries)} />
+        <primitive key={i} object={batch.mesh} onClick={(event: { point?: { x: number; z: number }; delta?: number; stopPropagation: () => void }) => clickBuilding(event, batch.entries)} />
       ))}
     </>
   );
