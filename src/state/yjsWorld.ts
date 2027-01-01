@@ -30,7 +30,7 @@ import { createSyncFrameReassembler, encodeCrdtUpdatePayloads } from '../../pack
 import { isMediaRelicMeta, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
 import { composeArtifacts, homeChunkOf, isArtifactStateRecord, migrationSnapshotOwners, toMigratedStateRecord, toMigrationMarkerRecord, toMigrationSnapshotRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
 import { derivePlacedPropsFromArtifacts } from './artifactProps';
-import { outputClaimReceiptKeysToPrune, planOutputClaimReceipt } from '../../packages/core/src/protocol/outputClaimFlow';
+import { existingOutputClaimOf, outputClaimReceiptKeysToPrune, planOutputClaimReceipt } from '../../packages/core/src/protocol/outputClaimFlow';
 import { composeNotes, composePortals } from './overlays';
 import { createRecordVerifier, readRecords, readSignedRecords } from './records';
 import { supersededEdits } from './voxelSync';
@@ -868,11 +868,13 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       batchId: string,
       as: EnvelopeSigner = signer,
       now = Date.now(),
+      options: { reuseExisting?: boolean } = {},
     ): boolean => {
       const home = homeChunkOf(artifact);
       const doc = chunks.get(home)?.doc;
       if (!doc) return false;
       const states = doc.getMap<unknown>('artifactStates');
+      if (options.reuseExisting && existingOutputClaimOf(states.entries(), artifact.artifactId, as.peerId, batchId)) return true;
       const plan = planOutputClaimReceipt({
         artifact,
         actorId: as.peerId,
@@ -880,10 +882,10 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         now,
         existing: states.entries(),
       });
-      // One live claim receipt per (actor, artifact, batch): replace this actor's earlier receipt.
-      doc.transact(() => {
-        for (const key of plan.staleKeys) states.delete(key);
-      });
+      // Direct legacy callers replace their own earlier receipt; the live client opts into reuse above.
+      if (!options.reuseExisting && plan.staleKeys.length) {
+        doc.transact(() => { for (const key of plan.staleKeys) states.delete(key); });
+      }
       return write(home, 'artifactStates', plan.record, as);
     },
     /** Drop redeemed claim receipts for an artifact so the bounded artifactStates map stays clean. */

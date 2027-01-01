@@ -159,6 +159,14 @@ export const createBudgetGate = (
       changed();
       return { ok: true };
     },
+    /** Non-consuming check so callers can refuse before committing any state change. */
+    checkArtifactCreate: (): BudgetVerdict => {
+      rollWindows();
+      if (usage.artifactsCreated + 1 > config.maxDailyArtifactsCreated) {
+        return { ok: false, reason: 'budget_exceeded:maxDailyArtifactsCreated' };
+      }
+      return { ok: true };
+    },
     consumeArtifactCreate: (): BudgetVerdict => {
       rollWindows();
       if (usage.artifactsCreated + 1 > config.maxDailyArtifactsCreated) {

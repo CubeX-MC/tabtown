@@ -211,6 +211,7 @@ const EN_V35: Readonly<Record<string, string>> = {
   '找不到留声机': 'Gramophone not found',
   '留声机里已有唱片，请先取出': 'Gramophone already has a disc — eject it first',
   '留声机是空的': 'Gramophone is empty',
+  '唱片或留声机已变化，请重试': 'The disc or gramophone changed — try again',
   '找不到书架或讲台': 'Bookshelf or Lectern not found',
   '讲台上已有书籍': 'Lectern already holds a book',
   '书架已满': 'Bookshelf is full',

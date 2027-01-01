@@ -236,6 +236,7 @@ import {
   mutateArtifactIfAllowed,
   applyArtifactAction,
   claimableOutputOf,
+  type ClaimableOutput,
   createOutputClaimCoordinator,
   OUTPUT_CLAIM_WINDOW_MS,
   type OutputClaimCoordinator,
@@ -245,8 +246,10 @@ import {
   SHARED_MUTATION_WINDOW_MS,
   type SharedMutationStamp,
   artifactMutatePayload,
+  existingOutputClaimOf,
   planOutputClaimReceipt,
   outputClaimReceiptKeysToPrune,
+  outputClaimWinnerFor,
   redeemOutputClaim,
   toConvSignalPayload,
   sessionConvSignalPayload,
@@ -1584,11 +1587,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     });
     return true;
   };
-  /** Persist a claim-only receipt; it never mutates production or the actor's state snapshot. */
-  const writeArtifactClaimReceipt = (artifact: SemanticArtifact, batchId: string) => {
+  /** Persist a claim-only receipt, reusing this actor's earliest valid receipt for the same batch. */
+  const writeArtifactClaimReceipt = (artifact: SemanticArtifact, batchId: string): ArtifactOutputClaim | null => {
     const home = homeChunkOf(artifact);
     const doc = ensureChunkDoc(home);
     const states = doc.getMap<unknown>('artifactStates');
+    const existing = existingOutputClaimOf(states.entries(), artifact.artifactId, peerId, batchId);
+    if (existing) {
+      // Reuse writes nothing, so the document observer will not fire: refresh this object explicitly.
+      outputClaimCoordinator.observe(withResolvedPhysics(artifacts.get(artifact.artifactId) ?? artifact));
+      return existing;
+    }
     const plan = planOutputClaimReceipt({
       artifact,
       actorId: peerId,
@@ -1596,12 +1605,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       now: now(),
       existing: states.entries(),
     });
-    if (plan.staleKeys.length) doc.transact(() => { for (const key of plan.staleKeys) states.delete(key); });
-    writeChunkRecord(home, 'artifactStates', plan.record);
+    if (!writeChunkRecord(home, 'artifactStates', plan.record)) return null;
     return plan.claim;
   };
+  const deleteArtifactClaimReceipt = (chunk: ChunkKey, artifactId: string, claimId: string): void => {
+    chunkDocs.get(chunk)?.transact(() => {
+      chunkDocs.get(chunk)?.getMap('artifactStates').delete(artifactClaimReceiptId(artifactId, claimId));
+    });
+  };
+  let lastClaimRedemptionError: string | null = null;
   const redeemOutputBatchForSelf = (artifact: SemanticArtifact, batchId: string): boolean => {
     const current = artifacts.get(artifact.artifactId) ?? artifact;
+    if (outputClaimWinnerFor(current, batchId)?.claimedBy !== peerId) return false;
     const home = homeChunkOf(current);
     const redemption = redeemOutputClaim({
       artifact: current,
@@ -1613,12 +1628,15 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       now: now(),
     });
     if (!redemption) return false;
-    if (!writeChunkRecord(home, 'artifactStates', redemption.stateRecord)) return false;
-    inventory = redemption.inventory;
+    const written = commitInventoryWithWorld(redemption.inventory, () =>
+      writeChunkRecord(home, 'artifactStates', redemption.stateRecord));
+    if (!written) {
+      lastClaimRedemptionError = artifactWriteError('full_chunk');
+      return false;
+    }
     artifacts.set(redemption.artifact.artifactId, redemption.artifact);
     pruneArtifactClaimReceipts(home, redemption.artifact.artifactId);
     emit(redemption.event);
-    scheduleCitizenSave();
     return true;
   };
   // Durable redemption idempotency keys (survive Daemon restarts; stored as state:outputRedeemed).
@@ -1640,14 +1658,66 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     now: () => now(),
     setTimer: (fn, ms) => setTimeout(fn, ms),
     clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+    currentArtifact: (artifactId) => {
+      const seen = artifacts.get(artifactId);
+      if (!seen) return undefined;
+      const refresher = chunkRefreshers.get(homeChunkOf(seen));
+      if (refresher?.isPending()) refresher.flush();
+      const latest = artifacts.get(artifactId);
+      return latest ? withResolvedPhysics(latest) : undefined;
+    },
+    onClaimLost: (artifact, batchId) => {
+      rememberEvent('claim_lost', `Lost output claim ${batchId} on ${artifact.artifactId}`.slice(0, 120), 3);
+    },
     onRedeem: (artifact, batchId) => redeemOutputBatchForSelf(artifact, batchId),
   });
   const observeOutputClaimsForChunk = (chunk: ChunkKey) => {
     for (const artifact of artifacts.values()) {
-      if (!artifact.claimWinners?.some((w) => w.claimedBy === peerId)) continue;
-      if (artifact.pos && chunkAtPos(artifact.pos) !== chunk) continue;
+      const hasWinners = Boolean(artifact.claimWinners?.length);
+      if (!hasWinners && outputClaimCoordinator.pendingBatchId(artifact.artifactId) === null) continue;
+      if (homeChunkOf(artifact) !== chunk) continue;
       outputClaimCoordinator.observe(withResolvedPhysics(artifact));
     }
+  };
+  type ClaimOutputOutcome =
+    | { ok: true; claim: ArtifactOutputClaim; pending: boolean; receipt?: string; took: { itemId: ItemId; qty: number } | null }
+    | { ok: false; error: string };
+  /** Shared by `artifact_action take_output` and `station_take output`: precheck, receipt, redemption. */
+  const claimOutputForSelf = (
+    artifact: SemanticArtifact,
+    claimable: ClaimableOutput,
+    options: { chargeQuota: boolean },
+  ): ClaimOutputOutcome => {
+    const fits = addSlotToInventory(inventory, { kind: 'item', itemId: claimable.itemId, qty: claimable.qty });
+    if (fits.remainder > 0 || fits.slotIndex < 0) return { ok: false, error: 'backpack_full' };
+    if (options.chargeQuota) {
+      const quota = budget.checkArtifactMutate();
+      if (!quota.ok) return { ok: false, error: quota.reason ?? 'budget_exceeded:maxHourlyArtifactMutations' };
+    }
+    const home = homeChunkOf(artifact);
+    const existingBefore = existingOutputClaimOf(ensureChunkDoc(home).getMap<unknown>('artifactStates').entries(), artifact.artifactId, peerId, claimable.batchId);
+    lastClaimRedemptionError = null;
+    const claim = writeArtifactClaimReceipt(artifact, claimable.batchId);
+    if (!claim) return { ok: false, error: artifactWriteError('write_rejected') };
+    const redeemed = outputClaimCoordinator.isRedeemed(claimable.batchId);
+    const pending = !redeemed && outputClaimCoordinator.pendingBatchId(artifact.artifactId) === claimable.batchId;
+    if (redeemed) {
+      if (options.chargeQuota) budget.consumeArtifactMutate();
+      const took = { itemId: claimable.itemId, qty: claimable.qty };
+      return { ok: true, claim, pending: false, receipt: `Took ${claimable.itemId} x${claimable.qty} into the backpack`, took };
+    }
+    if (pending) {
+      if (options.chargeQuota) budget.consumeArtifactMutate();
+      return { ok: true, claim, pending: true, took: null };
+    }
+    const latest = artifacts.get(artifact.artifactId) ?? artifact;
+    const stillClaimable = claimableOutputOf(withResolvedPhysics(latest), now())?.batchId === claimable.batchId;
+    const winner = outputClaimWinnerFor(withResolvedPhysics(latest), claimable.batchId);
+    if (!stillClaimable || winner?.claimedBy !== peerId) return { ok: false, error: 'claim_lost' };
+    if (existingBefore) return { ok: true, claim, pending: false, took: null };
+    // No peers and the redemption state record was refused: remove the receipt this call just wrote.
+    deleteArtifactClaimReceipt(home, artifact.artifactId, claim.claimId);
+    return { ok: false, error: lastClaimRedemptionError ?? artifactWriteError('redeem_rejected') };
   };
 
   const refreshChunkDocView = (chunk: ChunkKey, doc: Y.Doc) => {
@@ -2128,6 +2198,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     const isMover = migrationSnapshotOwners(states, artifact.artifactId).includes(peerId);
     const record = isMover ? toMigratedStateRecord(artifact, peerId, attachedClaim) : toArtifactStateRecord(artifact, peerId, attachedClaim);
     return writeChunkRecord(home, 'artifactStates', record);
+  };
+  /** Backpack and world change together: if the world write is refused, the backpack is restored untouched. */
+  const commitInventoryWithWorld = <T>(next: ActorInventory, write: () => T | null | false): T | null => {
+    const before = inventory;
+    inventory = next;
+    const written = write();
+    if (!written) {
+      inventory = before;
+      return null;
+    }
+    scheduleCitizenSave();
+    return written;
   };
   /** Unified portal anchor cleanup for daemon damage and dismantle paths. */
   const removePortalForArtifact = (artifact: SemanticArtifact): void => {
@@ -4164,10 +4246,21 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             },
           };
         }
+        if (requestedArtifactAction === 'take_output' && verdict.code === 'LOCKED_PRECONDITION') {
+          const batch = claimableOutputOf(withResolvedPhysics(existing), tnow);
+          if (batch) {
+            const fits = addSlotToInventory(inventory, { kind: 'item', itemId: batch.itemId, qty: batch.qty });
+            if (fits.remainder > 0 || fits.slotIndex < 0) {
+              return { ok: false, error: 'backpack_full', data: { reason: 'backpack_full', action: requestedArtifactAction, artifactId } };
+            }
+          }
+        }
         return {
           ok: false,
           error: verdict.code === 'ACCESS_DENIED' && verdict.reason?.startsWith('access_denied')
             ? verdict.reason
+            : requestedArtifactAction === 'take_output' && verdict.reason === 'backpack_full'
+              ? 'backpack_full'
             : verdict.code === 'LOCKED_PRECONDITION' ? 'not_available' : (verdict.code ?? 'command_rejected'),
           data: { code: verdict.code, reason: verdict.reason, action: requestedArtifactAction, artifactId },
         };
@@ -4182,24 +4275,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             data: { reason: 'nothing_to_take', action: requestedArtifactAction, artifactId },
           };
         }
-        const mutateQuota = budget.checkArtifactMutate();
-        if (!mutateQuota.ok) return { ok: false, error: mutateQuota.reason };
-        const claim = writeArtifactClaimReceipt(existing, claimable.batchId);
-        budget.consumeArtifactMutate();
-        // Solo nodes redeem synchronously inside the doc observer; with peers the coordinator waits
-        // for the convergence window (or an explicit sync confirmation) before granting the items.
+        const claimed = claimOutputForSelf(existing, claimable, { chargeQuota: true });
+        if (!claimed.ok) return { ok: false, error: claimed.error };
         const after = artifacts.get(artifactId) ?? existing;
-        const pending = !outputClaimCoordinator.isRedeemed(claim.batchId) &&
-          claimableOutputOf(withResolvedPhysics(after), now())?.batchId === claimable.batchId;
         return {
           ok: true,
           data: {
             claimed: true,
             batchId: claimable.batchId,
-            claimId: claim.claimId,
-            pending,
-            changed: !pending,
-            receipt: pending ? undefined : `Took ${claimable.itemId} x${claimable.qty} into the backpack`,
+            claimId: claimed.claim.claimId,
+            pending: claimed.pending,
+            changed: !claimed.pending,
+            ...(claimed.receipt !== undefined ? { receipt: claimed.receipt } : {}),
+            took: claimed.took,
             artifactId,
             action: requestedArtifactAction,
             artifact: after,
@@ -4222,17 +4310,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       // Mutating actions share the hourly artifact-mutation quota; read-only/failed ones cost nothing.
       // `applyArtifactAction` is pure, so refusing here leaves inventory/artifact/persistence untouched.
       if (result.changed) {
-        const mutateQuota = budget.consumeArtifactMutate();
+        const mutateQuota = budget.checkArtifactMutate();
         if (!mutateQuota.ok) return { ok: false, error: mutateQuota.reason, data: { action: requestedArtifactAction, artifactId } };
-      }
-      inventory = result.inventory;
-      if (result.changed) scheduleCitizenSave(); // backpack snapshot must survive a crash before the next periodic save
-      let eventSeq: number | undefined;
-      if (result.changed) {
-        // Persist to the artifact's own home chunk, not the actor's current chunk.
-        if (!writeArtifactStateRecord(result.artifact, attachedClaim)) {
+        // Stage the new backpack, write the world, then commit quota. A synchronous re-entrant
+        // redemption during the write accumulates on top of `next`, so never assign a precomputed value after.
+        if (!commitInventoryWithWorld(result.inventory, () => writeArtifactStateRecord(result.artifact, attachedClaim))) {
           return { ok: false, error: artifactWriteError('write_rejected'), data: { action: requestedArtifactAction, artifactId } };
         }
+        budget.consumeArtifactMutate();
+      }
+      let eventSeq: number | undefined;
+      if (result.changed) {
         artifacts.set(result.artifact.artifactId, result.artifact);
         if (result.artifact.creatorPeerId !== peerId) {
           recordPeerWitness(result.artifact.creatorPeerId, peerId, 'restore_or_mutate');
@@ -4252,7 +4340,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           receipt: result.receipt,
           action: requestedArtifactAction,
           artifact: result.artifact,
-          inventory: result.inventory,
+          inventory,
           product: result.product ?? null,
           changed: Boolean(result.changed),
         },
@@ -4893,7 +4981,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return res.ok ? { ok: true, eventSeq: res.eventSeq, data: { claimId: res.claimId } } : { ok: false, error: res.error };
       }
       case 'create_artifact': {
-        const check = budget.consumeArtifactCreate();
+        const check = budget.checkArtifactCreate();
         if (!check.ok) return { ok: false, error: check.reason };
         const parentKind = String(args.parentKind ?? 'chunk_ground') as ArtifactParentKind;
         const parentId = String(args.parentId ?? (parentKind === 'chunk_ground' ? currentChunk : parentKind === 'actor_inventory' ? peerId : ''));
@@ -4939,13 +5027,21 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           }, currentChunk, { allowFlush });
           if (!clearance.ok) return { ok: false, error: 'narrow_gap_blocked', data: clearance };
         }
-        if (!receivePortable(saved)) return {ok:false,error:'backpack_full'};
-        if (isWebRtc && !writeChunkRecord(home, 'artifacts', {
+        let nextInv = inventory;
+        const carried = saved.portable && Boolean(saved.microGeo) && saved.parentKind === 'actor_inventory' && saved.parentId === peerId;
+        if (carried && !inventory.slots.some((s) => s?.kind === 'artifact' && s.artifactId === saved.artifactId)) {
+          const added = addSlotToInventory(inventory, { kind: 'artifact', artifactId: saved.artifactId, name: saved.name });
+          if (!added.ok) return { ok: false, error: 'backpack_full' };
+          nextInv = added.inventory;
+        }
+        const written = commitInventoryWithWorld(nextInv, () => (isWebRtc ? writeChunkRecord(home, 'artifacts', {
           ...saved,
           id: saved.artifactId,
           recentWitnesses: saved.recentWitnesses.slice(-16),
           historyTail: saved.historyTail.slice(-5),
-        })) return { ok: false, error: artifactWriteError('write_rejected') };
+        }) : true));
+        if (!written) return { ok: false, error: artifactWriteError('write_rejected') };
+        budget.consumeArtifactCreate();
         artifacts.set(saved.artifactId, saved);
         if (isLandmarkEligible(saved)) {
           const lmChunk = homeChunkOf(saved);
@@ -4961,7 +5057,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, eventSeq: env.seq, data: { artifactId: saved.artifactId, artifact: saved } };
       }
       case 'mutate_artifact': {
-        const check = budget.consumeArtifactMutate();
+        const check = budget.checkArtifactMutate();
         if (!check.ok) return { ok: false, error: check.reason };
         const existing = findArtifact(String(args.artifactId ?? ''));
         if (!existing) return { ok: false, error: 'artifact_not_found' };
@@ -5003,7 +5099,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         });
         if (!res.ok) return { ok: false, error: res.error, ...(res.cooldownMs ? { cooldownMs: res.cooldownMs } : {}) };
         if (!writeArtifactStateRecord(res.artifact, attachedClaim)) return { ok: false, error: artifactWriteError('write_rejected') };
-        artifacts.set(res.artifact.artifactId, res.artifact);
+        budget.consumeArtifactMutate();
+        const settled = artifacts.get(res.artifact.artifactId);
+        // A synchronous redemption during the write may already have published a newer snapshot.
+        if (!settled || settled.lastMutatedAt < res.artifact.lastMutatedAt) artifacts.set(res.artifact.artifactId, res.artifact);
         if (res.witnessed) recordPeerWitness(res.artifact.creatorPeerId, peerId, 'restore_or_mutate');
         const env = emit(artifactMutatePayload(res.artifact, homeChunkOf(res.artifact), {
           actionVerb: res.artifact.lastActionVerb ?? 'update',
@@ -5015,7 +5114,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, eventSeq: env.seq, data: { artifact: res.artifact, witnessed: res.witnessed } };
       }
       case 'transfer_artifact': {
-        const check = budget.consumeArtifactMutate();
+        const check = budget.checkArtifactMutate();
         if (!check.ok) return { ok: false, error: check.reason };
         const existing = artifacts.get(String(args.artifactId ?? ''));
         if (!existing) return { ok: false, error: 'artifact_not_found' };
@@ -5031,13 +5130,21 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const distM = Math.max(artifactDistance(existing,peerId),targetPeerPos ? Math.hypot(pos.x - targetPeerPos.x, pos.z - targetPeerPos.z) : 0);
         const res = transferArtifactIfAllowed(existing, targetKind, targetId, targetPos, distM, artifacts.values(), now(), peerId);
         if (!res.ok) return { ok: false, error: res.error };
-        if (!receivePortable(res.artifact)) return {ok:false,error:'backpack_full'};
-        if (targetKind !== 'actor_inventory' || targetId !== peerId) {
-          const idx = inventory.slots.findIndex(s => s?.kind==='artifact' && s.artifactId===existing.artifactId);
-          if (idx>=0) inventory = removeSlotFromInventory(inventory,idx).inventory;
+        let nextInv = inventory;
+        const carried = res.artifact.portable && Boolean(res.artifact.microGeo) &&
+          res.artifact.parentKind === 'actor_inventory' && res.artifact.parentId === peerId;
+        if (carried && !nextInv.slots.some((s) => s?.kind === 'artifact' && s.artifactId === existing.artifactId)) {
+          const added = addSlotToInventory(nextInv, { kind: 'artifact', artifactId: res.artifact.artifactId, name: res.artifact.name });
+          if (!added.ok) return { ok: false, error: 'backpack_full' };
+          nextInv = added.inventory;
         }
-        const env = storeTransfer(res.artifact);
+        if (targetKind !== 'actor_inventory' || targetId !== peerId) {
+          const idx = nextInv.slots.findIndex(s => s?.kind==='artifact' && s.artifactId===existing.artifactId);
+          if (idx>=0) nextInv = removeSlotFromInventory(nextInv,idx).inventory;
+        }
+        const env = commitInventoryWithWorld(nextInv, () => storeTransfer(res.artifact));
         if (!env) return { ok: false, error: artifactWriteError('write_rejected') };
+        budget.consumeArtifactMutate();
         sendTransformNow();
         return { ok: true, eventSeq: env.seq, data: { artifact: res.artifact } };
       }
@@ -5544,9 +5651,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const nextInv = consumeItemCount(inventory, itemId as never, qty);
         if (!nextInv) return { ok: false, error: 'missing_item' };
         const nextArt = { ...settled, station: { kind: 'smelter' as const, smelter: put.state }, lastMutatedAt: now(), lastActionVerb: 'load' };
-        if (!writeArtifactStateRecord(nextArt)) return { ok: false, error: artifactWriteError('write_rejected') };
-        inventory = nextInv;
-        scheduleCitizenSave();
+        if (!commitInventoryWithWorld(nextInv, () => writeArtifactStateRecord(nextArt))) {
+          return { ok: false, error: artifactWriteError('write_rejected') };
+        }
         artifacts.set(artifactId, nextArt);
         sendTransformNow();
         return { ok: true, data: { station: nextArt.station, summary: summarizeStationForAgents(nextArt, now()) } };
@@ -5561,17 +5668,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (slot === 'output') {
           const claimable = claimableOutputOf(withResolvedPhysics(found), now());
           if (!claimable) return { ok: false, error: 'empty_slot' };
-          const claim = writeArtifactClaimReceipt(found, claimable.batchId);
+          const claimed = claimOutputForSelf(found, claimable, { chargeQuota: false });
+          if (!claimed.ok) return { ok: false, error: claimed.error };
           const after = artifacts.get(artifactId) ?? found;
-          const pending = !outputClaimCoordinator.isRedeemed(claim.batchId) &&
-            claimableOutputOf(withResolvedPhysics(after), now())?.batchId === claimable.batchId;
           return {
             ok: true,
             data: {
               claimed: true,
               batchId: claimable.batchId,
-              pending,
-              took: pending ? null : { itemId: claimable.itemId, qty: claimable.qty },
+              claimId: claimed.claim.claimId,
+              pending: claimed.pending,
+              took: claimed.pending ? null : claimed.took,
+              ...(claimed.receipt !== undefined ? { receipt: claimed.receipt } : {}),
               station: after.station,
               summary: summarizeStationForAgents(after, now()),
             },
@@ -5583,10 +5691,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!took.ok) return { ok: false, error: took.error };
         const added = addSlotToInventory(inventory, { kind: 'item', itemId: took.stack.itemId, qty: took.stack.qty });
         if (added.remainder > 0) return { ok: false, error: 'backpack_full' };
-        inventory = added.inventory;
-        scheduleCitizenSave();
         const nextArt = { ...settled, station: { kind: 'smelter' as const, smelter: took.state }, lastMutatedAt: now(), lastActionVerb: 'take' };
-        if (!writeArtifactStateRecord(nextArt)) return { ok: false, error: artifactWriteError('write_rejected') };
+        if (!commitInventoryWithWorld(added.inventory, () => writeArtifactStateRecord(nextArt))) {
+          return { ok: false, error: artifactWriteError('write_rejected') };
+        }
         artifacts.set(artifactId, nextArt);
         sendTransformNow();
         return { ok: true, data: { took: took.stack, station: nextArt.station, summary: summarizeStationForAgents(nextArt, now()) } };
@@ -6101,7 +6209,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             for (const relic of hit.ejected) {
               const loose = withResolvedPhysics({
                 ...art,
-                artifactId: `eject_${relic.id}`.slice(0, 64),
+                artifactId: `eject_${relic.id.slice(0, 36)}_${randomUUID().slice(0, 13)}`.slice(0, 64),
                 name: relic.title.slice(0, 32),
                 catalogId: 'media_relic',
                 relic,
@@ -6146,8 +6254,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!repaired.ok) return { ok: false, error: repaired.error };
           const nextInv = consumeItemCount(inventory, itemId as never, 1);
           if (!nextInv) return { ok: false, error: 'missing_item' };
-          if (!writeArtifactStateRecord(repaired.artifact)) return { ok: false, error: artifactWriteError('write_rejected') };
-          inventory = nextInv;
+          if (!commitInventoryWithWorld(nextInv, () => writeArtifactStateRecord(repaired.artifact))) {
+            return { ok: false, error: artifactWriteError('write_rejected') };
+          }
           artifacts.set(artifactId, repaired.artifact);
           const env = emit({ type: 'repair_artifact', artifactId, itemId, chunk: homeChunkOf(repaired.artifact) });
           return { ok: true, eventSeq: env.seq, data: { durability: repaired.artifact.physics?.durability } };
@@ -6194,16 +6303,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (parsedMidi.error || parsedMidi.totalDurationSec <= 0) return { ok: false, error: 'invalid_midi' };
           const removed = removeSlotFromInventory(inventory, slotIndex, 1);
           if (!removed.ok) return { ok: false, error: 'missing_item' };
-          inventory = removed.inventory;
           const rawDuration = parsedMidi.totalDurationSec;
           const durationSec = Number.isFinite(rawDuration) && rawDuration > 0 ? Math.max(1, Math.min(600, rawDuration)) : 1;
+          const startedAt = now();
           const updated = withResolvedPhysics({
             ...art,
-            lastMutatedAt: now(),
+            lastMutatedAt: startedAt,
             lastActorName: displayName.slice(0, 24),
-            station: { kind: 'gramophone', gramophone: { disc: slot.relic, playing: true, startedAt: now(), durationSec, loop: true } },
+            station: { kind: 'gramophone', gramophone: { disc: slot.relic, playing: true, startedAt, durationSec, loop: true } },
           });
-          if (!writeArtifactStateRecord(updated)) return { ok: false, error: artifactWriteError('write_rejected') };
+          if (!commitInventoryWithWorld(removed.inventory, () => writeArtifactStateRecord(updated))) {
+            return { ok: false, error: artifactWriteError('write_rejected') };
+          }
           artifacts.set(updated.artifactId, updated);
           const env = emit({ type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc: slot.relic, durationSec, chunk: homeChunkOf(updated) });
           return { ok: true, eventSeq: env.seq, data: { artifactId, station: updated.station } };
@@ -6214,9 +6325,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const disc = art.station.gramophone.disc;
           const added = addSlotToInventory(inventory, { kind: 'item', itemId: 'disc_relic', qty: 1, label: disc.title.slice(0, 32), relic: disc });
           if (!added.ok) return { ok: false, error: 'inventory_full' };
-          inventory = added.inventory;
           const updated = withResolvedPhysics({ ...art, lastMutatedAt: now(), station: { kind: 'gramophone', gramophone: emptyGramophone() } });
-          if (!writeArtifactStateRecord(updated)) return { ok: false, error: artifactWriteError('write_rejected') };
+          if (!commitInventoryWithWorld(added.inventory, () => writeArtifactStateRecord(updated))) {
+            return { ok: false, error: artifactWriteError('write_rejected') };
+          }
           artifacts.set(updated.artifactId, updated);
           const env = emit({ type: 'gramophone_eject', artifactId, chunk: homeChunkOf(updated) });
           return { ok: true, eventSeq: env.seq, data: { artifactId, disc } };
@@ -6257,8 +6369,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           }
           const removed = removeSlotFromInventory(inventory, backpackSlotIndex, 1);
           if (!removed.ok) return { ok: false, error: 'missing_item' };
-          if (!writeArtifactStateRecord(updated)) return { ok: false, error: artifactWriteError('write_rejected') };
-          inventory = removed.inventory;
+          if (!commitInventoryWithWorld(removed.inventory, () => writeArtifactStateRecord(updated))) {
+            return { ok: false, error: artifactWriteError('write_rejected') };
+          }
           artifacts.set(updated.artifactId, updated);
           const env = emit({ type: 'shelf_insert', artifactId, backpackSlotIndex, ...(typeof args.targetSlotIndex === 'number' ? { targetSlotIndex: args.targetSlotIndex } : {}), relic: slot.relic, chunk: homeChunkOf(updated) });
           return { ok: true, eventSeq: env.seq, data: { artifactId, station: updated.station } };
@@ -6282,8 +6395,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           }
           const added = addSlotToInventory(inventory, { kind: 'item', itemId: itemIdForRelicForm(relic.form), qty: 1, label: relic.title.slice(0, 32), relic });
           if (!added.ok) return { ok: false, error: 'inventory_full' };
-          if (!writeArtifactStateRecord(updated)) return { ok: false, error: artifactWriteError('write_rejected') };
-          inventory = added.inventory;
+          if (!commitInventoryWithWorld(added.inventory, () => writeArtifactStateRecord(updated))) {
+            return { ok: false, error: artifactWriteError('write_rejected') };
+          }
           artifacts.set(updated.artifactId, updated);
           const env = emit({ type: 'shelf_take', artifactId, sourceSlotIndex, chunk: homeChunkOf(updated) });
           return { ok: true, eventSeq: env.seq, data: { relic } };
@@ -6294,8 +6408,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const added = addSlotToInventory(inventory, { kind: 'item', itemId: itemIdForRelicForm(art.relic.form), qty: 1, label: art.relic.title.slice(0, 32), relic: art.relic });
           if (!added.ok) return { ok: false, error: 'inventory_full' };
           const gone = withResolvedPhysics({ ...art, dismantled: true, lastMutatedAt: now(), physics: { ...resolveArtifactPhysics(art), durability: 0 } });
-          if (!writeArtifactStateRecord(gone)) return { ok: false, error: artifactWriteError('write_rejected') };
-          inventory = added.inventory;
+          if (!commitInventoryWithWorld(added.inventory, () => writeArtifactStateRecord(gone))) {
+            return { ok: false, error: artifactWriteError('write_rejected') };
+          }
           artifacts.set(artifactId, gone);
           const env = emit({ type: 'pickup_relic_artifact', artifactId, chunk: homeChunkOf(gone) });
           return { ok: true, eventSeq: env.seq, data: { relic: art.relic } };
@@ -6311,7 +6426,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!removed.ok) return { ok: false, error: 'missing_item' };
           const placedChunk = chunkAtPos({ x, z });
           const placed = withResolvedPhysics({
-            artifactId: `relic_${slot.relic.id}`.slice(0, 64),
+            artifactId: `relic_${slot.relic.id.slice(0, 36)}_${randomUUID().slice(0, 13)}`.slice(0, 64),
             name: slot.relic.title.slice(0, 32),
             catalogId: 'media_relic',
             parentKind: 'chunk_ground',
@@ -6330,14 +6445,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             historyTail: [],
             relic: { ...slot.relic, x, z },
           });
-          if (isWebRtc && !writeChunkRecord(placedChunk, 'artifacts', { ...placed, id: placed.artifactId })) {
-            return { ok: false, error: artifactWriteError('write_rejected') };
-          }
-          inventory = removed.inventory;
+          const written = commitInventoryWithWorld(removed.inventory, () =>
+            (isWebRtc ? writeChunkRecord(placedChunk, 'artifacts', { ...placed, id: placed.artifactId }) : true));
+          if (!written) return { ok: false, error: artifactWriteError('write_rejected') };
           artifacts.set(placed.artifactId, placed);
           if (isWebRtc && placed.relic && placed.relic.authorId === peerId) writeChunkRecord(placedChunk, 'relics', placed.relic);
           const env = emit({ type: 'place_relic_artifact', slotIndex, x, z, chunk: placedChunk });
-          scheduleCitizenSave();
           return { ok: true, eventSeq: env.seq, data: { artifactId: placed.artifactId } };
         }
         return { ok: false, error: `unknown_tool:${name}` };

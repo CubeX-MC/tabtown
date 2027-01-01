@@ -77,3 +77,19 @@ Shared collections (`containers`, `crops`, `animals`) have no single owner: whoe
 - **Operation receipts (P7.2)**: every shared write carries an `opId` in the record's bounded `recentOps`. After the settlement window the writer wins if the **current** record still contains its `opId`, so a later write built on top of it does not cancel it. Items that leave the backpack are reserved at once and refunded on a loss; page hide and daemon `stop()` settle everything still pending. Undo always writes on top of the current record, never an old snapshot ([`packages/core/src/protocol/sharedOps.ts`](../../packages/core/src/protocol/sharedOps.ts)).
 - **Migration snapshots (P7.4)**: after hauling into another chunk, the mover's `migratedArtifact` record is the only base that chunk has. The mover's later writes refresh the snapshot (`toMigratedStateRecord`); everyone else writes plain state records. A dismantle stays final even if it is older than the latest snapshot.
 - **Live artifact caps (P7.5)**: `composeArtifacts` replays state first and caps afterwards, so dismantled pieces and seeds use no slot (own 32, hauled-in 64 per author, 128 per chunk, dealt round-robin). Above `TOMBSTONE_KEEP_MAX` a chunk recycles dismantled originals together with all their states, oldest first and never younger than one hour. Seed tombstones have no original here and are never recycled, otherwise the seed would return.
+
+## 8. 物品守恒：暂存 → 写世界 → 提交或还原 (P8.3)
+
+凡是一个动作同时改变背包与世界（生产/领取产物、炉灶与唱片机、货架、修复、携带物件的创建/转移/放置），一律走统一模式，禁止「先改背包再写世界」或「写成功后把预计算 `next` 赋回背包」：
+
+1. **预检并暂存**：用当前背包算出 `next`（中间不得有 `await`）；`commitInventoryWithWorld` / `transferWithWorld` 先把背包设为 `next`。
+2. **同步写世界**：写 `artifactStates` / `artifacts`。写入期间若触发同步重入（例如文档观察者兑换了另一批产物），重入会在 `next` 之上继续累加，不会被覆盖。
+3. **提交或还原**：写成功才扣配额并广播/播音效/提示；写失败时世界在任何修改之前已返回，背包原样还原，且不扣配额、不广播、不存盘、不播音效、不弹成功提示。`artifactStates` 写满时，无对端刚写下的领取回执会被撤回，避免永久停在 pending。
+
+补充约定：
+
+- 配额在写世界前只做 `check*`（`checkArtifactMutate` / `checkArtifactCreate`），写入成功后才 `consume*`；不提供跨整点会算错的退款接口。
+- 领取回执（claim-by-receipt）由 `existingOutputClaimOf` 复用本人同批次最早的有效回执，不删旧回执；领取前用最新的物件重新核对当前胜者（`currentArtifact` 在兑换前先合并挂起的远端视图），只有胜者可兑换。
+- 唱片机弹出/交换时若背包放不下旧唱片：先写掉落物，再写唱片机；后者失败则删除刚写的掉落物（`removeArtifact`）。异步插入/交换在 `await` 读取 MIDI 后重新校验距离、权限、槽位与机器内唱片身份，任何漂移都拒绝且不改状态。
+- 掉落物使用带随机后缀的新 id（不再按唱片 id 生成固定 id），否则同一张唱片再次落地会撞上旧的 `dismantled` 记录而不可见。
+- 本包不处理「两端同时向同一台空唱片机插唱片 / 同时存取同一炉灶燃料」的并发竞争（工作台/唱片机尚未接入 P7 的 `recentOps` 契约），也不改变 `containers` / `crops` / `animals` / `pilfer` 的 P7 结算路径。
