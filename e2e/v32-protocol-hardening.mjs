@@ -65,8 +65,8 @@ try {
   daemon = spawn(process.execPath, [
     CLI_PATH, ...discovery.args, '--identity', identityPath, '--chunks', '0_0', '--room', ROOM_ID, '--mcp-port', String(port),
   ], {
+    // 难度用默认值：浏览器读不到环境变量，只给 daemon 降难度会让它的选票被浏览器按难度不足丢弃
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, TABTOWN_POW_BITS: '4' },
   });
 
   await waitFor(() => mcpPost(port, 'initialize', {}), 'daemon MCP ready', 20_000);

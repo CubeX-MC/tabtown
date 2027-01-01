@@ -264,6 +264,7 @@ import {
   normalizeArtifactTraits,
   pickKoDrops,
   PICKUP_RANGE_M,
+  PREFAB_IDS,
   PILFER_RANGE_M,
   POISE_REGEN_DELAY_MS,
   POISE_REGEN_PER_SEC,
@@ -1257,6 +1258,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         artifact,
       };
     });
+  /** Checkpoint inputs must match the browser client leaf for leaf: composed artifacts (seeds included) and placeable prefabs only. */
+  const chunkMerkleRoot = async (chunkKey: ChunkKey) => {
+    const ballotTallies = await Promise.all([...ballotPolls.values()].map((p) => tallyBallot(p, [...ballotCommits.values()], [...ballotReveals.values()])));
+    return computeChunkMerkleRoot({
+      chunkKey,
+      artifacts: visibleArtifacts().filter((a) => !a.pos || chunkAtPos(a.pos) === chunkKey),
+      props: derivedProps()
+        .filter((p) => p.chunk === chunkKey && p.artifact.parentKind === 'chunk_ground' && (PREFAB_IDS as readonly string[]).includes(p.kind))
+        .map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
+      containers: [...containers.values()].filter((c) => c.chunk === chunkKey),
+      ballotTallies,
+    });
+  };
   /** Composed landmarks are cached and recomputed only when the landmark revision or the view inputs change (P3.3). */
   const currentLandmarks = (): SemanticLandmark[] => {
     const key = `${landmarkRevision}|${currentChunk}|${starterMediaArtifacts.length}|${opts.transport.peers().join(',')}`;
@@ -3425,14 +3439,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'checkpoint_publish': {
         const cp = payload.checkpoint as ChunkCheckpoint | undefined;
         if (!cp || !verifyCheckpoint(cp).ok) return;
-        const tallies = await Promise.all([...ballotPolls.values()].map((p) => tallyBallot(p, [...ballotCommits.values()], [...ballotReveals.values()])));
-        const { merkleRoot } = await computeChunkMerkleRoot({
-          chunkKey: cp.chunkKey,
-          artifacts: [...artifacts.values()].filter((a) => !a.pos || chunkAtPos(a.pos) === cp.chunkKey),
-          props: derivedProps().filter((p) => p.chunk === cp.chunkKey).map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
-          containers: [...containers.values()].filter((c) => c.chunk === cp.chunkKey),
-          ballotTallies: tallies,
-        });
+        const { merkleRoot } = await chunkMerkleRoot(cp.chunkKey);
         if (!verifyCheckpoint(cp, merkleRoot).ok) return;
         checkpoints.push(cp);
         if (checkpoints.length > 16) checkpoints.shift();
@@ -5618,14 +5625,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, eventSeq: env.seq, data: { reveal, tally } };
       }
       case 'publish_checkpoint': {
-        const tallies = await Promise.all([...ballotPolls.values()].map((p) => tallyBallot(p, [...ballotCommits.values()], [...ballotReveals.values()])));
-        const { merkleRoot, itemCount } = await computeChunkMerkleRoot({
-          chunkKey: currentChunk,
-          artifacts: [...artifacts.values()],
-          props: derivedProps().filter((p) => p.chunk === currentChunk).map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
-          containers: [...containers.values()],
-          ballotTallies: tallies,
-        });
+        const { merkleRoot, itemCount } = await chunkMerkleRoot(currentChunk);
         const cp = signCheckpoint(signer, {
           chunkKey: currentChunk,
           epoch: (checkpoints.at(-1)?.epoch ?? 0) + 1,

@@ -38,7 +38,7 @@ try {
   await page.getByRole('button', { name: 'Debug', exact: true }).click(); await look('debug'); await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Debug', exact: true }).click();
   const seen = new Set();
-  for (const [kind, x, z] of [['bell', -8.5, 9.6], ['portal', 0, -16.5], ['library', -16.5, -9], ['turing', -8.5, -5.5], ['bulletin', 7, -7], ['notebox', 7, 6]]) {
+  for (const [kind, x, z] of [['bell', -8.5, 9.6], ['portal', 0, -16.5], ['library', -16.5, -9], ['turing', -8.5, -5.5], ['bulletin', 7, -7], ['notebox', 10, 8]]) {
     await page.evaluate(([px, pz]) => { window.__town.body.reset(); Object.assign(window.__town.self.pos, { x: px, z: pz }); }, [x, z]);
     if (!await page.waitForFunction((k) => window.__town.debug().state.nearby === k, kind, { timeout: 5000 }).catch(() => null)) continue;
     seen.add(kind); await page.keyboard.press('e'); await look(kind); await page.keyboard.press('Escape');
@@ -49,6 +49,8 @@ try {
   await page.keyboard.press('Escape');
   await page.keyboard.press('x'); await look('poses'); await page.keyboard.press('Escape');
   report.check('英文界面没有残留中文', left.size === 0, [...left].slice(0, 12).join(' | '));
+  // 上面为了看“调试”展开过状态卡，量宽高前收起来
+  await page.getByRole('button', { name: /TabTown/ }).click(); await sleep(350);
   const wide = await page.evaluate(() => [...document.querySelectorAll('.toolbar, .status')].map((el) => el.getBoundingClientRect()).every((r) => r.right <= innerWidth && r.height < 90));
   report.check('英文工具栏没有撑破', wide);
   await page.getByRole('button', { name: 'Settings' }).click();

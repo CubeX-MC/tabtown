@@ -294,3 +294,27 @@ describe('#100 unreadable persisted files are backed up before anything overwrit
     expect(readFileSync(join(dir, backup!), 'utf8')).toBe('{"state:citizen": ');
   });
 });
+
+describe('#98 a click claimed by an actor does not fall through to scenery', () => {
+  test('scene handlers refuse a claimed click until the next press releases it', async () => {
+    const { allowWorldClick, claimWorldClick, releaseWorldClick } = await import('../src/world/clickGuard');
+    claimWorldClick();
+    expect(allowWorldClick({ delta: 0 })).toBe(false);
+    releaseWorldClick();
+    expect(allowWorldClick({ delta: 0 })).toBe(true);
+  });
+});
+
+describe('#98 checkpoint roots ignore untouched virtual seeds', () => {
+  test('peers with different seed catalogues agree, but a changed seed still moves the root', async () => {
+    const { computeChunkMerkleRoot } = await import('../packages/core/src/protocol/checkpoint');
+    const { generateSeedTownArtifacts } = await import('../packages/core/src/protocol/townWorldSeeds');
+    const seeds = generateSeedTownArtifacts('0_0');
+    const bare = await computeChunkMerkleRoot({ chunkKey: '0_0' });
+    expect(await computeChunkMerkleRoot({ chunkKey: '0_0', artifacts: seeds })).toEqual(bare);
+    const changed = [{ ...seeds[0]!, stateText: 'repainted', lastMutatedAt: 5_000 }, ...seeds.slice(1)];
+    const after = await computeChunkMerkleRoot({ chunkKey: '0_0', artifacts: changed });
+    expect(after.itemCount).toBe(1);
+    expect(after.merkleRoot).not.toBe(bare.merkleRoot);
+  });
+});

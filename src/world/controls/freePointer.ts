@@ -17,6 +17,7 @@ import { isCustomInspectableArtifact, isPortalArtifact } from '../directActions'
 import { clampPitch, type Rig } from './cameraRig';
 import { executeMcLmb, executeMcRmb, type LockedMouse } from './lockedMouse';
 import { beginReply } from '../../app/reply';
+import { claimWorldClick, releaseWorldClick } from '../clickGuard';
 import { isCatalogPlacing, isMasonry, type Picker } from './picker';
 import { createWheelHotbarController, isScrollableOrModalTarget } from './wheelHotbar';
 import { t } from '../../i18n';
@@ -174,6 +175,7 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
   });
 
   const onDown = (e: PointerEvent) => {
+    releaseWorldClick();
     if (mouse.isLocked()) return;
     if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
     if (isMasonry() && (e.button === 1 || (e.button === 0 && e.altKey))) {
@@ -273,9 +275,15 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     if (isCatalogPlacing() && ground) return void placeCatalogAt(town, ground.x, ground.z);
     if (cameraMode !== '2.5d') return;
     const speaking = isBuilding ? null : picker.bubble();
-    if (speaking) return beginReply(speaking);
+    if (speaking) {
+      claimWorldClick();
+      return beginReply(speaking);
+    }
     const picked = isBuilding ? null : picker.actor();
-    if (picked) return patchTown({ inspectedId: picked, inspectedArtifactId: null });
+    if (picked) {
+      claimWorldClick();
+      return patchTown({ inspectedId: picked, inspectedArtifactId: null });
+    }
     if (!ground) return;
     patchTown({ inspectedId: null });
     if (isMasonry()) return showToast(t('方块只能搭在木框围出的地块里'));
