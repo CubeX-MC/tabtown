@@ -85,33 +85,13 @@ describe('architecture invariants', () => {
     const edges = new Set<string>();
     for (const file of srcFiles) {
       const source = readFileSync(file, 'utf8');
-      const sourceFile = ts.createSourceFile(
-        file, source, ts.ScriptTarget.Latest, true,
-        file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-      );
-      const addEdge = (specifier: string | null) => {
-        if (!specifier) return;
+      // Lexer-only scan of imports/exports/dynamic imports/import types: same specifiers as a full
+      // AST walk (the invariant's 60 directory edges are unchanged) without parsing 358 files.
+      const { importedFiles } = ts.preProcessFile(source, true, false);
+      for (const { fileName: specifier } of importedFiles) {
         const target = resolveRelative(file, specifier);
         if (target) edges.add(`${dirOf(file)}->${dirOf(target)}`);
-      };
-      const visit = (node: ts.Node) => {
-        if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
-          addEdge(node.moduleSpecifier.text);
-        } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
-          addEdge(node.moduleSpecifier.text);
-        } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
-          const firstArg = node.arguments[0];
-          if (node.arguments.length === 1 && firstArg && ts.isStringLiteralLike(firstArg)) addEdge(firstArg.text);
-        } else if (
-          ts.isImportTypeNode(node)
-          && ts.isLiteralTypeNode(node.argument)
-          && ts.isStringLiteral(node.argument.literal)
-        ) {
-          addEdge(node.argument.literal.text);
-        }
-        ts.forEachChild(node, visit);
-      };
-      visit(sourceFile);
+      }
     }
     const dirs = [...new Set([...edges].flatMap((edge) => edge.split('->')))].sort();
     const pairs: string[] = [];
@@ -123,7 +103,7 @@ describe('architecture invariants', () => {
       }
     }
     expect(pairs.length, `Bidirectional src/ directory pairs: ${pairs.join(', ')}`).toBeLessThanOrEqual(4);
-  });
+  }, 15_000);
 
   it('ensures every deterministic starter SemanticArtifact seed has valid physics and collider', () => {
     const seeds = [

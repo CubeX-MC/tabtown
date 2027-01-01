@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 import { createSigner, generateSecretKeyHex, naturalLandmarkId, type SemanticLandmark } from '../packages/core/src/index';
 import { createBuilder } from '../src/app/builder';
@@ -39,7 +39,6 @@ const findWonderChunk = () => {
   }
   throw new Error('no wonder chunk in test range');
 };
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 afterEach(() => {
   while (worlds.length) worlds.pop()!.close();
@@ -110,21 +109,32 @@ describe('natural wonder landmark discovery & concurrent naming across reloads',
     // Exchange Yjs updates both ways (concurrent naming).
     Y.applyUpdate(worldA.docOf(chunk)!, Y.encodeStateAsUpdate(worldB.docOf(chunk)!));
     Y.applyUpdate(worldB.docOf(chunk)!, Y.encodeStateAsUpdate(worldA.docOf(chunk)!));
-    worldA.flushView(); worldB.flushView();
-    await sleep(20);
-    worldA.flushView(); worldB.flushView();
     const expected = { canonical_name: '风铃古树', named_by: 'alice', aliases: { bob: '月影古树' } };
-    expect(worldA.view(chunk).landmarks.find((l) => l.id === lm.id)).toMatchObject(expected);
-    expect(worldB.view(chunk).landmarks.find((l) => l.id === lm.id)).toMatchObject(expected);
+    const landmarkOf = (world: YjsWorld) => world.view(chunk).landmarks.find((l) => l.id === lm.id);
+    await vi.waitFor(
+      () => {
+        // Signature verification settles asynchronously; rebuilding on each poll surfaces the converged view.
+        worldA.flushView(); worldB.flushView();
+        expect(landmarkOf(worldA)).toMatchObject(expected);
+        expect(landmarkOf(worldB)).toMatchObject(expected);
+      },
+      { timeout: 2_000, interval: 20 },
+    );
+    expect(landmarkOf(worldA)).toMatchObject(expected);
+    expect(landmarkOf(worldB)).toMatchObject(expected);
     // A fresh client loading persisted updates sees the same winner, alias, and Y.Map records.
     const worldC = makeWorld('naming-reload');
     worldC.setWindow([chunk]);
     worldC.flushView();
     await worldC.absorb(chunk, Y.encodeStateAsUpdate(worldA.docOf(chunk)!));
-    worldC.flushView();
-    await sleep(20);
-    worldC.flushView();
-    expect(worldC.view(chunk).landmarks.find((l) => l.id === lm.id)).toMatchObject(expected);
+    await vi.waitFor(
+      () => {
+        worldC.flushView();
+        expect(landmarkOf(worldC)).toMatchObject(expected);
+      },
+      { timeout: 2_000, interval: 20 },
+    );
+    expect(landmarkOf(worldC)).toMatchObject(expected);
     expect(worldC.docOf(chunk)!.getMap('landmarks').size).toBeGreaterThanOrEqual(3);
   });
 

@@ -3724,11 +3724,15 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         }
         const outcome = executeWorldCommand(worldCommandSnapshot(), ctx, command, browserEntryFor(actor));
         if (!outcome.ok) return describeCommandError(outcome, t('操作'));
-        if (!outcome.applied || !outcome.artifact) return null;
-        const attachedClaim = artifact.accessRule === 'claim_gated' ? exchange.claimFrom(artifact.gateIssuerPeerId) : undefined;
-        commitActorCommandOutcome(actor, artifact, outcome, { attachedClaim });
-        if (actor.id === self.id) syncSelfHeld();
-        return null;
+        if (outcome.applied && outcome.artifact) {
+          const attachedClaim = artifact.accessRule === 'claim_gated' ? exchange.claimFrom(artifact.gateIssuerPeerId) : undefined;
+          commitActorCommandOutcome(actor, artifact, outcome, { attachedClaim });
+          if (actor.id === self.id) syncSelfHeld();
+        }
+        // Read-only successes (e.g. read_sign) change nothing in the world but still carry the
+        // receipt content the resident needs to act on; mutations keep their receipt as well.
+        const receipt = outcome.receipt?.trim();
+        return receipt ? { receipt } : null;
       }
       // Restore relic works for any local actor (self or resident)
       if (action.type === 'restore_relic') {

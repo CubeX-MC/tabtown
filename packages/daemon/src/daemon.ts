@@ -1553,6 +1553,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       rotY = Math.atan2(dx, dz);
     } else {
+      // Within the 1 cm snap threshold the interpolator is done walking: publish the exact pose.
+      visualPos = { ...pos };
       anim = 'idle';
     }
     extTransport.sendTransform(myTransform(t));

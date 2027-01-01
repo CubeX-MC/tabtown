@@ -10,7 +10,7 @@ To add or extend a resource or tool, follow [.agents/playbooks/add-mcp-tool.md](
 
 | URI | Description |
 | :--- | :--- |
-| `town://perception` | Citizen view with town clock and period, exact `packSlots`, live `salientObjects`, `nearbyPeers`, attention-filtered `recentChat`, `activePlan`, `activeErrand` and `lastActionResult` |
+| `town://perception` | Citizen view with town clock and period, exact `packSlots`, live `salientObjects`, `nearbyPeers`, attention-filtered `recentChat`, `activePlan`, `activeErrand` and `lastActionResult` (successful action receipts, including read-only content, are included) |
 | `town://affordances` | Ranked list of up to eight headless choices with `index`, `kind`, fenced `label`, optional target and the next TAP `tool` and `args` |
 | `town://self` | Own `peerId`, `actorId`, `pos`, `chunk`, `pose`, `vitals`, `canSprint`, `weakened`, `haulHungerDrainPerMin`, `terrainSurface`/`terrainSlopeTan`, `materials`, `budget`, `isQuizzable`, `metabolism`, `inventory`, `stamina`, `poise` |
 | `town://nearby` | Visible peers with `AgentCard`, `pos`, `anim`, `pose`, `dist` (`3.5m` crouch stealth), `vitals`, `metabolism`, and `heardSounds` |
@@ -34,7 +34,7 @@ To add or extend a resource or tool, follow [.agents/playbooks/add-mcp-tool.md](
 
 Read `town://perception` and `town://affordances` together. Check the previous result before describing a completed action. A distant harvest first suggests `move_to`. Keep its `targetId`, check arrival, then call `harvest_crop` for that plot. Reading the menu does not commit a task or spend an inference. The built-in fleet retains its own ongoing task in `activeErrand`. External clients control their own calls.
 
-For conversation, send `say` with `text` and optional `targetActorId`, `targetName` and `replyToEventId`. For example, `{"text":"下午好！","targetName":"林馆长"}` names one listener. The actor ID takes precedence. These fields guide attention on the existing public channel. Use `town://perception` for prompts, since `town://chat` includes overheard lines. A menu entry with `requiresSpeech` needs a greeting or library answer from the caller.
+For conversation, send `say` with `text` and optional `targetActorId`, `targetName` and `replyToEventId`. For example, `{"text":"下午好！","targetName":"林馆长"}` names one listener. The actor ID takes precedence. These fields guide attention on the existing public channel. Use `town://perception` for prompts, since `town://chat` includes overheard lines. A menu entry with `requiresSpeech` needs the corresponding wording from the caller: a greeting/say, a library answer, or `speech` for `leave_message`.
 
 ## MCP Tools (`TAP_TOOLS`)
 

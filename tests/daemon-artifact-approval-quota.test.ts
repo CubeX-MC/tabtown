@@ -60,22 +60,26 @@ describe('#53 artifact actions share approval and the hourly mutation quota acro
   test('successful writes consume the quota once; reads, failures and exhausted quota change nothing', async () => {
     const { citizen, artifactId } = await spawn({ maxHourlyArtifactMutations: 1 });
     try {
-      const left = () => (citizen.readResource('town://status') as { budget?: { hourlyMutationsLeft: number } } | undefined)?.budget?.hourlyMutationsLeft;
-      const startLeft = left();
+      // spawn 只调用了 create_artifact 与 move_to（都不消耗变更配额），所以初始还剩 1 次。
+      const left = () => citizen.budget.remaining().hourlyMutationsLeft;
+      expect(left()).toBe(1);
       const read = await citizen.callTool('artifact_action', { artifactId, action: 'read_sign' });
       expect(read.ok).toBe(true);
+      expect(left()).toBe(1);
       const missing = await citizen.callTool('artifact_action', { artifactId, action: 'leave_message' });
-      expect(missing.ok).toBe(false);
-      if (startLeft !== undefined) expect(left()).toBe(startLeft);
+      expect(missing).toMatchObject({ ok: false, error: 'missing_message' });
+      expect(left()).toBe(1);
 
       const first = await citizen.callTool('artifact_action', { artifactId, action: 'leave_message', speech: 'first' });
       expect(first.ok).toBe(true);
-      if (startLeft !== undefined) expect(left()).toBe(0);
+      expect(left()).toBe(0);
       const before = messageOf(citizen, artifactId);
       const second = await citizen.callTool('artifact_action', { artifactId, action: 'leave_message', speech: 'second' });
       expect(second).toMatchObject({ ok: false, error: 'budget_exceeded:maxHourlyArtifactMutations' });
+      expect(left()).toBe(0);
       expect(messageOf(citizen, artifactId)).toBe(before);
       expect((await citizen.callTool('artifact_action', { artifactId, action: 'read_sign' })).ok).toBe(true);
+      expect(left()).toBe(0);
     } finally {
       await citizen.stop();
     }

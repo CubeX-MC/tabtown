@@ -89,8 +89,12 @@ interface Puppet extends Walker {
   activity: { text: string; until: number };
 }
 
-/** Browser actions return null on success, an error on rejection, or void if unavailable. */
-type ActionOutcome = string | null | void | Promise<string | null>;
+/** A successful action receipt whose detail the resident needs to remember (e.g. read_sign text). */
+export interface ActionReceipt {
+  receipt: string;
+}
+/** Browser actions return null on success, an error on rejection, void if unavailable, or a receipt. */
+export type ActionOutcome = string | null | void | ActionReceipt | Promise<string | null | ActionReceipt>;
 
 export interface AgentDeps {
   nodeReadyAt?: ReadonlyMap<string, number>;
@@ -503,9 +507,15 @@ export const createAgentController = (deps: AgentDeps) => {
       deps.onActivity?.(puppet.actor, code);
       return;
     }
-    const finish = (error: string | null | void) => {
-      puppet.lastActionResult = error === null ? 'OK: ' + name : 'FAILED: ' + name + ' ' + (error ?? 'unavailable');
-      if (error === null) deps.onActivity?.(puppet.actor, code);
+    const finish = (outcome: string | null | void | ActionReceipt) => {
+      if (outcome !== null && typeof outcome === 'object') {
+        const receipt = outcome.receipt.trim();
+        puppet.lastActionResult = (receipt ? 'OK: ' + name + ' ' + receipt : 'OK: ' + name).slice(0, 256);
+        deps.onActivity?.(puppet.actor, code);
+        return;
+      }
+      puppet.lastActionResult = outcome === null ? 'OK: ' + name : 'FAILED: ' + name + ' ' + (outcome ?? 'unavailable');
+      if (outcome === null) deps.onActivity?.(puppet.actor, code);
     };
     if (result instanceof Promise) void result.then(finish, () => finish('rejected'));
     else finish(result);
