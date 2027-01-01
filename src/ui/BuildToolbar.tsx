@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { SMALLVILLE_CATALOG } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { useTown } from '../app/context';
+import { keyLabel } from '../state/keymap';
 import { stepBuildRotation } from '../state/ux';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { ArtifactAccessRule, PrefabId } from '../types/protocol';
@@ -17,8 +18,8 @@ const HINTS = {
   nudge: t('点击长椅或路灯，把它推开一点。'),
   ritual: t('先放下蓝图，再由三人站进光圈 5 秒将其点亮。'),
   place: t('点草地摆放。绿色表示可以放，旋转按钮可以转向。'),
-  sculpt: t('选好微雕预设后移动鼠标预览，R 旋转，绿色可放置。'),
-  single: t('点木框地块里的地面或方块来搭，中键或 Alt+左键吸管取色。'),
+  sculpt: t('选好微雕预设后移动鼠标预览，{0} 旋转，绿色可放置。', keyLabel('rotateBuild')),
+  single: t('点木框地块里的地面或方块来搭，{0} 或 Alt+{1} 吸管取色。', keyLabel('pointerMiddle'), keyLabel('pointerPrimary')),
   fill: t('点一下铺满相连的一整面，一次最多 64 格。'),
   tag: t('写几个字再点一块方块，路过的人和接了模型的居民都能读到。留空则撤下自己写的。'),
 } as const;
@@ -77,8 +78,8 @@ export const BuildToolbar = () => {
           <button type="button" role="tab" aria-selected={category === 'sculpt'} aria-pressed={category === 'sculpt'} onClick={() => pickTab('sculpt')}>{t('微雕摆件')}</button>
         </div>
         <div className="build-meta">
-          <button type="button" className="rot-btn" title={t('旋转朝向（R）')} onClick={rotate}>
-            <kbd>R</kbd> {rotDeg}°
+          <button type="button" className="rot-btn" title={t('旋转朝向（{0}）', keyLabel('rotateBuild'))} onClick={rotate}>
+            <kbd>{keyLabel('rotateBuild')}</kbd> {rotDeg}°
           </button>
           <button type="button" onClick={() => setSculptOpen(true)}>{t('微雕物件')}</button>
           <button type="button" className="link" onClick={() => patchTown({ isBuilding: false, buildCatalogId: null, buildMicroSpec: null })} aria-label={t('收起建造')}>×</button>

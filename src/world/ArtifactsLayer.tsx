@@ -25,6 +25,7 @@ import { artifactWorldPos, classifyArtifactRenderer, isLiveArtifact } from '../.
 import { t } from '../i18n';
 import { artifactTitle, humanArtifactState } from '../app/artifactCopy';
 import { patchTown, useTownStore } from '../state/useTownStore';
+import { allowWorldClick } from './clickGuard';
 import type { ArtifactAccessRule, SemanticArtifact } from '../types/protocol';
 import {
   buildArchiveDeskModel,
@@ -147,7 +148,7 @@ const GramophoneNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
-        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
         e.stopPropagation();
         patchTown({ inspectedArtifactId: artifact.artifactId, mediaStationId: null, inspectedRelicId: null, inspectedId: null });
       }}
@@ -196,7 +197,7 @@ const LecternNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: n
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
-        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
         e.stopPropagation();
         patchTown({ mediaStationId: artifact.artifactId, inspectedArtifactId: null, inspectedRelicId: null, inspectedId: null });
       }}
@@ -232,7 +233,7 @@ const BookshelfNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x:
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
-        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
         e.stopPropagation();
         patchTown({ mediaStationId: artifact.artifactId, inspectedArtifactId: null, inspectedRelicId: null, inspectedId: null });
       }}
@@ -265,7 +266,7 @@ const ArchiveDeskNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; 
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
-        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
         e.stopPropagation();
         patchTown({ isArchiveMintOpen: true });
       }}
@@ -310,7 +311,7 @@ const LooseRelicNode = memo(({ artifact, relic, x, z }: { artifact: SemanticArti
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
-        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
         e.stopPropagation();
         patchTown({ inspectedRelicId: relic.id, inspectedArtifactId: null, inspectedId: null });
       }}
@@ -648,7 +649,7 @@ const TraitFixtureNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact;
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
-        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
         e.stopPropagation();
         patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
       }}
@@ -706,7 +707,7 @@ const MicroArtifactNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact
       onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
       onPointerOut={() => setHovered(false)}
       onClick={(e) => {
-        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
         e.stopPropagation();
         patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
       }}
@@ -755,8 +756,8 @@ const ArtifactTotem = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x:
       sigil.current.scale.setScalar(1 + Math.sin(t * 2.4) * 0.08);
     }
   });
-  const select = (e: { stopPropagation: () => void }) => {
-    if (useTownStore.getState().cameraMode !== '2.5d') return;
+  const select = (e: { stopPropagation: () => void; delta?: number }) => {
+    if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
     e.stopPropagation();
     patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
   };

@@ -4,6 +4,7 @@ import { isMediaRelicMeta, type MediaRelicMeta } from './mediaRelic.js';
 import { escapeUntrustedWorldText } from './v2_1.js';
 import { WORLD_COORD_LIMIT } from './world.js';
 import { MAX_GROUND_ITEMS_PER_CHUNK } from './limits.js';
+import { REACH } from './reach.js';
 
 export { MAX_GROUND_ITEMS_PER_CHUNK };
 
@@ -92,10 +93,10 @@ export const MAX_RESOURCE_STACK = 16;
 export const CONTAINER_MIN_CAPACITY = 8;
 export const CONTAINER_MAX_CAPACITY = 12;
 export const CONTAINER_BASE_DURABILITY = 100;
-export const GATHER_RANGE_M = 3.0;
-export const PICKUP_RANGE_M = 2.5;
+export const GATHER_RANGE_M = REACH.gather;
+export const PICKUP_RANGE_M = REACH.pickup;
 export const GIVE_RANGE_M = 3.0;
-export const CONTAINER_RANGE_M = 2.5;
+export const CONTAINER_RANGE_M = REACH.container;
 export const RESOURCE_RESPAWN_MS = 90_000;
 export const GROUND_ITEM_DECAY_MS = 30 * 60_000;
 

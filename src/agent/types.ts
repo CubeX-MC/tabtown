@@ -292,11 +292,15 @@ export interface TextEngine {
   dispose: () => Promise<void>;
 }
 
+/** P1-15: what the loading engine is doing right now (only download/compile are loading phases). */
+export type EnginePhase = 'connect' | 'download' | 'compile' | 'ready' | 'error';
+
 export interface EngineReport {
   tier: 0 | 1 | 2 | 3;
   state: 'idle' | 'loading' | 'ready' | 'error';
   progress: number;
   message: string;
+  phase?: EnginePhase;
 }
 
 export type ToWorker =
@@ -323,7 +327,7 @@ export type FromWorker =
   | { type: 'proxy_reply'; agentId: string; request: ProxyRequest; text: string }
   /** 模型没有给出回答 */
   | { type: 'proxy_failed'; agentId: string; request: ProxyRequest }
-  | { type: 'busy'; agentId: string; toId?: string; reason: 'busy' }
+  | { type: 'busy'; agentId: string; toId?: string; reason: 'busy'; /** P1-16: people ahead in the queue */ ahead?: number }
   /** 高显著性事件刚刚发生，可以拍照 */
   | { type: 'snapshot'; agentId: string; highlight: EpisodicHighlight }
   | { type: 'postcard'; agentId: string; postcard: EpisodicPostcard; friends: string[]; lines: string[] }

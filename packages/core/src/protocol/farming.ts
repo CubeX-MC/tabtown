@@ -1,6 +1,7 @@
 import type { ChunkKey, PeerId } from '../adapters/index.js';
 import type { ItemId } from './items.js';
 import { WORLD_COORD_LIMIT } from './world.js';
+import { REACH } from './reach.js';
 
 /**
  * Pure-timestamp crop farming. Growth is never ticked onto the wire:
@@ -14,7 +15,7 @@ export type CropType = (typeof CROP_TYPES)[number];
 export const WATER_BONUS_MS = 120_000;
 export const WATER_SPEED = 1.6;
 export const PLANT_RANGE_M = 3.2;
-export const CROP_REACH_M = 2.8;
+export const CROP_REACH_M = REACH.crop;
 export const MAX_CROPS_PER_CHUNK = 32;
 export const FOUNTAIN_BLOCK_R = 4.2;
 export const SYSTEM_FARM_PEER: PeerId = '0'.repeat(64);

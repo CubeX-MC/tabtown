@@ -5,9 +5,10 @@ import { evaluateGramophoneState } from '../../packages/core/src/protocol/statio
 import { isFountainArtifact, isLampArtifact, isPianoArtifact } from '../../packages/core/src/protocol/commands';
 import { artifactTitle, humanArtifactState, mutateHint } from '../app/artifactCopy';
 import { useTown } from '../app/context';
-import { dismantleArtifactWithConfirm, repairArtifactWithFeedback } from '../app/interact';
+import { dismantleArtifactWithConfirm, noteDismantleKeyRelease, repairArtifactWithFeedback } from '../app/interact';
 import { lang, t } from '../i18n';
 import { actors } from '../state/actors';
+import { keyLabel } from '../state/keymap';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
 import {
@@ -147,9 +148,9 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
     if (canRepair && repairItem) repairArtifactWithFeedback(town, artifact, repairItem);
   };
 
-  const runDismantle = () => {
+  const runDismantle = (source: 'key' | 'pointer' = 'pointer') => {
     if (!mine) return;
-    if (dismantleArtifactWithConfirm(town, artifact)) {
+    if (dismantleArtifactWithConfirm(town, artifact, { source })) {
       patchTown({ inspectedArtifactId: null });
     }
   };
@@ -166,7 +167,12 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
   };
 
   useEffect(() => {
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.code === 'Delete' || e.code === 'Backspace') noteDismantleKeyRelease();
+    };
     const onKey = (e: KeyboardEvent) => {
+      // P1-4：长按产生的重复事件不再触发（拆除确认必须松开再按）。
+      if (e.repeat) return;
       if (e.metaKey || e.altKey || e.ctrlKey) return;
       const isTyping = isArtifactStageInputElement(e.target) || isArtifactStageInputElement(document.activeElement);
       const action = decideArtifactStageKey(e.code, {
@@ -195,7 +201,7 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
           runDamage();
           return;
         case 'dismantle':
-          runDismantle();
+          runDismantle('key');
           return;
         case 'hide':
           runHide();
@@ -206,7 +212,11 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
       }
     };
     window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keyup', onKeyUp);
+    };
   });
 
   return (
@@ -215,7 +225,7 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
         <span className="inspector-title"><strong>{title}</strong></span>
         <button type="button" className="panel-close-btn" onClick={() => patchTown({ inspectedArtifactId: null })} aria-label={t('关闭')}>
           <span className="close-x" aria-hidden="true">×</span>
-          <kbd>Esc</kbd>
+          <kbd>{keyLabel('cancel')}</kbd>
         </button>
       </header>
       <div className="artifact-meta-strip">
@@ -255,37 +265,37 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
       {isPortalArtifact(artifact) && (
         <div className="artifact-actions">
           <button type="button" className="primary" onClick={runPrimary}>
-            <kbd>E</kbd>{t('开启传送门')}
+            <kbd>{keyLabel('artifactPrimary')}</kbd>{t('开启传送门')}
           </button>
         </div>
       )}
       {isLampArtifact(artifact) && (
         <div className="artifact-actions">
           <button type="button" onClick={runPrimary}>
-            <kbd>E</kbd>{artifact.activityKind === 'off' || artifact.stateText === 'off' ? t('点亮路灯') : t('熄灭路灯')}
+            <kbd>{keyLabel('artifactPrimary')}</kbd>{artifact.activityKind === 'off' || artifact.stateText === 'off' ? t('点亮路灯') : t('熄灭路灯')}
           </button>
         </div>
       )}
       {isFountainArtifact(artifact) && (
         <div className="artifact-actions">
           <button type="button" onClick={runPrimary}>
-            <kbd>E</kbd>{t('向喷泉许愿')}
+            <kbd>{keyLabel('artifactPrimary')}</kbd>{t('向喷泉许愿')}
           </button>
         </div>
       )}
       {artifact.propKind === 'bench' && (
         <div className="artifact-actions">
           <button type="button" onClick={runPrimary}>
-            <kbd>E</kbd>{t('坐下')}
+            <kbd>{keyLabel('artifactPrimary')}</kbd>{t('坐下')}
           </button>
         </div>
       )}
       {gramophone && (
         <div className="artifact-actions">
-          <p className="hint">{gramDisc ? t('当前唱片：{0}', gramDisc.title) : t('空置 · 手持黑胶唱片按 E 播放')}</p>
+          <p className="hint">{gramDisc ? t('当前唱片：{0}', gramDisc.title) : t('空置 · 手持黑胶唱片按 {0} 播放', keyLabel('artifactPrimary'))}</p>
           {gramDisc && (
             <>
-              <button type="button" onClick={runPrimary}><kbd>E</kbd>{gramPlaying ? t('暂停') : t('播放')}</button>
+              <button type="button" onClick={runPrimary}><kbd>{keyLabel('artifactPrimary')}</kbd>{gramPlaying ? t('暂停') : t('播放')}</button>
               <button type="button" onClick={() => { const hasSpace = useTownStore.getState().inventory.slots.some((s) => s === null); const err = town.gramophoneEject(artifact.artifactId); if (err) showToast(err); else if (hasSpace) showToast(t('⏏ 已弹出唱片：《{0}》', gramDisc.title)); }}>{t('取出唱片')}</button>
               <button type="button" onClick={() => { const err = town.restoreRelic(gramDisc.id, false); if (err) showToast(err); else showToast(t('已拂去灰尘，状态恢复全新')); }}>{t('擦拭除尘')}</button>
             </>
@@ -294,16 +304,16 @@ export const ArtifactStage = ({ artifact }: { artifact: SemanticArtifact }) => {
       )}
       <div className="artifact-actions">
         <button type="button" onClick={runHaul}>
-          <kbd>G</kbd>{peerHaul ? t('搭把手合搬') : pocketable ? t('拾取') : t('搬运 / 推动')}
+          <kbd>{keyLabel('haul')}</kbd>{peerHaul ? t('搭把手合搬') : pocketable ? t('拾取') : t('搬运 / 推动')}
         </button>
         {canRepair && (
           <button type="button" onClick={runRepair}>
-            <kbd>R</kbd>{t('修复')}
+            <kbd>{keyLabel('artifactRepair')}</kbd>{t('修复')}
           </button>
         )}
-        <button type="button" onClick={runDamage}><kbd>K</kbd>{t('敲击 / 破坏')}</button>
-        {mine && <button type="button" onClick={runDismantle}><kbd>Del</kbd>{t('拆除')}</button>}
-        {!mine && <button type="button" onClick={runHide}><kbd>H</kbd>{t('本地隐藏')}</button>}
+        <button type="button" onClick={runDamage}><kbd>{keyLabel('artifactDamage')}</kbd>{t('敲击 / 破坏')}</button>
+        {mine && <button type="button" onClick={() => runDismantle('pointer')}><kbd>{keyLabel('dismantle')}</kbd>{t('拆除')}</button>}
+        {!mine && <button type="button" onClick={runHide}><kbd>{keyLabel('artifactHide')}</kbd>{t('本地隐藏')}</button>}
       </div>
       {artifact.catalogId === 'ballot_box' && <BallotBoxSection />}
       {canEdit && isPianoArtifact(artifact) && <PianoKeys onPhrase={(phrase) => { const err = town.playPiano(artifact.artifactId, phrase); if (err) showToast(mutateHint(err)); }} />}

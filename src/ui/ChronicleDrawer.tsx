@@ -6,7 +6,8 @@ import {
 } from '../../packages/core/src/protocol/chronicle';
 import { tallyBallot, type BallotTally } from '../../packages/core/src/protocol/commitReveal';
 import { useTown } from '../app/context';
-import { buildChronicleEntries, filterChronicle } from '../state/chronicle';
+import { buildChronicleEntries, filterChronicle, localizeChronicleEntries } from '../state/chronicle';
+import { keyLabel } from '../state/keymap';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import { downloadText } from './download';
 import { t } from '../i18n';
@@ -46,7 +47,20 @@ export const ChronicleDrawer = () => {
     return () => { alive = false; };
   }, [isOpen, ballots, commits, reveals]);
 
-  const entries = useMemo(() => buildChronicleEntries({
+  // P1-23：Esc 关闭日报抽屉（之前被全局热键屏蔽却没有自己的关闭键）。
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      e.stopPropagation();
+      patchTown({ isChronicleOpen: false });
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [isOpen]);
+
+  const entries = useMemo(() => localizeChronicleEntries(buildChronicleEntries({
     artifacts,
     props,
     worldLog,
@@ -55,7 +69,7 @@ export const ChronicleDrawer = () => {
     checkpoints,
     relics,
     rediscoveredRelics,
-  }), [artifacts, props, worldLog, incidents, ballots, tallies, checkpoints, relics, rediscoveredRelics]);
+  })), [artifacts, props, worldLog, incidents, ballots, tallies, checkpoints, relics, rediscoveredRelics]);
 
   const shown = useMemo(() => filterChronicle(entries, cat), [entries, cat]);
 
@@ -77,7 +91,7 @@ export const ChronicleDrawer = () => {
           <strong>{t('小镇日报')}</strong>
           <small className="hint"> · {t('只读观察')}</small>
         </div>
-        <button type="button" className="link" onClick={() => patchTown({ isChronicleOpen: false })}>{t('关闭')}</button>
+        <button type="button" className="link" onClick={() => patchTown({ isChronicleOpen: false })}>{t('关闭')} <kbd>{keyLabel('cancel')}</kbd></button>
       </header>
 
       <div className="row wrap chronicle-filters" role="tablist" aria-label={t('日报分类')}>
@@ -101,7 +115,7 @@ export const ChronicleDrawer = () => {
         {shown.map((e) => (
           <li key={e.id} className={`chronicle-item cat-${e.category}`}>
             <div className="chronicle-meta">
-              <span className="mini-pill">{e.category}</span>
+              <span className="mini-pill">{CATS.find((c) => c.id === e.category)?.label() ?? t('全部')}</span>
               <span>{e.verified ? '✓' : '·'} {e.actorName}</span>
               <time>{new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
             </div>

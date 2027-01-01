@@ -15,7 +15,7 @@ import { heightAt } from '../relief';
 import { VOXEL_PALETTE } from '../voxel';
 import { isCustomInspectableArtifact, isPortalArtifact } from '../directActions';
 import { clampPitch, type Rig } from './cameraRig';
-import { executeMcRmb, type LockedMouse } from './lockedMouse';
+import { executeMcLmb, executeMcRmb, type LockedMouse } from './lockedMouse';
 import { beginReply } from '../../app/reply';
 import { isCatalogPlacing, isMasonry, type Picker } from './picker';
 import { createWheelHotbarController, isScrollableOrModalTarget } from './wheelHotbar';
@@ -25,6 +25,8 @@ const DRAG_THRESHOLD_PX = 6;
 const HOLD_DELAY_MS = 420;
 const HOLD_REPEAT_MS = 160;
 const MINE_HOLD_MS = 300;
+/** P1-17: touch press-and-hold duration that maps to right-click in 3D/1P. */
+export const TOUCH_LONG_PRESS_MS = 450;
 
 interface FreePointerDeps {
   canvas: HTMLCanvasElement;
@@ -95,13 +97,14 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
   let holdTimer: ReturnType<typeof setTimeout> | undefined;
   let mineRaf = 0;
   let mineStart = 0;
+  let touchLongTimer: ReturnType<typeof setTimeout> | undefined;
+  let touchLongFiredId: number | null = null;
 
   const wantsLock = (e: PointerEvent) => {
-    const { cameraMode, isBuilding } = useTownStore.getState();
+    const { cameraMode } = useTownStore.getState();
     return e.pointerType === 'mouse'
       && !isTouchDevice()
       && usesPointerLock(cameraMode)
-      && !isBuilding
       && !isAnyModalOpen();
   };
   const stopMine = () => {
@@ -213,6 +216,24 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     pinch = pinchDistance();
     if (active.size > 1) stopMasonry();
     else if (e.button === 0 && isMasonry() && !wantsLock(e)) startMasonry(e);
+    // P1-17: 3D/1P touch — a short tap is left-click, a 450ms hold is right-click (cancelled by dragging).
+    if (e.pointerType === 'touch' && isMcCameraMode(useTownStore.getState().cameraMode)) {
+      if (touchLongTimer !== undefined) clearTimeout(touchLongTimer);
+      if (active.size > 1) {
+        touchLongTimer = undefined;
+        return;
+      }
+      touchLongFiredId = null;
+      const pointerId = e.pointerId;
+      touchLongTimer = setTimeout(() => {
+        touchLongTimer = undefined;
+        const st = useTownStore.getState();
+        if (!isMcCameraMode(st.cameraMode) || st.isBuilding || isAnyModalOpen()) return;
+        if (!active.has(pointerId) || dragged > DRAG_THRESHOLD_PX) return;
+        touchLongFiredId = pointerId;
+        executeMcRmb(town, () => {}, null);
+      }, TOUCH_LONG_PRESS_MS);
+    }
   };
   const onMove = (e: PointerEvent) => {
     if (mouse.isLocked()) return;
@@ -222,6 +243,10 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     const [dx, dy] = [e.clientX - prev.x, e.clientY - prev.y];
     active.set(e.pointerId, { x: e.clientX, y: e.clientY, button: prev.button });
     dragged += Math.hypot(dx, dy);
+    if (dragged > DRAG_THRESHOLD_PX && touchLongTimer !== undefined) {
+      clearTimeout(touchLongTimer);
+      touchLongTimer = undefined;
+    }
     const { cameraMode } = useTownStore.getState();
     if (active.size > 1) {
       const next = pinchDistance();
@@ -259,9 +284,20 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
   const onUp = (e: PointerEvent) => {
     const wasSingle = active.size === 1;
     const wasMasonry = mason === e.pointerId;
+    const longFired = touchLongFiredId === e.pointerId;
+    if (touchLongTimer !== undefined) {
+      clearTimeout(touchLongTimer);
+      touchLongTimer = undefined;
+    }
+    if (touchLongFiredId === e.pointerId) touchLongFiredId = null;
     if (wasMasonry) stopMasonry();
     if (!active.delete(e.pointerId) || !wasSingle || dragged > DRAG_THRESHOLD_PX || e.type === 'pointercancel') return;
     if (wasMasonry || e.button !== 0) return;
+    const touchState = useTownStore.getState();
+    if (e.pointerType === 'touch' && isMcCameraMode(touchState.cameraMode)) {
+      if (!longFired && !touchState.isBuilding && !isAnyModalOpen()) executeMcLmb(town);
+      return;
+    }
     if (!wantsLock(e)) return tap(e);
     patchTown({ inspectedId: null, isPoseMenuOpen: false });
     mouse.lock();
@@ -294,6 +330,9 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
   canvas.addEventListener('auxclick', onAux);
   return () => {
     stopMasonry();
+    if (touchLongTimer !== undefined) clearTimeout(touchLongTimer);
+    touchLongTimer = undefined;
+    touchLongFiredId = null;
     canvas.removeEventListener('pointerdown', onDown);
     canvas.removeEventListener('pointermove', onMove);
     canvas.removeEventListener('pointerup', onUp);

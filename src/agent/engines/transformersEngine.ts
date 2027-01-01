@@ -3,6 +3,7 @@ import { extractThinking } from '../../../packages/core/src/thinking';
 import { DEFAULT_SOURCE } from '../modelSource';
 import type { ChatMessage, GenerationResult, TextEngine } from '../types';
 import { t } from '../../i18n';
+import type { EnginePhase } from '../types';
 
 /** 兼容回退：Transformers.js v4 + ONNX/WASM，没有 WebGPU 也能运行，不占用显卡。 */
 
@@ -35,10 +36,10 @@ const isWeightFile = (file: string) => /\.onnx(_data(_\d+)?)?$/.test(file);
 
 export const createTransformersEngine = async (
   modelId: string,
-  onProgress: (progress: number, text: string) => void,
+  onProgress: (progress: number, text: string, phase?: EnginePhase) => void,
   source: string = DEFAULT_SOURCE,
 ): Promise<TextEngine> => {
-  onProgress(0, t('正在载入推理引擎'));
+  onProgress(0, t('正在载入推理引擎'), 'connect');
   const { env, pipeline } = await loadTransformers();
   env.remoteHost = `${source}/`;
   const generator = await pipeline('text-generation', modelId, {
@@ -47,7 +48,10 @@ export const createTransformersEngine = async (
     progress_callback: (info: unknown) => {
       const { status, file, loaded, total } = info as ProgressInfo;
       if (status === 'progress' && file && isWeightFile(file) && loaded && total) {
-        onProgress(loaded / total, t('正在下载 {0} / {1} MB', Math.round(loaded / 1e6), Math.round(total / 1e6)));
+        onProgress(loaded / total, t('正在下载 {0} / {1} MB', Math.round(loaded / 1e6), Math.round(total / 1e6)), 'download');
+      } else if (status === 'done' || status === 'ready') {
+        // P1-15: weights are on disk; session creation/compile is the only heavy loading phase.
+        onProgress(0.98, t('正在编译模型…'), 'compile');
       }
     },
   });

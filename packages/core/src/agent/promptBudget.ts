@@ -12,7 +12,8 @@ import type { PromptMessage } from '../native/prompt.js';
 export const DEFAULT_PROMPT_MAX_TOKENS = 3100;
 
 export const PROMPT_BUDGET_LIMITS = {
-  dialogue: { max: 3, min: 2 },
+  // P1-20: keep enough recent turns for names/preferences to stick (8–12 turns); trimmed last.
+  dialogue: { max: 10, min: 2 },
   objects: { max: 14, min: 6 },
   memories: { max: 4, min: 2 },
   knowledge: { max: 2, min: 1 },

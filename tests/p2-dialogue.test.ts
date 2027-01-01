@@ -125,13 +125,14 @@ describe('P2.3 mutual aid declines and real request timeout timers', () => {
     const absent = make({ hosting: false, hosts: false });
     const payload = { type: 'proxy_chat_request', targetAgentActorId: 'target', promptText: '你好', requestId: 'r-none' } as const;
     absent.aid.onRequest(payload as never, { peerId: B } as never);
-    expect(absent.sent).toContainEqual({ type: 'proxy_decline', requestId: 'r-none' });
+    // P1-16: refusals carry a concrete reason instead of a generic message.
+    expect(absent.sent).toContainEqual({ type: 'proxy_decline', requestId: 'r-none', reason: 'not_hosted' });
     expect(absent.agents.serve).not.toHaveBeenCalled();
 
     const unserved = make({ hosting: true, hosts: true, serve: false });
     unserved.aid.onRequest({ ...payload, requestId: 'r-unserved' } as never, { peerId: B } as never);
     expect(unserved.agents.serve).toHaveBeenCalledOnce();
-    expect(unserved.sent).toContainEqual({ type: 'proxy_decline', requestId: 'r-unserved' });
+    expect(unserved.sent).toContainEqual({ type: 'proxy_decline', requestId: 'r-unserved', reason: 'failed' });
   });
 
   test('60s proxy pending requests time out through a real timer and clear cleanly', () => {

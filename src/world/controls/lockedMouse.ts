@@ -40,11 +40,12 @@ export const executeMcLmb = (town: TownClient): void => {
       return;
     case 'damage_artifact': {
       const err = town.damageArtifact(action.artifactId);
-      if (err) showToast(err);
+      // P1-8：连击冷却只让准星画冷却圈，不弹 toast 刷屏。
+      if (err && pointer.cooldownUntil <= Date.now()) showToast(err);
       return;
     }
     case 'gather_node': {
-      const err = town.gatherNearest();
+      const err = town.gatherNode(action.nodeId);
       if (err) showToast(err);
       return;
     }
@@ -54,12 +55,17 @@ export const executeMcLmb = (town: TownClient): void => {
       return;
     }
     case 'damage_container': {
-      const err = town.damageNearest();
+      const err = town.damageContainer(action.containerId);
       if (err) showToast(err);
       return;
     }
     case 'strike_actor': {
-      const err = town.strikeNearest();
+      const err = town.strikeActor(action.actorId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'pickup_ground': {
+      const err = town.pickupGroundItem(action.groundItemId);
       if (err) showToast(err);
       return;
     }
@@ -199,7 +205,7 @@ export const executeMcRmb = (
       return;
     }
     case 'pickup_ground': {
-      const err = town.pickupNearest();
+      const err = action.groundItemId ? town.pickupGroundItem(action.groundItemId) : town.pickupNearest();
       if (err) showToast(err);
       return;
     }
@@ -382,6 +388,23 @@ export const attachLockedMouse = ({ canvas, town, rig, picker }: LockedMouseDeps
     const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
     if (digit && isLocked() && isMasonry() && Number(digit) <= MATERIALS) patchTown({ buildMaterial: Number(digit), buildBrush: 'single' });
   };
+  // P1-12：3D 建造时按住 Alt 临时放出鼠标（材质栏暂停接管），松开 Alt 自动重新锁定。
+  const onAlt = (e: KeyboardEvent) => {
+    if (e.key !== 'Alt') return;
+    const st = useTownStore.getState();
+    if (e.type === 'keydown') {
+      if (e.repeat) return;
+      if (st.isBuilding && isLocked()) {
+        e.preventDefault();
+        release();
+      }
+      return;
+    }
+    const blocked = (st.panel !== 'none' && st.panel !== 'debug')
+      || !!st.inspectedArtifactId || !!st.inspectedRelicId || !!st.mediaStationId || !!st.stationModalId
+      || st.isChronicleOpen || st.isArchiveMintOpen || st.isChatSheetOpen || st.isPoseMenuOpen || st.isCraftOpen;
+    if (st.isBuilding && usesPointerLock(st.cameraMode) && !isTouchDevice() && !blocked && !isLocked()) lock();
+  };
   const onChange = () => {
     if (!isLocked()) stopRepeat();
     const st = useTownStore.getState();
@@ -405,6 +428,8 @@ export const attachLockedMouse = ({ canvas, town, rig, picker }: LockedMouseDeps
   document.addEventListener('focusin', onFocus);
   canvas.addEventListener('wheel', onWheel, { passive: true });
   window.addEventListener('keydown', onKey);
+  window.addEventListener('keydown', onAlt);
+  window.addEventListener('keyup', onAlt);
   return {
     lock,
     release,
@@ -420,6 +445,8 @@ export const attachLockedMouse = ({ canvas, town, rig, picker }: LockedMouseDeps
       document.removeEventListener('focusin', onFocus);
       canvas.removeEventListener('wheel', onWheel);
       window.removeEventListener('keydown', onKey);
+      window.removeEventListener('keydown', onAlt);
+      window.removeEventListener('keyup', onAlt);
     },
   };
 };

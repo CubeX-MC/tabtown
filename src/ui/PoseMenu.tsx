@@ -1,6 +1,7 @@
 import { useTown } from '../app/context';
 import { playEffect } from '../app/sounds';
 import { MENU_POSES, type MenuPose } from '../state/pose';
+import { keyLabel } from '../state/keymap';
 import { patchTown, useTownStore } from '../state/useTownStore';
 import { t } from '../i18n';
 
@@ -22,7 +23,7 @@ export const PoseMenu = () => {
       <div className="row wrap">
         {MENU_POSES.map((pose) => <button key={pose} type="button" onClick={() => strike(pose)}>{POSE_LABEL[pose]}</button>)}
       </div>
-      <p className="hint">{t('走动或跳起就会结束动作。长椅、凳子和床沿可以走近按 E 坐下。')}</p>
+      <p className="hint">{t('走动或跳起就会结束动作。长椅、凳子和床沿可以走近按 {0} 坐下。', keyLabel('interact'))}</p>
     </section>
   );
 };

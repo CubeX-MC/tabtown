@@ -53,7 +53,7 @@ describe('P2.4 deterministic 4B token budget', () => {
     expect(estimatePromptTokens('')).toBe(0);
     const sample = zh('中文', 30) + 'ascii-text';
     expect(estimatePromptTokens(sample)).toBe(estimatePromptTokens(sample));
-    expect(PROMPT_BUDGET_LIMITS.dialogue).toEqual({ max: 3, min: 2 });
+    expect(PROMPT_BUDGET_LIMITS.dialogue).toEqual({ max: 10, min: 2 });
     expect(PROMPT_BUDGET_LIMITS.objects).toEqual({ max: 14, min: 6 });
     expect(PROMPT_BUDGET_LIMITS.memories).toEqual({ max: 4, min: 2 });
     expect(PROMPT_BUDGET_LIMITS.knowledge).toEqual({ max: 2, min: 1 });
@@ -141,7 +141,7 @@ describe('P2.4 deterministic 4B token budget', () => {
     expect(estimateMessagesTokens(agent)).toBeLessThanOrEqual(3100);
     expect(agent[0]!.content).toContain(GROUNDING_RULE);
     const parsed = JSON.parse(agent[1]!.content) as AutonomousSnapshot;
-    expect(parsed.recentChat.length).toBeLessThanOrEqual(3);
+    expect(parsed.recentChat.length).toBeLessThanOrEqual(10);
     expect(parsed.salientObjects.length).toBeGreaterThanOrEqual(0);
     expect(parsed.salientObjects.length).toBeLessThanOrEqual(14);
     expect((parsed.memories ?? []).length).toBeLessThanOrEqual(4);
@@ -178,7 +178,7 @@ describe('P2.4 deterministic 4B token budget', () => {
     expect(system).toContain('SCHEMA: strict JSON');
     expect(user).toContain(menu);
     expect(result.limits.dialogue).toBeGreaterThanOrEqual(2);
-    expect(result.limits.dialogue).toBeLessThanOrEqual(3);
+    expect(result.limits.dialogue).toBeLessThanOrEqual(10);
     expect(result.limits.objects).toBeGreaterThanOrEqual(6);
     expect(result.limits.objects).toBeLessThanOrEqual(14);
     expect(result.limits.memories).toBeGreaterThanOrEqual(2);

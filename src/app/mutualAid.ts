@@ -34,6 +34,8 @@ export interface MutualAidDeps {
   isHosting: () => boolean;
   /** 按主人选定的策略排队；null 表示谢绝 */
   priorityOf: (id: PeerId, hasClaim?: boolean) => number | null;
+  /** P1-16: true when the hosted resident's inference queue is full. */
+  isBusy?: (targetActorId: string) => boolean;
   /** Room namespace for locally persisted reputation (defaults to the public town). */
   roomId?: string;
   /** Local fail-safe receipt when a proxy request never receives a reply/decline within 60s. */
@@ -147,21 +149,30 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
     },
     onRequest: (payload: ProxyChat, link: AuthedLink) => {
       const askerId = actorIdFor(link.peerId, 'self', link.device);
-      const decline = (reason?: 'failed' | 'busy') => transport().send(link, {
-        type: 'proxy_decline', requestId: payload.requestId, ...(reason ? { reason } : {}),
+      // P1-16: every refusal carries a concrete reason (busy / not_hosted / untrusted / failed).
+      const decline = (reason: 'failed' | 'busy' | 'not_hosted' | 'untrusted') => transport().send(link, {
+        type: 'proxy_decline', requestId: payload.requestId, reason,
       });
-      if (!deps.isHosting() && !agents().hosts(deps.selfActorId)) return void decline();
+      const hosted = agents().hosts(payload.targetAgentActorId);
       if (payload.promptText === SUMMON_PROMPT) {
-        if (!agents().summon(payload.targetAgentActorId, askerId)) decline();
+        if (!hosted) return void decline('not_hosted');
+        if (deps.priorityOf(link.peerId) === null) return void decline('untrusted');
+        if (agents().summon(payload.targetAgentActorId, askerId)) {
+          transport().send(link, { type: 'proxy_ack', requestId: payload.requestId });
+        } else {
+          decline('failed');
+        }
         return;
       }
+      if (!hosted) return void decline('not_hosted');
       const priority = deps.priorityOf(link.peerId);
-      if (priority === null) return void decline();
+      if (priority === null) return void decline('untrusted');
+      if (deps.isBusy?.(payload.targetAgentActorId)) return void decline('busy');
       const served = agents().serve(payload.targetAgentActorId, {
         requestId: payload.requestId, fromId: askerId, fromName: actors.get(askerId)?.name ?? t('远处的人'), prompt: payload.promptText,
         isSwarm: payload.requestId.startsWith(SWARM_PREFIX), priority,
       });
-      if (!served) decline();
+      if (!served) decline('failed');
     },
     expect,
     /** 凭函而来的推理：由本机此刻在场的居民作答，没有就临时请一位 */
@@ -202,6 +213,14 @@ export const createMutualAid = (initial: Partial<ReputationState>, deps: MutualA
     },
     /** 对方按自己的策略谢绝；返回是否确实是我发出的请求 */
     onDecline: (sender: PeerId, requestId: string): boolean => {
+      const request = pending.get(requestId);
+      if (!request || request.provider !== sender) return false;
+      clearTimeout(request.timer);
+      pending.delete(requestId);
+      return true;
+    },
+    /** P1-16: the other side acknowledged a summon/request (e.g. accepted walking over). */
+    onAck: (sender: PeerId, requestId: string): boolean => {
       const request = pending.get(requestId);
       if (!request || request.provider !== sender) return false;
       clearTimeout(request.timer);

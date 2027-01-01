@@ -189,12 +189,16 @@ describe('v3.9 haul rotation, orientation & precision offset math', () => {
       physics: { massKg: 9000, durability: 3000, maxDurability: 3000, hardness: 3.8, footprintRadiusM: 3.0 },
     });
     const bench = baseArtifact({ artifactId: 'bench_1', propKind: 'bench', pos: { x: 0, y: 0, z: -0.9 } });
-    // At rot=0, bench halfD=0.38 clears building front (-4 + 2.46 = -1.54); rotated 90° halfW=0.95 becomes Z extent!
-    expect(checkHaulPlacementBlocked(bench, 0, -0.9, 0, [building, bench])).toBe(false);
-    expect(checkHaulPlacementBlocked(bench, 0, -0.9, Math.PI / 2, [building, bench])).toBe(true);
-    const pushed = resolveRotatedAgainstBuildings(bench, 0, -0.9, Math.PI / 2, [building, bench]);
+    // P1-22: houses collide via wall panels, and the front doorway (|x| < 1) stays open so furniture can go inside.
+    // At x=1.8 the bench faces a solid front wall panel (centred z = -4 + 2.33 = -1.67, thickness 0.26).
+    expect(checkHaulPlacementBlocked(bench, 1.8, -0.55, 0, [building, bench])).toBe(false);
+    // Rotated 90° the bench's halfD=0.95 becomes its Z extent, so it now reaches the wall.
+    expect(checkHaulPlacementBlocked(bench, 1.8, -0.55, Math.PI / 2, [building, bench])).toBe(true);
+    const pushed = resolveRotatedAgainstBuildings(bench, 1.8, -0.55, Math.PI / 2, [building, bench]);
     expect(pushed.hit).toBe(true);
-    expect(pushed.z).toBeGreaterThan(-0.9);
+    expect(pushed.z).toBeGreaterThan(-0.55);
+    // In front of the doorway (x=0) the same rotated bench is not blocked by the wall panels.
+    expect(checkHaulPlacementBlocked(bench, 0, -0.55, Math.PI / 2, [building, bench])).toBe(false);
   });
 
   test('swaps blocked collision axis cleanly when bench or piano rotates 90°', () => {

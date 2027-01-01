@@ -1,6 +1,7 @@
 import type { ChunkKey, PeerId, Vec3 } from '../adapters/index.js';
 import { MAX_CHAT_LENGTH, MAX_LOG_PER_CHUNK, MAX_NOTES_PER_CHUNK, MAX_PROPS_PER_CHUNK } from './constants.js';
 import { CHAT_HEARING_LIMIT_M, CHAT_PROXIMITY_RADIUS_M } from './salience.js';
+import { REACH } from './reach.js';
 
 /**
  * Canonical pure world constants, bounds, reach radii, and chunk coordinate math.
@@ -73,17 +74,17 @@ export const MAX_NUDGE_M = 4;
 // Town bell
 export const BELL_COOLDOWN_MS = 60_000;
 export const MAX_BELL_TEXT = 80;
-export const BELL_REACH_M = 4;
+export const BELL_REACH_M = REACH.interact;
 export const BELL_SLACK_M = 4;
 
 // Canonical interaction reach radii shared across browser & daemon
-export const INTERACT_REACH_M = 4;
-export const SIGN_REACH_M = 2.6;
-export const STATION_REACH_M = 2.6;
+export const INTERACT_REACH_M = REACH.interact;
+export const SIGN_REACH_M = REACH.sign;
+export const STATION_REACH_M = REACH.artifact;
 export const PORTAL_REACH_M = 6;
-export const PORTAL_INTERACT_REACH_M = 4.4;
-export const HAUL_ASSIST_REACH_M = 4.2;
-export const SEAT_REACH_M = 1.7;
+export const PORTAL_INTERACT_REACH_M = REACH.portal;
+export const HAUL_ASSIST_REACH_M = REACH.assist;
+export const SEAT_REACH_M = REACH.seat;
 
 // Elastic residents
 export const DEFAULT_LOCAL_THOUGHTS_PER_MIN = 4;

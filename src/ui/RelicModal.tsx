@@ -12,6 +12,7 @@ import { parseSafeMarkdown, type InlineNode } from '../../packages/core/src/prot
 import { useTown } from '../app/context';
 import { playPaperRustle } from '../audio/foley';
 import { t } from '../i18n';
+import { keyLabel } from '../state/keymap';
 import { defaultMediaBlobStore } from '../state/mediaBlobStore';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import { isArtifactStageInputElement } from '../world/directActions';
@@ -211,7 +212,7 @@ export const RelicModal = () => {
           </div>
           <button type="button" className="panel-close-btn relic-close" onClick={close} aria-label={t('关闭')}>
             <span className="close-x" aria-hidden="true">×</span>
-            <kbd>Esc</kbd>
+            <kbd>{keyLabel('cancel')}</kbd>
           </button>
         </div>
 

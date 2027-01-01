@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { testBridgeConnection, type BridgeProbeResult } from '../../agent/engines/bridgeEngine';
 import { adviseTier, probeHardware, type HardwareReport } from '../../agent/hardware';
 import { useTown } from '../../app/context';
-import { buildDaemonCommands, roomIdFromSearch } from '../../state/ux';
+import { buildDaemonCommands, engineProgressPercent, roomIdFromSearch } from '../../state/ux';
 import { choosePlannerEnabled, chooseThoughtsPerMinute, showToast, useTownStore } from '../../state/useTownStore';
 import { DEFAULT_BRIDGE, loadBridge, saveBridge } from '../settingsStorage';
 import { CastSettings } from './CastSettings';
@@ -83,11 +83,25 @@ export const AiSettings = () => {
       {isLoading && (
         <div className="stack">
           <progress value={engine.progress} max={1} />
-          <p className="hint">{engine.message}</p>
+          <p className="hint" role="status">
+            {engine.phase === 'download'
+              ? t('正在下载模型 {0}%', engineProgressPercent(engine.progress))
+              : engine.phase === 'compile'
+                ? t('正在编译模型 {0}%', engineProgressPercent(engine.progress))
+                : engine.message}
+          </p>
           <button type="button" onClick={() => town.setEngine({ tier: 0 })}>{t('取消')}</button>
         </div>
       )}
-      {engine.state === 'error' && <p className="warn" role="alert">{engine.message}</p>}
+      {engine.state === 'error' && (
+        <div className="stack" role="alert">
+          <p className="warn">{t('模型加载失败：{0}', engine.message)}</p>
+          <div className="row wrap">
+            <button type="button" className="primary" onClick={() => town.retryEngine()}>{t('重试')}</button>
+            <button type="button" onClick={() => town.setEngine({ tier: 0 })}>{t('关闭')}</button>
+          </div>
+        </div>
+      )}
 
       {/* Quick-Connect 3-Tab Model Setup */}
       <section className="card quick-connect">

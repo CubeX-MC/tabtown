@@ -208,9 +208,10 @@ describe('timestamp farming and animal ecology', () => {
         { id: 'baby', species: 'sheep', bornAt: 8_000, chunkKey: '0_0', adultAt: 248_000 },
       ],
     });
-    expect(chronicle.some((e) => e.summary === 'Bountiful wheat harvest')).toBe(true);
-    expect(chronicle.some((e) => e.summary === 'Harvested herb')).toBe(true);
-    expect(chronicle.some((e) => e.summary.includes('baby sheep'))).toBe(true);
+    // P1-23: chronicle entries store kind+params and are localized via t() at display time.
+    expect(chronicle.some((e) => e.kind === 'crop_harvest' && e.summary === '收获了小麦')).toBe(true);
+    expect(chronicle.some((e) => e.kind === 'crop_harvest' && e.summary === '收获了药草')).toBe(true);
+    expect(chronicle.some((e) => e.kind === 'animal_born' && e.summary.includes('绵羊'))).toBe(true);
 
     const now = Date.now();
     useTownStore.setState({

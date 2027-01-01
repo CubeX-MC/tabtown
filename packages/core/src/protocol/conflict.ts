@@ -2,13 +2,14 @@ import type { ChunkKey, PeerId } from '../adapters/index.js';
 import { isPeerId } from './agentCard.js';
 import type { GatherableItemId, ItemId } from './items.js';
 import { WORLD_COORD_LIMIT } from './world.js';
+import { REACH } from './reach.js';
 
 /**
  * TabTown v2.4: Natural Physical Conflict, Structural Damage,
  * Witness Poise Verification, and Verifiable IncidentEvidence. Strictly zero-DOM.
  */
 
-export const STRIKE_RANGE_M = 2.6;
+export const STRIKE_RANGE_M = REACH.attack;
 export const STRIKE_COOLDOWN_MS = 1_200;
 export const STRIKE_STAMINA_COST = 20;
 export const BASE_STRIKE_POISE = 25;
@@ -20,7 +21,7 @@ export const STAMINA_REGEN_PER_SEC = 10;
 export const POISE_REGEN_DELAY_MS = 3_500;
 export const STAGGER_DURATION_MS = 20_000;
 
-export const DAMAGE_PROP_RANGE_M = 3.0;
+export const DAMAGE_PROP_RANGE_M = REACH.damageProp;
 export const DAMAGE_PROP_COOLDOWN_MS = 450;
 export const DAMAGE_PROP_STAMINA_COST = 15;
 export const BASE_PROP_DAMAGE = 20;

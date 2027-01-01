@@ -1,6 +1,7 @@
 import { gardenStateAt, getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import type { SemanticArtifact } from '../types/protocol';
 import { lang, t } from '../i18n';
+import { describeCommandError } from './commandCopy';
 
 const DEFAULT_LOOK: Record<string, string> = {
   cafe_counter: t('吧台开着，糕点还新鲜。'),
@@ -67,10 +68,6 @@ export const artifactTitle = (artifact: Pick<SemanticArtifact, 'name' | 'catalog
 };
 
 export const mutateHint = (error: string): string => {
-  if (error === 'too_far' || error === 'OUT_OF_RANGE') return t('走近一点再动手');
-  if (error === 'mutate_cooldown' || error === 'ON_COOLDOWN' || error === 'damage_cooldown') return t('稍等一下再改');
-  if (error.startsWith('access_denied') || error === 'ACCESS_DENIED' || error === 'CONSTRAINT_FAILED') return t('这件东西现在不让你动');
-  if (error === 'NOT_FOUND' || error === 'INVALID_STATE') return t('找不到这件东西');
-  if (error === 'LOCKED_PRECONDITION') return t('现在还不能这么做');
-  return error;
+  // P1-8：统一定义在 commandCopy；这里保留旧导出给现有调用方，返回的一定是人话。
+  return describeCommandError(error, t('改动'));
 };

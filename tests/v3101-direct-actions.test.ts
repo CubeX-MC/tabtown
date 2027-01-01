@@ -141,6 +141,16 @@ describe('v3.10.1 cursor boundary & spectator overview', () => {
       hunger: 100,
       hasNearby: true,
       playerPos: { x: 0, z: 0 },
+    })).toEqual({ type: 'fallback_interact' }); // P1-5: no target action → fall through to nearby/held-item logic
+    expect(decideMcRmbAction({
+      leadingHaulId: null,
+      isSeated: false,
+      target: { kind: 'artifact', id: deco.artifactId, artifact: deco, dist: 1.5 },
+      inventory: inv,
+      hp: 100,
+      hunger: 100,
+      hasNearby: false,
+      playerPos: { x: 0, z: 0 },
     })).toEqual({ type: 'noop' });
 
     // LMB strictly strikes in 3d/1p
@@ -260,8 +270,12 @@ describe('v3.10.1 direct world actions (G haul, RMB/E repair, Del dismantle)', (
     expect(guard.check(otherProp, 'me', 1000)).toBe('ignore');
     expect(guard.check(ownProp, 'me', 1000)).toBe('dismantle');
     expect(guard.check(heavyBldg, 'me', 1000)).toBe('confirm');
+    // P1-4: pressing again without releasing the key never confirms.
+    expect(guard.check(heavyBldg, 'me', 3000)).toBe('confirm');
+    guard.release();
     expect(guard.check(heavyBldg, 'me', 4000)).toBe('confirm'); // expired window
-    expect(guard.check(heavyBldg, 'me', 5200)).toBe('dismantle'); // second press inside 2.5s
+    guard.release();
+    expect(guard.check(heavyBldg, 'me', 5200)).toBe('dismantle'); // released + second press inside 2.5s
     guard.reset();
   });
 
@@ -408,14 +422,14 @@ describe('station panel UX, keyboard controls & lock-hint suppression', () => {
 
     for (const src of [haulHud, mediaModal, artifactStage, relicModal, mintModal]) {
       expect(src).toContain('panel-close-btn');
-      expect(src).toContain('<kbd>Esc</kbd>');
+      expect(src).toContain('<kbd>{keyLabel(\'cancel\')}</kbd>');
     }
 
     expect(stationModal).toContain('decideStationModalKey');
-    expect(stationModal).toContain('<kbd>1-8</kbd>');
-    expect(stationModal).toContain('<kbd>Space</kbd>');
-    expect(stationModal).toContain('<kbd>E / Esc</kbd>');
-    expect(artifactStage).toContain('<kbd>K</kbd>');
+    expect(stationModal).toContain("keyLabel('stationSlotRange')");
+    expect(stationModal).toContain("keyLabel('stationConfirm')");
+    expect(stationModal).toContain("keyCombo('inventory', 'cancel')");
+    expect(artifactStage).toContain("keyLabel('artifactDamage')");
     expect(playOverlay).toContain('isAnyHudPanelOpen');
     expect(styles).toMatch(/\.station-pack\s*\{[^}]*repeat\(4,\s*minmax\(0,\s*1fr\)\)[^}]*overflow-x:\s*hidden/);
   });

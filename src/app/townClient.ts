@@ -1,4 +1,4 @@
-import { addressedTo, FACE_TO_FACE_M } from '../../packages/core/src/agent/conversation';
+import { addressedTo, FACE_TO_FACE_M, MAX_CONVERSATION_DISTANCE_M } from '../../packages/core/src/agent/conversation';
 import { checkActiveNavigationTarget, resolveGotoTarget, type GotoResolution } from '../../packages/core/src/agent/pathfinding';
 import { artifactToLandmarkBase, isLandmarkEligible } from '../../packages/core/src/protocol/landmarks';
 import {
@@ -83,12 +83,17 @@ import { markChunkObstaclesDirty } from '../world/route';
 import { createCoalescedScheduler } from '../state/syncCoalesce';
 import { naturalWonderBaseEntry } from '../world/worldSeeds';
 import { cachedSeedArtifacts } from '../world/seedCache';
-import { filterHiddenArtifacts, hiddenArtifactIds, hideArtifactLocally } from '../state/hiddenArtifacts';
+import { filterHiddenArtifacts, hiddenArtifactIds, hideArtifactLocally, unhideArtifactLocally } from '../state/hiddenArtifacts';
+import { pointer } from '../world/pointer';
+import { describeCommandError } from './commandCopy';
+import { keyLabel } from '../state/keymap';
+import { canSoloCrawlHome, hasNearbyRescuer, soloEscapeDropQty, soloEscapeRemainingMs, SOLO_ESCAPE_HP } from './soloEscape';
 import {
   applyHaulRotation,
   checkHaulPlacementBlocked,
   clampHaulOffset,
   evaluateSession,
+  haulPlacementReason,
   nudgeHaulOffset,
   resolveRotatedAgainstBuildings,
   snapHaulCardinal,
@@ -117,7 +122,7 @@ import { layoutOf, resolveCollisions, setLiveColliderProvider, type Collider } f
 import { buildingsOfChunk } from '../world/townBuildings';
 import { actorVisualSnapshot } from '../world/actorVisualDebug';
 import { createAgentController } from '../agent/agentController';
-import { browserArtifactCopy } from '../agent/artifactText';
+import { browserArtifactCopy, browserItemLabel } from '../agent/artifactText';
 import type { EngineConfig } from '../agent/types';
 import { stripThinking } from '../../packages/core/src/thinking';
 import { kvSet } from '../crypto/idb';
@@ -164,6 +169,7 @@ import {
   type ContainerLockKind,
   type CraftableItemId,
   type GroundItemRecord,
+  type ItemId,
   type ItemSlot,
   type PhysicalContainer,
 } from '../../packages/core/src/protocol/items';
@@ -250,7 +256,7 @@ import { createDelegation, type StoredDelegation } from './delegation';
 import { createMemoryKeeper } from './memoryKeeper';
 import { createBody } from './body';
 import { setCollisionBlockObserver, type MoveTarget } from './movement';
-import { PIANO_HEAR_RANGE_M, DISTRESS_HEAR_RANGE_M, CROUCH_STEALTH_RANGE_M, collectHeardSounds, rankArtifactsBySalience } from '../../packages/core/src/protocol/salience';
+import { PIANO_HEAR_RANGE_M, DISTRESS_HEAR_RANGE_M, CROUCH_STEALTH_RANGE_M, CHAT_PROXIMITY_RADIUS_M, collectHeardSounds, rankArtifactsBySalience } from '../../packages/core/src/protocol/salience';
 import { summarizeStationForAgents } from '../../packages/core/src/protocol/stations';
 import { emptyInventory, BACKPACK_SLOTS, type ActorInventory } from '../../packages/core/src/protocol/items';
 import { claimableOutputOf, createOutputClaimCoordinator, OUTPUT_CLAIM_WINDOW_MS, type OutputClaimCoordinator } from '../../packages/core/src/protocol/production';
@@ -276,7 +282,7 @@ import type { ComputeRentalConfig, NativeId } from '../../packages/core/src/prot
 import { createOwnDevices, type StoredDevices } from './ownDevices';
 import { arrivalOf, effectivePortals, gateNear, isTownAnchor } from './portals';
 import { createPostcards } from './postcards';
-import { charactersWithin, findNearby } from './proximity';
+import { charactersWithin, cycleNearbyTarget, findNearby } from './proximity';
 import { createQuizPool } from './quizPool';
 import { createRecital } from './recital';
 import { createRitual } from './ritual';
@@ -384,6 +390,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     chunk: () => aoi.current(),
     isMuted: social.isMuted,
     isHosting: () => useTownStore.getState().isHosting,
+    isBusy: (targetActorId) => agents.isBusy(targetActorId),
     roomId: stored.roomId,
     onProxyTimeout: (requestId) => {
       exchange.onServed(requestId, false);
@@ -841,6 +848,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       strain01: 0, speedMultiplier: 1, canMove: true, totalForce: 0, loadRatio: 0, massKg: physics.massKg, hungerDrainPerMin: 0,
       holdOffsetM: initOffset,
       haulLease,
+      originX: artifact.pos.x, originZ: artifact.pos.z, originRot: artifact.rot ?? 0,
     };
     haulFollow = { x: self.pos.x, z: self.pos.z };
     hauls.set(artifactId, evaluateSession(artifact, session, crewOf(), session.x, session.z));
@@ -950,7 +958,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     return null;
   };
 
-  const finishHaul = (artifactId: string, overridePos?: { x: number; z: number }): string | null => {
+  const finishHaul = (artifactId: string, overridePos?: { x: number; z: number }, overrideRot?: number): string | null => {
     const session = hauls.get(artifactId);
     if (!session) return t('没有正在进行的搬运');
     if (session.leaderId !== peerId) {
@@ -961,16 +969,18 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     }
     const artifact = artifactOf(artifactId);
     if (!artifact) return t('找不到这件东西');
+    const finalRot = overrideRot ?? session.rot;
     const safe = resolveRotatedAgainstBuildings(
       artifact,
       overridePos?.x ?? session.x,
       overridePos?.z ?? session.z,
-      session.rot,
+      finalRot,
       useTownStore.getState().artifacts,
     );
     const holderPos = artifact.holderPeerId === peerId ? self.pos : [...actors.values()].find((a) => a.ownerPeerId === artifact.holderPeerId && a.id.endsWith(':self'))?.pos;
-    const cv = evaluateConstraint(artifact.constraint, { x: safe.x, y: 0, z: safe.z }, holderPos, Date.now());
-    if (cv.status === 'violated') return t('受约束限制（{0}），无法移动到该位置', artifact.constraint?.kind ?? 'constraint');
+    // P1-22：先校验墙体/约束再写记录、删会话；失败时会话保留，玩家可以继续搬或换个位置。
+    const blockedReason = haulPlacementReason(artifact, safe.x, safe.z, finalRot, useTownStore.getState().artifacts, { holderPos });
+    if (blockedReason) return blockedReason;
     const targetChunk = chunkAt({ x: safe.x, z: safe.z });
     const home = homeChunkOf(artifact);
     const now = Date.now();
@@ -980,7 +990,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       parentId: targetChunk,
       homeChunk: home,
       pos: { x: safe.x, y: 0, z: safe.z },
-      rot: session.rot,
+      rot: finalRot,
       lastMutatedAt: now,
     };
     const saved: SemanticArtifact = { ...next, homeChunk: targetChunk };
@@ -991,10 +1001,32 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     hauls.delete(artifactId);
     publishHauls();
     haulYjsWrites += 1;
-    broadcast({ type: 'finish_haul', artifactId, x: safe.x, z: safe.z, rot: session.rot, chunk: targetChunk, haulLease: session.haulLease });
+    broadcast({ type: 'finish_haul', artifactId, x: safe.x, z: safe.z, rot: finalRot, chunk: targetChunk, haulLease: session.haulLease });
     playHaulDrop();
     syncWorldView();
     resolveAntiTrapSelf();
+    return null;
+  };
+
+  /** P1-22：Esc 取消搬运——队长把物件放回原处，帮手退出合搬。 */
+  const cancelHaulFn = (artifactId?: string): string | null => {
+    const session = artifactId
+      ? hauls.get(artifactId)
+      : [...hauls.values()].find((h) => h.leaderId === peerId || h.helperIds.includes(peerId));
+    if (!session) return null;
+    if (session.leaderId !== peerId) {
+      hauls.set(session.artifactId, { ...session, helperIds: session.helperIds.filter((id) => id !== peerId) });
+      publishHauls();
+      broadcast({ type: 'leave_haul', artifactId: session.artifactId, chunk: aoi.current(), haulLease: session.haulLease });
+      showToast(t('已退出合搬'));
+      return null;
+    }
+    const originX = session.originX ?? session.x;
+    const originZ = session.originZ ?? session.z;
+    const originRot = session.originRot ?? session.rot;
+    const err = finishHaul(session.artifactId, { x: originX, z: originZ }, originRot);
+    if (err) return err;
+    showToast(t('已取消搬运，物件放回原处'));
     return null;
   };
 
@@ -1258,7 +1290,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (self.vitalState === 'downed') return t('倒下时没法动手');
     const now = Date.now();
     const artifact = artifactOf(artifactId);
-    if (!artifact?.pos) return 'NOT_FOUND';
+    if (!artifact?.pos) return describeCommandError('NOT_FOUND', t('敲击'));
     const physics = resolveArtifactPhysics(artifact);
     const held = toolItemId ?? heldItemIdOf(useTownStore.getState().inventory) ?? undefined;
     const verdict = validateWorldCommand(
@@ -1266,7 +1298,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       actorCommandContext(self, { now, lastDamageAt, damageCooldownMs: DAMAGE_COOLDOWN_MS }),
       { type: 'damage_artifact', actorId: self.id, artifactId, ...(held ? { toolItemId: held } : {}) },
     );
-    if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+    if (!verdict.ok) {
+      // P1-8：连击冷却交给准星冷却圈，不弹 toast 刷屏。
+      if (verdict.code === 'ON_COOLDOWN') {
+        pointer.cooldownUntil = now + Math.max(1, verdict.cooldownRemainingMs ?? DAMAGE_COOLDOWN_MS);
+      }
+      return describeCommandError(verdict, t('敲击'));
+    }
+    pointer.cooldownUntil = now + DAMAGE_COOLDOWN_MS;
     lastDamageAt = now;
     const damage = computeArtifactDamage({ attackerVitals: vitalsOf(self), toolItemId: held, hardness: physics.hardness });
     const result = applyArtifactDamage(withResolvedPhysics(artifact), damage, now, { actorId: peerId });
@@ -1303,12 +1342,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
 
   const repairArtifact = (artifactId: string, itemId: string): string | null => {
     const artifact = artifactOf(artifactId);
-    if (!artifact?.pos) return 'NOT_FOUND';
+    if (!artifact?.pos) return describeCommandError('NOT_FOUND', t('修复'));
     const now = Date.now();
     const verdict = validateWorldCommand(worldCommandSnapshot(), actorCommandContext(self, { now }), {
       type: 'repair_artifact', actorId: self.id, artifactId, itemId,
     });
-    if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+    if (!verdict.ok) return describeCommandError(verdict, t('修复'));
     const repaired = applyArtifactRepair(withResolvedPhysics(artifact), itemId, now, { actorId: peerId });
     if (!repaired.ok) return t('材料不够');
     const nextInv = consumeItemCount(useTownStore.getState().inventory, itemId as never, 1);
@@ -1324,11 +1363,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
 
   const removeArtifactClean = (artifactId: string): string | null => {
     const artifact = artifactOf(artifactId);
-    if (!artifact) return 'NOT_FOUND';
+    if (!artifact) return describeCommandError('NOT_FOUND', t('拆除'));
     const verdict = validateWorldCommand(worldCommandSnapshot(), actorCommandContext(self), {
       type: 'dismantle_artifact', actorId: self.id, artifactId,
     });
-    if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+    if (!verdict.ok) return describeCommandError(verdict, t('拆除'));
     const physics = resolveArtifactPhysics(artifact);
     const gone = { ...withResolvedPhysics(artifact), dismantled: true, lastMutatedAt: Date.now(), physics: { ...physics, durability: 0 } };
     if (!world.putArtifact(chunkOfArtifact(artifact), gone)) return artifactWriteErrorText();
@@ -1460,6 +1499,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     vitalState: hydrated.vitals.state,
     lastVitalSyncAt: hydrated.vitals.lastVitalSyncAt,
     downedReason: hydrated.vitals.downedReason,
+    downedAt: hydrated.vitals.state === 'downed' ? (hydrated.vitals.downedAt ?? hydrated.vitals.lastVitalSyncAt) : null,
   });
   actors.set(self.id, self);
 
@@ -1481,7 +1521,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         hp: s.hp,
         hunger: s.hunger,
         state: s.vitalState,
-        lastUpdatedAt: s.lastVitalSyncAt,
+        // P0-7：倒地时把“倒地时刻”写进存档，刷新后 60 秒逃生计时不重置。
+        lastUpdatedAt: s.vitalState === 'downed' && s.downedAt != null ? s.downedAt : s.lastVitalSyncAt,
         ...(s.downedReason && { downedReason: s.downedReason }),
       },
       pos: lastGroundedPos,
@@ -1548,6 +1589,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       vitalState: next.vitals.state,
       lastVitalSyncAt: next.vitals.lastVitalSyncAt,
       downedReason: next.vitals.downedReason,
+      downedAt: next.vitals.state === 'downed' ? (next.vitals.downedAt ?? next.vitals.lastVitalSyncAt) : null,
     });
     aoi.update(self.pos);
     resolveAntiTrapSelf();
@@ -1598,6 +1640,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   let lastHitAt = 0;
   let lastStrikeAt = 0;
   let lastDistressAt = 0;
+  /** P1-16：当前对话对象；走出 8m 时给“你走远了，对话结束”的明确提示。 */
+  let dialoguePartner: { actorId: string; near: boolean } | null = null;
   let lastSprintHintAt = 0;
   let survivalOnline = true;
   const syncSelfHeld = () => {
@@ -1642,11 +1686,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       return;
     }
     if (decayed.hp !== s.hp || decayed.hunger !== s.hunger || decayed.state !== s.vitalState || decayed.lastVitalSyncAt !== s.lastVitalSyncAt) {
+      const nextDownedAt = decayed.state === 'downed' ? (s.downedAt ?? decayed.downedAt ?? decayed.lastVitalSyncAt) : null;
       patchTown({
         hp: decayed.hp,
         hunger: decayed.hunger,
         vitalState: decayed.state,
         lastVitalSyncAt: decayed.lastVitalSyncAt,
+        downedAt: nextDownedAt,
         ...(decayed.downedReason && { downedReason: decayed.downedReason }),
       });
     }
@@ -1667,7 +1713,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const verdict = validateWorldCommand(worldCommandSnapshot(), actorCommandContext(self), {
       type: 'transfer_artifact', actorId: self.id, artifactId: id, targetKind, targetId, ...(pos ? { pos } : {}),
     });
-    if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+    if (!verdict.ok) return describeCommandError(verdict, t('搬动'));
     const result = transferArtifactIfAllowed(a, targetKind, targetId, pos, 0, state.artifacts, now, peerId);
     if (!result.ok) return result.error;
     const home = homeChunkOf(result.artifact);
@@ -1692,7 +1738,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const a = artifacts.find(item => item.artifactId === id && item.parentKind === 'chunk_ground');
     if (!a?.pos) return t('找不到这个物件');
     if (a.relic) return liveClient ? liveClient.pickupRelicArtifact(id) : t('找不到该媒体物件');
-    if (!canPocketArtifact(a)) return t('太重了，按 G 拖拽搬运');
+    if (!canPocketArtifact(a)) return t('太重了，按 {0} 拖拽搬运', keyLabel('haul'));
     const added = addSlotToInventory(inventory,{kind:'artifact',artifactId:id,name:a.name});
     if (!added.ok) return t('背包已满');
     const err = moveArtifact(id,'actor_inventory',peerId);
@@ -1772,6 +1818,156 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     return rec;
   };
   const artifactBurstByPeer = new Map<PeerId, number[]>();
+
+  /** P1-6：按目标 id 采集资源点；未指定 id 时沿用“最近可用资源点”。 */
+  const gatherResourceNode = (nodeId?: string): string | null => {
+    const now = Date.now();
+    const state = useTownStore.getState();
+    if (now < state.staggeredUntil) return t('失衡中，无法行动');
+    const chunk = aoi.current();
+    const ready = resourceNodesForChunk(chunk).filter((n) => (nodeReadyAt.get(n.nodeId) ?? 0) <= now);
+    const hit = nodeId
+      ? ready.find((n) => n.nodeId === nodeId)
+      : ready
+        .map((n) => ({ n, d: Math.hypot(self.pos.x - n.pos.x, self.pos.z - n.pos.z) }))
+        .filter((x) => x.d <= GATHER_RANGE_M)
+        .sort((a, b) => a.d - b.d)[0]?.n;
+    if (nodeId) {
+      if (!hit) return t('这个资源点刚刚被采走了');
+      const distance = Math.hypot(self.pos.x - hit.pos.x, self.pos.z - hit.pos.z);
+      if (distance > GATHER_RANGE_M) {
+        return describeCommandError({ code: 'OUT_OF_RANGE', distanceM: distance, requiredRadiusM: GATHER_RANGE_M }, t('采集'));
+      }
+    }
+    if (!hit) return t('3 米内没有可采集的资源点');
+    const added = addSlotToInventory(state.inventory, { kind: 'item', itemId: hit.itemId, qty: hit.yieldQty });
+    if (added.slotIndex < 0) return t('背包已满');
+    nodeReadyAt.set(hit.nodeId, now + RESOURCE_RESPAWN_MS);
+    patchTown({ inventory: added.inventory });
+    syncSelfHeld();
+    if (added.remainder > 0) dropToGround({ kind: 'item', itemId: hit.itemId, qty: added.remainder }, hit.pos, 'harvest', chunk);
+    showToast(t('采集到 {0} ×{1}', hit.itemId, hit.yieldQty - added.remainder));
+    return null;
+  };
+
+  /** P1-6：按目标 id 拾取地面物品。 */
+  const pickupGroundRecord = (groundItemId: string): string | null => {
+    const state = useTownStore.getState();
+    if (Date.now() < state.staggeredUntil) return t('失衡中，无法行动');
+    const item = state.groundItems.find((g) => g.id === groundItemId);
+    if (!item) return t('脚边没有可拾取的物品');
+    const distance = Math.hypot(self.pos.x - item.pos.x, self.pos.z - item.pos.z);
+    if (distance > PICKUP_RANGE_M) {
+      return describeCommandError({ code: 'OUT_OF_RANGE', distanceM: distance, requiredRadiusM: PICKUP_RANGE_M }, t('拾取'));
+    }
+    const added = addSlotToInventory(state.inventory, item.slot);
+    if (added.slotIndex < 0) return t('背包已满');
+    patchTown({ inventory: added.inventory });
+    syncSelfHeld();
+    if (added.remainder > 0 && item.slot.kind === 'item') {
+      const updated: GroundItemRecord = { ...item, slot: { ...item.slot, qty: added.remainder } };
+      world.putGroundItem(item.chunk, updated);
+      patchTown((s) => ({ groundItems: s.groundItems.map((x) => (x.id === item.id ? updated : x)) }));
+    } else {
+      world.removeGroundItem(item.chunk, item.id);
+      patchTown((s) => ({ groundItems: s.groundItems.filter((x) => x.id !== item.id) }));
+    }
+    return null;
+  };
+
+  /** P1-6：按目标 id 攻击角色（未指定时打最近目标）。 */
+  const strikeActorTarget = (actorId?: string): string | null => {
+    const at = Date.now();
+    if (at < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
+    if (at - lastStrikeAt < STRIKE_COOLDOWN_MS) return t('挥击冷却中');
+    regenVitals(at);
+    if (useTownStore.getState().stamina < STRIKE_STAMINA_COST) return t('体力不足');
+    const candidates = [...actors.values()].filter((a) => a !== self && a.kind !== 'sprite');
+    const target = actorId
+      ? candidates.find((a) => a.id === actorId)
+      : candidates
+        .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos.x, self.pos.z - a.pos.z) }))
+        .filter((x) => x.d <= STRIKE_RANGE_M)
+        .sort((a, b) => a.d - b.d)[0]?.a;
+    if (!target) return t('2.6 米内没有目标');
+    if (actorId) {
+      const distance = Math.hypot(self.pos.x - target.pos.x, self.pos.z - target.pos.z);
+      if (distance > STRIKE_RANGE_M) {
+        return describeCommandError({ code: 'OUT_OF_RANGE', distanceM: distance, requiredRadiusM: STRIKE_RANGE_M }, t('攻击'));
+      }
+    }
+    const damage = strikeDamageFor(self.heldItemId);
+    lastStrikeAt = at;
+    self.lastSwingAt = at;
+    patchTown((s) => ({ stamina: Math.max(0, s.stamina - STRIKE_STAMINA_COST) }));
+    const env = transport.broadcast({ type: 'strike', actorId: self.id, targetActorId: target.id, damage, pos: { ...self.pos }, chunk: aoi.current() });
+    emitSound('strike', target.id, self.pos, HEAR_COMBAT_RADIUS_M);
+    logIncident(buildIncidentEvidence({
+      id: `strike:${env.seq}:${peerId.slice(0, 8)}`,
+      kind: 'strike',
+      perpetratorPeerId: peerId,
+      targetId: target.id,
+      chunk: aoi.current(),
+      pos: { ...self.pos },
+      eventSeq: env.seq,
+      eventSignature: env.signature,
+      detail: `strike dmg=${damage}`,
+      ts: at,
+    }));
+    return null;
+  };
+
+  /** P1-6：按目标 id 敲击容器；未指定时保留“先物件后容器”的最近逻辑。 */
+  const damageContainerTarget = (containerId?: string): string | null => {
+    const at = Date.now();
+    const state = useTownStore.getState();
+    if (at < state.staggeredUntil) return t('失衡中，无法行动');
+    regenVitals(at);
+    if (useTownStore.getState().stamina < DAMAGE_PROP_STAMINA_COST) return t('体力不足');
+    const dmg = propDamageFor(self.heldItemId);
+    if (!containerId) {
+      const struck = state.artifacts
+        .filter((a) => a.pos && Math.hypot(self.pos.x - a.pos.x, self.pos.z - a.pos.z) <= resolveInteractionRadius(a))
+        .sort((a, b) => Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) - Math.hypot(self.pos.x - b.pos!.x, self.pos.z - b.pos!.z))[0];
+      if (struck) return damageArtifact(struck.artifactId, self.heldItemId ?? undefined);
+    }
+    const cont = containerId
+      ? state.containers.find((c) => c.id === containerId)
+      : state.containers
+        .map((c) => ({ c, d: Math.hypot(self.pos.x - c.pos.x, self.pos.z - c.pos.z) }))
+        .filter((x) => x.d <= DAMAGE_PROP_RANGE_M && x.c.durability > 0)
+        .sort((a, b) => a.d - b.d)[0]?.c;
+    if (!cont || cont.durability <= 0) return t('3 米内没有可破坏的物件或容器');
+    if (containerId) {
+      const distance = Math.hypot(self.pos.x - cont.pos.x, self.pos.z - cont.pos.z);
+      if (distance > DAMAGE_PROP_RANGE_M) {
+        return describeCommandError({ code: 'OUT_OF_RANGE', distanceM: distance, requiredRadiusM: DAMAGE_PROP_RANGE_M }, t('敲击'));
+      }
+    }
+    self.lastSwingAt = at;
+    patchTown((s) => ({ stamina: Math.max(0, s.stamina - DAMAGE_PROP_STAMINA_COST) }));
+    const nextDur = Math.max(0, cont.durability - dmg);
+    const updated: PhysicalContainer = {
+      ...cont,
+      durability: nextDur,
+      lastMutatedAt: nextSharedTime(cont.lastMutatedAt),
+      ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}),
+    };
+    if (!world.putContainer(cont.chunk, updated)) return t('写入失败，操作未生效');
+    const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
+    sharedMutationGuard.schedule(stamp, () => {
+      if (nextDur <= 0) {
+        spillContainerSlots(cont).forEach((s, i) => dropToGround(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
+      }
+      patchTown((s) => ({ containers: s.containers.map((c) => (c.id === cont.id ? updated : c)) }));
+      emitSound('damage_prop', cont.id, cont.pos, HEAR_COMBAT_RADIUS_M);
+      syncWorldView();
+    }, () => sharedMutationLose(t('操作失败：被别人抢先一步')));
+    const env = transport.broadcast({ type: 'damage_prop', targetKind: 'container', targetId: cont.id, damage: dmg, pos: { ...cont.pos }, chunk: cont.chunk });
+    logIncident(buildIncidentEvidence({ id: `dmg:${env.seq}:${peerId.slice(0, 8)}`, kind: 'damage_prop', perpetratorPeerId: peerId, targetId: cont.id, chunk: cont.chunk, pos: { ...cont.pos }, eventSeq: env.seq, eventSignature: env.signature, detail: `damage_prop container dmg=${dmg}`, ts: at }));
+    return null;
+  };
+
   const logIncident = (inc: IncidentEvidence) => {
     world.addIncident(inc.chunk, inc);
     patchTown((s) => ({ incidents: [...s.incidents.filter((x) => x.id !== inc.id), inc].slice(-60) }));
@@ -2094,6 +2290,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const isMyAnswer = aid.onReply(env.senderPeerId, chat.replyToEventId);
     const actor = actors.get(chat.actorId);
     if (actor?.kind === 'sprite') return; // 小精灵不会说话
+    if (isMyAnswer && actor) dialoguePartner = { actorId: actor.id, near: true };
     const entry: ChatEntry = {
       id: eventId,
       seq: env.seq,
@@ -2145,6 +2342,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const payload: ChatPayload = { type: 'chat', actorId: actor.id, ...(targetActorId && { targetActorId }), ...(targetName && { targetName }), channel: finalChannel, text: finalText, pos: { ...actor.pos }, ...(replyToEventId && { replyToEventId }), ...(useTownStore.getState().isQuizzable && { isQuizzable: true as const }) };
     receiveChat(payload, publish(payload));
     say(actor, finalText);
+    // P1-14：自言自语时明确告诉玩家——附近没有人能听见（麦克风全区广播除外）。
+    if (actor === self) {
+      const others = [...actors.values()].filter((a) => a.id !== self.id && a.kind !== 'sprite');
+      const heard = finalChannel === 'chunk'
+        ? others.length > 0
+        : others.some((a) => a.vitalState !== 'downed' && Math.hypot(a.pos.x - self.pos.x, a.pos.z - self.pos.z) <= CHAT_PROXIMITY_RADIUS_M);
+      if (!heard) showToast(t('附近没有人听到'));
+    }
     return true;
   };
 
@@ -2161,7 +2366,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (!text || !everyone.length) return;
     // 原住民没有自己的节点：当面说出口，由当值宿主应答
     const native = everyone.find((a) => natives.has(a.id));
-    if (native) return speakAs(self, `@${native.name} ${text}`, 'proximity', undefined, native.id);
+    if (native) {
+      dialoguePartner = { actorId: native.id, near: true };
+      return speakAs(self, `@${native.name} ${text}`, 'proximity', undefined, native.id);
+    }
     const targets = everyone.filter((t) => actors.get(t.id)?.kind !== 'human' && !natives.has(t.id));
     // 对方是真人时就当面说；迷雾模式下两种情形看起来一样
     if (!targets.length) return speakAs(self, everyone.length > 1 ? text : `${everyone[0]!.name}，${text}`, 'proximity', undefined, everyone.length === 1 ? everyone[0]!.id : undefined);
@@ -2169,6 +2377,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const isSwarm = targets.length > 1;
     const sent = isSwarm ? aid.askSwarm(targets.map((t) => t.id), text) : Number(aid.askAgent(targets[0]!.id, text));
     if (!sent) return showToast(t('对方刚刚离开，没有收到你的问题'));
+    dialoguePartner = { actorId: targets[0]!.id, near: true };
     echoQuestion(text, isSwarm ? t('身边的大家') : targets[0]!.name);
   };
 
@@ -2235,7 +2444,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (payload.providerPeerId === peerId) materials.earn('thanks');
         return aid.onVouch(env);
       case 'proxy_chat_request': return aid.onRequest(payload, link);
-      case 'conv_signal': return agents.onConvSignal(payload);
+      case 'conv_signal': {
+        if (payload.signal === 'bye' && payload.reason === 'out_of_range' && payload.toActorId === self.id) {
+          showToast(t('你走远了，对话结束'));
+          if (dialoguePartner && dialoguePartner.actorId === payload.fromActorId) dialoguePartner = null;
+        }
+        return agents.onConvSignal(payload);
+      }
       case 'chunk_digest_gossip': return backpack.hear(payload, link);
       case 'restore_memory': {
         const prop = payload.targetKind === 'prop' ? useTownStore.getState().props.find((p) => p.id === payload.targetId) : undefined;
@@ -2438,7 +2653,21 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         return syncWorldView();
       case 'melody_play': return void recital.onRemote(payload);
       case 'proxy_decline':
-        if (aid.onDecline(senderPeerId, payload.requestId)) showToast(payload.reason === 'failed' ? t('对方的模型没能答出来，换个问法再试') : t('对方现在只替自己信任的人推理'));
+        // P1-16：拒绝原因各有各的说法，不再一律说成“只替信任的人推理”。
+        if (aid.onDecline(senderPeerId, payload.requestId)) {
+          showToast(payload.reason === 'failed'
+            ? t('对方的模型没能答出来，换个问法再试')
+            : payload.reason === 'busy'
+              ? t('对方正忙，前面还有人在等，请稍后再问')
+              : payload.reason === 'not_hosted'
+                ? t('对方现在没有可用的居民模型来回答')
+                : payload.reason === 'untrusted'
+                  ? t('对方现在只替自己信任的人推理')
+                  : t('对方婉拒了这次提问'));
+        }
+        return undefined;
+      case 'proxy_ack':
+        if (aid.onAck(senderPeerId, payload.requestId)) showToast(t('对方答应了，正在过来'));
         return undefined;
       case 'claim_transfer':
       case 'claim_redeem_request':
@@ -2575,11 +2804,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           lastHitAt = at;
           const nextPoise = Math.max(0, useTownStore.getState().poise - payload.damage);
           const hurtVitals = hurt(vitalsFromStore(useTownStore.getState()), payload.damage, at);
+          const prevDownedAt = useTownStore.getState().downedAt;
           patchTown({
             hp: hurtVitals.hp,
             hunger: hurtVitals.hunger,
             vitalState: hurtVitals.state,
             lastVitalSyncAt: hurtVitals.lastVitalSyncAt,
+            downedAt: hurtVitals.state === 'downed' ? (prevDownedAt ?? hurtVitals.downedAt ?? at) : null,
             ...(hurtVitals.downedReason && { downedReason: hurtVitals.downedReason }),
           });
           self.hp = hurtVitals.hp;
@@ -2621,7 +2852,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (s.vitalState !== 'downed' && s.hp > 0) return undefined;
         const hp = payload.itemId === 'bandage' ? 40 : 25;
         const hunger = Math.max(s.hunger, payload.itemId === 'bandage' ? 20 : 35);
-        patchTown({ hp, hunger, vitalState: 'healthy', lastVitalSyncAt: Date.now(), downedReason: undefined });
+        patchTown({ hp, hunger, vitalState: 'healthy', lastVitalSyncAt: Date.now(), downedReason: undefined, downedAt: null });
         self.hp = hp;
         self.hunger = hunger;
         self.vitalState = 'healthy';
@@ -3023,25 +3254,70 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         now: () => Date.now(),
         setTimer: (fn, ms) => setTimeout(fn, ms),
         clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
-        onRedeem: (artifact, batchId) => redeemOutputBatchForActor(actor, artifact, batchId),
+        onRedeem: (artifact, batchId, _winner, output) => redeemOutputBatchForActor(actor, artifact, batchId, output),
+        // P1-9：结果落地时告诉玩家是被谁抢先了（只对真人自己的领取提示）。
+        onClaimLost: (artifact, _batchId, winner) => {
+          if (actor.id !== self.id) return;
+          clearPendingOutputClaim(artifact.artifactId);
+          const winnerName = winner
+            ? ([...actors.values()].find((a) => a.ownerPeerId === winner.claimedBy)?.name ?? winner.claimedBy.slice(0, 6))
+            : t('别人');
+          showToast(t('被 {0} 抢先了一步', winnerName));
+        },
       });
       outputClaimCoordinators.set(actor.id, coordinator);
     }
     return coordinator;
   };
-  /** Write a claim_only receipt first; never mutate inventory or production state optimistically. */
-  const claimOutputForActor = (actor: ActorRuntime, artifact: SemanticArtifact, chunk: ChunkKey): string | null => {
+  const clearPendingOutputClaim = (artifactId: string): void => {
+    if (!useTownStore.getState().pendingOutputClaims[artifactId]) return;
+    patchTown((s) => {
+      if (!s.pendingOutputClaims[artifactId]) return s;
+      const next = { ...s.pendingOutputClaims };
+      delete next[artifactId];
+      return { pendingOutputClaims: next };
+    });
+  };
+  /**
+   * P1-9: write a claim_only receipt first; never mutate inventory or production state optimistically.
+   * Returns whether the redemption is still waiting for the convergence window (`pending`).
+   */
+  const claimOutputForActor = (actor: ActorRuntime, artifact: SemanticArtifact, chunk: ChunkKey): { error: string | null; pending: boolean } => {
     const base = withResolvedPhysics(artifact);
     const now = Date.now();
     const claimable = claimableOutputOf(base, now);
-    if (!claimable) return 'nothing_to_take';
-    if (!world.putArtifactClaim(chunk, artifact, claimable.batchId, signerFor(actor.ownerPeerId), now)) return 'claim_rejected';
+    if (!claimable) return { error: describeCommandError({ code: 'LOCKED_PRECONDITION', reason: 'nothing_to_take' }, t('领取')), pending: false };
+    // P1-9: check backpack space BEFORE writing any claim receipt (`output` used to swallow wins).
+    const inventory = inventoryOfActor(actor);
+    const fits = addSlotToInventory(inventory, { kind: 'item', itemId: claimable.itemId, qty: claimable.qty });
+    if (fits.remainder > 0 || fits.slotIndex < 0) {
+      return { error: describeCommandError({ code: 'LOCKED_PRECONDITION', reason: 'backpack_full' }, t('领取')), pending: false };
+    }
+    if (!world.putArtifactClaim(chunk, artifact, claimable.batchId, signerFor(actor.ownerPeerId), now)) {
+      return { error: describeCommandError({ code: 'LOCKED_PRECONDITION', reason: 'claim_rejected' }, t('领取')), pending: false };
+    }
     world.flushView();
     syncWorldView();
-    return null;
+    const coordinator = outputClaimCoordinatorFor(actor);
+    const stillPending = coordinator.pendingBatchId(artifact.artifactId) === claimable.batchId && !coordinator.isRedeemed(claimable.batchId);
+    return { error: null, pending: stillPending };
+  };
+  /** P1-9: self claim with a UI "claiming…" pending flag while peers converge. */
+  const claimSelfOutput = (artifactId: string, artifact: SemanticArtifact): { error: string | null; pending: boolean } => {
+    const res = claimOutputForActor(self, artifact, chunkOfArtifact(artifact));
+    if (res.error) return res;
+    if (res.pending) {
+      patchTown((s) => ({ pendingOutputClaims: { ...s.pendingOutputClaims, [artifactId]: true } }));
+    }
+    return res;
   };
   /** Runs only after composeArtifacts elected this actor as the unique winner for batchId. */
-  const redeemOutputBatchForActor = (actor: ActorRuntime, artifact: SemanticArtifact, batchId: string): boolean => {
+  const redeemOutputBatchForActor = (
+    actor: ActorRuntime,
+    artifact: SemanticArtifact,
+    batchId: string,
+    output?: { itemId: ItemId; qty: number },
+  ): boolean => {
     const current = artifactOf(artifact.artifactId) ?? artifact;
     const chunk = chunkOfArtifact(current);
     const redemption = redeemOutputClaim({
@@ -3061,6 +3337,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     broadcast(redemption.event);
     if (actor.id === self.id) {
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === current.artifactId ? redemption.artifact : a)) }));
+      clearPendingOutputClaim(current.artifactId);
+      const label = output ? browserItemLabel(output.itemId) : t('产物');
+      showToast(t('已收进背包：{0} ×{1}', label, output?.qty ?? 1));
     }
     world.flushView();
     syncWorldView();
@@ -3198,7 +3477,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const spot = artifactWorldPos(existing, useTownStore.getState().artifacts);
       const command: WorldCommand = { type: 'mutate_artifact', actorId: actor.id, artifactId, actionVerb, newStateText };
       const verdict = validateWorldCommand(worldCommandSnapshot(), actorCommandContext(actor), command, browserEntryFor(actor));
-      if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+      if (!verdict.ok) return describeCommandError(verdict, t('修改'));
       const res = mutateArtifactIfAllowed(existing, {
         actorPeerId: actor.ownerPeerId, actorName: actor.name, actionVerb, newStateText, distanceM: 0, now: Date.now(),
       });
@@ -3280,7 +3559,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         const verdict = validateWorldCommand(worldCommandSnapshot(), actorCommandContext(actor), {
           type: 'repair_artifact', actorId: actor.id, artifactId: action.artifactId, itemId: action.itemId,
         }, browserEntryFor(actor));
-        if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+        if (!verdict.ok) return describeCommandError(verdict, t('修复'));
         const repaired = applyArtifactRepair(withResolvedPhysics(art), action.itemId, Date.now(), { actorId: actor.ownerPeerId });
         if (!repaired.ok) return repaired.error;
         const nextInv = consumeItemCount(inventoryOfActor(actor), action.itemId as never, 1);
@@ -3306,7 +3585,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const ctx = actorCommandContext(actor);
       const runTrait = (command: Extract<WorldCommand, { type: 'artifact_action' }>): string | null => {
         const outcome = executeWorldCommand(worldCommandSnapshot(), ctx, command, browserEntryFor(actor));
-        if (!outcome.ok) return outcome.code ?? outcome.reason ?? 'command_rejected';
+        if (!outcome.ok) return describeCommandError(outcome, t('操作'));
         if (!outcome.applied || !outcome.artifact) return null;
         commitActorCommandOutcome(actor, target, outcome);
         if (command.action === 'play_piano') {
@@ -3341,7 +3620,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (actor.id !== self.id) return;
       if (adapterCommand) {
         const verdict = validateWorldCommand(worldCommandSnapshot(), ctx, adapterCommand, browserEntryFor(actor));
-        if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+        if (!verdict.ok) return describeCommandError(verdict, t('操作'));
       }
       if (action.type === 'gramophone_insert') return api.gramophoneInsert(action.artifactId, action.slotIndex);
       else if (action.type === 'gramophone_eject') return api.gramophoneEject(action.artifactId);
@@ -3362,11 +3641,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (action.action === 'take_output') {
           // Claim-by-Receipt: validate first, then write the receipt; inventory changes only on redemption.
           const verdict = validateWorldCommand(worldCommandSnapshot(), ctx, command, browserEntryFor(actor));
-          if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
-          return claimOutputForActor(actor, artifact, chunkOfArtifact(artifact));
+          if (!verdict.ok) return describeCommandError(verdict, t('领取'));
+          return claimOutputForActor(actor, artifact, chunkOfArtifact(artifact)).error;
         }
         const outcome = executeWorldCommand(worldCommandSnapshot(), ctx, command, browserEntryFor(actor));
-        if (!outcome.ok) return outcome.code ?? outcome.reason ?? 'command_rejected';
+        if (!outcome.ok) return describeCommandError(outcome, t('操作'));
         if (!outcome.applied || !outcome.artifact) return null;
         const attachedClaim = artifact.accessRule === 'claim_gated' ? exchange.claimFrom(artifact.gateIssuerPeerId) : undefined;
         commitActorCommandOutcome(actor, artifact, outcome, { attachedClaim });
@@ -3535,7 +3814,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         } else if (action.type === 'station_take') {
           const art = artifactOf(action.artifactId);
           if (!art) return 'artifact_not_found';
-          if (action.slot === 'output') return claimOutputForActor(actor, art, chunkOfArtifact(art));
+          if (action.slot === 'output') return claimOutputForActor(actor, art, chunkOfArtifact(art)).error;
           const settled = stationOf(art, Date.now());
           if (settled.station?.kind !== 'smelter') return 'invalid_station';
           const took = takeSmelterSlot(settled.station.smelter, action.slot, Date.now());
@@ -3714,6 +3993,16 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     turing.watch();
     const { lead, isTuring } = useTownStore.getState();
     if (lead && (now > leadUntil || Math.hypot(lead.x - self.pos.x, lead.z - self.pos.z) < LEAD_REACHED_M)) patchTown({ lead: null });
+    // P1-16：主动对话的居民走出 8m 时提示“你走远了，对话结束”。
+    if (dialoguePartner) {
+      const partner = actors.get(dialoguePartner.actorId);
+      if (!partner) {
+        dialoguePartner = null;
+      } else if (Math.hypot(partner.pos.x - self.pos.x, partner.pos.z - self.pos.z) > MAX_CONVERSATION_DISTANCE_M) {
+        if (dialoguePartner.near) showToast(t('你走远了，对话结束'));
+        dialoguePartner = null;
+      }
+    }
     const { nearby, nearbyId } = findNearby(self, aoi.current(), keeper);
     patchIfChanged('nearby', nearby);
     patchIfChanged('nearbyId', nearbyId);
@@ -3749,12 +4038,18 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const payload: PortalTransit = { type: 'portal_transit', actorId: self.id, portalId: gate.anchor.id, fromPos: gate.from, toPos: gate.to };
     return jump(payload, arrivalOf(gate.to));
   };
+  let lastEngineConfig: EngineConfig | null = null;
   const setEngine = (config: EngineConfig) => {
     engineConfig = config;
+    if (config.tier !== 0) lastEngineConfig = config;
     patchTown({
       engineBackend: config.tier === 0 ? 'none' : config.backend === 'bridge' ? 'bridge' : 'local',
     });
     agents.setEngine(config);
+  };
+  /** P1-15：出错后顶栏/设置里的“重试”重新加载上一次选的模型。 */
+  const retryEngine = () => {
+    if (lastEngineConfig) setEngine(lastEngineConfig);
   };
 
   /** 招手：附近有蓝图就请人来帮忙，否则只是打个招呼 */
@@ -3991,7 +4286,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       patchTown((st) => ({ inventory: inv, animals: st.animals.map((a) => (a.id === animalId ? hit.animal : a)) }));
       if (hit.retaliation > 0) {
         const hurtVitals = hurt(vitalsFromStore(useTownStore.getState()), hit.retaliation, now);
-        patchTown({ hp: hurtVitals.hp, hunger: hurtVitals.hunger, vitalState: hurtVitals.state, lastVitalSyncAt: hurtVitals.lastVitalSyncAt, ...(hurtVitals.downedReason && { downedReason: hurtVitals.downedReason }) });
+        patchTown({
+          hp: hurtVitals.hp, hunger: hurtVitals.hunger, vitalState: hurtVitals.state, lastVitalSyncAt: hurtVitals.lastVitalSyncAt,
+          downedAt: hurtVitals.state === 'downed' ? (useTownStore.getState().downedAt ?? hurtVitals.downedAt ?? now) : null,
+          ...(hurtVitals.downedReason && { downedReason: hurtVitals.downedReason }),
+        });
         self.hp = hurtVitals.hp;
         showToast(t('野猪顶了你一下'));
       }
@@ -4189,6 +4488,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     sponsorNative: (id: NativeId, ticks: number) => natives.sponsor(id, ticks),
     setEngine,
+    retryEngine,
     beckon,
     /** 在身边的长椅、凳子或床沿坐下 */
     sit: () => {
@@ -4197,6 +4497,67 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (!seat) return showToast(t('旁边没有空座位'));
       body.sitOn(seat);
       playEffect('sit');
+    },
+    /** P1-7：2.5D 下按 Tab 在够得着的目标之间切换（归一化评分排序 + 0.3m 滞回）。 */
+    cycleNearbyTarget: () => {
+      const next = cycleNearbyTarget(self, aoi.current());
+      if (next) patchTown({ nearby: next.nearby, nearbyId: next.nearbyId });
+    },
+    /** P0-7：是否已满足“单人倒地逃生”条件（倒地满 60 秒且附近无可用施救者）。 */
+    canCrawlBackToPlaza: (): boolean => {
+      const s = useTownStore.getState();
+      return canSoloCrawlHome({
+        vitalState: s.vitalState,
+        downedAt: s.downedAt,
+        rescuersNearby: hasNearbyRescuer(self.id, self.pos, actors.values()),
+      });
+    },
+    /** P0-7：撑着爬回广场——回到出生点，以 25 血起身并掉落部分背包物。 */
+    crawlBackToPlaza: (): string | null => {
+      const s = useTownStore.getState();
+      if (s.vitalState !== 'downed') return t('只有倒下时才能爬回广场');
+      if (hasNearbyRescuer(self.id, self.pos, actors.values())) return t('附近有居民可以救你，先呼救等等看');
+      if (!canSoloCrawlHome({ vitalState: s.vitalState, downedAt: s.downedAt, rescuersNearby: false })) {
+        const remain = Math.ceil(soloEscapeRemainingMs(s.vitalState, s.downedAt) / 1000);
+        return t('再撑 {0} 秒才能爬回广场', Math.max(1, remain));
+      }
+      const now = Date.now();
+      // 掉落在倒地位置：每种可堆叠物掉一半（向上取整），单个物品与物件保留。
+      const drops: Array<{ slot: ItemSlot; at: Vec3 }> = [];
+      const slots = s.inventory.slots.map((slot) => {
+        if (!slot || slot.kind !== 'item') return slot;
+        const dropQty = soloEscapeDropQty(slot.qty);
+        if (dropQty <= 0) return slot;
+        drops.push({
+          slot: { kind: 'item', itemId: slot.itemId, qty: dropQty },
+          at: { x: self.pos.x + ((drops.length % 3) - 1) * 0.6, y: 0, z: self.pos.z + 0.8 + Math.floor(drops.length / 3) * 0.4 },
+        });
+        return slot.qty - dropQty > 0 ? { ...slot, qty: slot.qty - dropQty } : null;
+      });
+      const inventory: ActorInventory = { ...s.inventory, slots };
+      for (const d of drops) dropToGround(d.slot, d.at, 'drop');
+      const spawn = LANDMARKS.spawn;
+      self.pos.x = spawn.x;
+      self.pos.y = heightAt(spawn.x, spawn.z);
+      self.pos.z = spawn.z;
+      self.hp = SOLO_ESCAPE_HP;
+      self.hunger = Math.max(s.hunger, 10);
+      self.vitalState = 'healthy';
+      self.pose = 'none';
+      lastGroundedPos = { x: self.pos.x, y: self.pos.y, z: self.pos.z };
+      lastSavedPos = { ...lastGroundedPos };
+      body.halt();
+      body.reset();
+      patchTown({
+        inventory, hp: self.hp, hunger: self.hunger, vitalState: 'healthy',
+        lastVitalSyncAt: now, downedReason: undefined, downedAt: null,
+      });
+      syncSelfHeld();
+      aoi.update(self.pos);
+      resolveAntiTrapSelf();
+      transport.sendTransform(toPacket(self, now));
+      showToast(t('你撑着爬回了广场（生命 25）'));
+      return null;
     },
     /** 铭记身边正在褪色的东西 */
     remember: () => {
@@ -4244,7 +4605,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const verdict = validateWorldCommand(worldCommandSnapshot(), actorCommandContext(self), {
         type: 'create_artifact', actorId: self.id, draft: draftInput,
       });
-      if (!verdict.ok || !verdict.created) return verdict.code ?? verdict.reason ?? 'create_rejected';
+      if (!verdict.ok || !verdict.created) return describeCommandError(verdict, t('制作'));
       const created = { ok: true as const, artifact: verdict.created };
       const home = homeChunkOf(created.artifact);
       const saved: SemanticArtifact = { ...created.artifact, homeChunk: home };
@@ -4254,7 +4615,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         const base = artifactToLandmarkBase(created.artifact, lmChunk, { source: 'built' });
         if (base) world.putLandmark(lmChunk, base);
       }
-      patchTown((s) => ({ artifacts: [...s.artifacts, saved], inspectedArtifactId: created.artifact.artifactId }));
+      // P1-11：目录物件放下后不再强制弹出检查面板（否则 3D 建造时立刻锁死 WASD）。
+      patchTown((s) => ({ artifacts: [...s.artifacts, saved] }));
       resolveAntiTrapSelf();
       const { recentWitnesses: _rw, historyTail: _ht, ...wire } = created.artifact;
       broadcast({ type: 'artifact_create', artifact: wire, chunk: home });
@@ -4262,7 +4624,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     mutateArtifact: (artifactId: string, actionVerb: string, newStateText: string, microGeo?: SemanticArtifact['microGeo']): string | null => {
       const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
-      if (!existing) return 'NOT_FOUND';
+      if (!existing) return describeCommandError('NOT_FOUND', t('修改'));
       const spot = artifactWorldPos(existing, useTownStore.getState().artifacts);
       const attachedClaim = existing.accessRule === 'claim_gated' || existing.constraint?.bailIssuerPeerId ? exchange.claimFrom(existing.gateIssuerPeerId ?? existing.constraint?.bailIssuerPeerId) : undefined;
       const now = Date.now();
@@ -4271,7 +4633,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         type: 'mutate_artifact', actorId: self.id, artifactId, actionVerb, newStateText, microGeo,
         ...(attachedClaim ? { attachedClaim } : {}),
       });
-      if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+      if (!verdict.ok) return describeCommandError(verdict, t('修改'));
       const activityKind = inferActivityKind(newStateText, existing.catalogId);
       const res = mutateArtifactIfAllowed(existing, { actorPeerId: peerId, actorName: self.name, actionVerb, newStateText, activityKind, microGeo, distanceM: 0, now, attachedClaim: attachedClaim as never });
       if (!res.ok) return res.error;
@@ -4292,26 +4654,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       return null;
     },
     /** v2.4: 采集、合成、装备、丢弃、拾取、赠与、容器、自然冲突 */
-    gatherNearest: (): string | null => {
-      const now = Date.now();
-      if (now < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
-      const chunk = aoi.current();
-      const nodes = resourceNodesForChunk(chunk)
-        .filter((n) => (nodeReadyAt.get(n.nodeId) ?? 0) <= now)
-        .map((n) => ({ n, d: Math.hypot(self.pos.x - n.pos.x, self.pos.z - n.pos.z) }))
-        .filter((x) => x.d <= GATHER_RANGE_M)
-        .sort((a, b) => a.d - b.d);
-      const hit = nodes[0]?.n;
-      if (!hit) return t('3 米内没有可采集的资源点');
-      const added = addSlotToInventory(useTownStore.getState().inventory, { kind: 'item', itemId: hit.itemId, qty: hit.yieldQty });
-      if (added.slotIndex < 0) return t('背包已满');
-      nodeReadyAt.set(hit.nodeId, now + RESOURCE_RESPAWN_MS);
-      patchTown({ inventory: added.inventory });
-      syncSelfHeld();
-      if (added.remainder > 0) dropToGround({ kind: 'item', itemId: hit.itemId, qty: added.remainder }, hit.pos, 'harvest', chunk);
-      showToast(t('采集到 {0} ×{1}', hit.itemId, hit.yieldQty - added.remainder));
-      return null;
-    },
+    gatherNearest: (): string | null => gatherResourceNode(),
+    gatherNode: (nodeId: string): string | null => gatherResourceNode(nodeId),
     craftItem: (itemId: CraftableItemId): string | null => {
       if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
       const res = craftItemInInventory(useTownStore.getState().inventory, itemId);
@@ -4368,6 +4712,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       }
       return null;
     },
+    pickupGroundItem: (groundItemId: string): string | null => pickupGroundRecord(groundItemId),
     giveItem: (targetPeerId: PeerId, slotIndex: number, qty?: number): string | null => {
       if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
       const target = [...actors.values()].find((a) => a.ownerPeerId === targetPeerId && a !== self);
@@ -4450,80 +4795,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       return null;
     },
     containerWithdraw: withdrawFromContainer,
-    strikeNearest: (): string | null => {
-      const at = Date.now();
-      if (at < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
-      if (at - lastStrikeAt < STRIKE_COOLDOWN_MS) return t('挥击冷却中');
-      regenVitals(at);
-      if (useTownStore.getState().stamina < STRIKE_STAMINA_COST) return t('体力不足');
-      const target = [...actors.values()]
-        .filter((a) => a !== self && a.kind !== 'sprite')
-        .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos.x, self.pos.z - a.pos.z) }))
-        .filter((x) => x.d <= STRIKE_RANGE_M)
-        .sort((a, b) => a.d - b.d)[0]?.a;
-      if (!target) return t('2.6 米内没有目标');
-      const damage = strikeDamageFor(self.heldItemId);
-      lastStrikeAt = at;
-      self.lastSwingAt = at;
-      patchTown((s) => ({ stamina: Math.max(0, s.stamina - STRIKE_STAMINA_COST) }));
-      const env = transport.broadcast({ type: 'strike', actorId: self.id, targetActorId: target.id, damage, pos: { ...self.pos }, chunk: aoi.current() });
-      emitSound('strike', target.id, self.pos, HEAR_COMBAT_RADIUS_M);
-      logIncident(buildIncidentEvidence({
-        id: `strike:${env.seq}:${peerId.slice(0, 8)}`,
-        kind: 'strike',
-        perpetratorPeerId: peerId,
-        targetId: target.id,
-        chunk: aoi.current(),
-        pos: { ...self.pos },
-        eventSeq: env.seq,
-        eventSignature: env.signature,
-        detail: `strike dmg=${damage}`,
-        ts: at,
-      }));
-      return null;
-    },
-    damageNearest: (): string | null => {
-      const at = Date.now();
-      if (at < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
-      regenVitals(at);
-      if (useTownStore.getState().stamina < DAMAGE_PROP_STAMINA_COST) return t('体力不足');
-      const dmg = propDamageFor(self.heldItemId);
-      const struck = useTownStore.getState().artifacts
-    .filter((a) => a.pos && Math.hypot(self.pos.x - a.pos.x, self.pos.z - a.pos.z) <= resolveInteractionRadius(a))
-        .sort((a, b) => Math.hypot(self.pos.x - a.pos!.x, self.pos.z - a.pos!.z) - Math.hypot(self.pos.x - b.pos!.x, self.pos.z - b.pos!.z))[0];
-      if (struck) return damageArtifact(struck.artifactId, self.heldItemId ?? undefined);
-      const cont = useTownStore.getState().containers
-        .map((c) => ({ c, d: Math.hypot(self.pos.x - c.pos.x, self.pos.z - c.pos.z) }))
-        .filter((x) => x.d <= DAMAGE_PROP_RANGE_M && x.c.durability > 0)
-        .sort((a, b) => a.d - b.d)[0]?.c;
-      if (cont) {
-        self.lastSwingAt = at;
-        patchTown((s) => ({ stamina: Math.max(0, s.stamina - DAMAGE_PROP_STAMINA_COST) }));
-        const nextDur = Math.max(0, cont.durability - dmg);
-        const updated: PhysicalContainer = {
-          ...cont,
-          durability: nextDur,
-          lastMutatedAt: nextSharedTime(cont.lastMutatedAt),
-          ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}),
-        };
-        if (!world.putContainer(cont.chunk, updated)) return t('写入失败，操作未生效');
-        const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
-        sharedMutationGuard.schedule(stamp, () => {
-          if (nextDur <= 0) {
-            spillContainerSlots(cont).forEach((s, i) => dropToGround(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
-          }
-          patchTown((s) => ({ containers: s.containers.map((c) => (c.id === cont.id ? updated : c)) }));
-          emitSound('damage_prop', cont.id, cont.pos, HEAR_COMBAT_RADIUS_M);
-          syncWorldView();
-        }, () => sharedMutationLose(t('操作失败：被别人抢先一步')));
-        const env = transport.broadcast({ type: 'damage_prop', targetKind: 'container', targetId: cont.id, damage: dmg, pos: { ...cont.pos }, chunk: cont.chunk });
-        logIncident(buildIncidentEvidence({ id: `dmg:${env.seq}:${peerId.slice(0, 8)}`, kind: 'damage_prop', perpetratorPeerId: peerId, targetId: cont.id, chunk: cont.chunk, pos: { ...cont.pos }, eventSeq: env.seq, eventSignature: env.signature, detail: `damage_prop container dmg=${dmg}`, ts: at }));
-        return null;
-      }
-      // P5 clean break: props only exist as artifacts and are damaged through the unified
-      // WorldCommand artifact pipeline above; there is no legacy prop durability map.
-      return t('3 米内没有可破坏的物件或容器');
-    },
+    strikeNearest: (): string | null => strikeActorTarget(),
+    strikeActor: (actorId: string): string | null => strikeActorTarget(actorId),
+    damageNearest: (): string | null => damageContainerTarget(),
+    damageContainer: (containerId: string): string | null => damageContainerTarget(containerId),
     pilferTarget: (targetKind: 'actor' | 'container', targetId: string, slotIndex: number): string | null => {
       if (Date.now() < useTownStore.getState().staggeredUntil) return t('失衡中，无法行动');
       if (targetKind === 'container') {
@@ -4635,6 +4910,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       return poll;
     },
     commitBallotVote: async (pollId: string, choice: number): Promise<BallotCommit> => {
+      // P1-21：最早一票有效，重复提交会覆盖本地密钥导致揭票作废——这里直接拒绝。
+      if (useTownStore.getState().ballotCommits.some((c) => c.pollId === pollId && c.masterId === peerId)) {
+        throw new Error(t('已密封，不可更改'));
+      }
       const salt = generateSaltHex(16);
       const commitHash = await computeCommitHash(pollId, peerId, choice, salt);
       const pow = await solvePow(powChallengeForVote(pollId, peerId), resolvePowBits());
@@ -4710,7 +4989,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (s.vitalState === 'downed') return t('倒下时没法吃东西');
       const res = consumeFromPack(s.inventory, vitalsFromStore(s), itemId, Date.now());
       if (!res.ok) return res.error === 'not_consumable' ? t('这个不能吃') : t('背包里没有这个');
-      patchTown({ inventory: res.inventory, hp: res.vitals.hp, hunger: res.vitals.hunger, vitalState: res.vitals.state, lastVitalSyncAt: res.vitals.lastVitalSyncAt });
+      patchTown({
+        inventory: res.inventory, hp: res.vitals.hp, hunger: res.vitals.hunger, vitalState: res.vitals.state, lastVitalSyncAt: res.vitals.lastVitalSyncAt,
+        downedAt: res.vitals.state === 'downed' ? (s.downedAt ?? res.vitals.downedAt ?? Date.now()) : null,
+      });
       self.hp = res.vitals.hp;
       self.hunger = res.vitals.hunger;
       self.vitalState = res.vitals.state;
@@ -4725,7 +5007,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (s.vitalState === 'downed') return t('倒下时没法吃东西');
       const res = consumeFromPack(s.inventory, vitalsFromStore(s), held.itemId, Date.now());
       if (!res.ok) return res.error === 'not_consumable' ? t('这个不能吃') : t('背包里没有这个');
-      patchTown({ inventory: res.inventory, hp: res.vitals.hp, hunger: res.vitals.hunger, vitalState: res.vitals.state, lastVitalSyncAt: res.vitals.lastVitalSyncAt });
+      patchTown({
+        inventory: res.inventory, hp: res.vitals.hp, hunger: res.vitals.hunger, vitalState: res.vitals.state, lastVitalSyncAt: res.vitals.lastVitalSyncAt,
+        downedAt: res.vitals.state === 'downed' ? (s.downedAt ?? res.vitals.downedAt ?? Date.now()) : null,
+      });
       self.hp = res.vitals.hp;
       self.hunger = res.vitals.hunger;
       self.vitalState = res.vitals.state;
@@ -4781,7 +5066,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const s = useTownStore.getState();
       if (s.vitalState === 'downed') return t('倒下时没法动手');
       const verdict = validateSelfTraitAction(artifactId, 'station_insert', { slot, itemId, qty });
-      if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+      if (!verdict.ok) return describeCommandError(verdict, t('放入'));
       const artifact = s.artifacts.find((a) => a.artifactId === artifactId) ?? undefined;
       if (!artifact) return t('找不到这个物件');
       if (s.inventory.slots.reduce((n, slot) => n + (slot?.kind === 'item' && slot.itemId === itemId ? slot.qty : 0), 0) < qty) return t('背包里没有这个');
@@ -4818,12 +5103,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const s = useTownStore.getState();
       if (s.vitalState === 'downed') return t('倒下时没法动手');
       const verdict = validateSelfTraitAction(artifactId, 'station_take', { slot });
-      if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+      if (!verdict.ok) return describeCommandError(verdict, t('取出'));
       const artifact = s.artifacts.find((a) => a.artifactId === artifactId);
       if (!artifact) return t('找不到这个物件');
       if (slot === 'output') {
-        const err = claimOutputForActor(self, artifact, chunkOfArtifact(artifact));
-        return err === 'nothing_to_take' || err === 'batch_changed' ? t('台面上没有可取出的产物') : err;
+        return claimSelfOutput(artifactId, artifact).error;
       }
       const settled = stationOf(artifact, Date.now());
       if (settled.station?.kind !== 'smelter') return t('这不是炉灶');
@@ -4839,11 +5123,21 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       broadcast({ type: 'station_take', actorId: self.id, artifactId, slot, chunk: home });
       return null;
     },
+    /** P1-9：炉灶/工作台取成品——返回 pending 时界面显示“领取中…”，结果落地后再提示。 */
+    stationTakeOutput: (artifactId: string): { error: string | null; pending: boolean } => {
+      const s = useTownStore.getState();
+      if (s.vitalState === 'downed') return { error: t('倒下时没法动手'), pending: false };
+      const verdict = validateSelfTraitAction(artifactId, 'station_take', { slot: 'output' });
+      if (!verdict.ok) return { error: describeCommandError(verdict, t('取出')), pending: false };
+      const artifact = s.artifacts.find((a) => a.artifactId === artifactId);
+      if (!artifact) return { error: t('找不到这个物件'), pending: false };
+      return claimSelfOutput(artifactId, artifact);
+    },
     craftRecipe: (artifactId: string, recipeId: string, count = 1): string | null => {
       const s = useTownStore.getState();
       if (s.vitalState === 'downed') return t('倒下时没法动手');
       const verdict = validateSelfTraitAction(artifactId, 'craft_recipe', { recipeId, count });
-      if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+      if (!verdict.ok) return describeCommandError(verdict, t('制作'));
       const artifact = s.artifacts.find((a) => a.artifactId === artifactId);
       if (!artifact) return t('找不到这个物件');
       if (artifact.catalogId !== 'craft_workbench' && artifact.station?.kind !== 'workbench') return t('这不是工作台');
@@ -4858,7 +5152,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     setSurvivalOnline: (online: boolean) => { survivalOnline = online; },
     debugSetVitals: (hp: number, hunger: number) => {
       const state = hp <= 0 ? 'downed' as const : hp < WEAK_HP || hunger <= 0 ? 'weakened' as const : 'healthy' as const;
-      patchTown({ hp, hunger, vitalState: state, lastVitalSyncAt: Date.now(), ...(state === 'downed' && { downedReason: 'hazard' as const }) });
+      patchTown({
+        hp, hunger, vitalState: state, lastVitalSyncAt: Date.now(),
+        ...(state === 'downed' ? { downedReason: 'hazard' as const, downedAt: useTownStore.getState().downedAt ?? Date.now() } : { downedReason: undefined, downedAt: null }),
+      });
       self.hp = hp;
       self.hunger = hunger;
       self.vitalState = state;
@@ -5101,7 +5398,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     gramophoneInsert: async (artifactId: string, slotIndex: number): Promise<string | null> => {
       spatialGramophone.unlock();
       const verdict = validateSelfTraitAction(artifactId, 'gramophone_insert', { slotIndex });
-      if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+      if (!verdict.ok) return describeCommandError(verdict, t('放唱片'));
       const art = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
       if (!art || art.station?.kind !== 'gramophone') return t('找不到留声机');
       if (art.station.gramophone.disc) return t('留声机里已有唱片，请先取出');
@@ -5145,7 +5442,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     gramophoneEject: (artifactId: string): string | null => {
       const verdict = validateSelfTraitAction(artifactId, 'gramophone_eject');
-      if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+      if (!verdict.ok) return describeCommandError(verdict, t('取出唱片'));
       const art = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
       if (!art || art.station?.kind !== 'gramophone' || !art.station.gramophone.disc) return t('留声机是空的');
       const disc = art.station.gramophone.disc;
@@ -5241,7 +5538,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     gramophoneToggle: (artifactId: string): string | null => {
       spatialGramophone.unlock();
       const verdict = validateSelfTraitAction(artifactId, 'gramophone_toggle');
-      if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+      if (!verdict.ok) return describeCommandError(verdict, t('播放'));
       const art = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
       if (!art || art.station?.kind !== 'gramophone' || !art.station.gramophone.disc) return t('尚未放入唱片');
       const now = Date.now();
@@ -5270,7 +5567,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const verdict = validateSelfTraitAction(artifactId, 'shelf_insert', {
         backpackSlotIndex, ...(targetSlotIndex !== undefined ? { targetSlotIndex } : {}),
       });
-      if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+      if (!verdict.ok) return describeCommandError(verdict, t('放上书架'));
       const art = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
       if (!art || (art.station?.kind !== 'bookshelf' && art.station?.kind !== 'lectern')) return t('找不到书架或讲台');
       const inv = useTownStore.getState().inventory;
@@ -5304,7 +5601,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     shelfTake: (artifactId: string, sourceSlotIndex: number): string | null => {
       const verdict = validateSelfTraitAction(artifactId, 'shelf_take', { sourceSlotIndex });
-      if (!verdict.ok) return verdict.code ?? verdict.reason ?? 'command_rejected';
+      if (!verdict.ok) return describeCommandError(verdict, t('取下'));
       const art = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
       if (!art || (art.station?.kind !== 'bookshelf' && art.station?.kind !== 'lectern')) return t('找不到书架或讲台');
       const inv = useTownStore.getState().inventory;
@@ -5341,6 +5638,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     startHaul,
     assistHaul,
     finishHaul,
+    /** P1-22：Esc / 松手取消搬运，队长把物件放回起点，帮手退出合搬。 */
+    cancelHaul: cancelHaulFn,
     rotateHaul,
     snapHaulFacing,
     nudgeHaulOffset: nudgeHaul,
@@ -5365,17 +5664,23 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       syncWorldView();
       return null;
     },
+    /** P1-4：撤销拆除（未提交前）时恢复本地可见。 */
+    unhideArtifact: (artifactId: string) => {
+      unhideArtifactLocally(artifactId);
+      syncWorldView();
+      return null;
+    },
     getColliders: () => {
       const items = buildLiveColliders();
       return { count: items.length, items };
     },
     toggleLamp: (artifactId: string): string | null => {
       const art = artifactOf(artifactId);
-      if (!art) return 'NOT_FOUND';
+      if (!art) return describeCommandError('NOT_FOUND', t('点亮'));
       const outcome = executeWorldCommand(worldCommandSnapshot(), actorCommandContext(self), {
         type: 'artifact_action', actorId: self.id, artifactId, action: 'toggle_lamp',
       });
-      if (!outcome.ok) return outcome.code ?? outcome.reason ?? 'command_rejected';
+      if (!outcome.ok) return describeCommandError(outcome, t('点亮'));
       if (outcome.applied && outcome.artifact) {
         commitActorCommandOutcome(self, art, outcome);
         const lit = Boolean(outcome.detail?.lit);
@@ -5386,11 +5691,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     wishAtFountain: (artifactId: string): string | null => {
       const art = artifactOf(artifactId);
-      if (!art) return 'NOT_FOUND';
+      if (!art) return describeCommandError('NOT_FOUND', t('许愿'));
       const outcome = executeWorldCommand(worldCommandSnapshot(), actorCommandContext(self), {
         type: 'artifact_action', actorId: self.id, artifactId, action: 'wish_fountain',
       });
-      if (!outcome.ok) return outcome.code ?? outcome.reason ?? 'command_rejected';
+      if (!outcome.ok) return describeCommandError(outcome, t('许愿'));
       if (outcome.applied && outcome.artifact) {
         commitActorCommandOutcome(self, art, outcome);
         playWaterChime();
@@ -5400,11 +5705,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     playPiano: (artifactId: string, phrase?: string): string | null => {
       const art = artifactOf(artifactId);
-      if (!art) return 'NOT_FOUND';
+      if (!art) return describeCommandError('NOT_FOUND', t('弹奏'));
       const outcome = executeWorldCommand(worldCommandSnapshot(), actorCommandContext(self), {
         type: 'artifact_action', actorId: self.id, artifactId, action: 'play_piano', ...(phrase ? { phrase } : {}),
       });
-      if (!outcome.ok) return outcome.code ?? outcome.reason ?? 'command_rejected';
+      if (!outcome.ok) return describeCommandError(outcome, t('弹奏'));
       if (outcome.applied && outcome.artifact) {
         commitActorCommandOutcome(self, art, outcome);
         emitSound('piano', art.artifactId, art.pos ?? self.pos, PIANO_HEAR_RANGE_M, String(outcome.detail?.phrase ?? 'C4 E4 G4 C5').slice(0, 48));
@@ -5413,11 +5718,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     },
     archiveDesk: (artifactId: string): string | null => {
       const art = artifactOf(artifactId);
-      if (!art) return 'NOT_FOUND';
+      if (!art) return describeCommandError('NOT_FOUND', t('打开档案桌'));
       const verdict = validateWorldCommand(worldCommandSnapshot(), actorCommandContext(self), {
         type: 'artifact_action', actorId: self.id, artifactId, action: 'archive_desk_open',
       });
-      return verdict.ok ? null : verdict.code ?? verdict.reason ?? 'command_rejected';
+      return verdict.ok ? null : describeCommandError(verdict, t('打开档案桌'));
     },
     haulYjsWrites: () => haulYjsWrites,
     debug: () => ({

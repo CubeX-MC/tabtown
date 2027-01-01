@@ -10,6 +10,7 @@ import { resolveInteractionRadius } from '../../packages/core/src/protocol/trait
 import type { HaulSession } from '../app/haulRuntime';
 import { t } from '../i18n';
 import type { CameraMode } from '../state/cameraMode';
+import { keyLabel } from '../state/keymap';
 import type { SemanticArtifact } from '../types/protocol';
 import type { CrosshairTarget } from './crosshairTarget';
 
@@ -203,30 +204,42 @@ export type DismantleDecision = 'ignore' | 'confirm' | 'dismantle';
 export const createDismantleConfirmGuard = (windowMs = DISMANTLE_CONFIRM_MS) => {
   let pendingId: string | null = null;
   let pendingAt = 0;
+  let released = false;
+  const clear = () => {
+    pendingId = null;
+    pendingAt = 0;
+    released = false;
+  };
   return {
     check: (artifact: SemanticArtifact, peerId: string, now = Date.now()): DismantleDecision => {
       if (!isArtifactOwner(artifact, peerId)) return 'ignore';
       const physics = resolveArtifactPhysics(artifact);
       if (physics.massKg < HEAVY_DISMANTLE_KG) {
-        pendingId = null;
+        clear();
         return 'dismantle';
       }
-      if (pendingId === artifact.artifactId && now - pendingAt <= windowMs) {
-        pendingId = null;
-        pendingAt = 0;
-        return 'dismantle';
+      const stillPending = pendingId === artifact.artifactId && now - pendingAt <= windowMs;
+      if (!stillPending) {
+        pendingId = artifact.artifactId;
+        pendingAt = now;
+        released = false;
+        return 'confirm';
       }
-      pendingId = artifact.artifactId;
-      pendingAt = now;
-      return 'confirm';
+      // P1-4：第一次按下后的长按自动重复不算第二次；必须真正松开再按。
+      if (!released) return 'confirm';
+      clear();
+      return 'dismantle';
     },
+    /** 按键（或指针）松开后调用，武装下一次确认。 */
+    release: () => {
+      if (pendingId !== null) released = true;
+    },
+    pendingId: () => pendingId,
     reset: () => {
-      pendingId = null;
-      pendingAt = 0;
+      clear();
     },
   };
 };
-
 /** Context-aware single-line crosshair prompt for `3d` & `1p` (zero floating button card!). */
 export const formatDirectArtifactHint = (input: {
   artifact: SemanticArtifact;
@@ -239,25 +252,27 @@ export const formatDirectArtifactHint = (input: {
   const physics = resolveArtifactPhysics(artifact);
   const peerHaul = findPeerHaul(activeHauls, artifact.artifactId, peerId);
   if (peerHaul) {
-    return t('{0} 搬运中 · [G / 右键] 搭把手合搬', title);
+    return t('{0} 搬运中 · [{1} / {2}] 搭把手合搬', title, keyLabel('haul'), keyLabel('pointerSecondary'));
   }
   const heldRepair = findHeldRepairMaterial(inventory);
   if (isArtifactDamaged(artifact) && heldRepair) {
     return t(
-      '{0} ({1}/{2}) · [右键] 修复 · [G] 搬运',
+      '{0} ({1}/{2}) · [{3}] 修复 · [{4}] 搬运',
       title,
       Math.round(physics.durability),
       Math.round(physics.maxDurability),
+      keyLabel('pointerSecondary'),
+      keyLabel('haul'),
     );
   }
   const isOwner = isArtifactOwner(artifact, peerId);
-  const ownerSuffix = isOwner ? t(' · [Del] 拆除') : '';
+  const ownerSuffix = isOwner ? t(' · [{0}] 拆除', keyLabel('dismantle')) : '';
   const actionLabel = getPrimaryActionLabel(artifact, inventory);
   const massKg = Math.round(physics.massKg);
   if (actionLabel) {
-    return `${t('{0} ({1}kg) · [右键] {2} · [G] 搬运 · [左键] 敲击', title, massKg, actionLabel)}${ownerSuffix}`;
+    return `${t('{0} ({1}kg) · [{2}] {3} · [{4}] 搬运 · [{5}] 敲击', title, massKg, keyLabel('pointerSecondary'), actionLabel, keyLabel('haul'), keyLabel('pointerPrimary'))}${ownerSuffix}`;
   }
-  return `${t('{0} ({1}kg) · [G] 搬运 · [左键] 敲击', title, massKg)}${ownerSuffix}`;
+  return `${t('{0} ({1}kg) · [{2}] 搬运 · [{3}] 敲击', title, massKg, keyLabel('haul'), keyLabel('pointerPrimary'))}${ownerSuffix}`;
 };
 
 export const isArtifactStageInputElement = (target: EventTarget | null): boolean => {

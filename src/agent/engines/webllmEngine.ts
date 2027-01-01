@@ -3,6 +3,8 @@ import { getGpu } from '../gpu';
 import { DEFAULT_SOURCE, mirrored, mirroredLib } from '../modelSource';
 import type { ChatMessage, GenerationResult, TextEngine } from '../types';
 import { t } from '../../i18n';
+import type { EnginePhase } from '../types';
+import { classifyLoadPhase } from '../loadPhase';
 
 /** Tier 1：纯浏览器 WebGPU 推理。仅在用户主动启用后才加载库与权重。 */
 
@@ -33,17 +35,17 @@ const THINKING_OFF = { extra_body: { enable_thinking: false } } as const;
 
 export const createWebllmEngine = async (
   modelId: string,
-  onProgress: (progress: number, text: string) => void,
+  onProgress: (progress: number, text: string, phase?: EnginePhase) => void,
   source: string = DEFAULT_SOURCE,
 ): Promise<TextEngine> => {
   const support = await detectGpu();
   if (!support.isSupported) throw new Error(support.reason);
-  onProgress(0, t('正在载入推理引擎'));
+  onProgress(0, t('正在载入推理引擎'), 'connect');
   const { CreateMLCEngine, prebuiltAppConfig } = await import('@mlc-ai/web-llm');
-  // Weight download + WebGPU shader compile happen inside CreateMLCEngine. agent.worker.ts holds the
-  // `inferring` (30fps FrameGovernor) protection across this whole call via markGpuBusy, so keep it there.
+  // Weight download + WebGPU shader compile happen inside CreateMLCEngine. P1-15: the worker only
+  // holds the 30fps FrameGovernor during the compile phase, never while weights are downloading.
   const engine = await CreateMLCEngine(resolveModelId(modelId, support.hasF16), {
-    initProgressCallback: ({ progress, text }) => onProgress(progress, text),
+    initProgressCallback: ({ progress, text }) => onProgress(progress, text, classifyLoadPhase(text, progress)),
     appConfig: {
       ...prebuiltAppConfig,
       model_list: prebuiltAppConfig.model_list.map((m) => ({ ...m, model: mirrored(m.model, source), model_lib: mirroredLib(m.model_lib, source) })),

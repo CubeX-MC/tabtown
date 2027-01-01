@@ -31,6 +31,13 @@ export const hideArtifactLocally = (artifactId: string): string[] => {
   return next;
 };
 
+/** P1-4：撤销拆除时把物件从「本地隐藏」里放出来。 */
+export const unhideArtifactLocally = (artifactId: string): string[] => {
+  const next = read().filter((id) => id !== artifactId);
+  write(next);
+  return next;
+};
+
 export const unhideAllArtifacts = (): string[] => {
   write([]);
   return [];

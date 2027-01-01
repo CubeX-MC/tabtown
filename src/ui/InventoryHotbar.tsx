@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CRAFT_RECIPES, heldItemOf, type CraftableItemId, type ItemId } from '../../packages/core/src/protocol/items';
 import { useTown } from '../app/context';
 import { t } from '../i18n';
+import { keyCombo, keyLabel } from '../state/keymap';
 import { isInputFocused } from '../state/ux';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import { ITEM_VISUALS } from '../world/itemCatalog';
@@ -165,10 +166,10 @@ export const InventoryHotbar = () => {
                       ? town.placeRelicArtifact(inv.heldSlot)
                       : town.dropItem(inv.heldSlot)
                 ))}>
-                  {held.kind === 'artifact' || held.relic ? t('放置') : t('丢下')} <kbd>Q</kbd>
+                  {held.kind === 'artifact' || held.relic ? t('放置') : t('丢下')} <kbd>{keyLabel('drop')}</kbd>
                 </button>
               )}
-              <button type="button" className="panel-close-btn" aria-label={t('关闭')} onClick={() => patchTown({ isCraftOpen: false })}>× <kbd>E / Esc</kbd></button>
+              <button type="button" className="panel-close-btn" aria-label={t('关闭')} onClick={() => patchTown({ isCraftOpen: false })}>× <kbd>{keyCombo('inventory', 'cancel')}</kbd></button>
             </div>
           </div>
           <div className="craft-grid">
@@ -238,13 +239,13 @@ export const InventoryHotbar = () => {
             className={`hotbar-craft-btn ${craftOpen ? 'active' : ''}`}
             aria-pressed={craftOpen}
             aria-label={t('合成')}
-            title={t('背包 / 合成（E）')}
+            title={t('背包 / 合成（{0}）', keyLabel('inventory'))}
             onClick={() => patchTown((s) => ({ isCraftOpen: !s.isCraftOpen }))}
           >
             <svg viewBox="0 0 24 24" className="icon" aria-hidden="true">
               <path d="M14.5 6.5 17.5 9.5M4 20l6-6m2.5-9.5a5 5 0 0 1 6.5 6.5l-4.5 4.5-6.5-6.5L12.5 4.5Z" />
             </svg>
-            <kbd>{t('合成')} E</kbd>
+            <kbd>{t('合成')} {keyLabel('inventory')}</kbd>
           </button>
         </div>
       </div>

@@ -112,7 +112,8 @@ describe('v3.10 unified 4-preset camera mode & pointer-lock safety', () => {
     expect(shouldReleasePointerLock(baseLockState({ isPoseMenuOpen: true }), prev)).toBe(true);
     expect(shouldReleasePointerLock(baseLockState({ isChatSheetOpen: true }), prev)).toBe(true);
     expect(shouldReleasePointerLock(baseLockState({ isCraftOpen: true }), prev)).toBe(true);
-    expect(shouldReleasePointerLock(baseLockState({ isBuilding: true }), prev)).toBe(true);
+    // P1-12: 3D/1P build mode keeps pointer lock (the material bar takes wheel/digits; Alt releases temporarily).
+    expect(shouldReleasePointerLock(baseLockState({ isBuilding: true }), prev)).toBe(false);
     expect(shouldReleasePointerLock(baseLockState({ isChronicleOpen: true }), prev)).toBe(true);
     expect(shouldReleasePointerLock(baseLockState({ isArchiveMintOpen: true }), prev)).toBe(true);
     expect(shouldReleasePointerLock(baseLockState({ inspectedArtifactId: 'a1' }), prev)).toBe(true);

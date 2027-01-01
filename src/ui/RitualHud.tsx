@@ -12,7 +12,7 @@ export const RitualHud = () => {
     <section className="card ritual" aria-label={t('共鸣仪式')}>
       <p><strong>{name}</strong>{' '}{t('等待共鸣：')}<span data-testid="ritual-count">{present}/{required}</span>{' '}{t('人')}</p>
       <progress value={progress} max={1} aria-label={t('共鸣进度')} />
-      <button type="button" onClick={town.beckon}><kbd>G</kbd>{' '}{t('招手叫人')}</button>
+      <button type="button" onClick={town.beckon}>{t('招手叫人')}</button>
     </section>
   );
 };

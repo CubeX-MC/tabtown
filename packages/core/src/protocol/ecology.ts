@@ -1,6 +1,7 @@
 import type { ChunkKey, PeerId } from '../adapters/index.js';
 import type { ItemId } from './items.js';
 import { MAX_ANIMALS_PER_CHUNK } from './limits.js';
+import { REACH } from './reach.js';
 
 export { MAX_ANIMALS_PER_CHUNK };
 
@@ -12,9 +13,9 @@ export { MAX_ANIMALS_PER_CHUNK };
 export const ANIMAL_SPECIES = ['chicken', 'sheep', 'rabbit', 'boar'] as const;
 export type AnimalSpecies = (typeof ANIMAL_SPECIES)[number];
 
-export const FEED_RANGE_M = 3.0;
-export const HUNT_RANGE_M = 2.4;
-export const COLLECT_RANGE_M = 2.8;
+export const FEED_RANGE_M = REACH.animal;
+export const HUNT_RANGE_M = REACH.animal;
+export const COLLECT_RANGE_M = REACH.animal;
 export const LOVE_MS = 45_000;
 export const BREED_COOLDOWN_MS = 180_000;
 export const BREED_RANGE_M = 3.2;

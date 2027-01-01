@@ -108,7 +108,8 @@ describe('portal_arch universal recognition across all chunks', () => {
     expect(stage).toContain("t('开启传送门')");
     expect(stage).toContain("patchTown({ inspectedArtifactId: null, panel: 'portal' })");
     expect(modal).toContain('panel-close-btn');
-    expect(modal).toContain('<kbd>Esc</kbd>');
+    // P1-3: the Esc badge is rendered from the single keymap source.
+    expect(modal).toContain('<kbd>{keyLabel(\'cancel\')}</kbd>');
     expect(portalModal).toContain("e.code === 'KeyE' || e.code === 'Escape'");
     expect(propsLayer).toContain('isPortalArtifact(artifact)');
   });

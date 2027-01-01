@@ -44,6 +44,7 @@ const zoom = (factor: number) => {
 
 const formatCrosshairHint = (target: CrosshairTarget | null, peerId: string): string => {
   if (!target) return '';
+  if (target.outOfReach) return t('再走近 {0} 米', (target.reachGapM ?? 0).toFixed(1));
   const st = useTownStore.getState();
   const inv = st.inventory;
   const heldId = heldItemIdOf(inv);
@@ -229,6 +230,7 @@ export const PlayerController = () => {
       );
       pointer.crosshair = null;
       pointer.crosshairHint = '';
+      pointer.crosshairHintMuted = false;
       pointer.isInteractable = false;
       if (marker.current) marker.current.visible = false;
       return;
@@ -262,6 +264,7 @@ export const PlayerController = () => {
       air.focus.value.set(targetX, targetY, targetZ, 1);
       pointer.crosshair = null;
       pointer.crosshairHint = '';
+      pointer.crosshairHintMuted = false;
       if (marker.current) marker.current.visible = performance.now() < markerUntil.current;
       return;
     }
@@ -330,10 +333,13 @@ export const PlayerController = () => {
         nodes: resourceNodesForChunk(st.chunk),
         heightOf: heightAt,
         selfActorId: self.id,
+        includeOutOfReach: true,
       });
-      pointer.crosshair = target;
+      // P1-6：超距目标只给灰色距离提示，不作为可执行准星目标。
+      pointer.crosshair = target && !target.outOfReach ? target : null;
       pointer.crosshairHint = formatCrosshairHint(target, town.peerId);
-      pointer.isInteractable = !!target || !!pointer.plot?.hit.solid;
+      pointer.crosshairHintMuted = Boolean(target?.outOfReach);
+      pointer.isInteractable = !!pointer.crosshair || !!pointer.plot?.hit.solid;
     }
     if (marker.current) marker.current.visible = false;
   });

@@ -1,4 +1,5 @@
 import type { TownClient } from '../../app/townClient';
+import { isBrowserShortcut, isKeyCode, MOVEMENT_VECTORS } from '../../state/keymap';
 import { isInputFocused } from '../../state/ux';
 import { chooseCameraMode, cycleCameraMode, patchTown, useTownStore } from '../../state/useTownStore';
 
@@ -6,10 +7,6 @@ import { chooseCameraMode, cycleCameraMode, patchTown, useTownStore } from '../.
 const isKeyboardOnButton = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && target.matches('button:focus-visible, [role="button"]:focus-visible, summary:focus-visible');
 
-const MOVES: Record<string, readonly [number, number]> = {
-  KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1],
-  KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0],
-};
 export const toggleView = (): void => {
   cycleCameraMode();
 };
@@ -29,92 +26,79 @@ export const cycleRenderView = (): void => {
   cycleCameraMode();
 };
 
-/** 键盘：移动、Shift 冲刺、Ctrl 或 C 蹲、空格跳（空中按住滑翔）、V 换视角、O 直达俯瞰、+/- 微调缩放（2.5D/俯瞰）、X 动作 */
+/**
+ * 键盘：移动、Shift 冲刺、C 蹲、空格跳（空中按住滑翔）、V 换视角、O 直达俯瞰、+/- 微调缩放、X 动作。
+ * 键位一律来自 `state/keymap.ts`（P1-3）；带 Ctrl/Meta/Alt 的组合键原样放行给浏览器（P1-13）。
+ */
 export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) => void) => {
   const pressed = new Set<string>();
   let crouchToggle = false;
-  let ctrlHeld = false;
   let shiftHeld = false;
   let spaceHeld = false;
   const { controls } = town.body;
 
   const syncCrouch = () => {
-    controls.isCrouching = ctrlHeld || crouchToggle;
+    controls.isCrouching = crouchToggle;
   };
   const clear = () => {
     pressed.clear();
     controls.isRunning = false;
-    ctrlHeld = false;
     shiftHeld = false;
     spaceHeld = false;
     crouchToggle = false;
     controls.isCrouching = false;
     controls.isGliding = false;
   };
-  const onBeforeUnload = (e: BeforeUnloadEvent) => {
-    // Confirm only while crouched, so Ctrl+W during a sneak does not close the tab silently.
-    if (!controls.isCrouching) return;
-    e.preventDefault();
-    e.returnValue = '';
-  };
   const isLeadingHaul = () =>
     useTownStore.getState().activeHauls.some((h) => h.leaderId === town.peerId);
   const act = (e: KeyboardEvent): boolean => {
     const { panel } = useTownStore.getState();
-    if (e.repeat || (panel !== 'none' && panel !== 'debug')) return e.code === 'Space';
+    if (e.repeat || (panel !== 'none' && panel !== 'debug')) return isKeyCode('jump', e.code);
     if (isLeadingHaul()) {
-      switch (e.code) {
-        case 'KeyQ':
-          town.rotateHaul(e.shiftKey ? Math.PI / 12 : Math.PI / 4);
-          return true;
-        case 'KeyR':
-          town.rotateHaul(e.shiftKey ? -Math.PI / 12 : -Math.PI / 4);
-          return true;
-        case 'KeyF':
-          town.snapHaulFacing();
-          return true;
-        case 'ArrowUp':
-          town.nudgeHaulOffset(0.6);
-          return true;
-        case 'ArrowDown':
-          town.nudgeHaulOffset(-0.6);
-          return true;
-        default:
-          break;
-      }
-    }
-    switch (e.code) {
-      case 'Space':
-        if (useTownStore.getState().cameraMode === 'overview') return true;
-        town.touch();
-        town.body.jump();
-        controls.isGliding = true;
+      if (isKeyCode('haulRotateCw', e.code)) {
+        town.rotateHaul(e.shiftKey ? Math.PI / 12 : Math.PI / 4);
         return true;
-      case 'KeyV': toggleView(); return true;
-      case 'KeyO': toggleObserver(); return true;
-      case 'KeyX': patchTown((s) => ({ isPoseMenuOpen: !s.isPoseMenuOpen })); return true;
-      case 'Equal':
-      case 'NumpadAdd': {
-        const mode = useTownStore.getState().cameraMode;
-        if (mode === '2.5d' || mode === 'overview') {
-          onZoomStep?.(0.88);
-          return true;
-        }
-        return false;
       }
-      case 'Minus':
-      case 'NumpadSubtract': {
-        const mode = useTownStore.getState().cameraMode;
-        if (mode === '2.5d' || mode === 'overview') {
-          onZoomStep?.(1.14);
-          return true;
-        }
-        return false;
+      if (isKeyCode('rotateBuild', e.code)) {
+        town.rotateHaul(e.shiftKey ? -Math.PI / 12 : -Math.PI / 4);
+        return true;
       }
-      default: return false;
+      if (isKeyCode('interact', e.code)) {
+        town.snapHaulFacing();
+        return true;
+      }
+      if (isKeyCode('haulRaise', e.code)) {
+        town.nudgeHaulOffset(0.6);
+        return true;
+      }
+      if (isKeyCode('haulLower', e.code)) {
+        town.nudgeHaulOffset(-0.6);
+        return true;
+      }
     }
+    if (isKeyCode('jump', e.code)) {
+      if (useTownStore.getState().cameraMode === 'overview') return true;
+      town.touch();
+      town.body.jump();
+      controls.isGliding = true;
+      return true;
+    }
+    if (isKeyCode('cycleView', e.code)) { toggleView(); return true; }
+    if (isKeyCode('toggleOverview', e.code)) { toggleObserver(); return true; }
+    if (isKeyCode('poseMenu', e.code)) { patchTown((s) => ({ isPoseMenuOpen: !s.isPoseMenuOpen })); return true; }
+    if (isKeyCode('zoomIn', e.code) || isKeyCode('zoomOut', e.code)) {
+      const mode = useTownStore.getState().cameraMode;
+      if (mode === '2.5d' || mode === 'overview') {
+        onZoomStep?.(isKeyCode('zoomIn', e.code) ? 0.88 : 1.14);
+        return true;
+      }
+      return false;
+    }
+    return false;
   };
   const onDown = (e: KeyboardEvent) => {
+    // P1-13：Ctrl/Meta/Alt 组合键（Ctrl+F/C/V/加减号/W 等）全部交还浏览器。
+    if (isBrowserShortcut(e)) return;
     const st = useTownStore.getState();
     const { panel } = st;
     if (
@@ -123,7 +107,6 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
       || !!st.inspectedRelicId
       || !!st.mediaStationId
       || !!st.stationModalId
-      || !!st.inspectedArtifactId
       || isInputFocused(e.target, document.activeElement, panel)
     ) return;
     if (e.code.startsWith('Shift')) {
@@ -139,31 +122,29 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
       if (!canSprint && !e.repeat) town.hintSprintLock?.();
       return;
     }
-    if (e.code === 'Space' && !isKeyboardOnButton(e.target) && !e.metaKey && !e.altKey) {
+    if (isKeyCode('jump', e.code) && !isKeyboardOnButton(e.target)) {
       spaceHeld = true;
       if (useTownStore.getState().cameraMode === 'overview') {
         e.preventDefault();
         return;
       }
     }
-    if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
-      ctrlHeld = true;
-      syncCrouch();
-      e.preventDefault();
-      return;
-    }
-    if (e.code === 'KeyC' && !e.repeat) {
+    if (isKeyCode('crouch', e.code) && !e.repeat) {
       crouchToggle = !crouchToggle;
       syncCrouch();
       e.preventDefault();
       return;
     }
-    if (e.metaKey || e.altKey || (e.code === 'Space' && isKeyboardOnButton(e.target))) return;
-    if (isLeadingHaul() && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) {
+    if (isKeyCode('jump', e.code) && isKeyboardOnButton(e.target)) return;
+    if (isLeadingHaul() && (isKeyCode('haulRaise', e.code) || isKeyCode('haulLower', e.code))) {
       if (act(e)) e.preventDefault();
       return;
     }
-    if (!(e.code in MOVES)) {
+    // P1-11：非模态侧栏（物件检查面板）打开时仍可用 WASD 走动；一按移动键就自动收起侧栏。
+    if ((e.code in MOVEMENT_VECTORS) && useTownStore.getState().inspectedArtifactId) {
+      patchTown({ inspectedArtifactId: null });
+    }
+    if (!(e.code in MOVEMENT_VECTORS)) {
       if (act(e)) e.preventDefault();
       return;
     }
@@ -176,11 +157,7 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
       shiftHeld = false;
       controls.isRunning = false;
     }
-    if (e.code === 'ControlLeft' || e.code === 'ControlRight') {
-      ctrlHeld = false;
-      syncCrouch();
-    }
-    if (e.code === 'Space') {
+    if (isKeyCode('jump', e.code)) {
       spaceHeld = false;
       controls.isGliding = false;
     }
@@ -190,11 +167,10 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
   window.addEventListener('keyup', onUp);
   window.addEventListener('blur', clear);
   window.addEventListener('focusin', clear);
-  window.addEventListener('beforeunload', onBeforeUnload);
   return {
     /** 相对镜头的移动方向，已并入触屏摇杆 */
     read: () => {
-      const moves = [...pressed].map((code) => MOVES[code]!);
+      const moves = [...pressed].map((code) => MOVEMENT_VECTORS[code]!);
       return {
         right: moves.reduce((sum, [x]) => sum + x, 0) + town.joystick.x,
         forward: moves.reduce((sum, [, z]) => sum + z, 0) + town.joystick.y,
@@ -213,7 +189,6 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
       window.removeEventListener('keyup', onUp);
       window.removeEventListener('blur', clear);
       window.removeEventListener('focusin', clear);
-      window.removeEventListener('beforeunload', onBeforeUnload);
     },
   };
 };

@@ -190,6 +190,8 @@ export interface WorldCommandValidation {
   handler?: WorldActionHandlerId;
   batch?: ClaimableOutput | null;
   cooldownRemainingMs?: number;
+  /** P6.2: concrete materials missing for this command, so adapters can say what is short. */
+  missingItems?: readonly { itemId: string; qty: number }[];
   created?: SemanticArtifact;
 }
 
@@ -549,8 +551,14 @@ export const validateWorldCommand = (
       }
       const extra = handler.validate?.(artifact, cmd, ctx);
       if (extra && !extra.ok) {
+        const missingItems = extra.reason === 'missing_item' && cmd.itemId
+          ? [{ itemId: cmd.itemId, qty: Math.max(1, Math.floor(Number(cmd.qty ?? 1))) }]
+          : extra.reason === 'need_midi_disc'
+            ? [{ itemId: 'disc_relic', qty: 1 }]
+            : undefined;
         return fail(extra.code, extra.reason ?? cmd.action, {
           artifact: base.artifact, distanceM: base.distanceM, requiredRadiusM: base.requiredRadiusM,
+          ...(missingItems ? { missingItems } : {}),
         });
       }
       return { ...base, handler: cmd.action };
@@ -579,7 +587,7 @@ export const validateWorldCommand = (
       }
       if (physics.durability >= physics.maxDurability) return fail(CommandErrorCode.LOCKED_PRECONDITION, 'already_repaired', { artifact });
       if (ctx.inventory && !ctx.inventory.slots.some((s) => s?.kind === 'item' && s.itemId === cmd.itemId && s.qty > 0)) {
-        return fail(CommandErrorCode.LOCKED_PRECONDITION, 'missing_item', { artifact });
+        return fail(CommandErrorCode.LOCKED_PRECONDITION, 'missing_item', { artifact, missingItems: [{ itemId: cmd.itemId, qty: 1 }] });
       }
       return { ok: true, artifact, handler: 'repair_artifact', distanceM: distanceOf(artifact, ctx), requiredRadiusM: resolveInteractionRadius(artifact) };
     }

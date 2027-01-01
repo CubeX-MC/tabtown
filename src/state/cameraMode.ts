@@ -84,7 +84,7 @@ export const shouldReleasePointerLock = (
   if (s.isPoseMenuOpen && !before.isPoseMenuOpen) return true;
   if (s.isChatSheetOpen && !before.isChatSheetOpen) return true;
   if (s.isCraftOpen && !before.isCraftOpen) return true;
-  if (s.isBuilding && !before.isBuilding) return true;
+  // P1-12：3D/1P 建造时保留鼠标锁定，由材质栏接管滚轮与数字键；按住 Alt 才临时释放。
   if (s.isChronicleOpen && !before.isChronicleOpen) return true;
   if (s.isArchiveMintOpen && !before.isArchiveMintOpen) return true;
   if (s.inspectedArtifactId && s.inspectedArtifactId !== before.inspectedArtifactId) return true;

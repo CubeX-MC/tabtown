@@ -2,6 +2,7 @@ import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics
 import { playRepairChime } from '../audio/foley';
 import { t } from '../i18n';
 import { pushRestoration } from '../state/fx';
+import { keyLabel } from '../state/keymap';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
 import {
@@ -17,9 +18,63 @@ import {
 import { pointer } from '../world/pointer';
 import { isArchiveDeskArtifact } from '../../packages/core/src/protocol/commands';
 import { artifactTitle, mutateHint } from './artifactCopy';
+import { describeCommandError } from './commandCopy';
 import type { TownClient } from './townClient';
 
 const dismantleGuard = createDismantleConfirmGuard();
+export const UNDO_DISMANTLE_MS = 3000;
+
+/** 按键松开后调用（HudOverlay / ArtifactStage 的 keyup），武装重物拆除的第二次确认。 */
+export const noteDismantleKeyRelease = (): void => {
+  dismantleGuard.release();
+};
+
+interface PendingDismantle {
+  town: TownClient;
+  timer: ReturnType<typeof setTimeout>;
+  artifact: SemanticArtifact;
+}
+const pendingDismantles = new Map<string, PendingDismantle>();
+
+/** 撤销窗口结束：真正提交拆除。失败则恢复本地可见并说明原因。 */
+const commitDismantle = (town: TownClient, artifactId: string): void => {
+  const pending = pendingDismantles.get(artifactId);
+  if (!pending) return;
+  pendingDismantles.delete(artifactId);
+  // 物件在撤销窗口里是本地隐藏的；校验/写入前先放回可见列表，否则会被误判为“找不到这件东西”。
+  town.unhideArtifact(artifactId);
+  const err = town.removeArtifact(artifactId);
+  if (err) {
+    showToast(describeCommandError(err, t('拆除')));
+  }
+};
+
+/** P1-4：3 秒内点「撤销」把物件放回来，取消提交。 */
+export const undoPendingDismantle = (town: TownClient, artifactId: string): boolean => {
+  const pending = pendingDismantles.get(artifactId);
+  if (!pending) return false;
+  clearTimeout(pending.timer);
+  pendingDismantles.delete(artifactId);
+  town.unhideArtifact(artifactId);
+  showToast(t('已撤销拆除「{0}」', artifactTitle(pending.artifact)));
+  return true;
+};
+
+export const hasPendingDismantle = (artifactId: string): boolean => pendingDismantles.has(artifactId);
+
+/** 页面关闭前把撤销窗口里的拆除提交掉，避免刷新后「没拆掉」。 */
+export const flushPendingDismantles = (): void => {
+  for (const [artifactId, pending] of [...pendingDismantles]) {
+    clearTimeout(pending.timer);
+    pendingDismantles.delete(artifactId);
+    pending.town.unhideArtifact(artifactId);
+    pending.town.removeArtifact(artifactId);
+  }
+};
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushPendingDismantles);
+}
 
 export const isGramophoneArtifact = (art: SemanticArtifact | undefined): boolean =>
   !!art && (art.station?.kind === 'gramophone' || art.catalogId === 'gramophone');
@@ -69,20 +124,26 @@ export const repairArtifactWithFeedback = (
 export const dismantleArtifactWithConfirm = (
   town: TownClient,
   artifact: SemanticArtifact,
+  opts: { source?: 'key' | 'pointer' } = {},
 ): boolean => {
   const decision = dismantleGuard.check(artifact, town.peerId);
+  // 鼠标点击天然包含一次按下与松开；键盘则在 keyup 时调用 noteDismantleKeyRelease。
+  if (opts.source === 'pointer') dismantleGuard.release();
   if (decision === 'ignore') return false;
   const title = artifactTitle(artifact);
   if (decision === 'confirm') {
-    showToast(t('再次按 Delete 确认拆除「{0}」', title));
+    showToast(t('再次按 {0} 确认拆除「{1}」（先松开再按）', keyLabel('dismantle'), title));
     return false;
   }
-  const err = town.removeArtifact(artifact.artifactId);
-  if (err) {
-    showToast(mutateHint(err));
-    return false;
-  }
-  showToast(t('已拆除「{0}」', title));
+  if (artifact.dismantled || pendingDismantles.has(artifact.artifactId)) return false;
+  // P1-4：先本地隐藏并进入 3 秒撤销窗口；窗口结束才真正提交拆除。
+  town.hideArtifact(artifact.artifactId);
+  const timer = setTimeout(() => commitDismantle(town, artifact.artifactId), UNDO_DISMANTLE_MS);
+  pendingDismantles.set(artifact.artifactId, { town, timer, artifact });
+  showToast(t('已拆除「{0}」', title), {
+    durationMs: UNDO_DISMANTLE_MS + 200,
+    action: { label: t('撤销'), kind: 'undo_dismantle', artifactId: artifact.artifactId },
+  });
   return true;
 };
 
@@ -103,6 +164,13 @@ export const executeDirectHaul = (town: TownClient): void => {
   const s = useTownStore.getState();
   if (s.vitalState === 'downed') return;
   const leading = s.activeHauls.find((h) => h.leaderId === town.peerId);
+  // P1-22：正在给别人搭把手时按 G 松手退出合搬。
+  const helping = leading ? undefined : s.activeHauls.find((h) => h.helperIds.includes(town.peerId));
+  if (helping) {
+    const err = town.cancelHaul(helping.artifactId);
+    if (err) showToast(err);
+    return;
+  }
   const target = leading ? null : currentTargetArtifact(town);
   const action = decideHaulKeyAction({
     leadingHaulId: leading?.artifactId ?? null,
@@ -178,7 +246,7 @@ export const executeDirectDismantle = (town: TownClient): void => {
   if (s.activeHauls.some((h) => h.leaderId === town.peerId)) return;
   const target = currentTargetArtifact(town);
   if (!target) return;
-  dismantleArtifactWithConfirm(town, target);
+  dismantleArtifactWithConfirm(town, target, { source: 'key' });
 };
 
 /** Explicit `I` key: unlock pointer if locked and open `ArtifactStage` for the active target. */
@@ -239,9 +307,9 @@ export const interactWithGramophone = (town: TownClient, art: SemanticArtifact, 
   // Case D: Empty gramophone + not holding a disc -> subtle hint toast (zero modal!)
   const otherSlot = findOtherDiscSlotIndex();
   if (otherSlot >= 0) {
-    showToast(t('快捷栏第 {0} 格有黑胶唱片，切过去按 F 或右键即可播放', otherSlot + 1));
+    showToast(t('快捷栏第 {0} 格有黑胶唱片，切过去按 {1} 或 {2} 即可播放', otherSlot + 1, keyLabel('interact'), keyLabel('pointerSecondary')));
   } else {
-    showToast(t('请先在快捷栏选中一张 .mid 黑胶唱片，再按 F 或右键放入播放'));
+    showToast(t('请先在快捷栏选中一张 .mid 黑胶唱片，再按 {0} 或 {1} 放入播放', keyLabel('interact'), keyLabel('pointerSecondary')));
   }
 };
 

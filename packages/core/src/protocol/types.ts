@@ -136,11 +136,16 @@ export type TownEventPayloadV1_2 =
 
 export type TownEventPayloadV1_3 =
   | { type: 'trust_list'; name: string; entries: TrustListEntry[] }
-  | { type: 'proxy_decline'; requestId: string; reason?: 'failed' | 'busy' }
+  | { type: 'proxy_decline'; requestId: string; reason?: ProxyDeclineReason }
+  /** P1-16: ack that a summon/proxy request was accepted (so the asker stops waiting for a timeout). */
+  | { type: 'proxy_ack'; requestId: string }
   | { type: 'melody_play'; actorId: string; code: string }
   | { type: 'claim_transfer'; claim: SignedClaim }
   | { type: 'claim_redeem_request'; claim: SignedClaim; requestId: string; promptText?: string }
   | { type: 'claim_redeem_ack'; claimId: string; requestId: string; accepted: boolean; rejectReason?: ClaimRejectReason; counter?: SignedClaim; responseText?: string };
+
+/** P1-16: concrete reasons a proxy/summon request was refused. */
+export type ProxyDeclineReason = 'failed' | 'busy' | 'not_hosted' | 'untrusted';
 
 export type TownEventPayloadV2_0 =
   | { type: 'agent_card'; card: AgentCard }

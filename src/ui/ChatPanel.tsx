@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useTown } from '../app/context';
+import { keyLabel } from '../state/keymap';
 import { actors } from '../state/actors';
 import { chatScopeAt, isInputFocused, QUICK_CHAT_CHIPS } from '../state/ux';
 import { patchTown, useTownStore, type ChatEntry } from '../state/useTownStore';
@@ -277,7 +278,7 @@ export const ChatPanel = () => {
           value={text}
           maxLength={MAX_CHAT_LENGTH}
           aria-label={t('聊天内容')}
-          placeholder={scope.isMic ? t('广播到全区…') : t('按 Enter 或 / 发言…')}
+          placeholder={scope.isMic ? t('广播到全区…') : t('按 {0} 或 / 发言…', keyLabel('chat'))}
           onFocus={() => setFocused(true)}
           onChange={(e) => change(e.target.value)}
           onBlur={() => { setFocused(false); town.setTyping(false); }}

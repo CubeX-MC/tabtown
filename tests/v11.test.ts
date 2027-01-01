@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test, vi } from 'vitest';
+﻿import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 import { adviseTier, probeHardware, type HardwareReport } from '../src/agent/hardware';
 import { buildMinutesPrompt, isWorthMinutes, parseMinutes } from '../src/agent/minutes';
@@ -129,7 +129,7 @@ describe('硬件与模型', () => {
     const env = { backends: { onnx: { wasm: {} as { wasmPaths?: { wasm: string } } } } }; const dispose = vi.fn(); let output: unknown = [{ generated_text: [{ role: 'assistant', content: '你好' }] }];
     const pipeline = vi.fn(async (_t: string, _m: string, o: { progress_callback: (i: object) => void }) => { o.progress_callback({ status: 'progress', file: 'onnx/model_q4.onnx_data', loaded: 5e6, total: 10e6 }); o.progress_callback({ status: 'progress', file: 'tokenizer.json', loaded: 1, total: 1 }); o.progress_callback({ status: 'done' }); return Object.assign(async () => output, { dispose }); });
     vi.doMock('@huggingface/transformers', () => ({ env, pipeline })); vi.stubGlobal('self', { location: { href: 'https://town.example/' } }); const { createTransformersEngine } = await import('../src/agent/engines/transformersEngine'); const progress: number[] = []; const e = await createTransformersEngine('m', (p) => void progress.push(p));
-    expect(progress).toEqual([0, 0.5]); expect(e.usesGpu).toBe(false); expect(await e.generate([], 5)).toBe('你好'); output = [{ generated_text: '文本' }]; expect(await e.generate([], 5)).toBe('文本'); output = []; await expect(e.generate([], 5)).rejects.toThrow('无法识别'); await e.dispose(); expect(dispose).toHaveBeenCalled(); expect(env.backends.onnx.wasm.wasmPaths?.wasm).toMatch(/^https:\/\/town\.example\//);
+    expect(progress).toEqual([0, 0.5, 0.98]); expect(e.usesGpu).toBe(false); expect(await e.generate([], 5)).toBe('你好'); output = [{ generated_text: '文本' }]; expect(await e.generate([], 5)).toBe('文本'); output = []; await expect(e.generate([], 5)).rejects.toThrow('无法识别'); await e.dispose(); expect(dispose).toHaveBeenCalled(); expect(env.backends.onnx.wasm.wasmPaths?.wasm).toMatch(/^https:\/\/town\.example\//);
   });
 });
 
