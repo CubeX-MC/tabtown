@@ -193,6 +193,7 @@ import {
   createChunkFirewall,
   writeCollectionEntry,
   writeCollectionEntryResult,
+  pruneArtifactTombstones,
   isFinalDismantle,
   migrationSnapshotOwners,
   toMigratedStateRecord,
@@ -1773,26 +1774,23 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       authorOf: (r) => r.actorPeerId,
       timestampOf: (r) => r.createdAt,
       idOf: (r) => r.id,
-      protectedOf: (r) => r.dismantled === true || r.migratedTo !== undefined || r.migratedArtifact !== undefined,
+      protectedOf: (r) => r.dismantled === true || r.migratedTo !== undefined,
     });
     stateRecords.length = 0;
     stateRecords.push(...cappedStateRecords);
     stateRecords.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
-    const tombstonedIds = new Set(
-      stateRecords.filter((r) => r.dismantled === true || r.migratedTo !== undefined).map((r) => r.artifactId),
-    );
-    const cappedBaseArtifacts = enforceReadCaps([...baseArtifacts.values()], {
-      collection: 'artifacts',
-      authorOf: (a) => a.creatorPeerId,
-      timestampOf: (a) => a.createdAt,
-      idOf: (a) => a.artifactId,
-      protectedOf: (a) => a.dismantled === true || tombstonedIds.has(a.artifactId),
-    });
-    baseArtifacts.clear();
-    for (const a of cappedBaseArtifacts) baseArtifacts.set(a.artifactId, a);
+    // Same live caps as the browser view: composeArtifacts decides which artifacts keep a slot.
+    const visibleIds = new Set(composeArtifacts(
+      [...baseArtifacts.values()].map((a) => ({ ...a, id: a.artifactId })),
+      stateRecords,
+      seedArtifacts(chunk),
+      positiveTrustOfHolder,
+      { now: now() },
+    ).map((a) => a.artifactId));
+    for (const id of [...baseArtifacts.keys()]) if (!visibleIds.has(id)) baseArtifacts.delete(id);
     const latestMigrationByArtifact = new Map<string, ArtifactStateRecord>();
     for (const r of stateRecords) {
-      if (!r.migratedArtifact) continue;
+      if (!r.migratedArtifact || !visibleIds.has(r.artifactId)) continue;
       const prev = latestMigrationByArtifact.get(r.artifactId);
       if (!prev || r.createdAt > prev.createdAt || (r.createdAt === prev.createdAt && r.id > prev.id)) {
         latestMigrationByArtifact.set(r.artifactId, r);
@@ -2109,6 +2107,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     const result = writeCollectionEntryResult(doc, mapName as Parameters<typeof writeCollectionEntry>[1], record.id, env, { author: peerId, pruneOwn: false });
     lastArtifactWriteError = result.ok ? null : result.reason;
+    if (result.ok && mapName === 'artifactStates') pruneArtifactTombstones(doc, now());
     return result.ok ? env : null;
   };
   const writeArtifactStateRecord = (artifact: SemanticArtifact, attachedClaim?: CoreSignedClaim) => {

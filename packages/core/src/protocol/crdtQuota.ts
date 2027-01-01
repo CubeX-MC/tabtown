@@ -220,7 +220,12 @@ export const writeCollectionEntryResult = (
     pruneCount = liveAfter - limit.maxPerAuthor;
     if (ownLive.length < pruneCount) return { ok: false, reason: 'full_author' };
   }
-  const totalAfter = map.size + (replacing ? 0 : 1) - pruneCount;
+  const isArtifactCollection = collection === 'artifacts' || collection === 'artifactStates';
+  // Tombstones stay in the map but free their live slot, so "dismantle one" always makes room.
+  const totalBefore = isArtifactCollection
+    ? [...map.entries()].filter(([id, raw]) => id !== key && !isEntryProtected(collection, raw, tombstonedOriginals)).length
+    : map.size - (replacing ? 1 : 0);
+  const totalAfter = totalBefore + (incomingTombstone ? 0 : 1) - pruneCount;
   if (totalAfter > limit.maxTotal) return { ok: false, reason: 'full_chunk' };
   const pruneIds = pruneCount > 0
     ? ownLive
@@ -234,6 +239,43 @@ export const writeCollectionEntryResult = (
     map.set(key, value);
   });
   return pruneIds.length ? { ok: true, pruned: pruneIds } : { ok: true };
+};
+
+export const TOMBSTONE_KEEP_MAX = 256;
+const TOMBSTONE_KEEP_AFTER_PRUNE = 192;
+const TOMBSTONE_MIN_AGE_MS = 60 * 60_000;
+
+/**
+ * Recycle the oldest dismantled artifacts once a chunk holds too many of them. Both the
+ * original and every state record go together (a Yjs deletion cannot resurrect on merge).
+ * Tombstones without an original in this chunk (virtual seeds, migrated-in items) stay.
+ */
+export const pruneArtifactTombstones = (doc: Y.Doc, now = Date.now()): string[] => {
+  const originals = doc.getMap<unknown>('artifacts');
+  const states = doc.getMap<unknown>('artifactStates');
+  const diedAt = new Map<string, number>();
+  for (const raw of states.values()) {
+    if (!isProtectedTombstone('artifactStates', raw)) continue;
+    const artifactId = payloadOf(raw)?.artifactId;
+    if (typeof artifactId !== 'string' || !originals.has(artifactId)) continue;
+    diedAt.set(artifactId, Math.max(diedAt.get(artifactId) ?? 0, collectionEntryTimestamp('artifactStates', raw)));
+  }
+  if (diedAt.size <= TOMBSTONE_KEEP_MAX) return [];
+  const removed = [...diedAt.entries()]
+    .filter(([, at]) => now - at >= TOMBSTONE_MIN_AGE_MS)
+    .sort(([aId, a], [bId, b]) => a - b || (aId < bId ? -1 : 1))
+    .slice(0, diedAt.size - TOMBSTONE_KEEP_AFTER_PRUNE)
+    .map(([id]) => id);
+  if (!removed.length) return [];
+  const gone = new Set(removed);
+  doc.transact(() => {
+    for (const id of removed) originals.delete(id);
+    for (const [key, raw] of [...states.entries()]) {
+      const artifactId = payloadOf(raw)?.artifactId;
+      if (typeof artifactId === 'string' && gone.has(artifactId)) states.delete(key);
+    }
+  });
+  return removed;
 };
 
 /** Backwards-compatible boolean wrapper (see writeCollectionEntryResult for precise reasons). */

@@ -14,7 +14,9 @@ import { isArtifactRecordFromFuture, isArtifactStateRecord } from './artifactSyn
 import {
   collectionEntryAuthor,
   collectionEntryTimestamp,
+  TOMBSTONE_KEEP_MAX,
   isProtectedTombstone,
+  pruneArtifactTombstones,
   writeCollectionEntry,
   writeCollectionEntryResult,
   type CrdtCollectionName,
@@ -42,7 +44,7 @@ import { NATIVE_SERVICE_KIND } from './v2_2.js';
  * entries are schema/signature/quota checked before the live merge. The
  * tests for one-shot semantics build and destroy an ephemeral firewall.
  */
-export { collectionEntryAuthor, collectionEntryTimestamp, isProtectedTombstone, writeCollectionEntry, writeCollectionEntryResult };
+export { collectionEntryAuthor, collectionEntryTimestamp, isProtectedTombstone, pruneArtifactTombstones, TOMBSTONE_KEEP_MAX, writeCollectionEntry, writeCollectionEntryResult };
 export type { CrdtCollectionName, WriteCollectionEntryError, WriteCollectionEntryOptions, WriteCollectionEntryResult };
 
 export type IncomingCrdtRejectReason =

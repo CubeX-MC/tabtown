@@ -9,6 +9,8 @@ import {
   type ArtifactOutputClaimWinner,
 } from './artifactClaims.js';
 import { enforceArtifactCaps, recordWitnessReceipt } from './v2_1.js';
+import { MAX_ARTIFACTS_PER_AUTHOR, MAX_ARTIFACTS_PER_CHUNK, MAX_ARTIFACT_STATES_PER_AUTHOR } from './limits.js';
+import { takeFairShare } from './readCaps.js';
 import { isSemanticArtifact } from './validator.js';
 import { chunkAt, isChunkKey } from './world.js';
 import type { ChunkKey } from './types.js';
@@ -329,6 +331,33 @@ export interface ComposeArtifactsClock {
   maxFutureMs?: number;
 }
 
+/**
+ * Final live caps, applied after replay so an unauthorized tombstone cannot buy extra slots.
+ * Dismantled artifacts and touched seeds always stay (dropping them would revive a seed) and
+ * never use a slot. `slotKeyOf` names the verified signer who put the artifact in this chunk.
+ */
+const capComposedArtifacts = (
+  composed: readonly SemanticArtifact[],
+  slotKeyOf: (artifactId: string) => { key: string; max: number } | null,
+): SemanticArtifact[] => {
+  const byAge = (a: SemanticArtifact, b: SemanticArtifact) => a.createdAt - b.createdAt || (a.artifactId < b.artifactId ? -1 : 1);
+  const exempt: SemanticArtifact[] = [];
+  const groups = new Map<string, SemanticArtifact[]>();
+  for (const artifact of [...composed].sort(byAge).reverse()) {
+    const slot = artifact.dismantled ? null : slotKeyOf(artifact.artifactId);
+    if (!slot) {
+      exempt.push(artifact);
+      continue;
+    }
+    const own = groups.get(slot.key) ?? [];
+    if (own.length < slot.max) groups.set(slot.key, [...own, artifact]);
+  }
+  const ordered = [...groups.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, own]) => own);
+  const kept = [...exempt, ...takeFairShare(ordered, MAX_ARTIFACTS_PER_CHUNK)];
+  const isFree = (a: SemanticArtifact) => a.dismantled === true || a.parentKind === 'chunk_ground';
+  return [...kept.filter(isFree), ...enforceArtifactCaps(kept.filter((a) => !isFree(a)))].sort(byAge);
+};
+
 export const composeArtifacts = (
   originals: readonly ArtifactRecord[],
   states: readonly ArtifactStateRecord[],
@@ -382,5 +411,13 @@ export const composeArtifacts = (
     const winners: ArtifactOutputClaimWinner[] = resolveOutputClaimWinners(claimsByArtifact.get(base.artifactId) ?? []);
     return winners.length ? { ...folded, claimWinners: winners } : folded;
   });
-  return enforceArtifactCaps(composed);
+  const ownCreator = new Map(own.map((a) => [a.artifactId, a.creatorPeerId] as const));
+  const seedIds = new Set(touched.map((a) => a.artifactId));
+  return capComposedArtifacts(composed, (artifactId) => {
+    const creator = ownCreator.get(artifactId);
+    if (creator) return { key: `${creator}|own`, max: MAX_ARTIFACTS_PER_AUTHOR };
+    if (seedIds.has(artifactId)) return null;
+    const mover = latestMigration.get(artifactId)?.actorPeerId ?? '';
+    return { key: `${mover}|moved`, max: MAX_ARTIFACT_STATES_PER_AUTHOR };
+  });
 };

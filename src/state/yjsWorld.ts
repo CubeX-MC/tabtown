@@ -24,7 +24,7 @@ import {
   type SemanticLandmark,
 } from '../../packages/core/src/protocol/landmarks';
 import { composeAnimals, isAnimalRecord, MAX_ANIMALS_PER_CHUNK, type AnimalRecord } from '../../packages/core/src/protocol/ecology';
-import { CRDT_COLLECTIONS, createChunkFirewall, validateCrdtEntry, writeCollectionEntry, writeCollectionEntryResult, type ChunkFirewall, type WriteCollectionEntryError } from '../../packages/core/src/protocol/crdtFirewall';
+import { CRDT_COLLECTIONS, createChunkFirewall, validateCrdtEntry, pruneArtifactTombstones, writeCollectionEntry, writeCollectionEntryResult, type ChunkFirewall, type WriteCollectionEntryError } from '../../packages/core/src/protocol/crdtFirewall';
 import { enforceReadCaps } from '../../packages/core/src/protocol/readCaps';
 import { createSyncFrameReassembler, encodeCrdtUpdatePayloads } from '../../packages/core/src/net/syncFrame';
 import { isMediaRelicMeta, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
@@ -166,24 +166,16 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
         authorOf: (r) => r.actorPeerId,
         timestampOf: (r) => r.createdAt,
         idOf: (r) => r.id,
-        protectedOf: (r) => r.dismantled === true || r.migratedTo !== undefined || r.migratedArtifact !== undefined,
+        protectedOf: (r) => r.dismantled === true || r.migratedTo !== undefined,
       },
     );
-    const tombstonedArtifactIds = new Set(
-      artifactStateRecords.filter((r) => r.dismantled === true || r.migratedTo !== undefined).map((r) => r.artifactId),
-    );
-    const originalArtifactRecords = enforceReadCaps(readRecords(
+    // Live caps are applied inside composeArtifacts, after it has decided which tombstones count.
+    const originalArtifactRecords = readRecords(
       entries('artifacts'),
       (v): v is ArtifactRecord => isSemanticArtifact(v) && typeof (v as { id?: unknown }).id === 'string',
       (r) => r.creatorPeerId,
       verifier,
-    ).map((r) => (r.homeChunk ? r : { ...r, homeChunk: chunk })), {
-      collection: 'artifacts',
-      authorOf: (r) => r.creatorPeerId,
-      timestampOf: (r) => r.createdAt,
-      idOf: (r) => r.artifactId,
-      protectedOf: (r) => r.dismantled === true || tombstonedArtifactIds.has(r.artifactId),
-    });
+    ).map((r) => (r.homeChunk ? r : { ...r, homeChunk: chunk }));
     const composedBase = composeArtifacts(originalArtifactRecords, artifactStateRecords, seedArts, trustedBy)
       .map((artifact) => {
         const withHome = artifact.homeChunk ? artifact : { ...artifact, homeChunk: chunk };
@@ -589,6 +581,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     if (!isArtifactCollection) return writeCollectionEntry(entry.doc, name, record.id, env, { author: as.peerId });
     const result = writeCollectionEntryResult(entry.doc, name, record.id, env, { author: as.peerId, pruneOwn: false });
     lastArtifactWriteError = result.ok ? null : result.reason;
+    if (result.ok && name === 'artifactStates') pruneArtifactTombstones(entry.doc);
     return result.ok;
   };
 
