@@ -1,4 +1,5 @@
 import { Suspense, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { t } from '../i18n';
 import { useTown } from '../app/context';
 import { cancelReviveHold, executeDirectDismantle, executeDirectHaul, executeDirectInspect, executeDropHeld, interact, noteDismantleKeyRelease, undoPendingDismantle } from '../app/interact';
@@ -45,6 +46,8 @@ import {
   TuringStallModal,
 } from './lazyPanels';
 import { hasSeenOnboarding } from './onboardingState';
+import { EscapeCancelsLoading } from './openPanels';
+import { useTopDialog } from './topDialog';
 
 const useHotkeys = () => {
   const town = useTown();
@@ -155,6 +158,7 @@ const Toast = () => {
   const action = useTownStore((s) => s.toastAction);
   const town = useTown();
   const areaRef = useRef<HTMLDivElement>(null);
+  const dialog = useTopDialog();
   // P3-4: render in the browser top layer via the Popover API so native <dialog>
   // backdrops and modal overlays can never dim or cover toast feedback.
   useEffect(() => {
@@ -163,15 +167,17 @@ const Toast = () => {
     if (area.getAttribute('popover') !== 'manual') area.setAttribute('popover', 'manual');
     try {
       if (toast) {
-        if (typeof area.showPopover === 'function' && !area.matches(':popover-open')) area.showPopover();
+        // 顶层按打开先后排序：先收起再打开，才会排到刚弹出的弹窗上面。
+        if (typeof area.hidePopover === 'function' && area.matches(':popover-open')) area.hidePopover();
+        if (typeof area.showPopover === 'function') area.showPopover();
       } else if (typeof area.hidePopover === 'function' && area.matches(':popover-open')) {
         area.hidePopover();
       }
     } catch {
       /* older browsers: CSS fixed + high z-index fallback still keeps the toast readable */
     }
-  }, [toast]);
-  return (
+  }, [toast, dialog]);
+  const content = (
     <div ref={areaRef} className="toast-area" role="status" data-toast-layer="popover">
       {toast && (
         <p className="toast">
@@ -185,6 +191,8 @@ const Toast = () => {
       )}
     </div>
   );
+  // 弹窗开着时，弹窗外面的按钮都点不到，所以把提示条放进弹窗里。
+  return dialog ? createPortal(content, dialog) : content;
 };
 
 /** P1-15：降帧时明确告诉玩家原因（仅编译模型与推理期间出现，下载模型时不降帧）。 */
@@ -261,7 +269,7 @@ export const HudOverlay = () => {
       <Banner />
       <InferringNotice />
       <Toast />
-      <Suspense fallback={<div className="lazy-fallback" role="status">{t('载入中…')}</div>}>
+      <Suspense fallback={<div className="lazy-fallback" role="status">{t('载入中…')}<EscapeCancelsLoading /></div>}>
         {panel === 'bulletin' && <BulletinModal />}
         {panel === 'library' && <LibraryModal />}
         {panel === 'portal' && <PortalModal />}

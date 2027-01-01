@@ -756,6 +756,8 @@ const EN_P64: Readonly<Record<string, string>> = {
   '载入中…': 'Loading…',
   '部分本地数据读取失败，已使用默认值；这些数据本次不会保存，刷新页面可以重试。': 'Some local data failed to load, so defaults were used. That data will not be saved this time. Reload the page to try again.',
   '没能读到最新存档，这次的改动不会保存；刷新页面可以重试': 'Could not read your latest save, so changes will not be saved this time. Reload the page to try again',
+  '这个面板没能打开': 'This panel could not open',
+  '可能是网络断了，或者小镇刚更新过。刷新页面就能恢复，背包和进度都在。': 'The network may be down, or the town was just updated. Reload the page to recover. Your backpack and progress are safe.',
   '全部声音（含环境声）': 'All sound (including ambience)',
   // Smallville fixture default names (core catalog authored ZH source strings)
   '意式咖啡机': 'Espresso Machine',

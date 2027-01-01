@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { patchTown } from '../state/useTownStore';
 import { t } from '../i18n';
 import { keyLabel } from '../state/keymap';
+import { registerDialog } from './topDialog';
 
 export const closePanel = () => patchTown({ panel: 'none' });
 
@@ -10,8 +11,13 @@ export const Modal = ({ title, children, onClose = closePanel }: { title: string
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     const element = dialog.current;
-    if (element && !element.open) element.showModal();
-    return () => element?.close();
+    if (!element) return;
+    if (!element.open) element.showModal();
+    const unregister = registerDialog(element);
+    return () => {
+      unregister();
+      element.close();
+    };
   }, []);
   return (
     <dialog

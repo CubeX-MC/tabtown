@@ -21,7 +21,26 @@
       @keyframes boot-slide { from { transform: translateX(-18%); } to { transform: translateX(158%); } }
       @media (prefers-reduced-motion: reduce) { #boot-splash .boot-bar i { animation: none; width: 100%; opacity: 0.6; } }
       #boot-splash .boot-hint { font-size: 11.5px; color: #8a7d6c; }
+      #boot-splash .boot-failed { display: none; justify-items: center; gap: 12px; }
+      #boot-splash[data-failed] .boot-failed { display: grid; }
+      #boot-splash[data-failed] .boot-loading { display: none; }
+      #boot-splash .boot-failed button { padding: 9px 22px; border: 0; border-radius: 999px; background: #c8553d; color: #fffaf0; font: inherit; font-size: 15px; cursor: pointer; }
     </style>
+    <!-- 主脚本下载失败时说明原因并给出刷新按钮；React 接手后 #boot-splash 已经不在，这里不再起作用。 -->
+    <script>
+      window.addEventListener('error', function (event) {
+        var target = event.target;
+        if (target !== window && !(target && target.tagName === 'SCRIPT')) return;
+        var fail = function () {
+          var splash = document.getElementById('boot-splash');
+          if (!splash) return;
+          splash.setAttribute('data-failed', '');
+          splash.setAttribute('role', 'alert');
+        };
+        if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fail);
+        else fail();
+      }, true);
+    </script>
   </head>
   <body>
     <div id="root">
@@ -30,9 +49,14 @@
           <svg viewBox="0 0 32 32" fill="none"><path d="M4 16 16 5l12 11v12H4z" fill="#fffaf0"/><path d="M13 19h6v9h-6z" fill="#c8553d"/></svg>
         </div>
         <strong>TabTown</strong>
-        <div class="boot-bar" aria-hidden="true"><i></i></div>
-        <p>正在点亮路灯…</p>
-        <p class="boot-hint">Loading the town · 无需下载模型也能先逛逛</p>
+        <div class="boot-bar boot-loading" aria-hidden="true"><i></i></div>
+        <p class="boot-loading">正在点亮路灯…</p>
+        <p class="boot-hint boot-loading">Loading the town · 无需下载模型也能先逛逛</p>
+        <div class="boot-failed">
+          <p>小镇没能加载出来，可能是网络断了，或者小镇刚更新过。你的背包和存档都还在。</p>
+          <p class="boot-hint">The town could not load. Check your connection, then reload.</p>
+          <button type="button" onclick="location.reload()">刷新页面 · Reload</button>
+        </div>
       </div>
     </div>
     <noscript><p style="text-align:center;padding:24px">TabTown 需要启用 JavaScript 才能运行。</p></noscript>
