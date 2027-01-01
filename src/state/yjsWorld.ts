@@ -28,7 +28,7 @@ import { CRDT_COLLECTIONS, createChunkFirewall, validateCrdtEntry, writeCollecti
 import { enforceReadCaps } from '../../packages/core/src/protocol/readCaps';
 import { createSyncFrameReassembler, encodeCrdtUpdatePayloads } from '../../packages/core/src/net/syncFrame';
 import { isMediaRelicMeta, type MediaRelicMeta } from '../../packages/core/src/protocol/mediaRelic';
-import { composeArtifacts, homeChunkOf, isArtifactStateRecord, toMigrationMarkerRecord, toMigrationSnapshotRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
+import { composeArtifacts, homeChunkOf, isArtifactStateRecord, migrationSnapshotOwners, toMigratedStateRecord, toMigrationMarkerRecord, toMigrationSnapshotRecord, toStateRecord, type ArtifactRecord } from './artifactSync';
 import { derivePlacedPropsFromArtifacts } from './artifactProps';
 import { outputClaimReceiptKeysToPrune, planOutputClaimReceipt } from '../../packages/core/src/protocol/outputClaimFlow';
 import { composeNotes, composePortals } from './overlays';
@@ -810,8 +810,13 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       const target = chunks.get(home);
       if (!target) return false;
       const normalized: SemanticArtifact = artifact.homeChunk === home ? artifact : { ...artifact, homeChunk: home };
-      const isOriginal = as.peerId === normalized.creatorPeerId && !target.doc.getMap('artifacts').has(normalized.artifactId);
-      if (!isOriginal) return write(home, 'artifactStates', toStateRecord(normalized, as.peerId, attachedClaim), as);
+      const movers = migrationSnapshotOwners(target.doc.getMap<unknown>('artifactStates').values(), normalized.artifactId);
+      const isOriginal = as.peerId === normalized.creatorPeerId && movers.length === 0 &&
+        !target.doc.getMap('artifacts').has(normalized.artifactId);
+      if (!isOriginal) {
+        const toRecord = movers.includes(as.peerId) ? toMigratedStateRecord : toStateRecord;
+        return write(home, 'artifactStates', toRecord(normalized, as.peerId, attachedClaim), as);
+      }
       const bounded: SemanticArtifact = {
         ...normalized,
         recentWitnesses: normalized.recentWitnesses.slice(-16),

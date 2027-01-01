@@ -170,6 +170,30 @@ export const toMigrationSnapshotRecord = (
   };
 };
 
+/**
+ * State write for an actor whose own record is the migration snapshot. The snapshot is the
+ * only base this chunk has, so it must be refreshed rather than replaced by a plain record.
+ */
+export const toMigratedStateRecord = (
+  artifact: SemanticArtifact,
+  actor: PeerId,
+  attachedClaim?: SignedClaim,
+): ArtifactStateRecord => ({ ...toStateRecord(artifact, actor, attachedClaim), migratedArtifact: artifact });
+
+/** Does this chunk know the artifact through a migration snapshot (not through an original)? */
+export const migrationSnapshotOwners = (states: Iterable<unknown>, artifactId: string): PeerId[] => {
+  const owners: PeerId[] = [];
+  for (const raw of states) {
+    const record = (raw as { payload?: Partial<ArtifactStateRecord> } | null)?.payload;
+    if (record?.artifactId === artifactId && record.migratedArtifact && record.actorPeerId) owners.push(record.actorPeerId);
+  }
+  return owners;
+};
+
+/** A real dismantle is final; only a `migratedTo` marker may be undone by moving back. */
+export const isFinalDismantle = (record: Pick<ArtifactStateRecord, 'dismantled' | 'migratedTo'>): boolean =>
+  record.dismantled === true && record.migratedTo === undefined;
+
 /** Origin-side marker left after a cross-chunk move so the old copy can never resurrect. */
 export const toMigrationMarkerRecord = (
   artifact: SemanticArtifact,
@@ -353,7 +377,7 @@ export const composeArtifacts = (
   }
   const composed = [...bases.values()].map(({ base, since }) => {
     const folded = (byArtifact.get(base.artifactId) ?? [])
-      .filter((record) => !record.migratedArtifact && record.createdAt >= since)
+      .filter((record) => !record.migratedArtifact && (record.createdAt >= since || isFinalDismantle(record)))
       .reduce((acc, record) => (isAllowed(acc, record, trustedBy) ? apply(acc, record) : acc), base as SemanticArtifact);
     const winners: ArtifactOutputClaimWinner[] = resolveOutputClaimWinners(claimsByArtifact.get(base.artifactId) ?? []);
     return winners.length ? { ...folded, claimWinners: winners } : folded;

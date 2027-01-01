@@ -193,6 +193,9 @@ import {
   createChunkFirewall,
   writeCollectionEntry,
   writeCollectionEntryResult,
+  isFinalDismantle,
+  migrationSnapshotOwners,
+  toMigratedStateRecord,
   type ChunkFirewall,
   type ReputationState,
   type Subscription,
@@ -1838,7 +1841,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (previewReplayed.has(r.artifactId)) continue;
       if (r.migratedArtifact) continue;
       const since = migrationSince.get(r.artifactId);
-      if (since !== undefined && r.createdAt < since) continue;
+      if (since !== undefined && r.createdAt < since && !isFinalDismantle(r)) continue;
       let cur = artifacts.get(r.artifactId);
       if (!cur) {
         const seeded = seedSv.find((s) => s.artifactId === r.artifactId);
@@ -2108,8 +2111,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     lastArtifactWriteError = result.ok ? null : result.reason;
     return result.ok ? env : null;
   };
-  const writeArtifactStateRecord = (artifact: SemanticArtifact, attachedClaim?: CoreSignedClaim) =>
-    writeChunkRecord(homeChunkOf(artifact), 'artifactStates', toArtifactStateRecord(artifact, peerId, attachedClaim));
+  const writeArtifactStateRecord = (artifact: SemanticArtifact, attachedClaim?: CoreSignedClaim) => {
+    const home = homeChunkOf(artifact);
+    const states = ensureChunkDoc(home).getMap<unknown>('artifactStates').values();
+    const isMover = migrationSnapshotOwners(states, artifact.artifactId).includes(peerId);
+    const record = isMover ? toMigratedStateRecord(artifact, peerId, attachedClaim) : toArtifactStateRecord(artifact, peerId, attachedClaim);
+    return writeChunkRecord(home, 'artifactStates', record);
+  };
   /** Unified portal anchor cleanup for daemon damage and dismantle paths. */
   const removePortalForArtifact = (artifact: SemanticArtifact): void => {
     if (artifact.propKind !== 'portal_gate') return;
