@@ -2,6 +2,7 @@ import type { ChunkKey } from '../types/protocol';
 import { chunkAt, chunkCenter, PLOT_SIZE } from '../types/world';
 import type { Collider } from './layout';
 import { plotOf } from './layout';
+import { BoundedLruCache, MAX_CHUNK_CACHE_ENTRIES } from './boundedCache';
 
 /** 方块对人的阻挡：身高范围内有方块才撞得上，矮的可以跳上去踩着走 */
 const LAYER = PLOT_SIZE * PLOT_SIZE;
@@ -14,7 +15,7 @@ const NEIGHBOURS = [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1], [1, 1], [1, -1], [
 const FEET = [[0, 0], [FOOT_RADIUS, 0], [-FOOT_RADIUS, 0], [0, FOOT_RADIUS], [0, -FOOT_RADIUS]] as const;
 
 /** 每块地的格子，逐层存放；由方块系统随世界变化更新 */
-const plots = new Map<ChunkKey, Uint8Array>();
+const plots = new BoundedLruCache<ChunkKey, Uint8Array>(MAX_CHUNK_CACHE_ENTRIES);
 export const setPlotWalls = (key: ChunkKey, cells: Uint8Array | null): void => {
   if (cells) plots.set(key, cells);
   else plots.delete(key);

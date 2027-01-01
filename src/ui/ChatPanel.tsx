@@ -169,6 +169,7 @@ export const ChatPanel = () => {
         isInputFocused(e.target, document.activeElement, st.panel)
         || st.stationModalId
         || st.mediaStationId
+        || st.containerModalId
         || st.inspectedArtifactId
         || st.inspectedRelicId
         || st.isArchiveMintOpen

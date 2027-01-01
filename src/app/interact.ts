@@ -20,6 +20,8 @@ import { isArchiveDeskArtifact } from '../../packages/core/src/protocol/commands
 import { artifactTitle, mutateHint } from './artifactCopy';
 import { describeCommandError } from './commandCopy';
 import type { TownClient } from './townClient';
+import { cancelReviveHold, startReviveHold } from './reviveHold';
+export { cancelReviveHold };
 
 const dismantleGuard = createDismantleConfirmGuard();
 export const UNDO_DISMANTLE_MS = 3000;
@@ -364,14 +366,7 @@ export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): v
 
   if (!nearby) return;
   if (nearby === 'revive') {
-    const started = Date.now();
-    const tick = window.setInterval(() => {
-      if (useTownStore.getState().nearby !== 'revive') { window.clearInterval(tick); return; }
-      if (Date.now() - started < 1500) return;
-      window.clearInterval(tick);
-      const err = town.reviveNearest();
-      if (err) showToast(err);
-    }, 50);
+    startReviveHold(town);
   }
   else if (nearby === 'gate') town.transit();
   else if (nearby === 'ruin') town.remember();
@@ -418,6 +413,9 @@ export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): v
   else if (nearby === 'pickup') { const err = town.pickupNearest(); if (err) showToast(err); }
   else if (nearby === 'gather') { const err = town.gatherNearest(); if (err) showToast(err); }
   else if (nearby === 'crop' || nearby === 'animal' || nearby === 'plant') { const err = town.ecologyAct(); if (err) showToast(err); }
-  else if (nearby === 'container') { const err = town.containerWithdraw(nearbyId ?? '', 0); if (err) showToast(err); }
+  else if (nearby === 'container') {
+    if (!nearbyId) return;
+    patchTown({ containerModalId: nearbyId, inspectedArtifactId: null, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });
+  }
   else patchTown({ panel: nearby });
 };

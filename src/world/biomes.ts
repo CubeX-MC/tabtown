@@ -2,6 +2,7 @@ import { lang, type Lang } from '../i18n';
 import type { ChunkKey } from '../types/protocol';
 import { CHUNK_SIZE, parseChunkKey, TOWN_SEED, WORLD_RADIUS_CHUNKS } from '../types/world';
 import { choose, hashSeed, mulberry32, type Rng } from './random';
+import { BoundedLruCache, MAX_CHUNK_CACHE_ENTRIES } from './boundedCache';
 
 /**
  * 区域特征：整个世界只由种子和坐标算出来，每个人看到的都一样，不经过网络。
@@ -145,7 +146,7 @@ const createRegion = ({ seed, group }: Site): Region => {
 };
 
 const regions = new Map<number, Region>();
-const byChunk = new Map<ChunkKey, Region>();
+const byChunk = new BoundedLruCache<ChunkKey, Region>(MAX_CHUNK_CACHE_ENTRIES);
 /** 中心小镇固定是最初的草地；其余区块归最近的区域中心 */
 export const regionOf = (key: ChunkKey): Region => {
   if (key === '0_0') return HOME;

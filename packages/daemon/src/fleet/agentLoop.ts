@@ -1,6 +1,7 @@
 import {
   activePlanBlock,
   activityForTool,
+  actionVerbForResult,
   addressedTo,
   bindPlanAnchors,
   buildDeterministicDayPlan,
@@ -129,10 +130,11 @@ export const noteOutcome = (mind: SnapshotSource['mind'], tool: string, args: Re
   const data = result.data as { receipt?: string; yields?: { itemId: string; qty: number }[]; itemId?: string; qty?: number; took?: { itemId: string; qty: number }; pos?: { x: number; z: number } } | undefined;
   const items = data?.yields ?? (data?.took ? [data.took] : data?.itemId ? [data] : []);
   const details = data?.receipt ?? (data?.pos ? '(' + data.pos.x + ', ' + data.pos.z + ')' : items.map(s => s.qty === undefined ? s.itemId : s.qty + ' ' + s.itemId).join(', '));
+  const verb = actionVerbForResult(tool, args.action);
   mind.lastActionResult = [
-    result.ok ? 'OK:' : 'FAILED:', tool, target, result.ok ? details : result.error ?? 'rejected',
+    result.ok ? 'OK:' : 'FAILED:', verb, target, result.ok ? details : result.error ?? 'rejected',
   ].filter(Boolean).join(' ').slice(0, 256);
-  const code = activityForTool(tool);
+  const code = activityForTool(tool, typeof args.action === 'string' ? args.action : undefined);
   if (code && result.ok) mind.activity = { code, updatedAt: mind.now() };
 };
 

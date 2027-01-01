@@ -3,6 +3,7 @@ import { homeChunkOf } from '../../packages/core/src/protocol/artifactSync';
 import { COLLECTION_LIMITS, MAX_ARTIFACTS_PER_AUTHOR } from '../../packages/core/src/protocol/constants';
 import { resolveArtifactCollider } from '../../packages/core/src/protocol/collision';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import { isArtifactSolid } from '../../packages/core/src/protocol/artifactSolid';
 import { resolveArtifactTraits } from '../../packages/core/src/protocol/traits';
 import { validatePlacementClearance } from '../../packages/core/src/agent/pathfinding';
 import { createRateLimiter } from '../net/validator';
@@ -87,7 +88,7 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     ].map((a) => [a.artifactId, a] as const)).values()];
     if (chunkArts.length) {
       const existing = chunkArts
-        .filter((a) => a.parentKind === 'chunk_ground' && a.pos && !a.dismantled)
+        .filter((a) => isArtifactSolid(a, Date.now()))
         .map((a) => ({ id: a.artifactId, x: a.pos!.x, z: a.pos!.z, collider: resolveArtifactCollider(a), destructible: true }))
         .filter((o) => o.collider.solid);
       const allowFlush = prefab === 'cube_block';
@@ -114,12 +115,15 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     const chunk = chunkAt({ x, z });
     const now = Date.now();
     const prefabName = (label || PREFABS[spec.prefabId].name).slice(0, 32);
+    const colorHex = /^#[0-9a-f]{6}$/i.test(spec.colorHex) ? spec.colorHex : PREFABS[spec.prefabId].defaultColor;
     const artifact: SemanticArtifact = {
       artifactId: `prop_${id}`.slice(0, 64),
       name: prefabName,
       parentKind: 'chunk_ground',
       parentId: chunk,
       pos: { x, y: 0, z },
+      originPos: { x, y: 0, z },
+      movedBy: actor.id,
       creatorPeerId: peerId,
       holderPeerId: peerId,
       stateText: (label || PREFABS[spec.prefabId].name).slice(0, 120),
@@ -131,6 +135,7 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
       recentWitnesses: [],
       historyTail: [],
       propKind: spec.prefabId,
+      colorHex,
       traits: resolveArtifactTraits({ propKind: spec.prefabId }),
       rot: spec.rotY,
     };
@@ -195,7 +200,12 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     if (artifact) {
       if (artifact.creatorPeerId !== peerId && artifact.holderPeerId !== peerId && artifact.accessRule !== 'public') return false;
       return world.putArtifact(homeChunkOf(artifact), {
-        ...artifact, pos: { x: pos.x, y: 0, z: pos.z }, rot: rotY, lastMutatedAt: Date.now(),
+        ...artifact,
+        pos: { x: pos.x, y: 0, z: pos.z },
+        originPos: artifact.originPos ?? (artifact.pos ? { ...artifact.pos, y: 0 } : { x: pos.x, y: 0, z: pos.z }),
+        movedBy: actor.id,
+        rot: rotY,
+        lastMutatedAt: Date.now(),
       });
     }
     return false;

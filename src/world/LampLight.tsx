@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useTown } from '../app/context';
 import { useTownStore } from '../state/useTownStore';
-import type { ChunkKey, PlacedProp } from '../types/protocol';
+import { isArtifactSolid } from '../../packages/core/src/protocol/artifactSolid';
+import type { ChunkKey } from '../types/protocol';
 import { chunkCenter } from '../types/world';
 import { air, MAX_LAMPS } from './atmosphere';
 import { layoutOf, roomAt } from './layout';
@@ -30,11 +31,6 @@ const lampsIn = (chunk: ChunkKey): Lamp[] => {
     return [];
   });
 };
-const lampOf = (p: PlacedProp): Lamp[] => {
-  const bulb = BULBS[p.prefabId];
-  return bulb && p.activationState !== 'blueprint' ? [{ x: p.pos.x, y: bulb.y + heightAt(p.pos.x, p.pos.z), z: p.pos.z, radius: STREET_RADIUS, isIndoor: false }] : [];
-};
-
 const GLOW_VERTEX = `uniform float power; varying float fade; void main(){
   vec4 mv = modelViewMatrix * vec4(position, 1.0); mv.xyz += normalize(-mv.xyz) * 0.6;
   fade = power * smoothstep(90.0, 30.0, -mv.z); gl_Position = projectionMatrix * mv; gl_PointSize = min(900.0 / -mv.z, 190.0); }`;
@@ -45,16 +41,16 @@ const GLOW_FRAGMENT = `varying float fade; void main(){ float d = length(gl_Poin
 export const LampLight = () => {
   const town = useTown();
   const chunks = useTownStore((s) => s.window);
-  const props = useTownStore((s) => s.props);
   const artifacts = useTownStore((s) => s.artifacts);
   const lamps = useMemo(() => {
+    const now = Date.now();
     const live = artifacts.flatMap((artifact): Lamp[] => {
-      if (artifact.propKind !== 'lamp' || !artifact.pos || artifact.dismantled || artifact.activityKind === 'off' || artifact.stateText === 'off') return [];
+      if (artifact.propKind !== 'lamp' || !artifact.pos || !isArtifactSolid(artifact, now) || artifact.activityKind === 'off' || artifact.stateText === 'off') return [];
       return [{ x: artifact.pos.x, y: (BULBS.lamp?.y ?? 3) + heightAt(artifact.pos.x, artifact.pos.z), z: artifact.pos.z, radius: STREET_RADIUS, isIndoor: false }];
     });
     const indoor = chunks.flatMap(lampsIn).filter((lamp) => lamp.isIndoor);
-    return [...live, ...indoor, ...props.flatMap(lampOf)];
-  }, [artifacts, chunks, props]);
+    return [...live, ...indoor];
+  }, [artifacts, chunks]);
   const nextAt = useRef(0);
   const halo = useMemo(() => {
     const points = lamps.filter((l) => !l.isIndoor).flatMap((l) => [l.x, l.y, l.z]);

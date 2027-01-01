@@ -492,11 +492,12 @@ export const createAgentController = (deps: AgentDeps) => {
   };
 
   const perform = (puppet: Puppet, action: AgentAction) => {
-    const code = activityForTool(action.type);
+    const verb = action.type === 'artifact_action' ? action.action : action.type;
+    const code = activityForTool(action.type, action.type === 'artifact_action' ? action.action : undefined);
     const result = execute(puppet, action);
     if (!code) return;
     const target = actionTarget(action);
-    const name = [action.type, target].filter(Boolean).join(' ');
+    const name = [verb, target].filter(Boolean).join(' ');
     if (action.type === 'goto') {
       puppet.lastActionResult = 'Moving to (' + action.x + ', ' + action.z + ')';
       deps.onActivity?.(puppet.actor, code);

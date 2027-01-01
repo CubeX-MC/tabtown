@@ -71,15 +71,14 @@ const animal = (author: string, createdAt: number): AnimalRecord => ({
 });
 
 describe('P0-1 shared-resource write lock', () => {
-  test('works keep the original author overwrite lock even with a newer timestamp', () => {
+  test('removed legacy props/poses collections are rejected as invalid collections', () => {
     const a = createSigner(generateSecretKeyHex());
-    const b = createSigner(generateSecretKeyHex());
     const doc = new Y.Doc();
     const original = prop(a.peerId, 100);
-    expect(writeCollectionEntry(doc, 'props', original.id, a.sign(original), { author: a.peerId })).toBe(true);
-    const newerByOther = prop(a.peerId, 999);
-    expect(writeCollectionEntry(doc, 'props', original.id, b.sign(newerByOther), { author: b.peerId })).toBe(false);
-    expect((doc.getMap('props').get(original.id) as { senderPeerId: string }).senderPeerId).toBe(a.peerId);
+    expect(writeCollectionEntry(doc, 'props' as never, original.id, a.sign(original), { author: a.peerId })).toBe(false);
+    expect(writeCollectionEntry(doc, 'poses' as never, 'pose-1', a.sign({ id: 'pose-1' }), { author: a.peerId })).toBe(false);
+    expect(doc.getMap('props').size).toBe(0);
+    expect(doc.getMap('poses').size).toBe(0);
     doc.destroy();
   });
 

@@ -603,6 +603,7 @@ export const generateSeedSmallvilleArtifacts = (
       parentKind: 'chunk_ground',
       parentId: chunk,
       pos: { x: spot.x, y: 0, z: spot.z },
+      originPos: { x: spot.x, y: 0, z: spot.z },
       creatorPeerId: SYSTEM_SMALLVILLE_PEER,
       holderPeerId: SYSTEM_SMALLVILLE_PEER,
       stateText: tpl.defaultState,

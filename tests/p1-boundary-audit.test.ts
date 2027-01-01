@@ -338,7 +338,7 @@ describe('Audit 5: interaction reach is unified at interactionRadius ?? 2.8m', (
   const makeAt = (artifactId: string, z: number, over: Partial<SemanticArtifact> = {}): SemanticArtifact => {
     const created = validateAndCreateArtifact({
       artifactId, name: 'Audit Lamp', propKind: 'lamp', parentKind: 'chunk_ground', parentId: '0_0',
-      pos: { x: 20, y: 0, z: 20 + z }, creatorPeerId: sA.peerId, stateText: 'idle', accessRule: 'public', portable: false, now: 1,
+      pos: { x: 20, y: 0, z: 20 + z }, creatorPeerId: sA.peerId, stateText: 'idle', accessRule: 'public', portable: false, now: Date.now(),
     }, []);
     if (!created.ok) throw new Error(created.error);
     return { ...created.artifact, ...over };

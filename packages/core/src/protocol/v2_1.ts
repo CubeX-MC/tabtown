@@ -106,6 +106,12 @@ export interface SemanticArtifact {
   propKind?: string;
   buildingKind?: string;
   rot?: number;
+  /** Player-selected prefab tint; validated as `#rrggbb` and preserved through state replay. */
+  colorHex?: string;
+  /** Stable original ground position used to enforce the 4 m public-furniture nudge radius. */
+  originPos?: Vec3;
+  /** Actor id that most recently placed or nudged this artifact (perception maps it to me/human/agent). */
+  movedBy?: string;
   /** Clean dismantle or destruction removes the structure from the shared world. */
   dismantled?: boolean;
 }

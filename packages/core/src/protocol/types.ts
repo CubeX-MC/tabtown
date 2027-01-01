@@ -245,7 +245,7 @@ export type ChunkDigest = Omit<Extract<TownEventPayloadV1_1, { type: 'chunk_dige
 export type PortalTransit = Extract<TownEventPayloadV1_1, { type: 'portal_transit' }>;
 
 export type LinkControlPayload =
-  | { type: 'hello'; from: string; to: string; chunk: ChunkKey; interest: ChunkKey[]; device?: string }
+  | { type: 'hello'; from: string; to: string; chunk: ChunkKey; interest: ChunkKey[]; device?: string; protocolVersion?: number }
   | { type: 'interest'; chunk: ChunkKey; interest: ChunkKey[] }
   | { type: 'portal_jump'; actorId: string; to: ChunkKey }
   | { type: 'actor_leave'; actorId: string }
@@ -361,6 +361,8 @@ export interface PlacedProp {
   witnessCount?: number;
   originPos?: Vec3;
   movedBy?: string;
+  /** Live artifact toggle state (e.g. lamp `lit` / `off`) preserved by the derived view. */
+  activityKind?: string;
   /** Derived-view flag: timeless virtual seed props (baseline town furniture) never weather into ruins. */
   immortal?: boolean;
 }

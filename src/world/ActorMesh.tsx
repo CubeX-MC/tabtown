@@ -20,6 +20,7 @@ import { animateMbtiRig, buildMbtiRig, loadMbtiTemplates, mbtiForSeed, type Mbti
 import { MicroGeometryMesh } from './MicroGeometryMesh';
 import { PROFILES } from './quality';
 import { heightAt } from './relief';
+import { actorLabelKeyCache, actorNameCache, type ActorLabelKeys } from './actorLabelCache';
 import { SpriteMesh } from './SpriteMesh';
 import { lang, t } from '../i18n';
 
@@ -172,26 +173,22 @@ const collectSpeakingLifts = (nowMs: number, out: Map<string, number>): void => 
 };
 
 /** 角色名牌文本缓存：字段未变化时复用字符串，避免每帧拼接 `${name} · ${kind}`。 */
-interface NameCacheEntry { name: string; kind: ActorKind; turing: boolean; self: boolean; resting: boolean; lang: string; text: string; }
-const nameCache = new Map<string, NameCacheEntry>();
 const cachedNameOf = (actor: ActorRuntime, isSelf: boolean, isTuring: boolean): string => {
   const resting = !!actor.restingSince;
-  let entry = nameCache.get(actor.id);
+  let entry = actorNameCache.get(actor.id);
   if (!entry || entry.name !== actor.name || entry.kind !== actor.kind || entry.turing !== isTuring
     || entry.self !== isSelf || entry.resting !== resting || entry.lang !== lang) {
     entry = { name: actor.name, kind: actor.kind, turing: isTuring, self: isSelf, resting, lang, text: nameOf(actor, isSelf, isTuring) };
-    nameCache.set(actor.id, entry);
+    actorNameCache.set(actor.id, entry);
   }
   return entry.text;
 };
 /** 标签批次键缓存：每个角色的 name/bubble/activity 键只生成一次。 */
-interface LabelKeys { name: string; bubble: string; activity: string; }
-const labelKeyCache = new Map<string, LabelKeys>();
-const labelKeysOf = (id: string): LabelKeys => {
-  let keys = labelKeyCache.get(id);
+const labelKeysOf = (id: string): ActorLabelKeys => {
+  let keys = actorLabelKeyCache.get(id);
   if (!keys) {
     keys = { name: `name:${id}`, bubble: `bubble:${id}`, activity: `activity:${id}` };
-    labelKeyCache.set(id, keys);
+    actorLabelKeyCache.set(id, keys);
   }
   return keys;
 };

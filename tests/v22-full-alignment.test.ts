@@ -125,7 +125,7 @@ describe('v2.2 完整对齐：主权身份、CRDT 语义物件、日程反思与
   });
 
   test('Daemon NIP-01 Nostr 适配器与浏览器端主题哈希字节级一致且签名有效', async () => {
-    expect(nostrChunkTopic('0_0')).toBe(topicHash('town-v1-chunk-0-0'));
+    expect(nostrChunkTopic('0_0')).toBe(topicHash('town-v2-chunk-0-0'));
     const kp = schnorr.keygen();
     const pubHex = bytesToHex(kp.publicKey);
     const ev = await buildSignedNostrEvent(kp.secretKey, pubHex, nostrChunkTopic('0_0'), '{"hello":"world"}', 1_700_000_000);

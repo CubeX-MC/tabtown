@@ -6,6 +6,7 @@ import { regionOf, type Biome, type RoofStyle, type Wonder } from './biomes';
 import { furnitureSlabs, roomSeats, roomStoolSlabs, turnSeat, turnSlab, wallSlabs, type RoomSeat, type Slab } from './rooms';
 import { wallsNear } from './blockWalls';
 import { between, choose, hashSeed, mulberry32, type Rng } from './random';
+import { BoundedLruCache, MAX_CHUNK_CACHE_ENTRIES } from './boundedCache';
 
 export type LayoutKind =
   | 'house' | 'library' | 'fountain' | 'board' | 'portal' | 'tree' | 'pine' | 'bush' | 'rock' | 'lamp' | 'flowers' | 'fence' | 'bell' | 'stall' | 'notebox'
@@ -285,7 +286,8 @@ export const generateLayout = (key: ChunkKey): ChunkLayout => {
 
 export { setPlotWalls } from './blockWalls';
 
-const cache = new Map<ChunkKey, ChunkLayout>();
+const cache = new BoundedLruCache<ChunkKey, ChunkLayout>(MAX_CHUNK_CACHE_ENTRIES);
+export const layoutCacheSize = (): number => cache.size;
 export const layoutOf = (key: ChunkKey): ChunkLayout => {
   const cached = cache.get(key);
   if (cached) return cached;

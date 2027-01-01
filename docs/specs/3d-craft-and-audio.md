@@ -29,6 +29,7 @@ Canonical code sources:
 ## 3. Canonical Orientation, Triangle Budgets & `.dispose()` Hygiene
 
 - **Canonical `+Z` forward**: Every model's face, door, beak, keyboard, or decorative front MUST point toward local **`+Z`** at `rot = 0` so meshes align with OBB colliders, haul chevron previews, and seat stand-up vectors (see [semantic-artifact.md](semantic-artifact.md)).
+- **Shared artifact visuals**: `src/world/artifactVisuals.ts` owns wear tinting, label anchors and shadow rules for `ArtifactsLayer`, `ArtifactPropsLayer` and `BuildingsLayer`; `SelectionRing.tsx` is the single selection ring across all three. Building geometry is batched per chunk (`buildingBatches.ts`), while actively hauled prefabs leave the batch and render their own lift/drag animation.
 - **Low-poly triangle budgets** (verify with unit geometry checks like `tests/v39-haul-rotation-models.test.ts`):
   - Furniture, loose relics, crops, animals: target **~100–350 triangles**.
   - Hero landmarks (`fountain`, `bell`, `board`, etc.): target **< 700 triangles**.

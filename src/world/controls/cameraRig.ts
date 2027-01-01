@@ -27,6 +27,22 @@ const FOV_RUN = 4;
 const GROUND_CLEARANCE = 0.35;
 const LOOK_AHEAD = 10;
 const SWAY_M = 0.16;
+/** Camera pull-in is fast (avoid clipping); release is slow and calm when stepping back out. */
+export const CAMERA_PULL_IN_RATE = 28;
+export const CAMERA_PULL_OUT_RATE = 5;
+
+/** Pure exponential damping for the third-person occlusion distance. */
+export const smoothThirdPersonCameraDist = (
+  current: number,
+  target: number,
+  dt: number,
+  inRate = CAMERA_PULL_IN_RATE,
+  outRate = CAMERA_PULL_OUT_RATE,
+): number => {
+  if (!Number.isFinite(current)) return target;
+  const rate = target < current ? Math.max(0, inRate) : Math.max(0, outRate);
+  return current + (target - current) * (1 - Math.exp(-Math.max(0, dt) * rate));
+};
 
 export const FP_PITCH_LIMIT = (80 * Math.PI) / 180;
 export const TP_PITCH_MIN = (-25 * Math.PI) / 180;
@@ -115,6 +131,7 @@ export const createCameraRig = (self: ActorRuntime) => {
   let shoulder = 0;
   let eye = EYE_Y;
   let stride = 0;
+  let smoothedDist: number | null = null;
   const isCalm = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
   const jolt = createJolt(isCalm);
 
@@ -154,15 +171,18 @@ export const createCameraRig = (self: ActorRuntime) => {
     const side = shoulder + sway * SWAY_M;
     look.set(focus.x + cos * side, focus.y + bob + dip + sway * SWAY_M * 0.5, focus.z - sin * side);
     if (isFirstPerson) {
+      smoothedDist = null;
       camera.position.copy(look);
       look.set(look.x - sin * flat * LOOK_AHEAD, look.y - rise * LOOK_AHEAD, look.z - cos * flat * LOOK_AHEAD);
     } else {
       const dirX = sin * flat;
       const dirY = rise;
       const dirZ = cos * flat;
-      const safeDist = obstacles.length > 0
+      const targetDist = obstacles.length > 0
         ? computeThirdPersonCameraDist({ x: look.x, y: look.y, z: look.z }, { x: dirX, y: dirY, z: dirZ }, dist, obstacles)
         : dist;
+      smoothedDist = smoothedDist === null ? targetDist : smoothThirdPersonCameraDist(smoothedDist, targetDist, dt);
+      const safeDist = Math.max(0.75, smoothedDist);
       camera.position.set(look.x + dirX * safeDist, look.y + dirY * safeDist, look.z + dirZ * safeDist);
       camera.position.y = Math.max(camera.position.y, heightAt(camera.position.x, camera.position.z) + GROUND_CLEARANCE);
     }
@@ -171,5 +191,6 @@ export const createCameraRig = (self: ActorRuntime) => {
     // 第一人称时没有东西挡在镜头与角色之间，关掉遮挡让位
     air.focus.value.set(focus.x, focus.y, focus.z, isFirstPerson ? 0 : 1);
   };
-  return { update, jolt };
+  const resetDistance = (): void => { smoothedDist = null; };
+  return { update, jolt, resetDistance };
 };

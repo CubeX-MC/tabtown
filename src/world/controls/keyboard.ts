@@ -107,6 +107,7 @@ export const attachKeyboard = (town: TownClient, onZoomStep?: (factor: number) =
       || !!st.inspectedRelicId
       || !!st.mediaStationId
       || !!st.stationModalId
+      || !!st.containerModalId
       || isInputFocused(e.target, document.activeElement, panel)
     ) return;
     if (e.code.startsWith('Shift')) {

@@ -4,6 +4,9 @@
  * 超过容量时淘汰最久未访问的条目，并回调 onEvict（用于 BufferGeometry 等资源的 dispose()）。
  * get() 会刷新访问顺序；has() 不刷新。值允许为 null（用于缓存“无几何”的结论）。
  */
+/** Default cap for every visited-chunk lookup cache (layout, seeds, biomes, building metadata, voxel walls). */
+export const MAX_CHUNK_CACHE_ENTRIES = 64;
+
 export class BoundedLruCache<K, V> {
   private readonly map = new Map<K, V>();
   private readonly capacity: number;
@@ -48,6 +51,11 @@ export class BoundedLruCache<K, V> {
       this.map.delete(evictedKey);
       this.onEvict(evicted, evictedKey);
     }
+  }
+
+  /** Remove one entry without invoking onEvict (explicitly discarded, e.g. empty voxel plot). */
+  delete(key: K): boolean {
+    return this.map.delete(key);
   }
 
   /** 清空并对所有条目触发 onEvict。 */

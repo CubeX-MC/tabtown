@@ -1454,6 +1454,25 @@ button:active { transform: translateY(0) scale(.98); }
   gap: 6px;
   overflow-x: hidden;
 }
+
+/* P2-16 dual-pane container transfer modal */
+.container-modal { width: min(760px, 94vw); }
+.container-panes { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; }
+.container-pane { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.container-pane h3 { margin: 0; font-size: 0.84rem; color: #5c4b3c; }
+.container-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.container-slot {
+  position: relative; min-height: 62px; border: 1px solid #bfa98c; border-radius: 8px;
+  background: #fbf5e9; color: #2f261e; padding: 14px 4px 5px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
+  cursor: pointer; text-align: center; overflow: hidden;
+}
+.container-slot.filled { border-color: #7da587; background: #edf5ea; }
+.container-slot:disabled { opacity: 0.55; cursor: default; }
+.container-qty { color: #79644d; font-size: 0.64rem; }
+@media (max-width: 640px) {
+  .container-panes { grid-template-columns: 1fr; }
+}
 .media-pack-slot {
   position: relative;
   min-height: 54px;

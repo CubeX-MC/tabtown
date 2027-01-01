@@ -270,7 +270,7 @@ describe('P1-22 haul helpers, wall panels, finish order and Esc cancel', () => {
   const base = (over: Partial<SemanticArtifact> & { artifactId: string }): SemanticArtifact => ({
     name: over.artifactId, parentKind: 'chunk_ground', parentId: '0_0', pos: { x: 0, y: 0, z: 0 },
     creatorPeerId: PEER, holderPeerId: PEER, stateText: 'idle', accessRule: 'public', portable: true,
-    createdAt: 1, lastMutatedAt: 1, lastWitnessedAt: 0, recentWitnesses: [], historyTail: [],
+    createdAt: Date.now(), lastMutatedAt: Date.now(), lastWitnessedAt: 0, recentWitnesses: [], historyTail: [],
     ...over,
   } as SemanticArtifact);
 

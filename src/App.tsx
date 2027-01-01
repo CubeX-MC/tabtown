@@ -16,6 +16,7 @@ import { acquireTabLease, isGuestUrlParam, type TabLeaseHandle } from './crypto/
 import { loadRelayConfig } from './net/relays';
 import { loadCustomIceJson, parseCustomIceJson, resolveTurn } from './net/turn';
 import { loadPlayerState } from './state/playerPersistence';
+import { cleanupLegacyV1Storage } from './state/legacyCleanup';
 import { DEFAULT_ROOM_ID, MAX_PER_KIND, MAX_TURN_SERVERS, normalizeRoomId } from '../packages/core/src/net/relays';
 import { patchTown, showToast, useTownStore } from './state/useTownStore';
 import { AmbientSound } from './ui/AmbientSound';
@@ -72,6 +73,7 @@ export const App = () => {
     let client: TownClient | null = null;
     let isDisposed = false;
     const start = async () => {
+      await cleanupLegacyV1Storage();
       const isGuest = isGuestUrlParam();
       const stored = isGuest ? loadOrCreateGuestIdentity() : await loadOrCreateMasterIdentity();
       const identity = isGuest ? stored : await adoptDeviceCode(stored).catch((err: unknown) => {

@@ -121,6 +121,9 @@ import {
   HUNT_RANGE_M,
   INTERACT_REACH_M,
   isDisputeRecord,
+  isActivationRecord,
+  isBulletinNote,
+  isWitnessRecord,
   isExpired,
   isItemId,
   isPortalAnchor,
@@ -197,6 +200,9 @@ import {
   SPRINT_LOCK,
   WORLD_LIMIT,
   type DisputeRecord,
+  type WitnessRecord,
+  type ActivationRecord,
+  type BulletinNote,
   type LinkPayload,
   type PortalAnchor,
   MAX_BIO_LENGTH,
@@ -842,15 +848,22 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const pendingMedia = new Map<string, { cid: string; fromPeerId: PeerId; total: number; slices: Map<number, Uint8Array>; timer: ReturnType<typeof setTimeout> }>();
   const syncRelicsFromDoc = (doc: Y.Doc) => {
     const map = doc.getMap<unknown>('relics');
+    const valid: MediaRelicMeta[] = [];
     for (const [key, raw] of map.entries()) {
       const env = raw as SignedEnvelope<unknown> | undefined;
       if (!env || typeof env !== 'object' || !('payload' in env) || typeof env.senderPeerId !== 'string' || typeof env.signature !== 'string' || !verifyEnvelope(env)) continue;
       const candidate = env.payload;
       if (!isMediaRelicMeta(candidate) || candidate.id !== key || candidate.authorId !== env.senderPeerId) continue;
+      valid.push(candidate);
+    }
+    for (const candidate of enforceReadCaps(valid, {
+      collection: 'relics',
+      authorOf: (r) => r.authorId,
+      timestampOf: (r) => r.createdAt,
+      idOf: (r) => r.id,
+    })) {
       const prev = relics.get(candidate.id);
-      if (!prev || candidate.lastTouchedAt >= prev.lastTouchedAt) {
-        relics.set(candidate.id, candidate);
-      }
+      if (!prev || candidate.lastTouchedAt >= prev.lastTouchedAt) relics.set(candidate.id, candidate);
       if (candidate.cid && !archiveStore.isBlocked(candidate.cid) && !archiveStore.has(candidate.cid)) {
         for (const p of opts.transport.peers()) {
           opts.transport.send(p, signer.sign({ type: 'media_probe', cid: candidate.cid }));
@@ -1629,56 +1642,82 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
 
   const refreshChunkDocView = (chunk: ChunkKey, doc: Y.Doc) => {
+    const witnessRecords: WitnessRecord[] = [];
     for (const [key, raw] of doc.getMap<unknown>('witness').entries()) {
-      const env = raw as SignedEnvelope<{ id?: string; targetId?: string; witnessPeerId?: PeerId; createdAt?: number }>;
-      if (!env?.payload || env.payload.id !== key || env.payload.witnessPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
-      const targetId = env.payload.targetId;
-      const createdAt = Number(env.payload.createdAt) || 0;
-      if (typeof targetId === 'string') {
-        witnessAt.set(targetId, Math.max(witnessAt.get(targetId) ?? 0, createdAt));
-      }
+      const env = raw as SignedEnvelope<unknown>;
+      const w = env?.payload;
+      if (!isWitnessRecord(w) || w.id !== key || w.witnessPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
+      witnessRecords.push(w);
+    }
+    for (const w of enforceReadCaps(witnessRecords, {
+      collection: 'witness', authorOf: (r) => r.witnessPeerId, timestampOf: (r) => r.createdAt, idOf: (r) => r.id,
+    })) {
+      witnessAt.set(w.targetId, Math.max(witnessAt.get(w.targetId) ?? 0, w.createdAt));
     }
     const activations = new Map<string, Set<string>>();
+    const activationRecords: ActivationRecord[] = [];
     for (const [key, raw] of doc.getMap<unknown>('activations').entries()) {
-      const env = raw as SignedEnvelope<{ id?: string; activatorPeerId?: PeerId; resonators?: string[]; createdAt?: number }>;
-      if (!env?.payload || env.payload.id !== key || env.payload.activatorPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
-      if (Array.isArray(env.payload.resonators)) {
-        const resonators = new Set(env.payload.resonators.map(String));
-        activations.set(key, resonators);
-        artifactActivation.set(key, { resonators, createdAt: Number(env.payload.createdAt) || 0 });
-      }
+      const env = raw as SignedEnvelope<unknown>;
+      const r = env?.payload;
+      if (!isActivationRecord(r) || r.id !== key || r.activatorPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
+      activationRecords.push(r);
     }
+    for (const r of enforceReadCaps(activationRecords, {
+      collection: 'activations', authorOf: (a) => a.activatorPeerId, timestampOf: (a) => a.createdAt, idOf: (a) => a.id,
+    })) {
+      const resonators = new Set(r.resonators.map(String));
+      activations.set(r.id, resonators);
+      artifactActivation.set(r.id, { resonators, createdAt: r.createdAt });
+    }
+    const portalRecords: PortalAnchor[] = [];
     for (const [key, raw] of doc.getMap<unknown>('portals').entries()) {
       const env = raw as SignedEnvelope<PortalAnchor>;
       const anchor = env?.payload;
       if (!anchor || anchor.id !== key || anchor.creatorPeerId !== env.senderPeerId || !isPortalAnchor(anchor) || !verifyEnvelope(env)) continue;
+      portalRecords.push(anchor);
+    }
+    for (const anchor of enforceReadCaps(portalRecords, {
+      collection: 'portals', authorOf: (a) => a.creatorPeerId, timestampOf: (a) => a.createdAt, idOf: (a) => a.id,
+    })) {
+      const key = anchor.id;
       portals.set(key, activations.has(key) || (anchor.propId && activations.has(anchor.propId)) ? { ...anchor, activationState: 'active' } : anchor);
     }
     const notesMap = doc.getMap<unknown>('notes');
+    const noteRecords: BulletinNote[] = [];
     for (const [key, raw] of notesMap.entries()) {
-      const env = raw as SignedEnvelope<{
-        id?: string; title?: string; body?: string; tags?: string[];
-        authorPeerId?: PeerId; createdAt?: number;
-      }>;
+      const env = raw as SignedEnvelope<unknown>;
       const n = env?.payload;
-      if (!n || n.id !== key || n.authorPeerId !== env.senderPeerId || typeof n.title !== 'string' || !verifyEnvelope(env)) continue;
+      if (!isBulletinNote(n) || n.id !== key || n.authorPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
+      noteRecords.push(n);
+    }
+    for (const n of enforceReadCaps(noteRecords, {
+      collection: 'notes', authorOf: (r) => r.authorPeerId, timestampOf: (r) => r.createdAt, idOf: (r) => r.id,
+    })) {
+      const key = n.id;
       if (board.some((b) => b.id === key)) continue;
       board.push({
         id: key,
         title: n.title,
-        body: String(n.body ?? ''),
-        tags: Array.isArray(n.tags) ? n.tags.map(String).slice(0, 6) : [],
+        body: n.body,
+        tags: n.tags.slice(0, 6),
         authorPeerId: n.authorPeerId,
-        createdAt: Number(n.createdAt) || now(),
+        createdAt: n.createdAt || now(),
         answers: [],
       });
       if (board.length > 100) board.shift();
     }
     // v2.1: sync signed disputes from Yjs
+    const disputeRecords: DisputeRecord[] = [];
     for (const [key, raw] of doc.getMap<unknown>('disputes').entries()) {
       const env = raw as SignedEnvelope<unknown>;
       const d = env?.payload;
       if (!isDisputeRecord(d) || d.id !== key || d.complainantPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
+      disputeRecords.push(d);
+    }
+    for (const d of enforceReadCaps(disputeRecords, {
+      collection: 'disputes', authorOf: (r) => r.complainantPeerId, timestampOf: (r) => r.createdAt, idOf: (r) => r.id,
+    })) {
+      const key = d.id;
       if (!disputes.some((x) => x.id === key)) {
         disputes.push(d);
         if (disputes.length > 50) disputes.shift();
@@ -1861,6 +1900,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         ...(r.propKind && { propKind: r.propKind }),
         ...(r.buildingKind && { buildingKind: r.buildingKind }),
         ...(r.rot !== undefined && { rot: r.rot }),
+        ...(r.colorHex && { colorHex: r.colorHex }),
+        ...(r.originPos && { originPos: r.originPos }),
+        ...(r.movedBy && { movedBy: r.movedBy }),
         ...(r.homeChunk && { homeChunk: r.homeChunk }),
         ...(damageDeltas.length ? { damageDeltas } : {}),
         ...(repairDeltas.length ? { repairDeltas } : {}),
@@ -2065,6 +2107,22 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
   const writeArtifactStateRecord = (artifact: SemanticArtifact, attachedClaim?: CoreSignedClaim) =>
     writeChunkRecord(homeChunkOf(artifact), 'artifactStates', toArtifactStateRecord(artifact, peerId, attachedClaim));
+  /** Unified portal anchor cleanup for daemon damage and dismantle paths. */
+  const removePortalForArtifact = (artifact: SemanticArtifact): void => {
+    if (artifact.propKind !== 'portal_gate') return;
+    const propId = artifact.artifactId.startsWith('prop_') ? artifact.artifactId.slice(5) : artifact.artifactId;
+    for (const [id, anchor] of [...portals]) {
+      const matches = (anchor.propId && (anchor.propId === propId || `prop_${anchor.propId}` === artifact.artifactId)) ||
+        (anchor.creatorPeerId === artifact.creatorPeerId && !!artifact.pos &&
+          Math.hypot(anchor.sourcePos.x - artifact.pos.x, anchor.sourcePos.z - artifact.pos.z) < 0.1);
+      if (!matches) continue;
+      portals.delete(id);
+      for (const chunkKey of new Set([anchor.sourceChunk, anchor.targetChunk])) {
+        const doc = chunkDocs.get(chunkKey);
+        if (doc) doc.transact(() => { doc.getMap('portals').delete(id); });
+      }
+    }
+  };
   const migrateArtifactRecord = (targetChunk: ChunkKey, artifact: SemanticArtifact): boolean => {
     const from = homeChunkOf(artifact);
     if (from === targetChunk) return writeArtifactStateRecord(artifact) !== null;
@@ -6001,6 +6059,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!writeArtifactStateRecord(hit.artifact)) return { ok: false, error: artifactWriteError('write_rejected') };
           artifacts.set(artifactId, hit.artifact);
           if (hit.destroyed) {
+            removePortalForArtifact(art);
             if (isLandmarkEligible(art)) {
               const tomb = destroyLandmarkInDoc(ensureChunkDoc(chunkAtPos(art.pos ?? pos)), {
                 landmarkId: art.artifactId, destroyedBy: peerId, destroyedAt: now(), ruinPos: art.pos ?? pos,
@@ -6078,6 +6137,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const gone = { ...art, dismantled: true, lastMutatedAt: now(), physics: { ...resolveArtifactPhysics(art), durability: 0 } };
           if (!writeArtifactStateRecord(gone)) return { ok: false, error: artifactWriteError('write_rejected') };
           artifacts.set(artifactId, gone);
+          removePortalForArtifact(art);
           if (isLandmarkEligible(art)) {
             const tomb = destroyLandmarkInDoc(ensureChunkDoc(chunkAtPos(art.pos ?? pos)), {
               landmarkId: art.artifactId, destroyedBy: peerId, destroyedAt: now(), ruinPos: art.pos ?? pos,

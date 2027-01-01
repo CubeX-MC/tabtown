@@ -121,6 +121,8 @@ export interface ArtifactPhysics {
   maxDurability: number;
   hardness: number;
   footprintRadiusM: number;
+  /** False for fixed heavy structures that cannot enter the hauling system at all. */
+  haulable?: boolean;
 }
 
 export type HaulSurface = 'plaza' | 'road' | 'grass' | 'rough';
@@ -310,6 +312,7 @@ const catalogPhysics = (artifact: Pick<SemanticArtifact, 'catalogId' | 'relic' |
     library: { massKg: 28_000, durability: 7_200, maxDurability: 7_200, hardness: 3.8, footprintRadiusM: 5.6 },
     portal_arch: { massKg: 25_000, durability: 6_400, maxDurability: 6_400, hardness: 3.8, footprintRadiusM: 2.3 },
     portal: { massKg: 25_000, durability: 6_400, maxDurability: 6_400, hardness: 3.8, footprintRadiusM: 2.3 },
+    portal_gate: { massKg: 25_000, durability: 6_400, maxDurability: 6_400, hardness: 3.8, footprintRadiusM: 2.3, haulable: false },
     fountain: { massKg: 18_000, durability: 6_000, maxDurability: 6_000, hardness: 3.8, footprintRadiusM: 3.6 },
     board: { massKg: 90, durability: 140, maxDurability: 140, hardness: 1.5, footprintRadiusM: 1.55 },
     bell: { massKg: 4_200, durability: 1_600, maxDurability: 1_600, hardness: 3.2, footprintRadiusM: 1.45 },
@@ -332,6 +335,7 @@ export const resolveArtifactPhysics = (artifact: SemanticArtifact): ArtifactPhys
     durability: Number.isFinite(raw.durability) ? clamp(raw.durability, 0, maxDurability) : fallback.durability,
     hardness: Number.isFinite(raw.hardness) && raw.hardness >= 0.5 ? raw.hardness : fallback.hardness,
     footprintRadiusM: Number.isFinite(raw.footprintRadiusM) && raw.footprintRadiusM > 0 ? raw.footprintRadiusM : fallback.footprintRadiusM,
+    haulable: raw.haulable ?? fallback.haulable,
   };
 };
 
@@ -342,6 +346,10 @@ export const withResolvedPhysics = (artifact: SemanticArtifact): SemanticArtifac
 
 export const canPocketArtifact = (artifact: SemanticArtifact): boolean =>
   resolveArtifactPhysics(artifact).massKg <= POCKET_MAX_MASS_KG;
+
+/** Fixed heavy artifacts (notably player-built portal gates) cannot be carried or dragged. */
+export const canHaulArtifact = (artifact: SemanticArtifact): boolean =>
+  resolveArtifactPhysics(artifact).haulable !== false;
 
 export const slottedRelicsOf = (artifact: SemanticArtifact): MediaRelicMeta[] => {
   const station = artifact.station;

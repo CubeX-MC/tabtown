@@ -71,6 +71,7 @@ export interface PointerLockGuardState {
   inspectedId: string | null;
   mediaStationId: string | null;
   stationModalId: string | null;
+  containerModalId?: string | null;
   postcard: unknown;
 }
 
@@ -92,6 +93,7 @@ export const shouldReleasePointerLock = (
   if (s.inspectedId && s.inspectedId !== before.inspectedId) return true;
   if (s.mediaStationId && s.mediaStationId !== before.mediaStationId) return true;
   if (s.stationModalId && s.stationModalId !== before.stationModalId) return true;
+  if (s.containerModalId && s.containerModalId !== before.containerModalId) return true;
   if (!!s.postcard && !before.postcard) return true;
   return false;
 };

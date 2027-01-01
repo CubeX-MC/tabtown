@@ -9,7 +9,7 @@ import {
   type RateRule,
   type RejectReason,
 } from '../protocol/validator.js';
-import { DEFAULT_APP_ID, NAT_TIMEOUT_MS, OUT_OF_RANGE_LINK_MS } from '../protocol/world.js';
+import { DEFAULT_APP_ID, NAT_TIMEOUT_MS, OUT_OF_RANGE_LINK_MS, PROTOCOL_VERSION } from '../protocol/world.js';
 import { base64ToBytes } from '../protocol/base64.js';
 import { diagnose, type Reach, type Trouble } from './reach.js';
 import { createRelayPool, DEFAULT_ROOM_ID, relayHealth, type RelayConfig, type RelayHealth, type TurnServer } from './relays.js';
@@ -27,7 +27,9 @@ export const RELIABLE_ACTION_NAME = 'ev';
 
 const HELLO_TIMEOUT_MS = 10_000;
 const HOUSEKEEPING_MS = 1_000;
-const MAX_VIOLATIONS = 50;
+export const MAX_VIOLATIONS = 50;
+/** One accumulated non-speed violation decays every ten seconds of clean/light activity. */
+export const VIOLATION_DECAY_MS = 10_000;
 const MAX_DEVICES = 3;
 const MAX_SOVEREIGN_PEERS = 4;
 const FAILURE_TTL_MS = 60_000;
@@ -152,6 +154,8 @@ export interface CoreTransportHandlers<TPayload extends CoreLinkPayload, TTransf
   onTransform: (packet: TTransform, link: CoreAuthedLink<(raw: unknown, expectedSender: PeerId | null) => CoreEnvelopeVerdict<TPayload>>) => void;
   onEvent: (env: SignedEnvelope<TPayload>, link: CoreAuthedLink<(raw: unknown, expectedSender: PeerId | null) => CoreEnvelopeVerdict<TPayload>>) => void;
   onPulse: (raw: string) => void;
+  /** Optional UI hook: a peer announced a different protocol revision and must refresh. */
+  onProtocolMismatch?: (link: CoreAuthedLink<(raw: unknown, expectedSender: PeerId | null) => CoreEnvelopeVerdict<TPayload>>, remoteVersion: number) => void;
 }
 
 export interface CoreNetworkStats {
@@ -226,6 +230,7 @@ export const createWebRtcTransport = <
 
   const pool = options.pool ?? createRelayPool(config, platform);
   const links = new Map<string, Link>();
+  const violationAt = new Map<string, number>();
   const pendingPeers = new Map<string, Sighting>();
   const rejected: CoreNetworkStats['rejected'] = {};
   let selfTid = '';
@@ -272,7 +277,22 @@ export const createWebRtcTransport = <
   const reject = (link: Link | null, reason: keyof CoreNetworkStats['rejected']) => {
     rejected[reason] = (rejected[reason] ?? 0) + 1;
     if (!link) return;
+    // Movement-speed mismatches (e.g. latency spike or fall/revive displacement) are
+    // reported for diagnostics but never consume the disconnect budget.
+    if (reason === 'speed') return;
+    const now = Date.now();
+    const lastAt = violationAt.get(link.tid);
+    if (lastAt !== undefined) {
+      const steps = Math.floor((now - lastAt) / VIOLATION_DECAY_MS);
+      if (steps > 0) {
+        link.violations = Math.max(0, link.violations - steps);
+        violationAt.set(link.tid, lastAt + steps * VIOLATION_DECAY_MS);
+      }
+    }
     link.violations += 1;
+    if (lastAt === undefined || now - (violationAt.get(link.tid) ?? now) >= VIOLATION_DECAY_MS) {
+      violationAt.set(link.tid, now);
+    }
     if (link.violations === MAX_VIOLATIONS) console.warn(`[net] 节点 ${link.tid} 违规过多，断开连接`);
     if (link.violations >= MAX_VIOLATIONS) link.connection?.close();
   };
@@ -312,6 +332,7 @@ export const createWebRtcTransport = <
     const link = links.get(tid);
     if (!link) return;
     links.delete(tid);
+    violationAt.delete(tid);
     pendingPeers.delete(tid);
     limiter.forget(tid);
     if (link.fast) {
@@ -357,6 +378,14 @@ export const createWebRtcTransport = <
     const payload = env.payload as unknown as Record<string, unknown>;
     const { senderPeerId } = env;
     if (payload.type !== 'hello' || payload.from !== link.tid || payload.to !== selfTid) return reject(link, 'sender');
+    const remoteVersion = typeof payload.protocolVersion === 'number' ? payload.protocolVersion : 0;
+    if (remoteVersion !== PROTOCOL_VERSION) {
+      handlers.onProtocolMismatch?.(link as AuthedLink, remoteVersion);
+      sendHello(link);
+      link.connection?.close();
+      dropLink(link.tid);
+      return;
+    }
     const senderDevice = typeof payload.device === 'string' ? payload.device : '';
     const siblings = authed().filter((l) => l.peerId === senderPeerId && l !== link);
     const others = siblings.filter((l) => l.device !== senderDevice);
@@ -375,7 +404,7 @@ export const createWebRtcTransport = <
   };
 
   const sendHello = (link: Link) =>
-    sendTo(link, { type: 'hello', from: selfTid, to: link.tid, chunk: current, interest, ...(device && { device }) } as unknown as TPayload);
+    sendTo(link, { type: 'hello', from: selfTid, to: link.tid, chunk: current, interest, protocolVersion: PROTOCOL_VERSION, ...(device && { device }) } as unknown as TPayload);
 
   const handleCitizenHello = (link: AuthedLink, raw: unknown) => {
     const candidateId = (raw as { senderPeerId?: unknown } | null)?.senderPeerId;
@@ -424,7 +453,18 @@ export const createWebRtcTransport = <
       link.watching = (env.payload as unknown as { chunks: ChunkKey[] }).chunks;
       return;
     }
-    if (!isSovereign && env.payload.type === 'hello') return sendHello(link);
+    if (!isSovereign && env.payload.type === 'hello') {
+      const hello = env.payload as unknown as Record<string, unknown>;
+      const remoteVersion = typeof hello.protocolVersion === 'number' ? hello.protocolVersion : 0;
+      if (remoteVersion !== PROTOCOL_VERSION) {
+        handlers.onProtocolMismatch?.(link, remoteVersion);
+        sendHello(link);
+        link.connection?.close();
+        dropLink(link.tid);
+        return;
+      }
+      return sendHello(link);
+    }
     handlers.onEvent(env, link);
   });
 

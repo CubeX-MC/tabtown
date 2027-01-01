@@ -6,7 +6,9 @@ import type { PromptMessage } from '../native/prompt.js';
  *
  * Estimation policy (deliberately simple and stable across runtimes):
  * - CJK / full-width characters: ~1.5 characters per token.
- * - ASCII / other characters: ~4 characters per token.
+ * - ASCII letters / spaces: ~4 characters per token.
+ * - digits: ~2 characters per token; JSON punctuation: 1 token each.
+ * - UUIDs and long hex runs: ~2 characters per token (conservative against BPE digit splitting).
  * Values are rounded up per message.
  */
 export const DEFAULT_PROMPT_MAX_TOKENS = 3100;
@@ -33,6 +35,8 @@ export interface PromptBudgetBlock {
   key: PromptBudgetBlockKey;
   heading?: string;
   items: readonly string[];
+  /** Leading items that must survive even emergency trimming (e.g. objects named by the current menu). */
+  minCount?: number;
 }
 
 export interface PromptBudgetLayout {
@@ -56,16 +60,32 @@ const isWideCodePoint = (code: number): boolean =>
   (code >= 0xff00 && code <= 0xffef) ||
   (code >= 0x20000 && code <= 0x3ffff);
 
-/** Deterministic token estimate for one string (rounded up). */
+const UUID_RE = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/g;
+const LONG_HEX_RE = /[0-9a-fA-F]{8,}/g;
+const JSON_PUNCTUATION = new Set(['{', '}', '[', ']', '"', ':', ',']);
+
+/** Deterministic conservative token estimate for one string (rounded up). */
 export const estimatePromptTokens = (text: string): number => {
-  let wide = 0;
-  let narrow = 0;
-  for (const ch of String(text ?? '')) {
+  const raw = String(text ?? '');
+  if (!raw) return 0;
+  let tokens = 0;
+  // UUIDs and hashes tokenize poorly under BPE; mask them before per-character accounting.
+  let rest = raw.replace(UUID_RE, (match) => {
+    tokens += Math.ceil(match.length * 0.55);
+    return '';
+  });
+  rest = rest.replace(LONG_HEX_RE, (match) => {
+    tokens += Math.ceil(match.length / 2);
+    return '';
+  });
+  for (const ch of rest) {
     const code = ch.codePointAt(0) ?? 0;
-    if (isWideCodePoint(code)) wide += 1;
-    else narrow += 1;
+    if (isWideCodePoint(code)) tokens += 1 / 1.5;
+    else if (code >= 0x30 && code <= 0x39) tokens += 0.5;
+    else if (JSON_PUNCTUATION.has(ch)) tokens += 1;
+    else tokens += 0.25;
   }
-  return Math.ceil(wide / 1.5 + narrow / 4);
+  return Math.ceil(tokens);
 };
 
 /** Alias kept for callers/tests that prefer the shorter name. */
@@ -83,7 +103,7 @@ const maxLimits = (): PromptBudgetLimits => ({
 
 const takeItems = (block: PromptBudgetBlock, limits: PromptBudgetLimits): readonly string[] => {
   if (block.key === 'fixed') return block.items;
-  const limit = Math.max(0, limits[block.key]);
+  const limit = Math.max(0, limits[block.key], block.minCount ?? 0);
   if (limit === 0 || block.items.length === 0) return [];
   // Dialogue keeps the most recent turns; ranked objects/memories/cards keep the top entries.
   return block.key === 'dialogue' ? block.items.slice(-limit) : block.items.slice(0, limit);

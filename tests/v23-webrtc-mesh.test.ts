@@ -141,8 +141,8 @@ describe('v2.3 binary payload normalization', () => {
 describe('v2.3 shared signaling scoping and adapter injection', () => {
   test('default room keeps exact tabtown.org topic hashes; custom room isolates topics', () => {
     expect(signalScopeFor(DEFAULT_APP_ID, DEFAULT_ROOM_ID)).toBe(DEFAULT_APP_ID);
-    expect(chunkTopic('0_0')).toBe(topicHash('town-v1-chunk-0-0', DEFAULT_APP_ID));
-    expect(globalPulseTopic()).toBe(topicHash('town-v1-global-pulse', DEFAULT_APP_ID));
+    expect(chunkTopic('0_0')).toBe(topicHash('town-v2-chunk-0-0', DEFAULT_APP_ID));
+    expect(globalPulseTopic()).toBe(topicHash('town-v2-global-pulse', DEFAULT_APP_ID));
 
     const customScope = signalScopeFor(DEFAULT_APP_ID, 'e2e-room-1');
     expect(customScope).toBe(`${DEFAULT_APP_ID}|room:e2e-room-1`);

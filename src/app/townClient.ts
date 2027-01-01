@@ -83,6 +83,7 @@ import { markChunkObstaclesDirty } from '../world/route';
 import { createCoalescedScheduler } from '../state/syncCoalesce';
 import { naturalWonderBaseEntry } from '../world/worldSeeds';
 import { cachedSeedArtifacts } from '../world/seedCache';
+import { forgetActorLabelCache } from '../world/actorLabelCache';
 import { filterHiddenArtifacts, hiddenArtifactIds, hideArtifactLocally, unhideArtifactLocally } from '../state/hiddenArtifacts';
 import { pointer } from '../world/pointer';
 import { describeCommandError } from './commandCopy';
@@ -103,6 +104,7 @@ import {
 import {
   applyArtifactDamage,
   applyArtifactRepair,
+  canHaulArtifact,
   canPocketArtifact,
   computeArtifactDamage,
   computeSalvageDrops,
@@ -118,6 +120,7 @@ import {
   type PlacedCollider,
 } from '../../packages/core/src/protocol/collision';
 import { artifactWorldPos } from '../../packages/core/src/protocol/artifactView';
+import { isArtifactSolid } from '../../packages/core/src/protocol/artifactSolid';
 import { layoutOf, resolveCollisions, setLiveColliderProvider, type Collider } from '../world/layout';
 import { buildingsOfChunk } from '../world/townBuildings';
 import { actorVisualSnapshot } from '../world/actorVisualDebug';
@@ -280,7 +283,7 @@ import { cleanRental, saveRental } from '../state/rental';
 import { stageOf } from '../state/decay';
 import type { ComputeRentalConfig, NativeId } from '../../packages/core/src/protocol/v2_2';
 import { createOwnDevices, type StoredDevices } from './ownDevices';
-import { arrivalOf, effectivePortals, gateNear, isTownAnchor } from './portals';
+import { arrivalOf, effectivePortals, gateNear, isTownAnchor, portalForArtifact } from './portals';
 import { createPostcards } from './postcards';
 import { charactersWithin, cycleNearbyTarget, findNearby } from './proximity';
 import { createQuizPool } from './quizPool';
@@ -826,6 +829,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const artifact = artifactOf(artifactId);
     if (!artifact?.pos) return t('找不到这件东西');
     if (artifact.accessRule !== 'public' && artifact.holderPeerId !== peerId) return t('现在搬不动');
+    if (!canHaulArtifact(artifact)) return t('这件东西固定在地上，搬不动');
     const physics = resolveArtifactPhysics(artifact);
     if (Math.hypot(self.pos.x - artifact.pos.x, self.pos.z - artifact.pos.z) > physics.footprintRadiusM + 2.4) return t('再走近一点');
     if ([...hauls.values()].some((h) => h.leaderId === peerId)) return t('你已经在搬运了');
@@ -1152,6 +1156,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   let colliderCacheKey = '';
   let colliderCache = new Map<ChunkKey, { skipFootprints: { x: number; z: number; r: number }[]; extras: Collider[] }>();
   const buildLiveColliderPatch = (chunk: ChunkKey) => {
+    const now = Date.now();
     const center = chunkCenter(chunk);
     const skipFootprints: { x: number; z: number; r: number }[] = [];
     const extras: Collider[] = [];
@@ -1174,6 +1179,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const z = haul?.z ?? artifact.pos.z;
       const rot = haul?.rot ?? artifact.rot ?? 0;
       const physics = resolveArtifactPhysics(artifact);
+      const solid = isArtifactSolid(artifact, now);
       const isInChunk = artifact.parentId === chunk || chunkAt({ x, z }) === chunk;
       const origin = landOriginFor(artifact.artifactId, chunk);
       const ox = origin?.x ?? x;
@@ -1186,6 +1192,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       };
 
       if (artifact.buildingKind) {
+        if (!solid) {
+          if (origin) skipFootprints.push({ x: ox - center.x, z: oz - center.z, r: origin.r });
+          continue;
+        }
         if (moved && origin) {
           skipFootprints.push({ x: ox - center.x, z: oz - center.z, r: origin.r });
           if (!artifact.dismantled && physics.durability > 0 && !ignored.has(artifact.artifactId)) {
@@ -1201,7 +1211,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (origin) {
         skipFootprints.push({ x: ox - center.x, z: oz - center.z, r: origin.r });
       }
-      if (!isInChunk || artifact.dismantled || physics.durability <= 0 || ignored.has(artifact.artifactId)) continue;
+      if (!isInChunk || !solid || ignored.has(artifact.artifactId)) continue;
       const col = resolveArtifactCollider({ ...artifact, pos: { ...artifact.pos, x, z }, rot });
       if (!col.solid) continue;
       if (col.shape === 'circle') {
@@ -1286,6 +1296,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     });
   };
 
+  /** Portal anchors live in Yjs `portals`; every dismantle/deplete path funnels through here. */
+  const removePortalForArtifact = (artifact: SemanticArtifact): void => {
+    if (artifact.propKind !== 'portal_gate') return;
+    const anchor = portalForArtifact(artifact, world.portals());
+    if (!anchor) return;
+    void world.removePortal(anchor).catch((err: unknown) => console.warn('[portal] 移除锚点失败', err));
+  };
+
   const damageArtifact = (artifactId: string, toolItemId?: string): string | null => {
     if (self.vitalState === 'downed') return t('倒下时没法动手');
     const now = Date.now();
@@ -1313,6 +1331,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     haulYjsWrites += 1;
     broadcast({ type: 'damage_artifact', artifactId, ...(held && { toolItemId: held }), chunk: chunkOfArtifact(artifact) });
     if (result.destroyed) {
+      removePortalForArtifact(artifact);
       if (isLandmarkEligible(artifact)) {
         world.destroyLandmark(chunkOfArtifact(artifact), { landmarkId: artifact.artifactId, destroyedAt: now, ruinPos: artifact.pos });
       }
@@ -1371,6 +1390,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const physics = resolveArtifactPhysics(artifact);
     const gone = { ...withResolvedPhysics(artifact), dismantled: true, lastMutatedAt: Date.now(), physics: { ...physics, durability: 0 } };
     if (!world.putArtifact(chunkOfArtifact(artifact), gone)) return artifactWriteErrorText();
+    removePortalForArtifact(artifact);
     if (isLandmarkEligible(artifact)) {
       world.destroyLandmark(chunkOfArtifact(artifact), { landmarkId: artifact.artifactId, destroyedAt: gone.lastMutatedAt, ruinPos: artifact.pos });
     }
@@ -1390,7 +1410,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     await Promise.all([
       defaultMediaBlobStore.put(lullabyCid, lullabyBytes, { pinned: true, title: STARTER_LULLABY_TITLE, ext: '.mid', kind: 'midi' }),
       defaultMediaBlobStore.put(guideCid, guideBytes, { pinned: true, title: STARTER_GUIDE_TITLE, ext: '.md', kind: 'text' }),
-    ]);
+    ].map((task) => task.catch((err: unknown) => {
+      // A blocked/denied local media DB must not abort the rest of starter world setup.
+      console.warn('[media] starter blob could not be stored locally', err);
+      return { ok: false };
+    })));
     const seededAt = Date.now() - 4 * 3_600_000;
     const lullabyMeta: MediaRelicMeta = {
       id: STARTER_RELIC_IDS.lullaby,
@@ -2209,10 +2233,25 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   };
 
   // ---------- 远端角色 ----------
+  const residentInventories = new Map<string, ActorInventory>();
+  const outputClaimCoordinators = new Map<string, OutputClaimCoordinator>();
   const removeActor = (id: string) => {
     const actor = actors.get(id);
     if (!actor || !actors.delete(id)) return;
     movement.forget(id);
+    forgetActorLabelCache(id);
+    outputClaimCoordinators.delete(id);
+    residentInventories.delete(id);
+    const st = useTownStore.getState();
+    if (st.agentCards[id] !== undefined || st.thoughtTraces[id] !== undefined) {
+      patchTown((s) => {
+        const agentCards = { ...s.agentCards };
+        const thoughtTraces = { ...s.thoughtTraces };
+        delete agentCards[id];
+        delete thoughtTraces[id];
+        return { agentCards, thoughtTraces };
+      });
+    }
     syncActorIds();
     let changed = false;
     for (const [artifactId, session] of [...hauls]) {
@@ -3096,6 +3135,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     onTransform,
     onEvent,
     onPulse: zone.onPulse,
+    onProtocolMismatch: () => {
+      showToast(t('对方客户端版本不一致，请刷新页面后再连接'));
+    },
   }, { device, roomId: stored.roomId, turn: stored.turn, probe: probeReach });
 
   // ---------- 我的名单与我的设备 ----------
@@ -3194,7 +3236,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     lastBlockedPushAt = at;
     patchTown({ collisionBlockedAt: at, lastBlockedBy: blockerId });
   });
-  const residentInventories = new Map<string, ActorInventory>();
   const inventoryOfActor = (actor: ActorRuntime): ActorInventory => {
     if (actor.id === self.id) return useTownStore.getState().inventory;
     let inv = residentInventories.get(actor.id);
@@ -3237,7 +3278,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     }
   };
   const redeemedOutputBatches = new Set<string>(readRedeemedOutputs());
-  const outputClaimCoordinators = new Map<string, OutputClaimCoordinator>();
   let observingOutputClaims = false;
   const outputClaimCoordinatorFor = (actor: ActorRuntime): OutputClaimCoordinator => {
     let coordinator = outputClaimCoordinators.get(actor.id);

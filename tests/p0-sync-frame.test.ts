@@ -130,7 +130,7 @@ describe('P0.3 sync_frame fragmentation', () => {
     );
     h.join!({ peerId: 't1' });
     await vi.advanceTimersByTimeAsync(0);
-    h.message!(peer.sign({ type: 'hello', from: 't1', to: 'me', chunk: '0_0', interest: ['0_0'] }), { peerId: 't1' });
+    h.message!(peer.sign({ type: 'hello', from: 't1', to: 'me', chunk: '0_0', interest: ['0_0'], protocolVersion: 2 }), { peerId: 't1' });
     expect(transport.links()).toHaveLength(1);
     const link = transport.links()[0]!;
 

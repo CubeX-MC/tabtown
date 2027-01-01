@@ -23,6 +23,7 @@ import { clampOverviewAltitude, clampOverviewPitch, formatDirectArtifactHint, OV
 import { pointer } from './pointer';
 import { heightAt } from './relief';
 import { air } from './atmosphere';
+import { cameraObstaclesForBuilding } from './cameraObstacles';
 
 const MARKER_MS = 500;
 const ISO_DIST_MIN = 18;
@@ -107,7 +108,7 @@ export const PlayerController = () => {
   const town = useTown();
   const camera = useThree((s) => s.camera) as THREE.PerspectiveCamera;
   const canvas = useThree((s) => s.gl.domElement);
-  const { update: moveCamera, jolt } = useMemo(() => createCameraRig(town.self), [town]);
+  const { update: moveCamera, jolt, resetDistance: resetCameraDistance } = useMemo(() => createCameraRig(town.self), [town]);
   const keyboard = useRef<ReturnType<typeof attachKeyboard> | null>(null);
   const picker = useRef<Picker | null>(null);
   const marker = useRef<THREE.Mesh>(null);
@@ -147,6 +148,7 @@ export const PlayerController = () => {
     const unsubscribe = useTownStore.subscribe((s, before) => {
       if (s.cameraMode !== before.cameraMode) {
         if (s.cameraMode === '3d') {
+          resetCameraDistance();
           rig.dist = THIRD_PERSON_DIST;
           rig.pitch = clampPitch(0.24, { isFirstPerson: false, isLocked: s.isLocked });
         } else if (s.cameraMode === '1p') {
@@ -165,7 +167,7 @@ export const PlayerController = () => {
       mouse.detach();
       unsubscribe();
     };
-  }, [camera, canvas, town]);
+  }, [camera, canvas, town, resetCameraDistance]);
 
   // 正常帧仍是一帧一步；低帧率大间隔时按 ≤0.1s 切片追加最多 2 步追赶，避免 <10fps 时模拟减速
   const stepSim = (dtRaw: number) => {
@@ -293,14 +295,9 @@ export const PlayerController = () => {
           const art = artMap.get(item.artifactId);
           if (!art?.buildingKind) continue;
           if (item.collider.solid && item.collider.shape === 'obb') {
-            list.push({
-              x: item.x,
-              z: item.z,
-              hx: item.collider.halfW,
-              hz: item.collider.halfD,
-              rot: item.collider.rot,
-              height: item.collider.height,
-            });
+            list.push(...cameraObstaclesForBuilding(
+              art, item.x, item.z, item.collider.rot, item.collider.halfW, item.collider.halfD, item.collider.height,
+            ));
           }
         }
         cachedBoxes.current = { at: nowMs, boxes: list };

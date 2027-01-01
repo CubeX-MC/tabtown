@@ -25,11 +25,11 @@ export const topicHash = (name: string, scope = DEFAULT_APP_ID): string =>
 
 export const chunkTopic = (key: ChunkKey, scope = DEFAULT_APP_ID): string => {
   const [cx, cz] = key.split('_');
-  return topicHash(`town-v1-chunk-${cx}-${cz}`, scope);
+  return topicHash(`town-v2-chunk-${cx}-${cz}`, scope);
 };
 
 export const globalPulseTopic = (scope = DEFAULT_APP_ID): string =>
-  topicHash('town-v1-global-pulse', scope);
+  topicHash('town-v2-global-pulse', scope);
 
 export interface SignalingHubOptions {
   appId?: string;

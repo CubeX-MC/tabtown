@@ -1000,7 +1000,8 @@ export const formatCoreArtifactLine = (a: AffordanceArtifact): string => {
   if (tags.length) flags.push(`TAGS:${tags.join(',')}`);
   if (a.isPlaying) flags.push('PLAYING');
   if (a.isBurning) flags.push('BURNING');
-  if (a.lit !== undefined) flags.push(a.lit ? 'LIT' : 'OFF');
+  if (a.lit !== undefined) flags.push(a.lit ? 'lit' : 'off');
+  if (a.occupied) flags.push('occupied');
   if (a.durabilityRatio !== undefined && a.durabilityRatio < 0.75) flags.push(`HP:${Math.round(a.durabilityRatio * 100)}%`);
   if (a.relic) {
     flags.push(`RELIC:${fenceWorldText('relic', a.relic.title, 28)}:${Math.round(a.relic.fade01 * 100)}%`);
@@ -1076,7 +1077,7 @@ export const sortAffordanceArtifactsBySalience = <T extends AffordanceArtifact>(
 export const buildCoreAffordancePrompt = (
   me: Partial<Pick<AffordancePerception, 'timeLabel' | 'lastActionResult' | 'ambient' | 'crops' | 'ruins' | 'knownLandmarks'>> & Pick<AffordancePerception, 'name' | 'persona' | 'vitalsLine' | 'terrainSurface' | 'terrainSlopeTan' | 'collisionBlocked' | 'packSlots' | 'heardSounds' | 'activeHauls' | 'fadedRelics' | 'artifacts'>,
   recalledMemories: readonly Pick<CoreEpisode, 'kind' | 'who' | 'text'>[],
-  options: readonly Pick<CoreAffordanceOption, 'index' | 'label' | 'available' | 'reason' | 'cost' | 'yield'>[],
+  options: readonly Pick<CoreAffordanceOption, 'index' | 'label' | 'available' | 'reason' | 'cost' | 'yield' | 'artifact' | 'targetId'>[],
   opts: AffordancePromptOptions = {},
 ): PromptMessage[] => {
   const safeName = escapeUntrustedWorldText(me.name, 24);
@@ -1093,11 +1094,27 @@ export const buildCoreAffordancePrompt = (
     .slice(0, PROMPT_BUDGET_LIMITS.memories.max)
     .map((e) => fenceWorldText('memory', e.who ? `${e.who}: ${e.text}` : e.text, 140));
   const extras = formatCorePerceptionExtras(me);
-  const facts = groundedObservation(me);
+  // Object facts are sent once, in the trimmable `objects` block below; a second copy
+  // inside the always-fixed JSON wastes context and can crowd out dialogue/memories.
+  const facts = groundedObservation(me, { includeArtifacts: false });
   const maxArt = opts.maxArtifacts ?? PROMPT_BUDGET_LIMITS.objects.max;
-  const artifactLines = sortAffordanceArtifactsBySalience(me.artifacts ?? [])
-    .slice(0, maxArt)
-    .map(formatCoreArtifactLine);
+  const artifactById = new Map((me.artifacts ?? []).map((artifact) => [artifact.artifactId, artifact]));
+  const pinnedArtifacts: AffordanceArtifact[] = [];
+  const pinnedIds = new Set<string>();
+  for (const option of options) {
+    const artifact = option.artifact ?? (option.targetId ? artifactById.get(option.targetId) : undefined);
+    if (!artifact || pinnedIds.has(artifact.artifactId)) continue;
+    if (!artifactById.has(artifact.artifactId)) artifactById.set(artifact.artifactId, artifact);
+    pinnedIds.add(artifact.artifactId);
+    pinnedArtifacts.push(artifact);
+  }
+  const remainingArtifacts = sortAffordanceArtifactsBySalience(me.artifacts ?? [])
+    .filter((artifact) => !pinnedIds.has(artifact.artifactId));
+  const selectedArtifacts = [
+    ...pinnedArtifacts,
+    ...remainingArtifacts.slice(0, Math.max(0, maxArt - pinnedArtifacts.length)),
+  ];
+  const artifactLines = selectedArtifacts.map(formatCoreArtifactLine);
   const socialLine = opts.socialSummary ? `Social: ${fenceWorldText('social', opts.socialSummary, 220)}` : '';
   const planLine = opts.activePlanGoal ? `Plan: ${fenceWorldText('plan', opts.activePlanGoal, 80)}` : '';
   const peLine = opts.predictionErrorNotes?.length
@@ -1141,7 +1158,7 @@ export const buildCoreAffordancePrompt = (
       key: 'fixed',
       items: [`${opts.optionsHeading ?? (arrived ? 'Arrived — choose one action (2–5 options):' : 'Available actions:')}\n${menu}`],
     },
-    ...(artifactLines.length ? [{ key: 'objects' as const, items: artifactLines }] : []),
+    ...(artifactLines.length ? [{ key: 'objects' as const, items: artifactLines, minCount: pinnedArtifacts.length }] : []),
   ];
   return fitPromptBudgetLayout(
     { system: [{ key: 'fixed', items: systemLines }], user: userBlocks },

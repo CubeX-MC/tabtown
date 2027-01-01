@@ -542,7 +542,7 @@ describe('Wave 3A core parity, claim safety, trust/policy, ritual/echo, and comb
     })?.kind).toBe('node');
     expect(resolveCrosshairTarget({
       ray, playerPos: { x: 0, y: 0, z: 3 },
-      artifacts: [{ artifactId: 'p1', name: 'Portal', propKind: 'portal_arch', parentKind: 'chunk_ground', parentId: '0_0', pos: { x: 0, y: 0, z: 1 }, rot: 0, creatorPeerId: p, holderPeerId: p, stateText: '', accessRule: 'public', portable: false, createdAt: 1, lastMutatedAt: 1, lastWitnessedAt: 1, recentWitnesses: [], historyTail: [] }],
+      artifacts: [{ artifactId: 'p1', name: 'Portal', propKind: 'portal_arch', parentKind: 'chunk_ground', parentId: '0_0', pos: { x: 0, y: 0, z: 1 }, rot: 0, creatorPeerId: p, holderPeerId: p, stateText: '', accessRule: 'public', portable: false, createdAt: Date.now(), lastMutatedAt: Date.now(), lastWitnessedAt: Date.now(), recentWitnesses: [], historyTail: [] }],
       actors: [], crops: [], animals: [],
     })?.kind).toBe('artifact');
 
@@ -550,7 +550,7 @@ describe('Wave 3A core parity, claim safety, trust/policy, ritual/echo, and comb
     const baseArt = (id: string, extra: Record<string, unknown>) => ({
       artifactId: id, name: id, parentKind: 'chunk_ground' as const, parentId: '0_0' as const,
       pos: { x: 0, y: 0, z: 1 }, creatorPeerId: p, holderPeerId: p, stateText: '', accessRule: 'public' as const,
-      portable: false, createdAt: 1, lastMutatedAt: 1, lastWitnessedAt: 1, recentWitnesses: [], historyTail: [], ...extra,
+      portable: false, createdAt: Date.now(), lastMutatedAt: Date.now(), lastWitnessedAt: Date.now(), recentWitnesses: [], historyTail: [], ...extra,
     });
     for (const [id, extra] of [
       ['lamp', { propKind: 'lamp' }], ['fountain', { propKind: 'fountain' }],

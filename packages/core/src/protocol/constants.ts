@@ -17,9 +17,6 @@ import {
   MAX_NOTES_PER_AUTHOR,
   MAX_PORTALS_PER_AUTHOR,
   MAX_PORTALS_PER_CHUNK,
-  MAX_POSES_PER_AUTHOR,
-  MAX_PROPS_PER_AUTHOR,
-  MAX_PROPS_PER_CHUNK,
   MAX_RELICS_PER_AUTHOR,
   MAX_RELICS_PER_CHUNK,
   MAX_VOXEL_TAGS_PER_AUTHOR,
@@ -48,14 +45,12 @@ export const MAX_DISPUTES_PER_CHUNK = 40;
 export const MAX_INCIDENTS_PER_CHUNK = 80;
 
 export const COLLECTION_LIMITS = {
-  props: { maxTotal: MAX_PROPS_PER_CHUNK, maxPerAuthor: MAX_PROPS_PER_AUTHOR },
   portals: { maxTotal: MAX_PORTALS_PER_CHUNK, maxPerAuthor: MAX_PORTALS_PER_AUTHOR },
   notes: { maxTotal: MAX_NOTES_PER_CHUNK, maxPerAuthor: MAX_NOTES_PER_AUTHOR },
   knowledge: { maxTotal: MAX_NOTES_PER_CHUNK, maxPerAuthor: MAX_NOTES_PER_AUTHOR },
   log: { maxTotal: MAX_LOG_PER_CHUNK, maxPerAuthor: MAX_LOG_PER_AUTHOR },
   witness: { maxTotal: 400, maxPerAuthor: MAX_WITNESS_PER_AUTHOR },
   activations: { maxTotal: 100, maxPerAuthor: MAX_ACTIVATIONS_PER_AUTHOR },
-  poses: { maxTotal: 200, maxPerAuthor: MAX_POSES_PER_AUTHOR },
   voxels: { maxTotal: 4000, maxPerAuthor: MAX_VOXELS_PER_AUTHOR },
   voxelTags: { maxTotal: 200, maxPerAuthor: MAX_VOXEL_TAGS_PER_AUTHOR },
   disputes: { maxTotal: MAX_DISPUTES_PER_CHUNK, maxPerAuthor: MAX_DISPUTES_PER_AUTHOR },
