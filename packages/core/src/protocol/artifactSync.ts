@@ -13,6 +13,7 @@ import { MAX_ARTIFACTS_PER_AUTHOR, MAX_ARTIFACTS_PER_CHUNK, MAX_ARTIFACT_STATES_
 import { takeFairShare } from './readCaps.js';
 import { isSemanticArtifact } from './validator.js';
 import { chunkAt, isChunkKey } from './world.js';
+import { normalizeSeedBuildingRot } from './townWorldSeeds.js';
 import type { ChunkKey } from './types.js';
 
 /**
@@ -408,8 +409,9 @@ export const composeArtifacts = (
     const folded = (byArtifact.get(base.artifactId) ?? [])
       .filter((record) => !record.migratedArtifact && (record.createdAt >= since || isFinalDismantle(record)))
       .reduce((acc, record) => (isAllowed(acc, record, trustedBy) ? apply(acc, record) : acc), base as SemanticArtifact);
+    const oriented = normalizeSeedBuildingRot(folded);
     const winners: ArtifactOutputClaimWinner[] = resolveOutputClaimWinners(claimsByArtifact.get(base.artifactId) ?? []);
-    return winners.length ? { ...folded, claimWinners: winners } : folded;
+    return winners.length ? { ...oriented, claimWinners: winners } : oriented;
   });
   const ownCreator = new Map(own.map((a) => [a.artifactId, a.creatorPeerId] as const));
   const seedIds = new Set(touched.map((a) => a.artifactId));
