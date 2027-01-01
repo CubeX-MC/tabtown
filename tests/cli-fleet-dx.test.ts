@@ -59,39 +59,52 @@ const startMockLlmServer = async (models: string[]) => {
 };
 
 describe('clig.dev CLI & npm packaging hygiene', () => {
-  test('--help, -h, subcommand --help, and --version exit 0 without connecting or creating state.json', () => {
+  const CLI_ENTRIES: Array<[string, string]> = [
+    ['daemon', DAEMON_CLI],
+    ['umbrella', UMBRELLA_CLI],
+  ];
+  const runCli = (cli: string, args: string[]) => {
     const cwd = makeTempDir('tabtown-cli-help-');
-    for (const cli of [DAEMON_CLI, UMBRELLA_CLI]) {
-      const help = spawnSync(process.execPath, [cli, '--help'], { cwd, encoding: 'utf8' });
+    const result = spawnSync(process.execPath, [cli, ...args], { cwd, encoding: 'utf8' });
+    expect(existsSync(join(cwd, 'state.json'))).toBe(false);
+    expect(existsSync(join(cwd, '.tabtown'))).toBe(false);
+    return result;
+  };
+
+  describe.each(CLI_ENTRIES)('%s CLI entry', (_label, cli) => {
+    test.each(['--help', '-h'])('%s exits 0 with usage and no stderr', (flag) => {
+      const help = runCli(cli, [flag]);
       expect(help.status).toBe(0);
       expect(help.stdout).toContain('Usage:');
       expect(help.stdout).toContain('init');
       expect(help.stdout).toContain('up');
       expect(help.stdout).toContain('doctor');
-      expect(help.stderr).toBe('');
+      if (flag === '--help') expect(help.stderr).toBe('');
+    }, 20_000);
 
-      const shortHelp = spawnSync(process.execPath, [cli, '-h'], { cwd, encoding: 'utf8' });
-      expect(shortHelp.status).toBe(0);
-
-      const ver = spawnSync(process.execPath, [cli, '--version'], { cwd, encoding: 'utf8' });
+    test('--version prints the package version', () => {
+      const ver = runCli(cli, ['--version']);
       expect(ver.status).toBe(0);
       expect(ver.stdout.trim()).toBe('2.4.1');
-    }
+    }, 20_000);
+  });
 
-    const upHelp = spawnSync(process.execPath, [DAEMON_CLI, 'up', '--help'], { cwd, encoding: 'utf8' });
+  test('daemon `up --help` prints subcommand help', () => {
+    const upHelp = runCli(DAEMON_CLI, ['up', '--help']);
     expect(upHelp.status).toBe(0);
     expect(upHelp.stdout).toContain('tabtown up');
+  }, 20_000);
 
-    const unknown = spawnSync(process.execPath, [DAEMON_CLI, 'bogus'], { cwd, encoding: 'utf8' });
+  test('daemon unknown command exits 2', () => {
+    const unknown = runCli(DAEMON_CLI, ['bogus']);
     expect(unknown.status).toBe(2);
     expect(unknown.stderr).toContain('Unknown command');
+  }, 20_000);
 
-    const missingName = spawnSync(process.execPath, [DAEMON_CLI, 'run'], { cwd, encoding: 'utf8' });
+  test('daemon `run` without --name exits 2', () => {
+    const missingName = runCli(DAEMON_CLI, ['run']);
     expect(missingName.status).toBe(2);
     expect(missingName.stderr).toContain('--name');
-
-    expect(existsSync(join(cwd, 'state.json'))).toBe(false);
-    expect(existsSync(join(cwd, '.tabtown'))).toBe(false);
   }, 20_000);
 
   test('NO_COLOR and --no-color disable ANSI styling', () => {

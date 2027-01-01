@@ -18,8 +18,8 @@ import {
 import {
   evaluateSmelterState,
   insertSmelterSlot,
+  resolveArtifactStation,
   settleArtifactStation,
-  stationForCatalog,
   type ArtifactStationState,
   type StationSmelterState,
 } from './stations.js';
@@ -29,6 +29,8 @@ import {
   artifactCapabilityTags,
   normalizeArtifactTraits,
   resolveArtifactTraits,
+  ARTIFACT_STORE_CAPACITY,
+  ARTIFACT_STORE_MAX_SLOTS,
   type ArtifactProductionState,
   type ArtifactTrait,
   type ArtifactTraitStack,
@@ -69,7 +71,7 @@ export const BAKE_BREAD_RECIPE = {
 } as const;
 
 export const BAKE_BREAD_TRAITS: readonly ArtifactTrait[] = ['cooking_surface', 'heat_source'];
-export const STORE_CAPACITY = 24;
+export const STORE_CAPACITY = ARTIFACT_STORE_CAPACITY;
 
 /** Built-in trait -> action rules. A cooking surface only unlocks baking with a heat source. */
 export const BUILTIN_TRAIT_AFFORDANCES: Readonly<Record<ArtifactTrait, readonly ArtifactActionId[]>> = {
@@ -251,17 +253,35 @@ const mergeStack = (current: ArtifactTraitStack | null | undefined, incoming: Ar
 };
 
 const smelterOf = (artifact: ArtifactProductionLike): StationSmelterState | null => {
-  if (artifact.station?.kind === 'smelter') return artifact.station.smelter;
-  const generated = stationForCatalog(artifact.catalogId, artifact.lastMutatedAt ?? 0);
-  return generated?.kind === 'smelter' ? generated.smelter : null;
+  const station = resolveArtifactStation(artifact, artifact.lastMutatedAt ?? 0);
+  return station?.kind === 'smelter' ? station.smelter : null;
+};
+
+/**
+ * Time-settled fuel for heat sources without a smelter. Every unit is worth `fuelMs`; remaining
+ * units are derived from `burningUntil - now` (pure timestamp math, no tick writes), so an expired
+ * hearth reads as empty and can be refuelled with any fuel.
+ */
+const settledFuel = (
+  production: ArtifactProductionState,
+  now: number,
+): { fuel: ArtifactTraitStack | null; burningUntil: number; live: boolean } => {
+  const burningUntil = typeof production.burningUntil === 'number' ? production.burningUntil : 0;
+  const fuel = production.fuel;
+  if (!fuel) return { fuel: null, burningUntil, live: false };
+  const unitMs = ITEM_SPECS[fuel.itemId]?.fuelMs ?? 0;
+  if (unitMs <= 0 || burningUntil <= now) return { fuel: null, burningUntil, live: false };
+  const qty = Math.min(fuel.qty, Math.ceil((burningUntil - now) / unitMs));
+  return { fuel: { itemId: fuel.itemId, qty }, burningUntil, live: qty > 0 };
 };
 
 /** Pure read model used by prompts, menus and renderers. */
 export const artifactProductionView = (artifact: ArtifactProductionLike, now: number): ArtifactProductionView => {
   const production = artifact.production ?? {};
   let output = cloneStack(production.output);
-  let fuel = cloneStack(production.fuel);
-  let burningUntil = typeof production.burningUntil === 'number' ? production.burningUntil : 0;
+  const settled = settledFuel(production, now);
+  let fuel = cloneStack(settled.fuel);
+  let burningUntil = settled.burningUntil;
   let progress01 = 0;
 
   const smelter = smelterOf(artifact);
@@ -269,7 +289,6 @@ export const artifactProductionView = (artifact: ArtifactProductionLike, now: nu
     const view = evaluateSmelterState(smelter, now);
     output = cloneStack(view.nextState.output);
     fuel = cloneStack(view.nextState.fuel);
-    if (!output && production.output) output = cloneStack(production.output);
     if (view.isBurning) return {
       output,
       fuel,
@@ -327,7 +346,7 @@ export const claimableOutputOf = (
     if (settled.output) {
       const anchor = settled.outputBornAt ?? production.lastBakedAt ?? 0;
       return {
-        batchId: production.outputBatchId?.includes(':smelter:')
+        batchId: production.outputBatchId && (production.outputBatchId.includes(':smelter:') || !artifact.station)
           ? production.outputBatchId
           : makeOutputBatchId(artifactId, `smelter:${anchor}`),
         itemId: settled.output.itemId,
@@ -336,7 +355,8 @@ export const claimableOutputOf = (
       };
     }
   }
-  const output = production.output;
+  // A smelter (explicit or catalog-derived) is the only source of truth; never fall back to the mirror.
+  const output = smelter ? null : production.output;
   if (output) {
     return {
       batchId: production.outputBatchId
@@ -374,11 +394,31 @@ export const actionRequiresArtifactTraits = (action: ArtifactActionId, artifact:
   return ARTIFACT_ACTION_REQUIREMENTS[action].every((t) => traits.includes(t));
 };
 
-const firstStackOf = (inv: ActorInventory): { itemId: ItemId; qty: number } | null => {
-  for (const slot of inv.slots) {
-    if (slot?.kind === 'item' && ITEM_SPECS[slot.itemId]?.nonStackable !== true) return { itemId: slot.itemId, qty: slot.qty };
+/**
+ * First backpack slot a container can hold losslessly: a plain `{ itemId, qty }` stack.
+ * Slots carrying bindings, claim refs, labels or relic metadata cannot round-trip through a
+ * container's compact stack and are therefore never auto-selected.
+ */
+const firstStackOf = (inv: ActorInventory): { itemId: ItemId; qty: number; slotIndex: number } | null => {
+  for (let i = 0; i < inv.slots.length; i += 1) {
+    const slot = inv.slots[i];
+    if (slot?.kind !== 'item') continue;
+    if (ITEM_SPECS[slot.itemId]?.nonStackable === true) continue;
+    if (slot.boundContainerId !== undefined || slot.claimRef !== undefined || slot.relic !== undefined || slot.label !== undefined) continue;
+    return { itemId: slot.itemId, qty: slot.qty, slotIndex: i };
   }
   return null;
+};
+
+/** Remove one unit from exactly the selected slot (never by item id). */
+const takeOneFromSlot = (inv: ActorInventory, slotIndex: number, itemId: ItemId): ActorInventory | null => {
+  const slot = inv.slots[slotIndex];
+  if (slot?.kind !== 'item' || slot.itemId !== itemId || slot.qty < 1) return null;
+  const slots = inv.slots.map((s) => (s ? { ...s } : null));
+  const target = slots[slotIndex] as Extract<ActorInventory['slots'][number], { kind: 'item' }>;
+  target.qty -= 1;
+  if (target.qty <= 0) slots[slotIndex] = null;
+  return { ...inv, slots };
 };
 
 const firstFuelOf = (inv: ActorInventory): { itemId: ItemId; qty: number } | null => {
@@ -454,7 +494,7 @@ export const actionAvailability = (
       if (slot && slot.itemId !== fuel.itemId) return { available: false, reason: copy.state.chamberOccupied(nameOf(slot.itemId), slot.qty), cost: copy.cost.stack(label, 1) };
       if (slot && slot.qty >= ITEM_SPECS[slot.itemId].maxStack) return { available: false, reason: copy.state.chamberFull, cost: copy.cost.stack(label, 1) };
     } else {
-      const prod = artifact.production?.fuel;
+      const prod = settledFuel(artifact.production ?? {}, now).fuel;
       if (prod && prod.itemId !== fuel.itemId) return { available: false, reason: copy.state.chamberOccupied(nameOf(prod.itemId), prod.qty), cost: copy.cost.stack(label, 1) };
       if (prod && prod.qty >= ITEM_SPECS[prod.itemId].maxStack) return { available: false, reason: copy.state.chamberFull, cost: copy.cost.stack(label, 1) };
     }
@@ -475,7 +515,7 @@ export const actionAvailability = (
     const view = artifactProductionView(artifact, now);
     const total = view.contents.reduce((n, s) => n + s.qty, 0);
     if (total >= STORE_CAPACITY) return { available: false, reason: copy.state.containerFull(total, STORE_CAPACITY) };
-    if (view.contents.length >= 32) return { available: false, reason: copy.state.containerSlotsFull };
+    if (view.contents.length >= ARTIFACT_STORE_MAX_SLOTS) return { available: false, reason: copy.state.containerSlotsFull };
     return { available: true, cost: copy.cost.stack(nameOf(item.itemId), 1), yield: copy.yield.store };
   }
 
@@ -550,7 +590,7 @@ const cloneProduction = (artifact: SemanticArtifact): ArtifactProductionState =>
 });
 
 const currentSmelter = (artifact: SemanticArtifact, now: number): StationSmelterState | null => {
-  const station = artifact.station ?? stationForCatalog(artifact.catalogId, artifact.lastMutatedAt || now);
+  const station = resolveArtifactStation(artifact, now);
   if (station?.kind !== 'smelter') return null;
   return evaluateSmelterState(station.smelter, now).nextState;
 };
@@ -586,7 +626,8 @@ export const applyArtifactAction = (
     production.output = { ...nextOutput };
     production.lastBakedAt = now;
     production.outputBatchId = makeOutputBatchId(base.artifactId, `bake:${now}:${opts.actorPeerId ?? 'anon'}`);
-    production.burningUntil = now + BAKE_BREAD_RECIPE.workMs;
+    // Baking animation timing is independent of fuel: never shorten or extend a live fuel burn.
+    if (!settledFuel(production, now).live) production.burningUntil = now + BAKE_BREAD_RECIPE.workMs;
     let station: ArtifactStationState | undefined = base.station;
     if (base.station?.kind === 'smelter') {
       // Keep existing burn timers / in-flight cooking untouched; only place the bread on the surface.
@@ -666,10 +707,12 @@ export const applyArtifactAction = (
       production.burningUntil = now + fuelMs;
       activityKind = 'cook';
     } else {
-      const merged = mergeStack(production.fuel, { itemId: fuel.itemId, qty: 1 });
+      const live = settledFuel(production, now);
+      const merged = mergeStack(live.fuel, { itemId: fuel.itemId, qty: 1 });
       if (merged === 'mismatch' || merged === 'full') return fail(inputArtifact, inputInventory, copy.state.chamberFull);
       production.fuel = merged;
-      production.burningUntil = now + fuelMs;
+      // Append to the remaining burn time instead of resetting it.
+      production.burningUntil = (live.live ? live.burningUntil : now) + fuelMs;
       activityKind = 'cook';
     }
     const nextArtifact = withHistory(base, opts, now, 'fuel', copy.stateText.fuelAdded(label), {
@@ -683,7 +726,7 @@ export const applyArtifactAction = (
   if (action === 'store_item') {
     const item = firstStackOf(inputInventory);
     if (!item) return fail(inputArtifact, inputInventory, copy.state.needStorable(0));
-    const nextInv = consumeItemCount(inputInventory, item.itemId, 1);
+    const nextInv = takeOneFromSlot(inputInventory, item.slotIndex, item.itemId);
     if (!nextInv) return fail(inputArtifact, inputInventory, copy.state.needStorable(0));
     const contents = (production.contents ?? []).map((s) => ({ ...s }));
     const idx = contents.findIndex((s) => s.itemId === item.itemId && s.qty < ITEM_SPECS[item.itemId].maxStack);

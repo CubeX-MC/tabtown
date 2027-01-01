@@ -333,6 +333,7 @@ export const isAnyHudPanelOpen = (s: HudPanelOpenState): boolean =>
   || s.isCraftOpen
   || !!s.postcard;
 
+import { BAKE_BREAD_RECIPE } from '../../packages/core/src/protocol/production';
 import { isSmelterFuelItem, isSmelterInputItem } from '../../packages/core/src/protocol/stations';
 
 export const classifySmelterInsert = (
@@ -344,6 +345,19 @@ export const classifySmelterInsert = (
   if (fuel && !input) return 'fuel';
   if (input && itemId !== 'timber') return 'input';
   if (itemId === 'timber') return opts?.altKey ? 'input' : 'fuel';
+  return null;
+};
+
+/**
+ * What a backpack slot does inside the stove panel: the deterministic bake recipe input (flour),
+ * a plain smelter slot insert, or nothing. Smelter-native items keep their existing shortcuts.
+ */
+export type StationInsertPlan = { type: 'bake' } | { type: 'slot'; slot: 'input' | 'fuel' } | null;
+
+export const planStationInsert = (itemId: string, opts?: { altKey?: boolean }): StationInsertPlan => {
+  const slot = classifySmelterInsert(itemId, opts);
+  if (slot) return { type: 'slot', slot };
+  if (itemId === BAKE_BREAD_RECIPE.input.itemId) return { type: 'bake' };
   return null;
 };
 

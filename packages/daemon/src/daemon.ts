@@ -151,6 +151,9 @@ import {
   schedulerToServeMode,
   shouldRequireArtifactPow,
   toStateRecord,
+  composeArtifacts,
+  isArtifactRecordFromFuture,
+  type ArtifactRecord,
   artifactClaimReceiptId,
   isArtifactOutputClaim,
   resolveOutputClaimWinners,
@@ -593,6 +596,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const BUILD_REACH_M = 12;
   const peerJoinedAt = new Map<PeerId, number>();
   const artifactBurstByPeer = new Map<PeerId, number[]>();
+  /** Artifacts whose in-memory entry is only a wire-notice preview; the durable Yjs replay supersedes it. */
+  const previewArtifactIds = new Set<string>();
   const echoLedger = createEchoLedger<ChatRecord>();
   const ritualTracker = createRitualTracker();
   const trustNet = createTrustNetwork(savedMutes);
@@ -1654,6 +1659,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       if (key !== `${r.artifactId}:${r.actorPeerId.slice(0, 12)}`) continue;
       if (r.microGeo !== undefined && !isWireMicroGeometry(r.microGeo)) continue;
+      // Same clock tolerance as the browser reader and the inbound firewall.
+      if (isArtifactRecordFromFuture(r.createdAt, now())) continue;
       stateRecords.push(r);
     }
     const claimWinnersByArtifact = new Map<string, ArtifactOutputClaimWinner[]>();
@@ -1670,7 +1677,29 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     // Signed state for starter stations must overlay the same seeds that perception exposes.
     const seedSv = seedArtifacts(chunk);
+    // A wire-notice preview must never outrank durable state: rebuild those artifacts with the shared
+    // replay (original/seed + valid records) instead of comparing against the local receipt time.
+    const previewReplayed = new Set<string>();
+    for (const id of previewArtifactIds) {
+      const recs = stateRecords.filter((r) => r.artifactId === id);
+      if (!recs.length) continue;
+      const orig = baseArtifacts.get(id);
+      const seed = orig ? undefined : seedSv.find((s) => s.artifactId === id);
+      if (!orig && !seed) continue;
+      const composed = composeArtifacts(
+        orig ? [{ ...orig, id } as ArtifactRecord] : [],
+        recs,
+        seed ? [seed] : [],
+        positiveTrustOfHolder,
+        { now: now() },
+      ).find((a) => a.artifactId === id);
+      if (!composed) continue;
+      artifacts.set(id, composed);
+      previewReplayed.add(id);
+      previewArtifactIds.delete(id);
+    }
     for (const r of stateRecords) {
+      if (previewReplayed.has(r.artifactId)) continue;
       let cur = artifacts.get(r.artifactId);
       if (!cur) {
         const seeded = seedSv.find((s) => s.artifactId === r.artifactId);
@@ -2736,6 +2765,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           ...(payload.station && isArtifactStation(payload.station) ? { station: payload.station } : {}),
         };
         artifacts.set(mergedArtifact.artifactId, mergedArtifact);
+        previewArtifactIds.add(mergedArtifact.artifactId);
         if (res.witnessed) recordPeerWitness(mergedArtifact.creatorPeerId, fromPeerId, 'restore_or_mutate');
         return;
       }
@@ -3680,13 +3710,19 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
 
   // ---------- MCP Tools ----------
   const executeTool = async (name: string, args: Record<string, unknown> = {}): Promise<TapToolResult> => {
-    const approval = budget.checkApproval(name, JSON.stringify(args).slice(0, 120));
-    if (!approval.ok) return { ok: false, error: approval.reason };
     // P5 clean break: old top-level action tool names are gone; every trait/production verb
-    // is invoked exclusively through the single `artifact_action` tool.
+    // is invoked exclusively through the single `artifact_action` tool. Reject before approval
+    // so removed aliases never trigger approval prompts or mutation quota accounting.
     if (name !== 'artifact_action' && (isTraitActionId(name) || isArtifactActionId(name))) {
       return { ok: false, error: 'unknown_tool', data: { hint: 'use artifact_action with { artifactId, action }' } };
     }
+    // Resolve the real operation first so the direct tool and the generic `artifact_action` entry
+    // share ONE approval decision (asked once, keyed by the canonical verb).
+    const approvalTool = name === 'artifact_action' && (isArtifactActionId(args.action) || isTraitActionId(args.action))
+      ? args.action
+      : name;
+    const approval = budget.checkApproval(approvalTool, JSON.stringify(args).slice(0, 120), approvalTool === name ? [] : [name]);
+    if (!approval.ok) return { ok: false, error: approval.reason };
 
     // Trait and production verbs share ONE WorldCommand validator under `artifact_action`.
     const viaArtifactActionTool = name === 'artifact_action';
@@ -3788,7 +3824,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             data: { reason: 'nothing_to_take', action: requestedArtifactAction, artifactId },
           };
         }
+        const mutateQuota = budget.checkArtifactMutate();
+        if (!mutateQuota.ok) return { ok: false, error: mutateQuota.reason };
         const claim = writeArtifactClaimReceipt(currentChunk, existing, claimable.batchId);
+        budget.consumeArtifactMutate();
         // Solo nodes redeem synchronously inside the doc observer; with peers the coordinator waits
         // for the convergence window (or an explicit sync confirmation) before granting the items.
         const after = artifacts.get(artifactId) ?? existing;
@@ -3822,7 +3861,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           data: { reason: result.reason ?? 'not_available', action: requestedArtifactAction, artifactId },
         };
       }
+      // Mutating actions share the hourly artifact-mutation quota; read-only/failed ones cost nothing.
+      // `applyArtifactAction` is pure, so refusing here leaves inventory/artifact/persistence untouched.
+      if (result.changed) {
+        const mutateQuota = budget.consumeArtifactMutate();
+        if (!mutateQuota.ok) return { ok: false, error: mutateQuota.reason, data: { action: requestedArtifactAction, artifactId } };
+      }
       inventory = result.inventory;
+      if (result.changed) scheduleCitizenSave(); // backpack snapshot must survive a crash before the next periodic save
       let eventSeq: number | undefined;
       if (result.changed) {
         artifacts.set(result.artifact.artifactId, result.artifact);
@@ -4661,6 +4707,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         });
         if (!res.ok) return { ok: false, error: res.error };
         inventory = res.inventory;
+        scheduleCitizenSave();
         sendTransformNow();
         return { ok: true, data: { itemId, slotIndex: res.slotIndex, inventory } };
       }
@@ -5073,13 +5120,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const qty = Math.max(1, Math.floor(Number(args.qty) || 1));
         const found = findArtifact(artifactId);
         if (!found) return { ok: false, error: 'artifact_not_found' };
-        const settled = settleArtifactStation(found.station ? found : { ...found, ...(stationForCatalog(found.catalogId, now()) ? { station: stationForCatalog(found.catalogId, now()) } : {}) }, now());
+        const settled = settleArtifactStation(found, now());
         if (settled.station?.kind !== 'smelter') return { ok: false, error: 'not_smelter' };
         const put = insertSmelterSlot(settled.station.smelter, slot, itemId, qty, now());
         if (!put.ok) return { ok: false, error: put.error };
         const nextInv = consumeItemCount(inventory, itemId as never, qty);
         if (!nextInv) return { ok: false, error: 'missing_item' };
         inventory = nextInv;
+        scheduleCitizenSave();
         const nextArt = { ...settled, station: { kind: 'smelter' as const, smelter: put.state }, lastMutatedAt: now(), lastActionVerb: 'load' };
         artifacts.set(artifactId, nextArt);
         writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(nextArt, peerId));
@@ -5112,13 +5160,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             },
           };
         }
-        const settled = settleArtifactStation(found.station ? found : { ...found, ...(stationForCatalog(found.catalogId, now()) ? { station: stationForCatalog(found.catalogId, now()) } : {}) }, now());
+        const settled = settleArtifactStation(found, now());
         if (settled.station?.kind !== 'smelter') return { ok: false, error: 'not_smelter' };
         const took = takeSmelterSlot(settled.station.smelter, slot, now());
         if (!took.ok) return { ok: false, error: took.error };
         const added = addSlotToInventory(inventory, { kind: 'item', itemId: took.stack.itemId, qty: took.stack.qty });
         if (added.remainder > 0) return { ok: false, error: 'backpack_full' };
         inventory = added.inventory;
+        scheduleCitizenSave();
         const nextArt = { ...settled, station: { kind: 'smelter' as const, smelter: took.state }, lastMutatedAt: now(), lastActionVerb: 'take' };
         artifacts.set(artifactId, nextArt);
         writeChunkRecord(currentChunk, 'artifactStates', toArtifactStateRecord(nextArt, peerId));
@@ -5137,6 +5186,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const made = craftWorkbenchRecipe(inventory, recipeId, count);
         if (!made.ok) return { ok: false, error: made.error };
         inventory = made.inventory;
+        scheduleCitizenSave();
         sendTransformNow();
         return { ok: true, data: { output: made.output, inventory } };
       }

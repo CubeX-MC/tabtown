@@ -208,13 +208,33 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
   };
 };
 
+/** Clock skew tolerated for an artifact state record's own `createdAt` (shared by browser, daemon, firewall). */
+export const ARTIFACT_RECORD_MAX_FUTURE_MS = 10 * 60_000;
+
+/** True when `createdAt` is beyond `now + tolerance` (exactly at the tolerance is still accepted). */
+export const isArtifactRecordFromFuture = (
+  createdAt: number,
+  now = Date.now(),
+  maxFutureMs = ARTIFACT_RECORD_MAX_FUTURE_MS,
+): boolean => !Number.isFinite(createdAt) || createdAt > now + maxFutureMs;
+
+export interface ComposeArtifactsClock {
+  now?: number;
+  maxFutureMs?: number;
+}
+
 export const composeArtifacts = (
   originals: readonly ArtifactRecord[],
   states: readonly ArtifactStateRecord[],
   seeds: readonly SemanticArtifact[] = [],
   trustedBy?: (holder: PeerId) => ReadonlySet<PeerId> | undefined,
+  clock: ComposeArtifactsClock = {},
 ): SemanticArtifact[] => {
-  const ordered = [...states].sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+  const nowMs = clock.now ?? Date.now();
+  // Records dated beyond the shared tolerance never take part in ordering or replay.
+  const ordered = states
+    .filter((s) => !isArtifactRecordFromFuture(s.createdAt, nowMs, clock.maxFutureMs))
+    .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
   const byArtifact = new Map<string, ArtifactStateRecord[]>();
   const claimsByArtifact = new Map<string, ArtifactOutputClaim[]>();
   for (const s of ordered) {

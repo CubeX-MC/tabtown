@@ -29,9 +29,10 @@ const createMaterials = ({ scene, nook, shaft, lit, levels }: Targets) => {
   const space = { depth: { value: scene.depthTexture }, lens: { value: new THREE.Vector4() }, texel: { value: new THREE.Vector2() }, eyeMatrix: { value: new THREE.Matrix4() } };
   const beam = { value: new THREE.Color() };
   const mist = { value: 1 };
+  const lightRay = { value: new THREE.Vector4() };
   return {
-    space, beam, mist,
-    nook: screenMaterial(NOOK_FRAGMENT, { ...space, image: { value: scene.texture } }),
+    space, beam, mist, lightRay,
+    nook: screenMaterial(NOOK_FRAGMENT, { ...space, lightRay, image: { value: scene.texture } }),
     shaft: screenMaterial(SHAFT_FRAGMENT, { ...space, shade: { value: null }, shadeMatrix: { value: new THREE.Matrix4() }, orbWay: { value: new THREE.Vector3(0, 1, 0) }, mist, grain: { value: grainTexture() }, time: air.time }),
     blend: screenMaterial(BLEND_FRAGMENT, {
       ...space, image: { value: scene.texture }, nook: { value: nook.texture }, shaft: { value: shaft.texture }, halfTexel: { value: new THREE.Vector2() }, beam, viewMatrix_: { value: new THREE.Matrix4() },
@@ -79,6 +80,7 @@ const createPipeline = () => {
   const { scene, nook, shaft, lit, levels } = targets;
   const quad = new FullScreenQuad();
   const size = new THREE.Vector2();
+  const lightDir = new THREE.Vector3();
 
   const pass = (gl: THREE.WebGLRenderer, material: THREE.ShaderMaterial, target: THREE.WebGLRenderTarget | null) => {
     quad.material = material;
@@ -109,6 +111,13 @@ const createPipeline = () => {
       gl.render(world, camera);
       air.mirrorMark.value = 0;
       follow(materials, camera);
+      const sun = world.getObjectByName('town-sun');
+      if (sun instanceof THREE.DirectionalLight && sun.visible) {
+        lightDir.subVectors(sun.position, sun.target.position).transformDirection(camera.matrixWorldInverse);
+        materials.lightRay.value.set(lightDir.x, lightDir.y, lightDir.z, Math.min(1, sun.intensity / 2));
+      } else {
+        materials.lightRay.value.set(0, 0, 0, 0);
+      }
       const wasAutoClear = gl.autoClear;
       gl.autoClear = false;
       pass(gl, materials.nook, nook);

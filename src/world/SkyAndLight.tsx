@@ -168,6 +168,7 @@ export const SkyAndLight = ({ shadow }: { shadow: number }) => {
       <hemisphereLight ref={hemi} groundColor={COZY_PALETTE.lighting.hemiGroundBounce} />
       <directionalLight
         ref={sun}
+        name="town-sun"
         castShadow={shadow > 0}
         shadow-mapSize={[shadow || 1024, shadow || 1024]}
         shadow-bias={-0.00035}

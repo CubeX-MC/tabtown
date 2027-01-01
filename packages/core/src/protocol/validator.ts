@@ -15,7 +15,7 @@ import { ACTIVITY_KINDS, SMALLVILLE_ARENAS } from './smallvilleCatalog.js';
 import { isArtifactStation, recipeById } from './stations.js';
 import { isHaulLease } from './haulLease.js';
 import { isArtifactOutputClaim, isArtifactOutputClaimWinner } from './artifactClaims.js';
-import { isArtifactProductionState, isArtifactTrait, isInteractionRadius, type ArtifactProductionState } from './traits.js';
+import { isArtifactProductionState, isArtifactTrait, isInteractionRadius } from './traits.js';
 import { isCitizenActivity, MAX_BIO_LENGTH } from './agentCard.js';
 import type {
   ActivationRecord,
@@ -187,11 +187,6 @@ const isDurabilityLedger = (v: unknown, deltaKey: 'damageDelta' | 'repairDelta')
       isNum(e.ts);
   });
 
-const hasValidProductionItems = (p: ArtifactProductionState): boolean => {
-  const stackOk = (s: { itemId: string } | null | undefined) => s === null || s === undefined || isItemId(s.itemId);
-  return stackOk(p.output) && stackOk(p.fuel) && (p.contents ?? []).every(stackOk);
-};
-
 const hasValidTraits = (v: unknown): boolean =>
   v === undefined || (Array.isArray(v) && v.length <= 8 && v.every(isArtifactTrait) && new Set(v).size === v.length);
 
@@ -200,17 +195,20 @@ const hasValidTraits = (v: unknown): boolean =>
  * `artifact_create` payload check. Keeps every optional physics/trait/production/ledger
  * field in lockstep so wire and CRDT validation cannot drift (Phase P1.5).
  */
+const isArtifactMutableMeta = (a: Record<string, unknown>): boolean =>
+  hasValidTraits(a.traits) &&
+  (a.interactionRadius === undefined || isInteractionRadius(a.interactionRadius)) &&
+  (a.production === undefined || isArtifactProductionState(a.production)) &&
+  (a.station === undefined || isArtifactStation(a.station));
+
 const isArtifactMeta = (a: Record<string, unknown>): boolean =>
+  isArtifactMutableMeta(a) &&
   (a.catalogId === undefined || isStr(a.catalogId, 40, 1)) &&
   (a.arena === undefined || SMALLVILLE_ARENAS.includes(a.arena as typeof SMALLVILLE_ARENAS[number])) &&
   (a.activityKind === undefined || ACTIVITY_KINDS.includes(a.activityKind as typeof ACTIVITY_KINDS[number])) &&
   (a.lastActorName === undefined || isStr(a.lastActorName, 24)) &&
-  (a.station === undefined || isArtifactStation(a.station)) &&
   (a.relic === undefined || isMediaRelicMeta(a.relic)) &&
   (a.physics === undefined || isArtifactPhysics(a.physics)) &&
-  hasValidTraits(a.traits) &&
-  (a.interactionRadius === undefined || isInteractionRadius(a.interactionRadius)) &&
-  (a.production === undefined || (isArtifactProductionState(a.production) && hasValidProductionItems(a.production))) &&
   (a.propKind === undefined || isStr(a.propKind, 40, 1)) &&
   (a.buildingKind === undefined || isStr(a.buildingKind, 40, 1)) &&
   (a.rot === undefined || isNum(a.rot)) &&
@@ -313,10 +311,7 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
     (p.activityKind === undefined || ACTIVITY_KINDS.includes(p.activityKind as typeof ACTIVITY_KINDS[number])) &&
     (p.lastActorName === undefined || isStr(p.lastActorName, 24)) &&
     (p.attachedClaim === undefined || isSignedClaim(p.attachedClaim)) &&
-    (p.traits === undefined || (Array.isArray(p.traits) && p.traits.length <= 8 && p.traits.every(isArtifactTrait) && new Set(p.traits).size === p.traits.length)) &&
-    (p.interactionRadius === undefined || isInteractionRadius(p.interactionRadius)) &&
-    (p.production === undefined || (isArtifactProductionState(p.production) && hasValidProductionItems(p.production as ArtifactProductionState))) &&
-    (p.station === undefined || isArtifactStation(p.station)),
+    isArtifactMutableMeta(p),
   artifact_transfer: (p) =>
     isChunkKey(p.chunk) && isId(p.artifactId) &&
     (p.targetKind === 'prop' || p.targetKind === 'chunk_ground' || p.targetKind === 'actor_inventory') &&
