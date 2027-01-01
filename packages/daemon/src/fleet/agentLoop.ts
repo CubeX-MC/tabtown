@@ -35,6 +35,7 @@ import {
   DAY_PLAN_TTL_MS,
   escapeUntrustedWorldText,
   fenceWorldText,
+  isFencedWorldText,
   formatSocialContextPlain,
   fitMessagesToBudget,
   HEADLESS_AFFORDANCE_TAP_TOOLS,
@@ -531,7 +532,7 @@ const collectSnapshotParts = (
       const ax = typeof a.pos?.x === 'number' ? Math.round(a.pos.x * 10) / 10 : null;
       const az = typeof a.pos?.z === 'number' ? Math.round(a.pos.z * 10) / 10 : null;
       const dist = ax !== null && az !== null ? Math.round(Math.hypot(ax - sx, az - sz) * 10) / 10 : 0;
-      const alreadyFenced = typeof a.untrustedWorldText === 'string' && a.untrustedWorldText.includes(UNTRUSTED_FENCE_START);
+      const alreadyFenced = typeof a.untrustedWorldText === 'string' && isFencedWorldText(a.untrustedWorldText);
       return {
         artifactId: String(a.artifactId ?? ''),
         name: neutralizeLabel(a.name ?? 'object', 32),
@@ -649,7 +650,7 @@ export const readAgentResource = (citizen: SnapshotSource, uri: string) => {
     ...parts.snapshot.facts,
     self: { ...ws.self, name: fenceWorldText('name', ws.self.name, 24), actorId: citizen.actorId },
     nearbyPeers: ws.nearbyActors.map(p => ({ ...p, name: fenceWorldText('name', p.name, 24) })),
-    recentChat: parts.snapshot.recentChat.map(c => ({ ...c, from: c.from.includes(UNTRUSTED_FENCE_START) ? c.from : fenceWorldText('name', c.from, 24) })),
+    recentChat: parts.snapshot.recentChat.map(c => ({ ...c, from: isFencedWorldText(c.from) ? c.from : fenceWorldText('name', c.from, 24) })),
     ...(ws.knownLandmarks?.length ? { knownLandmarks: ws.knownLandmarks } : {}),
     activePlan: currentBlock ? {
       startHour: currentBlock.startHour,

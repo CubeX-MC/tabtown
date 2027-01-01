@@ -1,6 +1,6 @@
 import type { ChunkKey, Vec3 } from '../adapters/index.js';
 import type { PromptMessage } from '../native/prompt.js';
-import { escapeUntrustedWorldText, fenceWorldText, UNTRUSTED_FENCE_END, UNTRUSTED_FENCE_START } from '../protocol/v2_1.js';
+import { escapeUntrustedWorldText, fenceWorldText, isFencedWorldText, UNTRUSTED_FENCE_END, UNTRUSTED_FENCE_START } from '../protocol/v2_1.js';
 import { stripThinking } from '../thinking.js';
 import {
   buildCoreAffordancePrompt,
@@ -282,7 +282,7 @@ const buildStandardTickPrompt = (
     nearbyPeers: ws.nearbyActors.slice(0, 6).map((p) => ({ name: p.name, dist: Math.round(p.dist * 10) / 10, vitalState: p.vitalState ?? null })),
     recentChat: episodic.recentChat.slice(-6).map((c) => ({
       from: escapeUntrustedWorldText(c.from, 24),
-      text: c.text.includes(UNTRUSTED_FENCE_START) ? c.text : fenceWorldText('chat', c.text, 140),
+      text: isFencedWorldText(c.text) ? c.text : fenceWorldText('chat', c.text, 140),
       ...(c.isDirect ? { isDirect: true } : {}),
     })),
     ...(episodic.recalled.length ? { memories: episodic.recalled.slice(0, 4).map((m) => fenceWorldText('memory', m.text, 120)) } : {}),

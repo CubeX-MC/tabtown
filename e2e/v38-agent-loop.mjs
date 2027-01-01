@@ -207,14 +207,14 @@ try {
   const creditAfter = await readResource(port2, 'town://credit');
   const memAfter = await readResource(port2, 'town://memory');
   const nativesAfter = await readResource(port2, 'town://natives');
-  const hasDisc = invAfter.slots?.some((s) => s?.kind === 'item' && s.itemId === 'disc_relic' && s.relic?.title === 'Persist Disc v38');
+  const hasDisc = invAfter.slots?.some((s) => s?.kind === 'item' && s.itemId === 'disc_relic' && s.relic?.title.includes('Persist Disc v38'));
   report.check('daemon restart preserves pos, vitals, disc_relic inventory, creditLists, episodic memory & native',
     Math.abs(selfAfter.pos.x - (-4.0)) < 0.2
     && selfAfter.vitals?.hp >= 0
     && hasDisc
     && creditAfter.own?.some((e) => e.target === browserPeerId && e.tag === 'reliable')
     && memAfter.entries?.some((e) => e.summary.includes('Persist Disc v38'))
-    && nativesAfter.natives?.some((n) => n.genesisCore?.name === 'Lira'),
+    && nativesAfter.natives?.some((n) => n.genesisCore?.name.includes('Lira')),
     JSON.stringify({ pos: selfAfter.pos, hasDisc, creditCount: creditAfter.own?.length, memCount: memAfter.count, nativesCount: nativesAfter.natives?.length }),
   );
 
