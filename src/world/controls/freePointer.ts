@@ -47,6 +47,7 @@ const isAnyModalOpen = (): boolean => {
     || !!s.inspectedRelicId
     || !!s.mediaStationId
     || !!s.stationModalId
+    || !!s.containerModalId
     || !!s.inspectedArtifactId
     || s.isChatSheetOpen
     || s.isPoseMenuOpen
@@ -101,10 +102,11 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
   let touchLongFiredId: number | null = null;
 
   const wantsLock = (e: PointerEvent) => {
-    const { cameraMode } = useTownStore.getState();
+    const { cameraMode, controls } = useTownStore.getState();
     return e.pointerType === 'mouse'
       && !isTouchDevice()
       && usesPointerLock(cameraMode)
+      && controls === 'mc'
       && !isAnyModalOpen();
   };
   const stopMine = () => {

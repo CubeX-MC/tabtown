@@ -4,6 +4,14 @@ import { EN_3 } from './en-c';
 import { EN_4 } from './en-d';
 
 const EN_V35: Readonly<Record<string, string>> = {
+  '对方客户端版本不一致，请刷新页面后再连接': 'The other client is on a different version — refresh the page before reconnecting',
+  '这件东西固定在地上，搬不动': 'This object is fixed to the ground and cannot be hauled',
+  '媒体库被旧标签页占用，请关闭旧标签页后再试': 'The media library is busy in an older tab — close old tabs and try again',
+  '容器': 'Container',
+  '容器物品': 'Container items',
+  '背包物品': 'Backpack items',
+  '从背包点击物品存入，点击箱内物品取回': 'Click a backpack item to store it; click a stored item to take it back',
+  '物品': 'Item',
   '写入失败，操作未生效': 'Write failed; nothing changed',
   '当前窗口是只读观察者，无法操作': 'This window is a read-only observer and cannot act',
   '这个区块你已经摆了 {0} 件，先拆一件': 'You already placed {0} items in this area; dismantle one first',

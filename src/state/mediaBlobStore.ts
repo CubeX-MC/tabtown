@@ -19,6 +19,8 @@ import {
   MAX_RELIC_BYTES,
   MAX_UNPINNED_BLOB_BYTES,
 } from '../../packages/core/src/protocol/mediaRelic';
+import { showToast } from './useTownStore';
+import { t } from '../i18n';
 
 const DB_NAME = 'tabtown-media-blobs';
 const DB_VERSION = 2;
@@ -28,6 +30,9 @@ const STORE_BLOCKED = 'blocked';
 
 /** `get()` persists a new lastAccessedAt at most once per this window (in-memory value still tracks every access). */
 export const MEDIA_TOUCH_WRITE_INTERVAL_MS = 10 * 60_000;
+/** If the database upgrade stays blocked this long, tell the player to close old tabs. */
+export const MEDIA_DB_BLOCKED_TIMEOUT_MS = 3_000;
+export const mediaDbBlockedMessage = (): string => t('媒体库被旧标签页占用，请关闭旧标签页后再试');
 
 export interface StoredMediaBlob {
   cid: string;
@@ -82,8 +87,25 @@ const splitInlineMetadata = (tx: IDBTransaction): void => {
   };
 };
 
-const openDb = (): Promise<IDBDatabase> =>
+const openDb = (
+  onBlocked?: () => void,
+  timeoutMs = MEDIA_DB_BLOCKED_TIMEOUT_MS,
+): Promise<IDBDatabase> =>
   new Promise((resolve, reject) => {
+    let settled = false;
+    let notified = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const notifyBlocked = () => {
+      if (notified) return;
+      notified = true;
+      onBlocked?.();
+    };
+    const finishReject = (err: unknown) => {
+      if (settled) return;
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      reject(err);
+    };
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = (ev) => {
       const db = req.result;
@@ -98,8 +120,27 @@ const openDb = (): Promise<IDBDatabase> =>
       }
       if (ev.oldVersion > 0 && ev.oldVersion < 2 && req.transaction) splitInlineMetadata(req.transaction);
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error ?? new Error('Failed to open media blob IndexedDB'));
+    req.onblocked = () => {
+      // Old tabs hold an open v1 connection: surface the close-old-tabs prompt right away,
+      // while the timeout below still bounds silent stalls and eventually rejects the open.
+      notifyBlocked();
+    };
+    req.onsuccess = () => {
+      if (settled) {
+        // Timed out while a blocked upgrade was still pending; never leak a late connection.
+        req.result.close();
+        return;
+      }
+      settled = true;
+      if (timer !== undefined) clearTimeout(timer);
+      resolve(req.result);
+    };
+    req.onerror = () => finishReject(req.error ?? new Error('Failed to open media blob IndexedDB'));
+    timer = setTimeout(() => {
+      if (settled) return;
+      notifyBlocked();
+      finishReject(new Error(mediaDbBlockedMessage()));
+    }, timeoutMs);
   });
 
 const txPromise = <T>(req: IDBRequest<T>): Promise<T> =>
@@ -140,6 +181,8 @@ export const computeLruEvictions = (
 export interface CreateMediaBlobStoreOptions {
   maxUnpinnedBytes?: number;
   now?: () => number;
+  onBlocked?: () => void;
+  openTimeoutMs?: number;
 }
 
 export const createMediaBlobStore = (opts: CreateMediaBlobStoreOptions = {}): MediaBlobStore => {
@@ -147,7 +190,20 @@ export const createMediaBlobStore = (opts: CreateMediaBlobStoreOptions = {}): Me
   const now = opts.now ?? Date.now;
   let dbPromise: Promise<IDBDatabase> | null = null;
   const db = () => {
-    dbPromise ??= openDb();
+    if (!dbPromise) {
+      const opening = openDb(opts.onBlocked, opts.openTimeoutMs).then((conn) => {
+        // A newer tab opening DB v3+ needs this old connection released so its upgrade can proceed.
+        conn.onversionchange = () => {
+          conn.close();
+          if (dbPromise === opening) dbPromise = null;
+        };
+        return conn;
+      }).catch((err: unknown) => {
+        if (dbPromise === opening) dbPromise = null;
+        throw err;
+      });
+      dbPromise = opening;
+    }
     return dbPromise;
   };
 
@@ -370,4 +426,6 @@ export const createMediaBlobStore = (opts: CreateMediaBlobStoreOptions = {}): Me
   return { get, has, put, setPinned, isPinned, delete: del, block, unblock, isBlocked, listMeta, listBlocked, getStats, clearAll };
 };
 
-export const defaultMediaBlobStore = createMediaBlobStore();
+export const defaultMediaBlobStore = createMediaBlobStore({
+  onBlocked: () => showToast(mediaDbBlockedMessage()),
+});

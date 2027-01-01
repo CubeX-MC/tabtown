@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { artifactTitle } from '../app/artifactCopy';
 import { useTown } from '../app/context';
 import { interact } from '../app/interact';
+import { cancelReviveHold, getReviveHoldProgress, startReviveHold, subscribeReviveHold } from '../app/reviveHold';
 import { stageOf, STAGE_LABEL } from '../state/decay';
 import { actors } from '../state/actors';
 import { useTownStore } from '../state/useTownStore';
@@ -318,8 +319,7 @@ export const NearbyPrompt = () => {
   const cameraMode = useTownStore((s) => s.cameraMode);
   const isBuilding = useTownStore((s) => s.isBuilding);
   const [hasCrosshairHint, setHasCrosshairHint] = useState(false);
-  const [hold, setHold] = useState(0);
-  const timer = useRef<number | null>(null);
+  const hold = useSyncExternalStore(subscribeReviveHold, getReviveHoldProgress, getReviveHoldProgress);
   useEffect(() => {
     if (!isMcCameraMode(cameraMode)) {
       setHasCrosshairHint(false);
@@ -328,32 +328,17 @@ export const NearbyPrompt = () => {
     const id = window.setInterval(() => setHasCrosshairHint(!!pointer.crosshairHint), 120);
     return () => window.clearInterval(id);
   }, [cameraMode]);
+  useEffect(() => () => cancelReviveHold(), []);
   if (!prompt || isBuilding || cameraMode === 'overview' || (isMcCameraMode(cameraMode) && hasCrosshairHint)) return null;
-  const stop = () => {
-    if (timer.current) window.clearInterval(timer.current);
-    timer.current = null;
-    setHold(0);
-  };
-  const startRevive = () => {
-    stop();
-    const started = Date.now();
-    timer.current = window.setInterval(() => {
-      const p = Math.min(1, (Date.now() - started) / 1500);
-      setHold(p);
-      if (p >= 1) {
-        stop();
-        interact(town);
-      }
-    }, 40);
-  };
   return (
     <button
       type="button"
       className={`nearby card${nearby === 'revive' ? ' revive-hold' : ''}`}
       onClick={() => { if (nearby !== 'revive') interact(town); }}
-      onPointerDown={() => { if (nearby === 'revive') startRevive(); }}
-      onPointerUp={stop}
-      onPointerLeave={stop}
+      onPointerDown={() => { if (nearby === 'revive') startReviveHold(town); }}
+      onPointerUp={cancelReviveHold}
+      onPointerLeave={cancelReviveHold}
+      onPointerCancel={cancelReviveHold}
     >
       {nearby === 'revive' && <i className="revive-ring" style={{ ['--p' as string]: hold }} />}
       <kbd>{keyLabel('interact')}</kbd> <span>{prompt.text}</span>

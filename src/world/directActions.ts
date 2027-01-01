@@ -322,6 +322,7 @@ export interface HudPanelOpenState {
   panel: string;
   stationModalId: string | null;
   mediaStationId: string | null;
+  containerModalId?: string | null;
   inspectedArtifactId: string | null;
   inspectedRelicId: string | null;
   inspectedId: string | null;
@@ -338,6 +339,7 @@ export const isAnyHudPanelOpen = (s: HudPanelOpenState): boolean =>
   (s.panel !== 'none' && s.panel !== 'debug')
   || !!s.stationModalId
   || !!s.mediaStationId
+  || !!s.containerModalId
   || !!s.inspectedArtifactId
   || !!s.inspectedRelicId
   || !!s.inspectedId

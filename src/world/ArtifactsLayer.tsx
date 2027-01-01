@@ -46,6 +46,8 @@ import { MicroGeometryMesh } from './MicroGeometryMesh';
 import { mountedMicroGroups } from './microTransforms';
 import { heightAt } from './relief';
 import { BUBBLE_STYLE, createTextSprite } from './textSprite';
+import { artifactLabelHeight, artifactShadowRule, wearColorFor, wearTierForArtifact } from './artifactVisuals';
+import { SelectionRing } from './SelectionRing';
 
 const RULE_COLOR: Readonly<Record<ArtifactAccessRule, string>> = {
   public: '#2dc99e',
@@ -56,6 +58,10 @@ const RULE_COLOR: Readonly<Record<ArtifactAccessRule, string>> = {
 
 const MATTE_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05 });
 const BRASS_MAT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.35, metalness: 0.35 });
+const WEAR_STANDARD_MATS = ([0, 1, 2] as const).map((tier) => new THREE.MeshStandardMaterial({
+  vertexColors: true, roughness: 0.85, metalness: 0.05, color: wearColorFor(tier),
+}));
+const wearMatFor = (artifact: SemanticArtifact): THREE.MeshStandardMaterial => WEAR_STANDARD_MATS[wearTierForArtifact(artifact)]!;
 
 const STEAM_GEO = new THREE.IcosahedronGeometry(0.068, 0);
 const EMBER_GEO = new THREE.BoxGeometry(0.055, 0.055, 0.055);
@@ -153,7 +159,7 @@ const GramophoneNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x
         patchTown({ inspectedArtifactId: artifact.artifactId, mediaStationId: null, inspectedRelicId: null, inspectedId: null });
       }}
     >
-      <mesh geometry={model.solid} material={MATTE_MAT} castShadow receiveShadow dispose={null} />
+      <mesh geometry={model.solid} material={wearMatFor(artifact)} castShadow receiveShadow dispose={null} />
       {model.brass && <mesh geometry={model.brass} material={BRASS_MAT} castShadow dispose={null} />}
       {gState?.disc && (
         <mesh ref={discRef} geometry={discGeo} material={MATTE_MAT} position={[0.02, 0.7, 0.04]} receiveShadow dispose={null} />
@@ -163,12 +169,7 @@ const GramophoneNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x
           <meshBasicMaterial color={i === 0 ? '#ffd26a' : i === 1 ? '#7ad8e8' : '#f29eb8'} toneMapped={false} />
         </mesh>
       ))}
-      {hovered && (
-        <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
-          <ringGeometry args={[0.72, 0.82, 28]} />
-          <meshBasicMaterial color="#ffd26a" transparent opacity={0.75} depthWrite={false} />
-        </mesh>
-      )}
+      <SelectionRing radius={0.76} selected={false} hovered={hovered} />
     </group>
   );
 });
@@ -202,14 +203,9 @@ const LecternNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x: n
         patchTown({ mediaStationId: artifact.artifactId, inspectedArtifactId: null, inspectedRelicId: null, inspectedId: null });
       }}
     >
-      <mesh geometry={model.solid} material={MATTE_MAT} castShadow receiveShadow dispose={null} />
+      <mesh geometry={model.solid} material={wearMatFor(artifact)} castShadow receiveShadow dispose={null} />
       {model.brass && <mesh geometry={model.brass} material={BRASS_MAT} castShadow dispose={null} />}
-      {hovered && (
-        <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
-          <ringGeometry args={[0.56, 0.65, 24]} />
-          <meshBasicMaterial color="#ffd26a" transparent opacity={0.7} depthWrite={false} />
-        </mesh>
-      )}
+      <SelectionRing radius={0.6} selected={false} hovered={hovered} />
     </group>
   );
 });
@@ -238,14 +234,9 @@ const BookshelfNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; x:
         patchTown({ mediaStationId: artifact.artifactId, inspectedArtifactId: null, inspectedRelicId: null, inspectedId: null });
       }}
     >
-      <mesh geometry={model.solid} material={MATTE_MAT} castShadow receiveShadow dispose={null} />
+      <mesh geometry={model.solid} material={wearMatFor(artifact)} castShadow receiveShadow dispose={null} />
       {model.brass && <mesh geometry={model.brass} material={BRASS_MAT} castShadow dispose={null} />}
-      {hovered && (
-        <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
-          <ringGeometry args={[0.88, 0.98, 28]} />
-          <meshBasicMaterial color="#ffd26a" transparent opacity={0.7} depthWrite={false} />
-        </mesh>
-      )}
+      <SelectionRing radius={0.93} selected={false} hovered={hovered} />
     </group>
   );
 });
@@ -271,14 +262,9 @@ const ArchiveDeskNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact; 
         patchTown({ isArchiveMintOpen: true });
       }}
     >
-      <mesh geometry={model.solid} material={MATTE_MAT} castShadow receiveShadow dispose={null} />
+      <mesh geometry={model.solid} material={wearMatFor(artifact)} castShadow receiveShadow dispose={null} />
       {model.brass && <mesh geometry={model.brass} material={BRASS_MAT} castShadow dispose={null} />}
-      {hovered && (
-        <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
-          <ringGeometry args={[0.92, 1.02, 28]} />
-          <meshBasicMaterial color="#ffd26a" transparent opacity={0.75} depthWrite={false} />
-        </mesh>
-      )}
+      <SelectionRing radius={0.97} selected={false} hovered={hovered} />
     </group>
   );
 });
@@ -316,14 +302,9 @@ const LooseRelicNode = memo(({ artifact, relic, x, z }: { artifact: SemanticArti
         patchTown({ inspectedRelicId: relic.id, inspectedArtifactId: null, inspectedId: null });
       }}
     >
-      <mesh geometry={model.solid} material={MATTE_MAT} receiveShadow dispose={null} />
+      <mesh geometry={model.solid} material={wearMatFor(artifact)} {...artifactShadowRule(artifact, { small: true })} dispose={null} />
       {model.brass && <mesh geometry={model.brass} material={BRASS_MAT} dispose={null} />}
-      {(hovered || isRestoring) && (
-        <mesh position={[0, 0.03, 0]} rotation-x={-Math.PI / 2}>
-          <ringGeometry args={[0.32, 0.4, 24]} />
-          <meshBasicMaterial color={isRestoring ? '#ffd26a' : '#fff6e0'} transparent opacity={0.75} depthWrite={false} />
-        </mesh>
-      )}
+      <SelectionRing radius={0.36} selected={isRestoring} hovered={hovered} />
     </group>
   );
 });
@@ -428,7 +409,7 @@ const ArtifactActivityFx = ({ kind, isCampfire }: { kind: ActivityKind; isCampfi
   return null;
 };
 
-const ArtifactStatusPill = ({ text, visible }: { text: string; visible: boolean }) => {
+const ArtifactStatusPill = ({ text, visible, height }: { text: string; visible: boolean; height: number }) => {
   const sprite = useMemo(() => createTextSprite(BUBBLE_STYLE), []);
   const isIso = useTownStore((s) => s.viewMode === 'iso25d');
   useEffect(() => () => sprite.dispose(), [sprite]);
@@ -436,7 +417,7 @@ const ArtifactStatusPill = ({ text, visible }: { text: string; visible: boolean 
   sprite.setScale(isIso ? 0.42 : 0.56);
   sprite.set(visible ? text : '');
   sprite.sprite.visible = visible && !!text;
-  return <primitive object={sprite.sprite} position={[0, 1.92, 0]} renderOrder={4} />;
+  return <primitive object={sprite.sprite} position={[0, height, 0]} renderOrder={4} />;
 };
 
 const BREAD_SPOTS: ReadonlyArray<readonly [number, number, number]> = [
@@ -597,7 +578,7 @@ const CookingFeedback = memo(({
           ))}
         </>
       )}
-      <primitive object={sprite.sprite} position={[0, 2.02, 0]} visible={false} renderOrder={5} />
+      <primitive object={sprite.sprite} position={[0, artifactLabelHeight(artifact), 0]} visible={false} renderOrder={5} />
       {breadCount > 0 && <BreadCluster count={breadCount} position={breadPosition} />}
     </group>
   );
@@ -656,12 +637,7 @@ const TraitFixtureNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact;
     >
       <mesh geometry={TRAIT_BODY_GEO} material={bodyMat} position={[0, 0.38, 0]} castShadow receiveShadow dispose={null} />
       {heat && <mesh geometry={TRAIT_TOP_GEO} material={TRAIT_MAT_TOP} position={[0, 0.79, 0]} castShadow receiveShadow dispose={null} />}
-      {(hovered || isSelected) && (
-        <mesh position={[0, 0.025, 0]} rotation-x={-Math.PI / 2}>
-          <ringGeometry args={[0.62, 0.7, 32]} />
-          <meshBasicMaterial color="#ffd26a" transparent opacity={0.75} depthWrite={false} />
-        </mesh>
-      )}
+      <SelectionRing radius={0.68} selected={isSelected} hovered={hovered} />
       {heat && <CookingFeedback artifact={artifact} isCookingSurface={cooking} allowBread={cooking} />}
     </group>
   );
@@ -673,7 +649,7 @@ const MicroArtifactNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact
   const { groupRef, x: liveX, z: liveZ, rot } = useHaulTransform(artifact, x, z);
 
   // Use bespoke handcrafted low-poly hero mesh when available; fall back to MicroGeometryMesh for custom sculpts.
-  const heroModel = useMemo(() => buildCatalogHeroModel(artifact.catalogId), [artifact.catalogId]);
+  const heroModel = useMemo(() => buildCatalogHeroModel(artifact.catalogId, artifact.colorHex), [artifact.catalogId, artifact.colorHex]);
   useEffect(() => () => heroModel?.dispose(), [heroModel]);
 
   const now = Date.now();
@@ -714,21 +690,16 @@ const MicroArtifactNode = memo(({ artifact, x, z }: { artifact: SemanticArtifact
     >
       {heroModel ? (
         <>
-          <mesh geometry={heroModel.solid} material={MATTE_MAT} castShadow receiveShadow dispose={null} />
+          <mesh geometry={heroModel.solid} material={wearMatFor(artifact)} {...artifactShadowRule(artifact)} dispose={null} />
           {heroModel.brass && <mesh geometry={heroModel.brass} material={BRASS_MAT} castShadow dispose={null} />}
         </>
       ) : (
         <MicroGeometryMesh spec={artifact.microGeo!} />
       )}
-      {(hovered || isSelected) && (
-        <mesh position={[0, 0.025, 0]} rotation-x={-Math.PI / 2} renderOrder={1}>
-          <ringGeometry args={[0.62, 0.7, 32]} />
-          <meshBasicMaterial color={isSelected ? '#ffd26a' : '#fff8e8'} transparent opacity={isSelected ? 0.85 : 0.6} depthWrite={false} toneMapped={false} />
-        </mesh>
-      )}
+      <SelectionRing radius={0.68} selected={isSelected} hovered={hovered} />
       {((isActive && !isCookingSurface) || isCampfire) && <ArtifactActivityFx kind={kind} isCampfire={isCampfire} />}
       {isHeatSource && <CookingFeedback artifact={artifact} isCookingSurface={isCookingSurface} allowBread={isCookingSurface} />}
-      <ArtifactStatusPill text={pillText} visible={showPill} />
+      <ArtifactStatusPill text={pillText} visible={showPill} height={artifactLabelHeight(artifact)} />
     </group>
   );
 });

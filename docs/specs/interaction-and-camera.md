@@ -22,8 +22,10 @@ Canonical code sources:
 
 - `V` cycles `2.5d → 3d → 1p → overview → 2.5d`.
 - `O` toggles `'overview'` ↔ `'2.5d'`.
+- View settings persist a **controls** preference (`mc` vs `drag`); `wantsLock` (and therefore automatic Pointer Lock) is true only when the active mode uses pointer lock **and** `controls === 'mc'`. Choosing `drag` keeps the cursor free for RMB-orbit camera control.
 - `shouldReleasePointerLock()` immediately releases Pointer Lock whenever leaving `usesPointerLock` modes, opening any panel/modal/drawer/build bar/chat, or focusing a text input.
 - `isTouchDevice()` (`pointer: coarse` or `innerWidth <= 768`) **never** calls `requestPointerLock()`.
+- In `3d`/`1p`, camera occlusion uses per-wall slabs for enterable buildings (`cameraObstacles.ts`); pull-in is fast and release is damped so the view does not pop through walls.
 
 ## 2. Mouse, Wheel & Keyboard Bindings (Live Code)
 
@@ -52,6 +54,7 @@ Canonical code sources:
 | `B` / `X` / `M` / `=` `-` | Toggle build mode / pose menu / mesh overlay (`Tab` is no longer captured) / zoom step (`2.5d` & `overview`). |
 | `Tab` | In `2.5d` only: cycle the highlighted nearby target (normalized reach ranking, `0.3m` hysteresis). |
 | Inside `ArtifactStage` | `G` haul/assist/pickup · `E` primary action (or close when none) · `R` repair · `K` strike/damage · `Delete`/`Backspace` dismantle (if owner) · `H` hide locally · `Esc` close (ignored while typing in inputs). |
+| Inside `ContainerModal` (crates / lockboxes opened from nearby target or RMB) | Two-pane backpack ↔ container grid; click a backpack slot to deposit and a container slot to withdraw; `Esc` closes. Blocked while another modal or text input is active. |
 | Inside `StationModal` (`cooking_stove` / `craft_workbench`) | `1–8` quick-insert hotbar slot (4×2 pack grid, no horizontal scroll) · `Space`/`Enter`/`F` collect output or craft · `E`/`Esc` close (ignored while typing). Dedicated station panels omit redundant haul/strike/repair buttons. |
 | Inside `MediaStationModal` (`bookshelf` / `lectern`) | `E`/`Esc` close (ignored while typing). Unified `× Esc` close badge and zero redundant haul/strike buttons. |
 
@@ -76,3 +79,8 @@ Prefer **zero-modal tactile world feedback** over interrupting popups:
 - Chinese is the source key language in `src/i18n/index.ts`: `t('坐下')` returns the Chinese string verbatim in ZH mode and looks up `src/i18n/en.ts` (merging `en-a.ts`–`en-d.ts` + `EN_V35`) in EN mode.
 - Every new UI label, toast, prompt, ARIA label, and modal string MUST wrap pure Chinese source copy in `t(...)` and add the corresponding English key in `src/i18n/en.ts` (or a shard). Avoid hardcoded English strings leaking into ZH mode.
 - Note: User-authored chat, signs, notes, and relic titles remain in their original language.
+
+## 6. Revive Hold & Interaction Guards
+
+- Holding the revive affordance for `1500 ms` is timed by a single shared store in `src/app/reviveHold.ts`; the progress ring in `PlayOverlay.tsx` subscribes with `useSyncExternalStore`. Releasing, cancelling, changing target/pointer or walking away resets the hold, and repeated presses never stack timers.
+- While reviving or interacting with a container, camera/drag/pointer-lock hotkeys are guarded so the in-progress hold or modal is not interrupted.

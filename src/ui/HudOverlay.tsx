@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { t } from '../i18n';
 import { useTown } from '../app/context';
-import { executeDirectDismantle, executeDirectHaul, executeDirectInspect, executeDropHeld, interact, noteDismantleKeyRelease, undoPendingDismantle } from '../app/interact';
+import { cancelReviveHold, executeDirectDismantle, executeDirectHaul, executeDirectInspect, executeDropHeld, interact, noteDismantleKeyRelease, undoPendingDismantle } from '../app/interact';
 import { decideGlobalKeyEAction, decideGlobalKeyFAction } from '../world/directActions';
 import { pointer } from '../world/pointer';
 import { isActionKey, isBrowserShortcut } from '../state/keymap';
@@ -39,6 +39,7 @@ import { TuringStallModal } from './TuringStallModal';
 import { RelicModal } from './RelicModal';
 import { ArchiveMintModal } from './ArchiveMintModal';
 import { MediaStationModal } from './MediaStationModal';
+import { ContainerModal } from './ContainerModal';
 import { HaulHud, StationHost } from './HaulHud';
 
 const useHotkeys = () => {
@@ -46,6 +47,7 @@ const useHotkeys = () => {
   useEffect(() => {
     const onKeyUp = (e: KeyboardEvent) => {
       if (isActionKey('dismantle', e)) noteDismantleKeyRelease();
+      if (isActionKey('interact', e)) cancelReviveHold();
     };
     const onKey = (e: KeyboardEvent) => {
       // P1-4：系统自动重复的按键不是新的按键动作（长按 Delete/F/Q 不再连环触发）。
@@ -63,6 +65,7 @@ const useHotkeys = () => {
         inspectedArtifactId,
         mediaStationId,
         stationModalId,
+        containerModalId,
         isChronicleOpen,
         isArchiveMintOpen,
         activeHauls,
@@ -73,6 +76,7 @@ const useHotkeys = () => {
         || inspectedArtifactId
         || mediaStationId
         || stationModalId
+        || containerModalId
         || isChronicleOpen
         || isArchiveMintOpen
       ) return;
@@ -231,6 +235,7 @@ export const HudOverlay = () => {
       <RelicModal />
       <ArchiveMintModal />
       <MediaStationModal />
+      <ContainerModal />
       <StationHost />
       <HaulHud />
       {panel === 'notebox' && <NoteBoxModal />}

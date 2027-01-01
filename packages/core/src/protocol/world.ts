@@ -10,6 +10,8 @@ import { REACH } from './reach.js';
 /** Default relay/signaling app namespace. Defined here (protocol/ is the lowest layer); `net/relays.ts` re-exports it. */
 export const DEFAULT_APP_ID = 'symbiotic-town-v2';
 export const APP_ID = DEFAULT_APP_ID;
+/** Wire/CRDT protocol revision carried in node hello handshakes and signaling namespace. */
+export const PROTOCOL_VERSION = 2;
 export const SYSTEM_PEER: PeerId = '0'.repeat(64);
 export const TOWN_SEED = 20260101;
 

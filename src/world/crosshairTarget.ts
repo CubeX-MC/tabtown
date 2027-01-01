@@ -2,6 +2,7 @@ import type { AnimalRecord } from '../../packages/core/src/protocol/ecology';
 import type { CropPlotRecord } from '../../packages/core/src/protocol/farming';
 import type { GroundItemRecord, PhysicalContainer, ResourceNode } from '../../packages/core/src/protocol/items';
 import { resolveArtifactCollider } from '../../packages/core/src/protocol/collision';
+import { isArtifactSolid } from '../../packages/core/src/protocol/artifactSolid';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
 import { REACH } from '../../packages/core/src/protocol/reach';
 import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
@@ -17,7 +18,7 @@ export const CROSSHAIR_AIM_ASSIST_M = 0.28;
 /** P1-6：超出可及半径但在该范围内仍给出灰色的「再走近 X.X 米」提示。 */
 export const CROSSHAIR_OUT_OF_REACH_HINT_M = 2.0;
 /** 建筑墙体命中高度（米）。 */
-const BUILDING_WALL_HEIGHT_M = 3.2;
+export const BUILDING_WALL_HEIGHT_M = 3.2;
 
 export interface Ray3 {
   origin: { x: number; y: number; z: number };
@@ -305,10 +306,12 @@ export const resolveCrosshairTarget = (input: {
   selfActorId?: string;
   /** P1-6：把超出可及半径的射线命中也返回（带 outOfReach 标记），用于灰色距离提示。 */
   includeOutOfReach?: boolean;
+  now?: number;
 }): CrosshairTarget | null => {
   const maxReach = input.maxReach ?? CROSSHAIR_MAX_REACH_M;
   const assist = input.aimAssist ?? CROSSHAIR_AIM_ASSIST_M;
   const h = input.heightOf ?? (() => 0);
+  const now = input.now ?? Date.now();
   const camMax = maxReach + 6; // allows 3D over-shoulder camera behind player to reach <= maxReach from player
   const hintSpan = input.includeOutOfReach ? CROSSHAIR_OUT_OF_REACH_HINT_M : 0;
   let best: { target: CrosshairTarget; rayDist: number } | null = null;
@@ -336,7 +339,7 @@ export const resolveCrosshairTarget = (input: {
   queryArtifactIndices(artifactIndex, input.playerPos.x, input.playerPos.z, candidateReach, artifactCandidates, true);
   for (const idx of artifactCandidates) {
     const a = artifactIndex.source[idx]!;
-    if (a.dismantled || a.parentKind !== 'chunk_ground' || !a.pos) continue;
+    if (!isArtifactSolid(a, now) || !a.pos) continue;
     if (a.buildingKind) {
       // P1-5：室内不再把整栋房子当目标；室外只认墙体板块，不再用“中心球”。
       if (isInsideBuildingFootprint(a, input.playerPos.x, input.playerPos.z)) continue;

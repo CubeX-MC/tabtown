@@ -274,7 +274,10 @@ const buildStandardTickPrompt = (
     : '';
   const toolList = isChatTrigger ? 'say' : [...allowedTools].filter(t => t !== 'say' && t !== 'echo_chat').slice(0, 12).join('"|"');
   const compactContext = {
-    ...groundedObservation({ ...ws, artifacts: ws.salientArtifacts, ambient: episodic.ambient, lastActionResult: episodic.lastActionResult }),
+    ...groundedObservation(
+      { ...ws, artifacts: ws.salientArtifacts, ambient: episodic.ambient, lastActionResult: episodic.lastActionResult },
+      { includeArtifacts: false },
+    ),
     self: ws.self,
     nearbyPeers: ws.nearbyActors.slice(0, 6).map((p) => ({ name: p.name, dist: Math.round(p.dist * 10) / 10, vitalState: p.vitalState ?? null })),
     recentChat: episodic.recentChat.slice(-6).map((c) => ({

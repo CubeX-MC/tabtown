@@ -25,8 +25,6 @@ import {
 import {
   isActivationRecord,
   isBulletinNote,
-  isPlacedProp,
-  isPoseRecord,
   isPortalAnchor,
   isSemanticArtifact,
   isVoxelEditRecord,
@@ -89,14 +87,12 @@ const MAX_FUTURE_MS = 10 * 60_000;
 const NATIVE_RECENT_COMMITS = 6;
 
 const NORMAL_VALIDATORS: Partial<Record<CrdtCollectionName, (payload: unknown) => boolean>> = {
-  props: isPlacedProp,
   portals: isPortalAnchor,
   notes: isBulletinNote,
   knowledge: isBulletinNote,
   log: isWorldLogEntry,
   witness: isWitnessRecord,
   activations: isActivationRecord,
-  poses: isPoseRecord,
   voxels: isVoxelEditRecord,
   voxelTags: isVoxelTagRecord,
   disputes: isDisputeRecord,
@@ -154,14 +150,12 @@ const isNativeSponsorClaim = (key: string, raw: unknown, now: number): boolean =
 
 const expectEnvelopeAuthor = (collection: CrdtCollectionName, payload: Loose, sender: PeerId): boolean => {
   switch (collection) {
-    case 'props': return payload.creatorPeerId === sender;
     case 'portals': return payload.creatorPeerId === sender;
     case 'notes':
     case 'knowledge': return payload.authorPeerId === sender;
     case 'log': return payload.authorPeerId === sender;
     case 'witness': return payload.witnessPeerId === sender;
     case 'activations': return payload.activatorPeerId === sender;
-    case 'poses': return payload.moverPeerId === sender;
     case 'voxels':
     case 'voxelTags': return payload.authorPeerId === sender;
     case 'disputes': return payload.complainantPeerId === sender;

@@ -27,7 +27,7 @@ export const lookOf = (prop: PlacedProp): Pick<StagedProp, 'look' | 'wear'> => {
 export const isSolid = (look: Look): boolean => look === 'fresh' || look === 'worn';
 
 const signatureOf = ({ prop: p, look, wear, morph }: StagedProp) =>
-  `${p.id}:${look}${wear}:${morph ? Number(morph.isAppearing) : '-'}:${p.pos.x},${p.pos.z},${p.rotY}:${p.text ?? ''}`;
+  `${p.id}:${look}${wear}:${morph ? Number(morph.isAppearing) : '-'}:${p.pos.x},${p.pos.z},${p.rotY}:${p.colorHex}:${p.activityKind ?? ''}:${p.text ?? ''}`;
 
 export interface ChunkStage {
   chunk: ChunkKey;

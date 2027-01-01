@@ -1,4 +1,4 @@
-import type { PeerId, PortalAnchor, Vec3 } from '../types/protocol';
+import type { PeerId, PortalAnchor, SemanticArtifact, Vec3 } from '../types/protocol';
 import { chunkAt, PREFABS } from '../types/world';
 
 /** 中心广场北侧草坪的固定门位：位置确定，所有客户端看到同一排传送门 */
@@ -49,6 +49,21 @@ export const gateNear = (anchors: readonly PortalAnchor[], pos: Pick<Vec3, 'x' |
 };
 
 export const arrivalOf = (gate: Vec3): Vec3 => ({ x: gate.x, y: 0, z: gate.z + ARRIVAL_OFFSET_M });
+
+/** Resolve the plaza anchor owned by a player-built gate artifact (shared by every removal path). */
+export const portalForArtifact = (
+  artifact: Pick<SemanticArtifact, 'artifactId' | 'creatorPeerId' | 'pos' | 'propKind'>,
+  anchors: readonly PortalAnchor[],
+): PortalAnchor | undefined => {
+  if (artifact.propKind !== 'portal_gate') return undefined;
+  const propId = artifact.artifactId.startsWith('prop_') ? artifact.artifactId.slice(5) : artifact.artifactId;
+  return anchors.find((anchor) => {
+    if (anchor.propId && (anchor.propId === propId || `prop_${anchor.propId}` === artifact.artifactId)) return true;
+    return anchor.creatorPeerId === artifact.creatorPeerId && !!artifact.pos &&
+      Math.hypot(anchor.sourcePos.x - artifact.pos.x, anchor.sourcePos.z - artifact.pos.z) < 0.1;
+  });
+};
+
 export const newAnchor = (creatorPeerId: PeerId, id: string, label: string, sourcePos: Vec3, targetPos: Vec3, propId: string): PortalAnchor => ({
   id, propId, activationState: 'blueprint', label: label || PREFABS.portal_gate.name, sourceChunk: chunkAt(sourcePos), sourcePos, targetChunk: '0_0', targetPos, creatorPeerId, createdAt: Date.now(),
 });

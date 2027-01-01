@@ -200,8 +200,8 @@ export const executeMcRmb = (
       patchTown({ inspectedId: action.actorId, inspectedArtifactId: null });
       return;
     case 'open_container': {
-      const err = town.containerWithdraw(action.containerId, 0);
-      if (err) showToast(err);
+      release();
+      patchTown({ containerModalId: action.containerId, inspectedArtifactId: null, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });
       return;
     }
     case 'pickup_ground': {
@@ -401,7 +401,7 @@ export const attachLockedMouse = ({ canvas, town, rig, picker }: LockedMouseDeps
       return;
     }
     const blocked = (st.panel !== 'none' && st.panel !== 'debug')
-      || !!st.inspectedArtifactId || !!st.inspectedRelicId || !!st.mediaStationId || !!st.stationModalId
+      || !!st.inspectedArtifactId || !!st.inspectedRelicId || !!st.mediaStationId || !!st.stationModalId || !!st.containerModalId
       || st.isChronicleOpen || st.isArchiveMintOpen || st.isChatSheetOpen || st.isPoseMenuOpen || st.isCraftOpen;
     if (st.isBuilding && usesPointerLock(st.cameraMode) && !isTouchDevice() && !blocked && !isLocked()) lock();
   };

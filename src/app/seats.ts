@@ -1,4 +1,4 @@
-import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import { isArtifactSolid } from '../../packages/core/src/protocol/artifactSolid';
 import { REACH } from '../../packages/core/src/protocol/reach';
 import { actors, type ActorRuntime } from '../state/actors';
 import { useTownStore } from '../state/useTownStore';
@@ -12,9 +12,9 @@ const TAKEN_M = 0.55;
 export const SEAT_STAND_UP_M = 0.7;
 
 /** Compute canonical world-space seat spots for a bench/chair/stool using live `artifact.rot` (+Z forward). */
-export const seatSpotsForArtifact = (artifact: SemanticArtifact): SeatSpot[] => {
-  if (artifact.parentKind !== 'chunk_ground' || !artifact.pos || artifact.dismantled) return [];
-  if (resolveArtifactPhysics(artifact).durability <= 0) return [];
+export const seatSpotsForArtifact = (artifact: SemanticArtifact, now = Date.now()): SeatSpot[] => {
+  if (!isArtifactSolid(artifact, now)) return [];
+  if (!artifact.pos) return [];
   const rot = Number.isFinite(artifact.rot) ? (artifact.rot as number) : 0;
   const kind = artifact.propKind ?? artifact.catalogId ?? '';
   if (kind === 'bench') {

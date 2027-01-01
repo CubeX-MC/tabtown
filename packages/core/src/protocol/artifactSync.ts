@@ -44,6 +44,9 @@ export interface ArtifactStateRecord {
   propKind?: string;
   buildingKind?: string;
   rot?: number;
+  colorHex?: SemanticArtifact['colorHex'];
+  originPos?: SemanticArtifact['originPos'];
+  movedBy?: SemanticArtifact['movedBy'];
   dismantled?: boolean;
   /** Stable owning chunk of the artifact; carried through every state update. */
   homeChunk?: ChunkKey;
@@ -111,6 +114,9 @@ export const toStateRecord = (a: SemanticArtifact, actor: PeerId, attachedClaim?
   ...(a.propKind && { propKind: a.propKind }),
   ...(a.buildingKind && { buildingKind: a.buildingKind }),
   ...(a.rot !== undefined && { rot: a.rot }),
+  ...(a.colorHex && { colorHex: a.colorHex }),
+  ...(a.originPos && { originPos: a.originPos }),
+  ...(a.movedBy && { movedBy: a.movedBy }),
   ...(a.dismantled && { dismantled: true }),
   ...(a.homeChunk && { homeChunk: a.homeChunk }),
   ...(a.damageDeltas?.some((e) => e.actorId === actor) && {
@@ -274,6 +280,9 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
     ...(record.propKind && { propKind: record.propKind }),
     ...(record.buildingKind && { buildingKind: record.buildingKind }),
     ...(record.rot !== undefined && { rot: record.rot }),
+    ...(record.colorHex && { colorHex: record.colorHex }),
+    ...(record.originPos && { originPos: record.originPos }),
+    ...(record.movedBy && { movedBy: record.movedBy }),
     ...(record.homeChunk && { homeChunk: record.homeChunk }),
     ...(damageDeltas.length ? { damageDeltas } : {}),
     ...(repairDeltas.length ? { repairDeltas } : {}),

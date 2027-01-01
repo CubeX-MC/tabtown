@@ -212,6 +212,9 @@ const isArtifactMeta = (a: Record<string, unknown>): boolean =>
   (a.propKind === undefined || isStr(a.propKind, 40, 1)) &&
   (a.buildingKind === undefined || isStr(a.buildingKind, 40, 1)) &&
   (a.rot === undefined || isNum(a.rot)) &&
+  (a.colorHex === undefined || (typeof a.colorHex === 'string' && /^#[0-9a-f]{6}$/i.test(a.colorHex))) &&
+  (a.originPos === undefined || isVec3(a.originPos)) &&
+  (a.movedBy === undefined || isStr(a.movedBy, 96, 1)) &&
   (a.dismantled === undefined || typeof a.dismantled === 'boolean') &&
   (a.damageDeltas === undefined || isDurabilityLedger(a.damageDeltas, 'damageDelta')) &&
   (a.repairDeltas === undefined || isDurabilityLedger(a.repairDeltas, 'repairDelta')) &&
@@ -251,7 +254,8 @@ const PAYLOAD_CHECKS: { [K in LinkPayload['type']]: (p: Loose, sender: PeerId) =
   arbiter_heartbeat: (p) =>
     isChunkKey(p.chunk) && isNum(p.worldTimeSeconds) && p.worldTimeSeconds >= 0 &&
     WEATHERS.includes(p.weather as Weather),
-  hello: (p) => isId(p.from) && isId(p.to) && isChunkKey(p.chunk) && isInterest(p.interest) && (p.device === undefined || isDeviceId(p.device)),
+  hello: (p) => isId(p.from) && isId(p.to) && isChunkKey(p.chunk) && isInterest(p.interest) && (p.device === undefined || isDeviceId(p.device)) &&
+    (p.protocolVersion === undefined || (Number.isSafeInteger(p.protocolVersion) && (p.protocolVersion as number) >= 0 && (p.protocolVersion as number) <= 1_000_000)),
   interest: (p) => isChunkKey(p.chunk) && isInterest(p.interest),
   portal_jump: (p, s) => isActorOf(p.actorId, s) && isChunkKey(p.to),
   actor_leave: (p, s) => isActorOf(p.actorId, s),
@@ -595,7 +599,7 @@ const TELEPORT_RADIUS_M = 10;
 const TELEPORT_WINDOW_MS = 5_000;
 
 export const createMovementValidator = (now: () => number = Date.now) => {
-  const last = new Map<string, { x: number; z: number; at: number }>();
+  const last = new Map<string, { x: number; z: number; at: number; downed: boolean }>();
   const teleports = new Map<string, { x: number; z: number; until: number }>();
   return {
     accept: (actorId: string, pos: Vec3, motion?: { downed?: boolean; sprinting?: boolean; canSprint?: boolean }): boolean => {
@@ -603,17 +607,24 @@ export const createMovementValidator = (now: () => number = Date.now) => {
       const prev = last.get(actorId);
       if (prev) {
         const moved = Math.hypot(pos.x - prev.x, pos.z - prev.z);
-        if (motion?.downed && moved > 0.45) return false;
-        const sprintCap = motion?.sprinting && motion.canSprint === false;
-        const cap = sprintCap ? MAX_ALLOWED_SPEED * 1.15 : MAX_SPEED;
-        const reach = (cap * (t - prev.at)) / 1000 + JITTER_SLACK_M;
-        const portal = teleports.get(actorId);
-        const isArriving =
-          !!portal && t < portal.until && Math.hypot(pos.x - portal.x, pos.z - portal.z) < TELEPORT_RADIUS_M;
-        if (moved > reach && !isArriving) return false;
-        if (isArriving) teleports.delete(actorId);
+        // Falling down may slide the avatar once (sprint momentum / knockdown displacement).
+        // Every later downed frame is frozen again, while the fall itself is accepted and
+        // becomes the new baseline so recovery/downed idle packets never count as speed cheats.
+        const firstDownFrame = !!motion?.downed && !prev.downed;
+        if (motion?.downed) {
+          if (!firstDownFrame && moved > 0.45) return false;
+        } else if (!firstDownFrame) {
+          const sprintCap = motion?.sprinting && motion.canSprint === false;
+          const cap = sprintCap ? MAX_ALLOWED_SPEED * 1.15 : MAX_SPEED;
+          const reach = (cap * (t - prev.at)) / 1000 + JITTER_SLACK_M;
+          const portal = teleports.get(actorId);
+          const isArriving =
+            !!portal && t < portal.until && Math.hypot(pos.x - portal.x, pos.z - portal.z) < TELEPORT_RADIUS_M;
+          if (moved > reach && !isArriving) return false;
+          if (isArriving) teleports.delete(actorId);
+        }
       }
-      last.set(actorId, { x: pos.x, z: pos.z, at: t });
+      last.set(actorId, { x: pos.x, z: pos.z, at: t, downed: !!motion?.downed });
       return true;
     },
     allowTeleport: (actorId: string, dest: Pick<Vec3, 'x' | 'z'>) =>

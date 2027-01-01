@@ -41,6 +41,13 @@ import { ResonanceBell } from './ResonanceBell';
 import { SIGN_H, SIGN_W, signTexture } from './signTexture';
 import { createTextSprite, NAME_STYLE } from './textSprite';
 import { t } from '../i18n';
+import {
+  ARTIFACT_WEAR_COLORS,
+  artifactShadowRule,
+  labelHeightForPrefab,
+  wearTierFor,
+} from './artifactVisuals';
+import { SelectionRing } from './SelectionRing';
 
 /**
  * P5 single props/furniture renderer (replaces PlacedPropsLayer + UnifiedPropsLayer).
@@ -55,18 +62,18 @@ import { t } from '../i18n';
 
 /** 衰变是时间的函数，需要定时重新取样；多数时候外观没有变化，不会触发渲染 */
 const SAMPLE_MS = 400;
-const LABEL_Y: Partial<Record<PlacedProp['prefabId'], number>> = { signpost: 1.95, stall: 3.1, lighthouse: 6.4, knowledge_pavilion: 3.95, portal_gate: 3.05, sculpture: 3.8 };
-
 const place = (geometry: THREE.BufferGeometry, { rotY, pos }: PlacedProp) =>
   geometry.rotateY(rotY).translate(pos.x, pos.y + heightAt(pos.x, pos.z), pos.z);
-const shapeOf = (p: PlacedProp) => place(buildPrefab(p.prefabId, p.colorHex), p);
+const isLampOff = (p: Pick<PlacedProp, 'prefabId' | 'activityKind'>): boolean =>
+  p.prefabId === 'lamp' && p.activityKind === 'off';
+const shapeOf = (p: PlacedProp) => place(buildPrefab(p.prefabId, isLampOff(p) ? '#3b403d' : p.colorHex), p);
 
 const PropLabel = ({ staged: { prop, look } }: { staged: StagedProp }) => {
   const label = useMemo(() => createTextSprite(NAME_STYLE), []);
   useEffect(() => () => label.dispose(), [label]);
   label.set(look === 'blueprint' ? t('{0}（待共鸣）', prop.label || PREFABS[prop.prefabId].name) : prop.label ?? '');
   label.setOpacity(look === 'phantom' ? 0.45 : 1);
-  return <primitive object={label.sprite} position={[prop.pos.x, (LABEL_Y[prop.prefabId] ?? 1.6) + heightAt(prop.pos.x, prop.pos.z), prop.pos.z]} />;
+  return <primitive object={label.sprite} position={[prop.pos.x, labelHeightForPrefab(prop.prefabId) + heightAt(prop.pos.x, prop.pos.z), prop.pos.z]} />;
 };
 
 /** 告示牌正文直接画在牌面上，两面都能读 */
@@ -109,6 +116,7 @@ const buildLayers = (props: StagedProp[]) => {
   return {
     solid: mergeParts(solid.map(({ prop, wear }) => weather(shapeOf(prop), wear, seedOf(prop.id)))),
     glow: mergeParts(solid.flatMap(({ prop }) => {
+      if (isLampOff(prop)) return [];
       const bulb = BULBS[prop.prefabId];
       return bulb ? [place(blob(bulb.radius, '#ffd98a', { at: [0, bulb.y, 0] }), prop)] : [];
     })),
@@ -156,6 +164,7 @@ const BuildGhost = () => {
   const buildMicroSpec = useTownStore((s) => s.buildMicroSpec);
   const buildRotY = useTownStore((s) => s.buildRotY);
   const buildMaterial = useTownStore((s) => s.buildMaterial);
+  const buildColor = useTownStore((s) => s.buildColor);
   const mesh = useRef<THREE.Mesh>(null);
   const edge = useRef<THREE.LineSegments>(null);
   const catalogGroup = useRef<THREE.Group>(null);
@@ -171,8 +180,8 @@ const BuildGhost = () => {
       ? new THREE.TorusGeometry(0.9, 0.06, 6, 24).rotateX(Math.PI / 2).translate(0, 0.15, 0)
       : tool === 'voxel'
         ? new THREE.BoxGeometry(1.01, 1.01, 1.01)
-        : buildPrefab(tool, PREFABS[tool].defaultColor)),
-    [tool],
+        : buildPrefab(tool, buildColor)),
+    [tool, buildColor],
   );
   useEffect(() => () => geometry.dispose(), [geometry]);
 
@@ -321,9 +330,9 @@ const FountainLifeLocal = ({ lastWishAt }: { lastWishAt: number }) => {
   );
 };
 
-const PROP_WEAR_FULL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#ffffff' });
-const PROP_WEAR_WORN = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#c8b8a4' });
-const PROP_WEAR_CRIT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#6a5848' });
+const PROP_WEAR_FULL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: ARTIFACT_WEAR_COLORS[0] });
+const PROP_WEAR_WORN = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: ARTIFACT_WEAR_COLORS[1] });
+const PROP_WEAR_CRIT = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: ARTIFACT_WEAR_COLORS[2] });
 const LAMP_BULB_GEO = new THREE.SphereGeometry(0.17, 10, 8);
 const LAMP_BULB_MAT = new THREE.MeshBasicMaterial({ color: '#ffe2ab', toneMapped: false });
 
@@ -355,8 +364,7 @@ const propGeometryOf = (kind: string, cacheKey: string): PropGeometry => {
 };
 const wearTierOf = (artifact: SemanticArtifact): number => {
   const physics = resolveArtifactPhysics(artifact);
-  const wear = physics.durability / Math.max(1, physics.maxDurability);
-  return wear < 0.35 ? 2 : wear < 0.7 ? 1 : 0;
+  return wearTierFor(physics.durability, physics.maxDurability);
 };
 const wearMaterial = (tier: number): THREE.MeshStandardMaterial => (tier === 2 ? PROP_WEAR_CRIT : tier === 1 ? PROP_WEAR_WORN : PROP_WEAR_FULL);
 
@@ -393,6 +401,8 @@ BatchedProps.displayName = 'BatchedProps';
 const INDIVIDUAL_PROP_KINDS = new Set(['fountain', 'bell']);
 
 const PropMesh = memo(({ artifact }: { artifact: SemanticArtifact }) => {
+  const [hovered, setHovered] = useState(false);
+  const isSelected = useTownStore((s) => s.inspectedArtifactId === artifact.artifactId);
   const kind = artifact.propKind ?? '';
   const x = artifact.pos?.x ?? 0;
   const z = artifact.pos?.z ?? 0;
@@ -412,13 +422,15 @@ const PropMesh = memo(({ artifact }: { artifact: SemanticArtifact }) => {
       ref={groupRef}
       position={[x, y, z]}
       rotation={[0, rot, 0]}
+      onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
+      onPointerOut={() => setHovered(false)}
       onClick={(e) => {
         if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
         e.stopPropagation();
         patchInspect(artifact);
       }}
     >
-      <mesh geometry={geometry} material={material} castShadow={kind !== 'fence'} receiveShadow dispose={null} />
+      <mesh geometry={geometry} material={material} {...artifactShadowRule(artifact)} dispose={null} />
       {glowGeo && <mesh geometry={glowGeo} material={glowMaterial} dispose={null} />}
       {kind === 'lamp' && !lampOff && (
         <mesh position={[0, 3.05, 0]}>
@@ -433,6 +445,7 @@ const PropMesh = memo(({ artifact }: { artifact: SemanticArtifact }) => {
         </>
       )}
       {kind === 'bell' && <ResonanceBell x={0} z={0} />}
+      <SelectionRing radius={Math.max(0.55, artifact.physics?.footprintRadiusM ?? 0.8)} selected={isSelected} hovered={hovered} />
     </group>
   );
 });
@@ -440,6 +453,45 @@ PropMesh.displayName = 'PropMesh';
 
 const isPrefabBacked = (artifact: SemanticArtifact): boolean =>
   !!artifact.propKind && Object.prototype.hasOwnProperty.call(PREFABS, artifact.propKind);
+
+/** Prefabs in transit leave the merged chunk batch and use the shared lift/haul animation. */
+const HauledPrefabMesh = memo(({ artifact, row }: { artifact: SemanticArtifact; row: PlacedProp }) => {
+  const [hovered, setHovered] = useState(false);
+  const isSelected = useTownStore((s) => s.inspectedArtifactId === artifact.artifactId);
+  const groupRef = usePropHaulTransform(
+    artifact.artifactId, row.pos.x, row.pos.z, row.rotY, artifact.physics?.footprintRadiusM ?? 0.85,
+  );
+  const geometry = useMemo(
+    () => buildPrefab(row.prefabId, isLampOff(row) ? '#3b403d' : row.colorHex),
+    [row.prefabId, row.colorHex, row.activityKind],
+  );
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  const material = wearMaterial(wearTierOf(artifact));
+  return (
+    <group
+      ref={groupRef}
+      position={[row.pos.x, heightAt(row.pos.x, row.pos.z), row.pos.z]}
+      rotation={[0, row.rotY, 0]}
+      onPointerOver={(e) => { e.stopPropagation(); setHovered(true); }}
+      onPointerOut={() => setHovered(false)}
+      onClick={(e) => {
+        if (useTownStore.getState().cameraMode !== '2.5d' || !allowWorldClick(e)) return;
+        e.stopPropagation();
+        patchInspect(artifact);
+      }}
+    >
+      <mesh geometry={geometry} material={material} {...artifactShadowRule(artifact)} dispose={null} />
+      {row.prefabId === 'lamp' && !isLampOff(row) && (
+        <mesh position={[0, BULBS.lamp?.y ?? 3.02, 0]}>
+          <sphereGeometry args={[0.17, 10, 8]} />
+          <meshBasicMaterial color="#ffe2ab" toneMapped={false} />
+        </mesh>
+      )}
+      <SelectionRing radius={Math.max(0.55, artifact.physics?.footprintRadiusM ?? 0.85)} selected={isSelected} hovered={hovered} />
+    </group>
+  );
+});
+HauledPrefabMesh.displayName = 'HauledPrefabMesh';
 
 export const ArtifactPropsLayer = () => {
   const artifacts = useTownStore((s) => s.artifacts);
@@ -464,22 +516,25 @@ export const ArtifactPropsLayer = () => {
 
   // Activation/witness overlays for ritual blueprints come from the pure derived PlacedProp view.
   const overlayById = useMemo(() => new Map(derivedProps.map((p) => [p.id, p])), [derivedProps]);
-  const placedRows = useMemo(() => {
+  const { placedRows, hauledPrefabs } = useMemo(() => {
     const rows: PlacedProp[] = [];
+    const hauled: Array<{ artifact: SemanticArtifact; row: PlacedProp }> = [];
     for (const artifact of prefabArtifacts) {
       const row = artifactToPlacedProp(artifact);
       if (!row) continue;
       const overlay = overlayById.get(row.id);
-      rows.push(overlay ? {
+      const merged = overlay ? {
         ...row,
         activationState: overlay.activationState,
         requiredResonators: overlay.requiredResonators,
         lastWitnessedAt: overlay.lastWitnessedAt,
         witnessCount: overlay.witnessCount,
-      } : row);
+      } : row;
+      if (haulingSet.has(artifact.artifactId)) hauled.push({ artifact, row: merged });
+      else rows.push(merged);
     }
-    return rows;
-  }, [prefabArtifacts, overlayById]);
+    return { placedRows: rows, hauledPrefabs: hauled };
+  }, [prefabArtifacts, overlayById, haulingSet]);
   const stagedProps = useMemo(
     () => [...placedRows, ...portals.filter((a) => a.activationState === 'active' && visible.includes(a.targetChunk)).map(gateProp)],
     [placedRows, portals, visible],
@@ -562,6 +617,7 @@ export const ArtifactPropsLayer = () => {
     <>
       <BatchedProps batches={batches} />
       {individuals.map((artifact) => <PropMesh key={artifact.artifactId} artifact={artifact} />)}
+      {hauledPrefabs.map(({ artifact, row }) => <HauledPrefabMesh key={artifact.artifactId} artifact={artifact} row={row} />)}
       {stages.map((stage) => <ChunkProps key={stage.chunk} stage={stage} />)}
       {isBuilding && <BuildGhost />}
     </>

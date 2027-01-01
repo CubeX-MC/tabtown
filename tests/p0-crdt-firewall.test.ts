@@ -5,16 +5,17 @@ import {
   createChunkFirewall,
   createSigner,
   generateSecretKeyHex,
-  type PlacedProp,
+  type PortalAnchor,
 } from '../packages/core/src/index';
 import { verifyChunkUpdateOnce } from './helpers';
 
-const makeProp = (creator: string, index: number): PlacedProp => ({
-  id: `p0-prop-${index}`,
-  prefabId: 'bench',
-  colorHex: '#a8683f',
-  pos: { x: 2, y: 0, z: 2 },
-  rotY: 0,
+const makeProp = (creator: string, index: number): PortalAnchor => ({
+  id: `p0-portal-${index}`,
+  label: `Gate ${index}`,
+  sourceChunk: '1_0',
+  sourcePos: { x: 36, y: 0, z: 2 + index * 0.01 },
+  targetChunk: '0_0',
+  targetPos: { x: 10 + index * 0.01, y: 0, z: 10 },
   creatorPeerId: creator,
   createdAt: 1000 + index,
 });
@@ -29,11 +30,11 @@ describe('P0.1 inbound CRDT firewall', () => {
     const live = new Y.Doc();
     const incoming = new Y.Doc();
     const prop = makeProp(author.peerId, 1);
-    incoming.getMap('props').set(prop.id, author.sign(prop));
+    incoming.getMap('portals').set(prop.id, author.sign(prop));
 
     const verdict = verifyChunkUpdateOnce(live, encodeDoc(incoming));
     expect(verdict).toMatchObject({ ok: true, changed: 1 });
-    expect(live.getMap('props').size).toBe(1);
+    expect(live.getMap('portals').size).toBe(1);
     live.destroy();
     incoming.destroy();
   });
@@ -47,21 +48,21 @@ describe('P0.1 inbound CRDT firewall', () => {
     const signed = author.sign(prop);
     const forged = { ...signed, payload: { ...prop, colorHex: '#000000' } };
     const forgedDoc = new Y.Doc();
-    forgedDoc.getMap('props').set(prop.id, forged);
+    forgedDoc.getMap('portals').set(prop.id, forged);
     expect(verifyChunkUpdateOnce(live, encodeDoc(forgedDoc))).toMatchObject({ ok: false, reason: 'signature' });
-    expect(live.getMap('props').size).toBe(0);
+    expect(live.getMap('portals').size).toBe(0);
 
-    const malformed = { ...prop, id: 'p0-malformed', prefabId: 'not_a_real_prefab' };
+    const malformed = { ...prop, id: 'p0-malformed', sourceChunk: 'not_a_chunk' };
     const malformedDoc = new Y.Doc();
-    malformedDoc.getMap('props').set(malformed.id, author.sign(malformed));
+    malformedDoc.getMap('portals').set(malformed.id, author.sign(malformed));
     expect(verifyChunkUpdateOnce(live, encodeDoc(malformedDoc))).toMatchObject({ ok: false, reason: 'shape' });
-    expect(live.getMap('props').size).toBe(0);
+    expect(live.getMap('portals').size).toBe(0);
 
     const wrongAuthor = attacker.sign(prop);
     const wrongAuthorDoc = new Y.Doc();
-    wrongAuthorDoc.getMap('props').set(prop.id, wrongAuthor);
+    wrongAuthorDoc.getMap('portals').set(prop.id, wrongAuthor);
     expect(verifyChunkUpdateOnce(live, encodeDoc(wrongAuthorDoc))).toMatchObject({ ok: false, reason: 'author' });
-    expect(live.getMap('props').size).toBe(0);
+    expect(live.getMap('portals').size).toBe(0);
 
     forgedDoc.destroy();
     malformedDoc.destroy();
@@ -73,21 +74,21 @@ describe('P0.1 inbound CRDT firewall', () => {
     const author = createSigner(generateSecretKeyHex());
     const live = new Y.Doc();
     const good = author.sign(makeProp(author.peerId, 3));
-    const badProp = { ...makeProp(author.peerId, 4), colorHex: 'red' };
+    const badProp = { ...makeProp(author.peerId, 4), sourceChunk: 'not_a_chunk' };
     const batch = new Y.Doc();
-    batch.getMap('props').set(good.payload.id, good);
-    batch.getMap('props').set(badProp.id, author.sign(badProp));
+    batch.getMap('portals').set(good.payload.id, good);
+    batch.getMap('portals').set(badProp.id, author.sign(badProp));
 
     expect(verifyChunkUpdateOnce(live, encodeDoc(batch))).toMatchObject({ ok: false, reason: 'shape', changed: 0 });
-    expect(live.getMap('props').size).toBe(0);
-    expect(live.getMap('props').has(good.payload.id)).toBe(false);
-    expect(live.getMap('props').has(badProp.id)).toBe(false);
+    expect(live.getMap('portals').size).toBe(0);
+    expect(live.getMap('portals').has(good.payload.id)).toBe(false);
+    expect(live.getMap('portals').has(badProp.id)).toBe(false);
 
     const raw = new Y.Doc();
-    raw.getMap('props').set('raw', makeProp(author.peerId, 5));
+    raw.getMap('portals').set('raw', makeProp(author.peerId, 5));
     expect(verifyChunkUpdateOnce(live, encodeDoc(raw))).toMatchObject({ ok: false, reason: 'unsigned' });
-    expect(live.getMap('props').size).toBe(0);
-    expect(live.getMap('props').has('raw')).toBe(false);
+    expect(live.getMap('portals').size).toBe(0);
+    expect(live.getMap('portals').has('raw')).toBe(false);
     batch.destroy();
     raw.destroy();
     live.destroy();
@@ -97,14 +98,14 @@ describe('P0.1 inbound CRDT firewall', () => {
     const author = createSigner(generateSecretKeyHex());
     const live = new Y.Doc();
     const tooMany = new Y.Doc();
-    for (let i = 0; i <= COLLECTION_LIMITS.props.maxPerAuthor; i += 1) {
+    for (let i = 0; i <= COLLECTION_LIMITS.portals.maxPerAuthor; i += 1) {
       const prop = makeProp(author.peerId, 10 + i);
-      tooMany.getMap('props').set(prop.id, author.sign(prop));
+      tooMany.getMap('portals').set(prop.id, author.sign(prop));
     }
-    expect(verifyChunkUpdateOnce(live, encodeDoc(tooMany))).toMatchObject({ ok: true, changed: COLLECTION_LIMITS.props.maxPerAuthor + 1 });
-    expect(live.getMap('props').size).toBe(COLLECTION_LIMITS.props.maxPerAuthor + 1);
+    expect(verifyChunkUpdateOnce(live, encodeDoc(tooMany))).toMatchObject({ ok: true, changed: COLLECTION_LIMITS.portals.maxPerAuthor + 1 });
+    expect(live.getMap('portals').size).toBe(COLLECTION_LIMITS.portals.maxPerAuthor + 1);
     // The stored envelopes are the sender's original objects, not rewritten copies.
-    for (const [key, raw] of live.getMap('props').entries()) {
+    for (const [key, raw] of live.getMap('portals').entries()) {
       expect((raw as { senderPeerId: string }).senderPeerId).toBe(author.peerId);
       expect((raw as { payload: { id: string } }).payload.id).toBe(key);
     }
@@ -131,13 +132,13 @@ describe('P0.1 inbound CRDT firewall', () => {
     // Keep one Y.Doc producer so later overwrites are deterministic Yjs updates
     // relative to the seed value (not a conflicting fresh-client item).
     const existingDoc = new Y.Doc();
-    existingDoc.getMap('props').set(base.id, author.sign(base));
+    existingDoc.getMap('portals').set(base.id, author.sign(base));
     Y.applyUpdate(live, encodeDoc(existingDoc), 'seed');
     const firewall = createChunkFirewall(live);
 
     const first = makeProp(author.peerId, 21);
     const firstDoc = new Y.Doc();
-    firstDoc.getMap('props').set(first.id, author.sign(first));
+    firstDoc.getMap('portals').set(first.id, author.sign(first));
     expect(firewall.verify(encodeDoc(firstDoc), { origin: 'remote-first' })).toMatchObject({ ok: true, changed: 1 });
     expect(firewall.isDirty).toBe(false);
     const shadowRef = firewall.shadowDoc;
@@ -145,27 +146,27 @@ describe('P0.1 inbound CRDT firewall', () => {
     // A local write is mirrored incrementally through the liveDoc update listener.
     const localProp = makeProp(author.peerId, 22);
     const localDoc = new Y.Doc();
-    localDoc.getMap('props').set(localProp.id, author.sign(localProp));
+    localDoc.getMap('portals').set(localProp.id, author.sign(localProp));
     Y.applyUpdate(live, encodeDoc(localDoc), 'local-write');
     expect(firewall.shadowDoc).toBe(shadowRef);
-    expect(firewall.shadowDoc.getMap('props').get(localProp.id)).toBeDefined();
+    expect(firewall.shadowDoc.getMap('portals').get(localProp.id)).toBeDefined();
 
     // Overwriting the existing key (not adding a new key) must still be observed and verified.
     const overwrite = { ...base, label: 'remote-version' };
     const overwriteEnv = author.sign(overwrite);
-    existingDoc.getMap('props').set(base.id, overwriteEnv);
+    existingDoc.getMap('portals').set(base.id, overwriteEnv);
     expect(firewall.verify(encodeDoc(existingDoc), { origin: 'remote-overwrite' })).toMatchObject({ ok: true, changed: 1 });
     expect(firewall.shadowDoc).toBe(shadowRef);
-    expect((live.getMap('props').get(base.id) as { payload: { label?: string } }).payload.label).toBe('remote-version');
+    expect((live.getMap('portals').get(base.id) as { payload: { label?: string } }).payload.label).toBe('remote-version');
 
     // The same overwrite path with a tampered signature is captured and blocked.
     const tampered = { ...overwriteEnv, payload: { ...overwrite, label: 'forged-version' } };
-    existingDoc.getMap('props').set(base.id, tampered);
+    existingDoc.getMap('portals').set(base.id, tampered);
     expect(firewall.verify(encodeDoc(existingDoc), { origin: 'remote-tampered' })).toMatchObject({
       ok: false,
       reason: 'signature',
     });
-    expect((live.getMap('props').get(base.id) as { payload: { label?: string } }).payload.label).toBe('remote-version');
+    expect((live.getMap('portals').get(base.id) as { payload: { label?: string } }).payload.label).toBe('remote-version');
     expect(firewall.isDirty).toBe(true);
 
     firewall.destroy();
@@ -180,36 +181,36 @@ describe('P0.1 inbound CRDT firewall', () => {
     const live = new Y.Doc();
     const seedDoc = new Y.Doc();
     const seed = makeProp(author.peerId, 30);
-    seedDoc.getMap('props').set(seed.id, author.sign(seed));
+    seedDoc.getMap('portals').set(seed.id, author.sign(seed));
     Y.applyUpdate(live, encodeDoc(seedDoc), 'seed');
     const firewall = createChunkFirewall(live);
 
     const good = makeProp(author.peerId, 31);
     const goodDoc = new Y.Doc();
-    goodDoc.getMap('props').set(good.id, author.sign(good));
+    goodDoc.getMap('portals').set(good.id, author.sign(good));
     expect(firewall.verify(encodeDoc(goodDoc), { origin: 'remote-good-1' })).toMatchObject({ ok: true, changed: 1 });
 
     const evil = makeProp(author.peerId, 32);
     const evilEnv = author.sign(evil);
     const forged = { ...evilEnv, payload: { ...evil, label: 'forged' } };
     const evilDoc = new Y.Doc();
-    evilDoc.getMap('props').set(evil.id, forged);
+    evilDoc.getMap('portals').set(evil.id, forged);
     expect(firewall.verify(encodeDoc(evilDoc), { origin: 'remote-evil' })).toMatchObject({
       ok: false,
       reason: 'signature',
     });
     expect(firewall.isDirty).toBe(true);
-    expect(live.getMap('props').has(evil.id)).toBe(false);
+    expect(live.getMap('portals').has(evil.id)).toBe(false);
 
     const next = makeProp(author.peerId, 33);
     const nextDoc = new Y.Doc();
-    nextDoc.getMap('props').set(next.id, author.sign(next));
+    nextDoc.getMap('portals').set(next.id, author.sign(next));
     expect(firewall.verify(encodeDoc(nextDoc), { origin: 'remote-good-2' })).toMatchObject({ ok: true, changed: 1 });
     expect(firewall.isDirty).toBe(false);
-    expect(live.getMap('props').get(next.id)).toBeDefined();
-    expect(live.getMap('props').has(evil.id)).toBe(false);
-    expect(firewall.shadowDoc.getMap('props').has(evil.id)).toBe(false);
-    expect(firewall.shadowDoc.getMap('props').has(next.id)).toBe(true);
+    expect(live.getMap('portals').get(next.id)).toBeDefined();
+    expect(live.getMap('portals').has(evil.id)).toBe(false);
+    expect(firewall.shadowDoc.getMap('portals').has(evil.id)).toBe(false);
+    expect(firewall.shadowDoc.getMap('portals').has(next.id)).toBe(true);
 
     firewall.destroy();
     seedDoc.destroy();

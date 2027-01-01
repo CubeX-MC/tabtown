@@ -21,13 +21,13 @@ const flush = () => vi.advanceTimersByTimeAsync(0);
 const setup = async () => {
   const fast = { readyState: 'open', bufferedAmount: 0, send: vi.fn(), close: vi.fn(), onmessage: null as any };
   h.connection = { close: vi.fn(), createDataChannel: vi.fn(() => fast) }; h.sent = [];
-  const handlers = { onLinkUp: vi.fn(), onLinkDown: vi.fn(), onInterest: vi.fn(), onTransform: vi.fn(), onEvent: vi.fn(), onPulse: vi.fn() } satisfies TransportHandlers;
+  const handlers = { onLinkUp: vi.fn(), onLinkDown: vi.fn(), onInterest: vi.fn(), onTransform: vi.fn(), onEvent: vi.fn(), onPulse: vi.fn(), onProtocolMismatch: vi.fn() } satisfies TransportHandlers;
   const me = newSigner(); const peer = newSigner();
   const t = createTransport({ nostr: [], torrent: [], mqtt: [], stun: ['stun:a'], turn: [], turnEndpoint: '' }, me, handlers);
   const receive = (raw: unknown) => h.message(raw, { peerId: 't1' });
   const from = (p: LinkPayload) => receive(peer.sign(p));
   h.join({ peerId: 't1' }); await flush();
-  const hello = () => from({ type: 'hello', from: 't1', to: 'me', chunk: '0_0', interest: ['0_0'] });
+  const hello = () => from({ type: 'hello', from: 't1', to: 'me', chunk: '0_0', interest: ['0_0'], protocolVersion: 2 });
   const packet = { type: 'transform', actorId: actorIdFor(peer.peerId, 'self'), ownerPeerId: peer.peerId, kind: 'human', displayName: '乙', avatarSeed: 1, pos: { x: 0, y: 0, z: 0 }, rotY: 0, anim: 'idle', ts: 1 } as const;
   return { t, handlers, peer, receive, from, hello, fast, packet };
 };
@@ -37,12 +37,23 @@ afterEach(() => vi.useRealTimers());
 describe('传输层', () => {
   test('快速通道为无序不重传，hello 后才算连通', async () => {
     const x = await setup();
+    expect((h.sent.at(-1) as { d: { payload: { protocolVersion?: number } } }).d.payload.protocolVersion).toBe(2);
     expect(h.connection.createDataChannel).toHaveBeenCalledWith('fast', expect.objectContaining({ ordered: false, maxRetransmits: 0, negotiated: true }));
     x.fast.onmessage({ data: JSON.stringify(x.packet) }); expect(x.handlers.onTransform).not.toHaveBeenCalled();
     x.hello(); expect(x.t.links()).toHaveLength(1); expect(x.t.linkOf(x.peer.peerId)).toBeDefined(); expect(x.t.stats().directPeers).toBe(1); await x.t.close();
   });
+  test('协议版本不一致时拒绝握手、提示回调并关闭连接', async () => {
+    const x = await setup();
+    h.sent = [];
+    x.from({ type: 'hello', from: 't1', to: 'me', chunk: '0_0', interest: ['0_0'], protocolVersion: 1 });
+    expect(x.handlers.onProtocolMismatch).toHaveBeenCalledWith(expect.objectContaining({ tid: 't1' }), 1);
+    expect(x.t.links()).toHaveLength(0);
+    expect(h.connection.close).toHaveBeenCalled();
+    expect((h.sent.at(-1) as { d: { payload: { protocolVersion?: number } } }).d.payload.protocolVersion).toBe(2);
+    await x.t.close();
+  });
   test('签给别条连接的 hello 不能在此重放', async () => {
-    const x = await setup(); x.from({ type: 'hello', from: 'other', to: 'me', chunk: '0_0', interest: [] });
+    const x = await setup(); x.from({ type: 'hello', from: 'other', to: 'me', chunk: '0_0', interest: [], protocolVersion: 2 });
     expect(x.t.links()).toHaveLength(0); expect(x.t.stats().rejected.sender).toBe(1); await x.t.close();
   });
   test('事件、兴趣与瞬态包分发；坏包计入拒绝', async () => {
@@ -57,6 +68,22 @@ describe('传输层', () => {
   test('违规过多断开连接', async () => {
     const x = await setup(); x.hello(); for (let i = 0; i < 50; i += 1) x.receive(null);
     expect(h.connection.close).toHaveBeenCalled(); await x.t.close();
+  });
+  test('速度违规不计入断线阈值，非速度违规计数会随时间衰减', async () => {
+    const x = await setup(); x.hello();
+    const link = x.t.links()[0]!;
+    for (let i = 0; i < 80; i += 1) x.t.reportViolation(link, 'speed');
+    expect(link.violations).toBe(0);
+    expect(x.t.stats().rejected.speed).toBe(80);
+    expect(h.connection.close).not.toHaveBeenCalled();
+    for (let i = 0; i < 49; i += 1) x.t.reportViolation(link, 'shape');
+    expect(link.violations).toBe(49);
+    // 30 seconds decays 3 points before the next violation lands.
+    await vi.advanceTimersByTimeAsync(30_000);
+    x.t.reportViolation(link, 'shape');
+    expect(link.violations).toBe(47);
+    expect(h.connection.close).not.toHaveBeenCalled();
+    await x.t.close();
   });
   test('广播、瞬态发送与 hello 补发', async () => {
     const x = await setup(); x.hello(); h.sent = [];
@@ -85,7 +112,7 @@ describe('传输层', () => {
 
 describe('同一身份的多台设备', () => {
   const twoDevices = async () => {
-    const x = await setup(); const greet = (tid: string, device?: string) => h.message(x.peer.sign({ type: 'hello', from: tid, to: 'me', chunk: '0_0', interest: [], ...(device && { device }) }), { peerId: tid });
+    const x = await setup(); const greet = (tid: string, device?: string) => h.message(x.peer.sign({ type: 'hello', from: tid, to: 'me', chunk: '0_0', interest: [], protocolVersion: 2, ...(device && { device }) }), { peerId: tid });
     const join = async (tid: string, device?: string) => { h.join({ peerId: tid }); await flush(); greet(tid, device); };
     greet('t1', 'aaaaaa'); await join('t2', 'bbbbbb'); return { ...x, join };
   };

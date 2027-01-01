@@ -40,6 +40,7 @@ const seed = (
     parentKind: 'chunk_ground',
     parentId: chunk,
     pos: { x, y: 0, z },
+    originPos: { x, y: 0, z },
     creatorPeerId: SYSTEM,
     holderPeerId: SYSTEM,
     stateText: name.slice(0, 120),

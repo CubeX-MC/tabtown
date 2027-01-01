@@ -39,6 +39,7 @@ import { isEnvelopeShape } from '../crypto/signing';
 
 import { createCoalescedScheduler } from './syncCoalesce';
 import { cachedSeedArtifacts } from '../world/seedCache';
+import { isLegacyV1DatabaseName } from './legacyCleanup';
 
 const REFRESH_DEBOUNCE_MS = 64;
 const EMPTY_UPDATE_BYTES = 2;
@@ -988,9 +989,15 @@ export type YjsWorld = ReturnType<typeof createYjsWorld>;
 /** 清空本机保存的世界副本；传 roomId 仅清除该房间，不传清除全部本地区块 */
 export const wipeLocalWorld = async (roomId?: string): Promise<void> => {
   const databases = await indexedDB.databases();
+  const legacyPrefix = roomId !== undefined ? chunkDbPrefix(roomId).replace(/^town-v2/, 'town-v1') : null;
   const names = databases
     .map((d) => d.name ?? '')
-    .filter((n) => (roomId !== undefined ? n.startsWith(chunkDbPrefix(roomId)) : n.startsWith(DB_PREFIX) || n.startsWith(ROOM_DB_PREFIX)));
+    .filter((n) => {
+      if (roomId !== undefined) {
+        return n.startsWith(chunkDbPrefix(roomId)) || Boolean(legacyPrefix && n.startsWith(legacyPrefix));
+      }
+      return n.startsWith(DB_PREFIX) || n.startsWith(ROOM_DB_PREFIX) || isLegacyV1DatabaseName(n);
+    });
   await Promise.all(
     names.map((name) => new Promise<void>((resolve, reject) => {
       const req = indexedDB.deleteDatabase(name);

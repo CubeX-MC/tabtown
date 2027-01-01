@@ -113,14 +113,14 @@ describe('身体', () => {
     expect(self.pose).toBe('none');
   });
 
-  test('坐下贴在座位上，起身站到前面', () => {
+  test('坐下贴在座位上，起身优先站到身后安全落点', () => {
     const { self, body } = makeBody();
     body.sitOn({ x: 3, z: 26, rotY: 0 });
     run(body, 0.2);
     expect(self).toMatchObject({ pose: 'sit', pos: { x: 3, z: 26 } });
     expect(body.isSeated()).toBe(true);
     body.rise();
-    expect(self.pos.z).toBeCloseTo(26.7);
+    expect(self.pos.z).toBeCloseTo(25.3);
   });
 
   test('点地面走过去；传送后清空动作', () => {

@@ -22,6 +22,7 @@ export interface TransportHandlers {
   onTransform: (packet: EphemeralTransformPacket, link: AuthedLink) => void;
   onEvent: (env: SignedEnvelope<LinkPayload>, link: AuthedLink) => void;
   onPulse: (raw: string) => void;
+  onProtocolMismatch?: (link: AuthedLink, remoteVersion: number) => void;
 }
 
 export type NetworkStats = CoreNetworkStats;

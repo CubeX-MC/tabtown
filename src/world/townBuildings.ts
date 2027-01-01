@@ -2,6 +2,7 @@ import type { ArtifactAccessRule, ChunkKey, PeerId, SemanticArtifact } from '../
 import { chunkCenter, parseChunkKey, TOWN_SEED } from '../types/world';
 import { layoutOf, type LayoutItem } from './layout';
 import { choose, hashSeed, mulberry32 } from './random';
+import { BoundedLruCache, MAX_CHUNK_CACHE_ENTRIES } from './boundedCache';
 import { t } from '../i18n';
 
 /**
@@ -182,7 +183,7 @@ const buildMetaForItem = (
   };
 };
 
-const metaCache = new Map<ChunkKey, BuildingMeta[]>();
+const metaCache = new BoundedLruCache<ChunkKey, BuildingMeta[]>(MAX_CHUNK_CACHE_ENTRIES);
 
 /** 返回某区块内所有具名建筑及其外观与语义物件绑定（确定性缓存） */
 export const buildingsOfChunk = (chunk: ChunkKey): BuildingMeta[] => {

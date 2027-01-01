@@ -270,6 +270,7 @@ export interface TownState {
   inspectedArtifactId: string | null;
   mediaStationId: string | null;
   stationModalId: string | null;
+  containerModalId: string | null;
   activeHauls: HaulSession[];
   hiddenArtifactIds: string[];
   /** Unified removed set: destroyed/dismantled artifacts + locally hidden artifacts. */
@@ -429,6 +430,7 @@ export const useTownStore = create<TownState>(() => ({
   inspectedArtifactId: null,
   mediaStationId: null,
   stationModalId: null,
+  containerModalId: null,
   activeHauls: [],
   hiddenArtifactIds: [],
   removedArtifactIds: [],

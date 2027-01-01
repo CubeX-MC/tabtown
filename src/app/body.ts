@@ -3,6 +3,7 @@ import type { Pose } from '../state/pose';
 import { SPRINT_SPEED, WALK_SPEED } from '../types/world';
 import { computeMovementModifiers, defaultVitals, WEAK_HP, type ActorVitals } from '../../packages/core/src/protocol/vitals';
 import { floorAt, isHeadBlocked } from '../world/blockWalls';
+import { resolveCollisions } from '../world/layout';
 import { moveByDirection, type MoveTarget } from './movement';
 import { advance, type Walker } from './navigate';
 
@@ -17,6 +18,7 @@ const KNOCK_SPEED = 7;
 const KNOCK_LIFT = 4;
 const KNOCK_DECAY = 6;
 const STAND_UP_M = 0.7;
+const PLAYER_RADIUS = 0.45;
 const MOVED_M = 0.002;
 /** 起步有一瞬的加速，松手后滑出小半步，不再一格一格地启停 */
 const START_PACE = 0.3;
@@ -34,6 +36,22 @@ export interface SeatSpot {
   rotY: number;
   artifactId?: string;
 }
+
+/** Stand-up candidates in deterministic order: behind, left, right, then front (all relative to seat yaw). */
+export const standUpCandidates = (
+  pos: Pick<{ x: number; z: number }, 'x' | 'z'>,
+  rotY: number,
+  distM = STAND_UP_M,
+): Array<{ x: number; z: number }> => {
+  const sin = Math.sin(rotY);
+  const cos = Math.cos(rotY);
+  return [
+    { x: pos.x - sin * distM, z: pos.z - cos * distM },
+    { x: pos.x - cos * distM, z: pos.z + sin * distM },
+    { x: pos.x + cos * distM, z: pos.z - sin * distM },
+    { x: pos.x + sin * distM, z: pos.z + cos * distM },
+  ];
+};
 export interface MoveToOptions {
   targetId?: string;
   isTargetDestroyed?: () => boolean;
@@ -90,8 +108,19 @@ export const createBody = (
   /** 起身：从椅子上站到它前面 */
   const rise = () => {
     if (isSeated) {
-      self.pos.x += Math.sin(self.rotY) * STAND_UP_M;
-      self.pos.z += Math.cos(self.rotY) * STAND_UP_M;
+      const ignoreIds = seatedArtifactId ? new Set([seatedArtifactId]) : undefined;
+      const candidates = standUpCandidates(self.pos, self.rotY);
+      const free = candidates.find((candidate) => {
+        const resolved = resolveCollisions(
+          candidate.x, candidate.z, PLAYER_RADIUS, self.pos.y,
+          ignoreIds ? { ignoreIds } : undefined,
+        );
+        return Math.hypot(resolved.x - candidate.x, resolved.z - candidate.z) < 1e-3;
+      });
+      // Fallback to the old front spot only if every direction is blocked (avoids teleporting).
+      const spot = free ?? candidates[3]!;
+      self.pos.x = spot.x;
+      self.pos.z = spot.z;
     }
     held = 'none';
     isSeated = false;

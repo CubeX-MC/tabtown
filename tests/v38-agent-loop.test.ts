@@ -450,11 +450,11 @@ describe('TabTown v3.8 unified agent perception, action & memory loop', () => {
       activeHauls: [{ artifactId: 'piano', leaderId: A, helperCount: 0, x: 1, z: 1, rot: 0, massKg: 260, totalForce: 120, loadRatio: 1.2, strain01: 0.5, canMove: true, speedMultiplier: 0.5, hungerDrainPerMin: 4, dist: 1.4 }],
     });
 
-    // Prompt lines exercise all artifact flag branches (PLAYING, BURNING, OFF, HP, RELIC, 0_SEEDERS)
+    // Prompt lines exercise all artifact flag branches (PLAYING, BURNING, off, HP, RELIC, 0_SEEDERS)
     const msg = buildPrompt(me, [], { kind: 'reply', toName: 'X', prompt: 'hi', actionIndex: 0 });
     expect(msg[0]!.content).toContain('PLAYING');
     expect(msg[0]!.content).toContain('BURNING');
-    expect(msg[0]!.content).toContain('OFF');
+    expect(msg[0]!.content).toContain('off');
     expect(msg[0]!.content).toContain('0_SEEDERS');
 
     // Downed affordance short-circuit

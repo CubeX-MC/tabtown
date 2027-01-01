@@ -12,7 +12,7 @@ Canonical code sources:
 
 ## 1. Three-Channel Transport Boundary
 
-Both browsers and `tabtown-daemon` default to a single unified WebRTC P2P mesh (`--transport webrtc`, using `node-datachannel` in Node). Public Nostr relays, WebTorrent trackers, and MQTT brokers serve solely as multiplexed signaling discovery sources; `--transport relay` remains a daemon fallback.
+Both browsers and `tabtown-daemon` default to a single unified WebRTC P2P mesh (`--transport webrtc`, using `node-datachannel` in Node). Public Nostr relays, WebTorrent trackers, and MQTT brokers serve solely as multiplexed signaling discovery sources; `--transport relay` remains a daemon fallback. Signaling topics are namespaced `town-v2-*`, and the signed `hello` handshake carries `protocolVersion` (`PROTOCOL_VERSION = 2`); version-mismatched peers receive a refresh prompt and never join the mesh.
 
 | Channel | Reliability | Cadence | Permitted Payloads |
 | --- | --- | --- | --- |
@@ -20,7 +20,7 @@ Both browsers and `tabtown-daemon` default to a single unified WebRTC P2P mesh (
 | **B — Signed Events** | Reliable, Ed25519-signed | Event-driven | `chat`, `distress_call`, `sensory_sound`, `haul_pose` (`120 ms` ephemeral), `media_probe`/`have`/`want`/`chunk`, `ballot_*`, `checkpoint_publish`, `claim_*`, `trust_list`, `native_*` |
 | **C — Yjs CRDT** | State-vector anti-entropy | On mutation only | Signed envelopes in per-chunk `Y.Doc` maps (`notes`, `knowledge`, `log`, `portals`, `witness`, `activations`, `voxels`, `voxelTags`, `disputes`, `artifacts`, `artifactStates`, `groundItems`, `containers`, `incidents`, `crops`, `animals`, `relics`, `landmarks`, `nativeAgents`, `nativeSponsors`). The legacy `props` map is no longer read or written; see §5 for the clean-break details. |
 
-**Receiver-side verification (`packages/core/src/protocol/validator.ts`)**: Receivers independently reject invalid records by checking Ed25519 signature (via `verifyCrossSignedEnvelope`), clock bounds (`isFromFuture`), per-type rate limits (`RATE_RULES`), replay `seq` window, reach distance, speed cap (`createMovementValidator`), downed-actor movement freeze, and payload schema.
+**Receiver-side verification (`packages/core/src/protocol/validator.ts`)**: Receivers independently reject invalid records by checking Ed25519 signature (via `verifyCrossSignedEnvelope`), clock bounds (`isFromFuture`), per-type rate limits (`RATE_RULES`), replay `seq` window, reach distance, speed cap (`createMovementValidator`), downed-actor movement freeze (one falling displacement is allowed, then the reference freezes), and payload schema. Speed-class transport violations are diagnostic only and never consume the disconnect violation budget; other violation counts decay over time.
 
 ## 2. Cold/Hot Separation & Timestamp-Driven State
 
@@ -37,7 +37,7 @@ Both browsers and `tabtown-daemon` default to a single unified WebRTC P2P mesh (
 
 Introduced in `v3.9.6` so returning players never lose items, media relics, vitals, or location across reloads:
 - **Dual storage**: Writes both IndexedDB (`kvSet` via `src/crypto/idb.ts`) and a synchronous `localStorage` mirror (survives abrupt tab close / reload races). On load, `loadPlayerState()` picks the valid snapshot with the newer `savedAt`.
-- **Keying & schema**: Key format `tabtown-player-v1:<normalizedRoom>:<stableActorId>` with `schemaVersion: 1` (`PLAYER_STATE_VERSION`). Debounced saves run at `PLAYER_SAVE_DEBOUNCE_MS = 150`, with explicit `flushNow()` on visibility/unload hooks and `dispose()` on shutdown.
+- **Keying & schema**: Key format `tabtown-player-v2:<normalizedRoom>:<stableActorId>` with `schemaVersion: 1` (`PLAYER_STATE_VERSION`). Debounced saves run at `PLAYER_SAVE_DEBOUNCE_MS = 150`, with explicit `flushNow()` on visibility/unload hooks and `dispose()` on shutdown. Legacy `tabtown-player-v1:*`, old room KV rows and `town-v1-*` IndexedDB databases are removed silently at boot (`legacyCleanup.ts`) and never migrated.
 - **Hydration order**: `src/app/townClient.ts` calls `hydratePlayerState(stored.playerState ?? null, ...)` **before** any starter-pack/spawn initialization.
 - **Non-stackable relic protection**: `sanitizeItemSlot()` explicitly allowlists compact `MediaRelicMeta` fields (stripping unexpected bytes) and enforces `qty: 1` on non-stackable / `slot.relic` items.
 - **Offline vitals freeze**: `hydratePlayerState()` resets `lastVitalSyncAt = now` so offline elapsed time never starves or kills a returning player. Downed state persists cleanly with `downedReason`.
@@ -45,7 +45,7 @@ Introduced in `v3.9.6` so returning players never lose items, media relics, vita
 
 ## 4. Browser Media Store & `Local Vault` (`mediaBlobStore.ts`, `ArchiveMintModal.tsx`)
 
-- Stored in dedicated IndexedDB database **`tabtown-media-blobs`** (stores `blobs` and `blocked`).
+- Stored in dedicated IndexedDB database **`tabtown-media-blobs`** (version 2: stores `blobs`, `meta` and `blocked`). Opening while an old tab holds the v1 connection surfaces a "close old tabs" prompt immediately via `onblocked`, with a 3 s timeout rejection as fallback; legacy connections close themselves on `versionchange`.
 - Enforces `MAX_UNPINNED_BLOB_BYTES = 20 MB` LRU eviction on unpinned blobs; **pinned** blobs are exempt from eviction.
 - Local sovereignty: `block(cid)` deletes local bytes and records the CID in `blocked` so the node refuses to store or seed it.
 - **`Local Vault` tab (`ArchiveMintModal.tsx`)**: Lists locally pinned and cached blobs (`listMeta()`), showing CID prefix, size, format, and pin status, with one-click **Re-mint to Backpack** recovery (`handleRemint`) even if an original world relic copy was lost or hidden.
@@ -55,9 +55,9 @@ Introduced in `v3.9.6` so returning players never lose items, media relics, vita
 Chunk persistence IS room-scoped as of `v3.10`:
 - **Default / public main room** (`DEFAULT_ROOM_ID = 'town'`; `normalizeRoomId()` maps `undefined`, `''`, `'default'`, `'main'`, and `'town'` identically): **`town-v2-chunk-<chunk>`** (`DB_PREFIX`).
 - **Custom `?room=<id>` rooms**: sanitized (`[a-zA-Z0-9_-]`, max 48 chars) and namespaced to **`town-v2-room-<safeId>-chunk-<chunk>`** (`ROOM_DB_PREFIX`).
-- **Clean break**: v1 browser IndexedDB databases are never opened, so stale pre-P5 caches cannot leak legacy `props` records into the artifact track. Room-scoped KV keys use **`v2:<normalizedRoomId>:<base>`** (`roomStorageKey`) with no legacy bare-key fallback; output-claim redemption keys use `tabtown-v2-output-redeemed:<roomId>`.
+- **Clean break**: v1 browser IndexedDB databases are never opened for reads, and `cleanupLegacyV1Storage()` deletes legacy v1 databases/local keys silently so pre-P5 `props` records cannot leak into the artifact track. Room-scoped KV keys use **`v2:<normalizedRoomId>:<base>`** (`roomStorageKey`) with no legacy bare-key fallback; output-claim redemption keys use `tabtown-v2-output-redeemed:<roomId>`.
 - Both live docs (`createYjsWorld`) and cold-store access (`readCold`, `writeCold`, `listStoredChunks`) take `roomId` and route through `chunkDbName(chunk, roomId)`.
-- `wipeLocalWorld(roomId?)` clears only the targeted room when `roomId` is passed, or all `DB_PREFIX` / `ROOM_DB_PREFIX` chunk DBs when omitted.
+- `wipeLocalWorld(roomId?)` clears only the targeted room when `roomId` is passed, or all `DB_PREFIX` / `ROOM_DB_PREFIX` chunk DBs plus legacy `town-v1-*` databases when omitted.
 
 ## 6. Daemon Persistence (`daemon.ts`, `archiveStore.ts`)
 

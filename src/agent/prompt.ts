@@ -127,7 +127,7 @@ export const buildPrompt = (
         t('现在小镇时间 {0}，{1}。附近有：{2}。', me.timeLabel, me.weatherLabel, me.nearby.length && fenceWorldText('nearby', me.nearby.slice(0, 8).map((n) => n.name).join(t('、')), 120) || t('没有别人')),
         ...(me.vitalsLine ? [me.vitalsLine] : []),
         GROUNDING_RULE,
-        JSON.stringify(groundedObservation(me)),
+        JSON.stringify(groundedObservation(me, { includeArtifacts: false })),
         ...formatCorePerceptionExtras(me),
         ...(me.crops?.length ? [`Crops: ${me.crops.slice(0, 4).map(c => `${c.cropType} ${Math.round(c.progress01 * 100)}% ${c.dist.toFixed(1)}m`).join(', ')}`] : []),
         ...(me.knownLandmarks?.length ? [`Landmarks: ${me.knownLandmarks.slice(0, 8).map(l => `${l.name}(${l.id},${l.dist}m)`).join(', ')}`] : []),

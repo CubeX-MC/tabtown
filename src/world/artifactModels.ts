@@ -469,7 +469,7 @@ export const buildCampfireModel = (): SplitArtifactModel => {
   ]);
 };
 
-export const buildTableModel = (): SplitArtifactModel =>
+export const buildTableModel = (topHex = '#a67749'): SplitArtifactModel =>
   wrap([
     // Four tapered splayed legs
     cylinder(0.045, 0.058, 0.72, 6, '#6f4c32', { at: [-0.56, 0.36, -0.32], rot: [-0.04, 0, 0.04] }),
@@ -477,7 +477,7 @@ export const buildTableModel = (): SplitArtifactModel =>
     cylinder(0.045, 0.058, 0.72, 6, '#6f4c32', { at: [-0.56, 0.36, 0.32], rot: [0.04, 0, 0.04] }),
     cylinder(0.045, 0.058, 0.72, 6, '#6f4c32', { at: [0.56, 0.36, 0.32], rot: [0.04, 0, -0.04] }),
     // Beveled tabletop & table runner
-    box(1.44, 0.085, 0.9, '#a67749', { at: [0, 0.75, 0] }),
+    box(1.44, 0.085, 0.9, topHex, { at: [0, 0.75, 0] }),
     box(0.42, 0.022, 0.94, '#c86a52', { at: [0, 0.8, 0] }),
     // Cute ceramic teapot & teacup centerpiece
     pebble(0.1, 6, 4, '#f6eee0', { at: [0, 0.89, -0.04], scale: [1.1, 0.88, 1.1] }),
@@ -560,7 +560,8 @@ export const hasCatalogHeroModel = (catalogId?: string): boolean =>
   !!catalogId && HERO_CATALOG_IDS.has(catalogId);
 
 /** Lookup curated handcrafted model builder by catalogId / station kind; returns null for custom micro-sculpts. */
-export const buildCatalogHeroModel = (catalogId?: string): SplitArtifactModel | null => {
+export const buildCatalogHeroModel = (catalogId?: string, colorHex?: string): SplitArtifactModel | null => {
+  const tint = colorHex && /^#[0-9a-f]{6}$/i.test(colorHex) ? colorHex : undefined;
   switch (catalogId) {
     case 'upright_piano':
     case 'piano':
@@ -583,17 +584,17 @@ export const buildCatalogHeroModel = (catalogId?: string): SplitArtifactModel | 
       return buildCampfireModel();
     case 'party_table':
     case 'table':
-      return buildTableModel();
+      return buildTableModel(tint);
     case 'journal_desk':
       return buildArchiveDeskModel();
     case 'library_bookshelf':
       return buildBookshelfModel(4);
     case 'storage_chest':
-      return buildStorageChestModel();
+      return buildStorageChestModel(tint);
     case 'chair':
-      return buildChairModel();
+      return buildChairModel(tint);
     case 'stool':
-      return buildStoolModel();
+      return buildStoolModel(tint);
     default:
       return null;
   }

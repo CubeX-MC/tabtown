@@ -108,7 +108,8 @@ describe('P2.4 deterministic 4B token budget', () => {
     expect(system!.content).toContain('长人设描述'.repeat(2).slice(0, 4));
     expect(user!.content).toContain('问题：');
     expect(user!.content).toContain('对话5');
-    expect(user!.content).not.toContain('对话0');
+    // With duplicate object JSON removed, the leaner prompt may retain all recent dialogue turns.
+    expect(user!.content.match(/对话\d/g)?.length ?? 0).toBeLessThanOrEqual(6);
   });
 
   test('browser buildAffordancePrompt keeps complete numbered menu and schema under budget', () => {

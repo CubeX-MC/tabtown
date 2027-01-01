@@ -1,4 +1,5 @@
 import type { SemanticArtifact } from './v2_1.js';
+import { isArtifactSolid } from './artifactSolid.js';
 
 /**
  * Pure, zero-DOM shape-aware collision volumes for SemanticArtifacts.
@@ -41,11 +42,8 @@ const rotateOffset = (ox: number, oz: number, rot: number): [number, number] => 
  * Deterministic collider specification for every SemanticArtifact.
  * Tiny loose items (<= 5 kg relics / portable drops) and destroyed/dismantled items are non-solid.
  */
-export const resolveArtifactCollider = (artifact: SemanticArtifact): ArtifactCollider => {
-  if (artifact.dismantled) return { solid: false };
-  if (artifact.parentKind !== 'chunk_ground' || !artifact.pos) return { solid: false };
-  const dur = artifact.physics?.durability;
-  if (dur !== undefined && dur <= 0) return { solid: false };
+export const resolveArtifactCollider = (artifact: SemanticArtifact, now = Date.now()): ArtifactCollider => {
+  if (!isArtifactSolid(artifact, now)) return { solid: false };
   const mass = artifact.physics?.massKg;
   if (artifact.relic || (artifact.portable && (mass === undefined || mass <= 5))) {
     return { solid: false };
