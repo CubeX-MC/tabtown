@@ -622,13 +622,14 @@ export const readAgentResource = (citizen: SnapshotSource, uri: string) => {
   const ws = parts.worldState;
   if (uri === 'town://affordances') return affordances.map(option => {
     const destination = destinationOf(option);
+    const speechRequired = option.requiresSpeech ? { requiresSpeech: true } : {};
     if (option.available === false) {
       return {
         index: option.index, kind: option.kind, label: fenceWorldText('option', option.label, 120),
         available: false, ...(option.reason ? { reason: fenceWorldText('reason', option.reason, 140) } : {}),
         ...(option.cost ? { cost: fenceWorldText('cost', option.cost, 60) } : {}),
         ...(option.yield ? { yield: fenceWorldText('yield', option.yield, 80) } : {}),
-        ...destination,
+        ...destination, ...speechRequired,
       };
     }
     const action = mapAffordanceToTapTool(option, '', ws.self.pos, { home, rng: () => 0.5 });
@@ -640,7 +641,7 @@ export const readAgentResource = (citizen: SnapshotSource, uri: string) => {
       available: option.available ?? true,
       ...(option.cost ? { cost: fenceWorldText('cost', option.cost, 60) } : {}),
       ...(option.yield ? { yield: fenceWorldText('yield', option.yield, 80) } : {}),
-      ...destination, ...(action ?? requiresText),
+      ...destination, ...(action ?? requiresText), ...speechRequired,
     };
   });
   const errand = mind.errands.current();

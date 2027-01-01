@@ -257,6 +257,8 @@ describe('智能体控制器', () => {
     x.c.close();
   });
   test('执行各类动作', async () => {
+    // #78: 居民出场与建造方向都取 Math.random；固定 0.5 使两者都落在体素地块外，建造不会偶发返回 voxel_plot。
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); const r = x.resident()!; const friend = createActor({ id: 'f', ownerPeerId: B, kind: 'hybrid_afk', name: '乙', avatarSeed: 1, pos: { x: 3, y: 0, z: 8 } }, false); actors.set('f', friend);
     x.act(r.id, { type: 'wave' }, { type: 'think' }); x.c.step(0.1, Date.now()); expect(r.anim).toBe('wave'); vi.advanceTimersByTime(1900); x.c.step(0.1, Date.now()); expect(r.anim).toBe('think');
     friend.pos = { ...r.pos };
@@ -274,6 +276,8 @@ describe('智能体控制器', () => {
     x.worker.onmessage!({ data: { type: 'inferring', isActive: true } }); expect(useTownStore.getState().isInferring).toBe(true); x.worker.onmessage!({ data: { type: 'inferring', isActive: false } }); x.c.close();
   });
   test('智能体与人类共享同一建造配额（不再设 AGENT_BUILD_SHARE = 2 限制）', async () => {
+    // #78: 固定随机源，保证居民与建造点都避开体素地块，place 必然被调用。
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
     const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); x.deps.builder.usedQuota.mockReturnValue(2); x.act(x.resident()!.id, { type: 'build', prefabId: 'tree' }); expect(x.deps.builder.place).toHaveBeenCalledOnce(); x.c.close();
   });
   test('没有模型：不出现人形居民，也没人能替人作答', async () => {
