@@ -29,6 +29,8 @@ import {
   artifactCapabilityTags,
   normalizeArtifactTraits,
   resolveArtifactTraits,
+  ARTIFACT_STORE_CAPACITY,
+  ARTIFACT_STORE_MAX_SLOTS,
   type ArtifactProductionState,
   type ArtifactTrait,
   type ArtifactTraitStack,
@@ -69,7 +71,7 @@ export const BAKE_BREAD_RECIPE = {
 } as const;
 
 export const BAKE_BREAD_TRAITS: readonly ArtifactTrait[] = ['cooking_surface', 'heat_source'];
-export const STORE_CAPACITY = 24;
+export const STORE_CAPACITY = ARTIFACT_STORE_CAPACITY;
 
 /** Built-in trait -> action rules. A cooking surface only unlocks baking with a heat source. */
 export const BUILTIN_TRAIT_AFFORDANCES: Readonly<Record<ArtifactTrait, readonly ArtifactActionId[]>> = {
@@ -513,7 +515,7 @@ export const actionAvailability = (
     const view = artifactProductionView(artifact, now);
     const total = view.contents.reduce((n, s) => n + s.qty, 0);
     if (total >= STORE_CAPACITY) return { available: false, reason: copy.state.containerFull(total, STORE_CAPACITY) };
-    if (view.contents.length >= 32) return { available: false, reason: copy.state.containerSlotsFull };
+    if (view.contents.length >= ARTIFACT_STORE_MAX_SLOTS) return { available: false, reason: copy.state.containerSlotsFull };
     return { available: true, cost: copy.cost.stack(nameOf(item.itemId), 1), yield: copy.yield.store };
   }
 

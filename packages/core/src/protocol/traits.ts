@@ -1,4 +1,4 @@
-import type { ItemId } from './items.js';
+import { isItemId, ITEM_SPECS, type ItemId } from './items.js';
 
 /**
  * Built-in SemanticArtifact traits that drive dynamic Affordance menus.
@@ -38,6 +38,10 @@ export interface ArtifactProductionState {
   outputBatchId?: string;
   updatedAt?: number;
 }
+
+/** Container capacity shared by the action kernel and every production validator. */
+export const ARTIFACT_STORE_CAPACITY = 24;
+export const ARTIFACT_STORE_MAX_SLOTS = 32;
 
 export const DEFAULT_INTERACTION_RADIUS_M = 2.8;
 export const MIN_INTERACTION_RADIUS_M = 2.0;
@@ -84,19 +88,30 @@ export const normalizeArtifactTraits = (raw: unknown): ArtifactTrait[] => {
   return out;
 };
 
+/**
+ * A stack a production slot can represent losslessly: a known item, integer qty within that
+ * item's stack limit, and no per-instance metadata (relics, media) that a bare stack cannot hold.
+ */
+const isSimpleStack = (s: unknown): s is ArtifactTraitStack => {
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return false;
+  const st = s as Record<string, unknown>;
+  if (!isItemId(st.itemId)) return false;
+  const spec = ITEM_SPECS[st.itemId];
+  if (spec.nonStackable === true) return false;
+  return typeof st.qty === 'number' && Number.isInteger(st.qty) && st.qty >= 1 && st.qty <= spec.maxStack;
+};
+
 export const isArtifactProductionState = (v: unknown): v is ArtifactProductionState => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
   const p = v as Record<string, unknown>;
-  const stack = (s: unknown): boolean => {
-    if (s === null || s === undefined) return true;
-    if (!s || typeof s !== 'object') return false;
-    const st = s as Record<string, unknown>;
-    return typeof st.itemId === 'string' && st.itemId.length <= 40 &&
-      typeof st.qty === 'number' && Number.isInteger(st.qty) && st.qty >= 1 && st.qty <= 999;
-  };
-  if (!stack(p.output) || !stack(p.fuel)) return false;
+  // output / fuel may be empty (null/undefined); every contents entry must be a real stack.
+  const nullable = (s: unknown): boolean => s === null || s === undefined || isSimpleStack(s);
+  if (!nullable(p.output)) return false;
+  if (!nullable(p.fuel)) return false;
+  if (p.fuel !== null && p.fuel !== undefined && !((ITEM_SPECS[(p.fuel as ArtifactTraitStack).itemId]?.fuelMs ?? 0) > 0)) return false;
   if (p.contents !== undefined) {
-    if (!Array.isArray(p.contents) || p.contents.length > 48 || !p.contents.every(stack)) return false;
+    if (!Array.isArray(p.contents) || p.contents.length > ARTIFACT_STORE_MAX_SLOTS || !p.contents.every(isSimpleStack)) return false;
+    if ((p.contents as ArtifactTraitStack[]).reduce((n, s) => n + s.qty, 0) > ARTIFACT_STORE_CAPACITY) return false;
   }
   if (p.burningUntil !== undefined && (typeof p.burningUntil !== 'number' || !Number.isFinite(p.burningUntil))) return false;
   if (p.message !== undefined && (typeof p.message !== 'string' || p.message.length > 120)) return false;
