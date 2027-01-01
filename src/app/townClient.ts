@@ -131,7 +131,7 @@ import { actorDisplayName } from './actorCopy';
 import type { EngineConfig } from '../agent/types';
 import { stripThinking } from '../../packages/core/src/thinking';
 import { kvSet } from '../crypto/idb';
-import { isStartupWriteClosed } from '../crypto/writeGate';
+import { closeStartupWrites, isStartupWriteClosed } from '../crypto/writeGate';
 import { sanitizeName, saveIdentity, type Identity } from '../crypto/identity';
 import { createSigner } from '../crypto/signing';
 import { createSovereignIdentity, saveSovereignIdentity, setSovereignDeployment, type SovereignIdentity } from '../crypto/sovereign';
@@ -298,6 +298,7 @@ import { createTuring, type Guess } from './turing';
 import { createVoice } from './voice';
 import { createZone } from './zone';
 import { t } from '../i18n';
+import { guardReadOnly } from './readOnlyGuard';
 
 const STATS_MS = 500;
 const RITUAL_TICK_MS = 200;
@@ -1626,9 +1627,20 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     aoi.update(self.pos);
     resolveAntiTrapSelf();
   };
+  /** 读不到最新存档时，宁可本次不保存，也不能用这个旧标签页里的背包覆盖它。 */
+  const reloadSavedPlayer = async (): Promise<PersistedPlayerStateV1 | null> => {
+    try {
+      return await loadPlayerState(stored.roomId, peerId);
+    } catch (err) {
+      console.warn('[playerPersistence] 接管时读取存档失败，本次不再保存', err);
+      closeStartupWrites(['playerState']);
+      showToast(t('没能读到最新存档，这次的改动不会保存；刷新页面可以重试'));
+      return null;
+    }
+  };
   /** P1-1: read the tab-holder's latest persisted state before this tab regains the lease. */
   const prepareLeaseReacquire = async (): Promise<void> => {
-    const persisted = await loadPlayerState(stored.roomId, peerId).catch(() => null);
+    const persisted = await reloadSavedPlayer();
     if (!leaseModeWritable(useTownStore.getState().tabLeaseMode)) {
       if (persisted) applyReloadedPlayerState(persisted);
     }
@@ -1646,7 +1658,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       // Defensive path: a lease became active without prepareLeaseReacquire.
       leaseWritable = false;
       playerPersistence.pause();
-      void loadPlayerState(stored.roomId, peerId).catch(() => null).then((persisted) => {
+      void reloadSavedPlayer().then((persisted) => {
         if (useTownStore.getState().tabLeaseMode !== mode) return;
         if (persisted) applyReloadedPlayerState(persisted);
         leaseWritable = true;
@@ -5832,34 +5844,29 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     }),
   };
   // P1-1: a tab that lost the body lease is a read-only observer until it re-reads storage and regains the lease.
-  const blockedClientMethods = [
-    'buildAt', 'post', 'teleport', 'transit', 'packMemory', 'absorbMemory', 'moveTo', 'gotoLandmark',
-    'setAfk', 'touch', 'setRental', 'foundNative', 'gatherNative', 'answerCradleInvite', 'sponsorNative',
-    'sit', 'remember', 'rememberNote', 'ringBell', 'echo', 'playMelody', 'createArtifact', 'mutateArtifact',
-    'gatherNearest', 'craftItem', 'equipSlot', 'dropItem', 'placeCarriedArtifact', 'pickupArtifact', 'pickupNearest',
-    'giveItem', 'placeContainer', 'containerDeposit', 'containerWithdraw', 'strikeNearest', 'damageNearest',
-    'pilferTarget', 'setTrusted', 'followList', 'setServeMode', 'setCredit', 'setPublishingTrust', 'setSelfSync',
-    'setSeeding', 'rotateSovereignKey', 'deleteSovereignKey', 'guess', 'reveal', 'say', 'setPlannerEnabled',
-    'updateProfile', 'rotateMasterKey', 'createBallotPoll', 'commitBallotVote', 'revealBallotVote', 'publishCheckpoint',
-    'consumeItem', 'consumeHeld', 'reviveNearest', 'distressCall', 'stationInsert', 'bakeBread', 'stationTake',
-    'craftRecipe', 'debugSetVitals', 'debugGive', 'debugRipenCrop', 'plantCrop', 'waterCrop', 'harvestCrop',
-    'feedAnimal', 'collectAnimal', 'huntAnimal', 'ecologyAct', 'huntNearestAnimal', 'mintRelic', 'restoreRelic',
-    'copyRelic', 'placeRelicArtifact', 'pickupRelicArtifact', 'gramophoneInsert', 'gramophoneEject', 'gramophoneSwap',
-    'gramophoneToggle', 'shelfInsert', 'shelfTake', 'nudgeHaulOffset', 'assistOrFinishHaul', 'damageArtifact',
-    'repairArtifact', 'removeArtifact', 'toggleLamp', 'wishAtFountain', 'playPiano', 'startHaul', 'assistHaul',
-    'finishHaul', 'rotateHaul', 'snapHaulFacing',
-  ];
-  const blockedApi = client as unknown as Record<string, (...args: unknown[]) => unknown>;
-  for (const name of blockedClientMethods) {
-    const original = blockedApi[name];
-    if (typeof original !== 'function') continue;
-    const returnsPromise = original.constructor.name === 'AsyncFunction';
-    blockedApi[name] = (...args: unknown[]) => {
-      if (leaseWritable) return original(...args);
-      const error = t('当前窗口是只读观察者，无法操作');
-      return returnsPromise ? Promise.resolve(error) : error;
-    };
-  }
+  const readOnlyClientMethods = [
+    // 只读查询
+    'isHidden', 'isArbiterActor', 'nameOf', 'creditOf', 'isOwnPeer', 'summonable', 'quizCards', 'canCrawlBackToPlaza',
+    'getDeviceCert', 'getChronicle', 'getColliders', 'isHaulBlocked', 'haulYjsWrites', 'mediaTransferStats', 'fetchRelicBytes', 'packMemory', 'debug',
+    // 只影响本机画面、声音和模型
+    'follow', 'cycleNearbyTarget', 'hideArtifact', 'unhideArtifact', 'hintSprintLock', 'unlockGramophoneAudio',
+    'setEngine', 'retryEngine', 'releaseGpu',
+    // 生命周期
+    'tick', 'close', 'prepareLeaseReacquire', 'setSurvivalOnline',
+  ] as const satisfies readonly (keyof typeof client)[];
+  const isLeaseWritable = () => leaseWritable;
+  const observerText = () => t('当前窗口是只读观察者，无法操作');
+  guardReadOnly(client, {
+    allowed: new Set(readOnlyClientMethods),
+    isWritable: isLeaseWritable,
+    deniedText: observerText,
+    deniedResults: { stationTakeOutput: (error) => ({ error, pending: false }) },
+  });
+  guardReadOnly(client.exchange, {
+    allowed: new Set(['claimFrom', 'onDisputes', 'onEvent', 'onServed']),
+    isWritable: isLeaseWritable,
+    deniedText: observerText,
+  });
   const builderBlocked = ['place', 'click', 'nudge', 'writeSign', 'post', 'removeNote'] as const;
   const builderApi = client.builder as unknown as Record<string, (...args: unknown[]) => unknown>;
   for (const name of builderBlocked) {
