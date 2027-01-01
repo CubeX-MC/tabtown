@@ -133,6 +133,9 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
   const pinnedChunks = new Set<ChunkKey>();
   const scopedEntries = (): Array<[ChunkKey, ChunkDoc]> =>
     [...chunks.entries()].filter(([key]) => !hasActiveWindow || activeWindow.has(key));
+  // Per-world metadata only. The shared seed cache and Y.Doc must stay untouched.
+  const hydratedSeeds = new Map<ChunkKey, readonly SemanticArtifact[]>();
+  const seedsOf = (chunk: ChunkKey) => hydratedSeeds.get(chunk) ?? cachedSeedArtifacts(chunk);
   /** Serializes open/close lifecycle work per chunk key. */
   const chunkLocks = new Map<ChunkKey, Promise<void>>();
   const syncFrames = createSyncFrameReassembler();
@@ -158,7 +161,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     );
     // P5 clean break: no legacy `props` Y.Map is read, projected or migrated. Artifacts are the
     // single source; `props` below is only a derived PlacedProp view for gameplay/decay visuals.
-    const seedArts = cachedSeedArtifacts(chunk);
+    const seedArts = seedsOf(chunk);
     const artifactStateRecords = enforceReadCaps(
       readRecords(entries('artifactStates'), isArtifactStateRecord, (r) => r.actorPeerId, verifier),
       {
@@ -275,7 +278,7 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
     composedArtifacts: readonly SemanticArtifact[],
     allOpenArtifacts: readonly SemanticArtifact[],
   ): SemanticLandmark[] => {
-    const seedArts = cachedSeedArtifacts(chunk);
+    const seedArts = seedsOf(chunk);
     const stored = readLandmarksFromDoc(doc, {
       seeds: [...seedLandmarksFromArtifacts(seedArts, chunk), ...naturalWonderLandmarks(chunk)],
       // Every open chunk contributes its latest composed artifacts so a landmark whose
@@ -671,6 +674,18 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       }
     },
     flushView,
+    /** Apply async defaults before signed records, so ejection or dismantling always wins. */
+    setSeedStations: (chunk: ChunkKey, stations: Readonly<Record<string, NonNullable<SemanticArtifact['station']>>>) => {
+      hydratedSeeds.set(chunk, cachedSeedArtifacts(chunk).map(seed => {
+        const station = stations[seed.artifactId];
+        return station && station.kind === seed.station?.kind ? { ...seed, station } : seed;
+      }));
+      const entry = chunks.get(chunk);
+      if (entry) {
+        entry.dirtyRevision += 1;
+        flushView();
+      }
+    },
     view: (chunk: ChunkKey): ChunkView => chunks.get(chunk)?.view ?? EMPTY_VIEW,
     /** 已打开区块的共享文档，世界原住民的工作区存在其中 */
     docOf: (chunk: ChunkKey): Y.Doc | undefined => chunks.get(chunk)?.doc,

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import { generateSeedSmallvilleArtifacts } from '../packages/core/src/index';
-import { artifactTitle, humanArtifactState, mutateHint } from '../src/app/artifactCopy';
+import { SYSTEM_PEER } from '../packages/core/src/protocol/world';
+import { artifactTitle, humanArtifactState, mutateHint, propDisplayLabel } from '../src/app/artifactCopy';
 import { pianoPhrase } from '../src/ui/PianoKeys';
 
 describe('semantic artifact human copy', () => {
@@ -14,6 +15,16 @@ describe('semantic artifact human copy', () => {
     expect(artifactTitle(piano)).toBe('街角立式钢琴');
     expect(artifactTitle({ name: 'Bench' })).toBe('长椅');
     expect(humanArtifactState({ name: 'Bench', stateText: 'Bench', lastMutatedAt: 0 })).toContain('安静');
+  });
+
+  test('localizes only stock prop labels without changing authored names or wire data', () => {
+    const bench = { id: 'world_0_0_bench_1', creatorPeerId: SYSTEM_PEER, label: 'Bench' };
+    expect(propDisplayLabel(bench)).toBe('长椅');
+    expect(propDisplayLabel({ ...bench, id: 'world_0_0_lamp_12', label: 'Lamp' })).toBe('路灯');
+    expect(propDisplayLabel({ ...bench, creatorPeerId: 'a'.repeat(64) })).toBe('Bench');
+    expect(propDisplayLabel({ ...bench, id: 'user-prop' })).toBe('Bench');
+    expect(propDisplayLabel({ ...bench, label: 'Conservatory' })).toBe('Conservatory');
+    expect(bench.label).toBe('Bench');
   });
 
   test('a played phrase stays short enough for agents and readable for people', () => {

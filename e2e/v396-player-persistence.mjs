@@ -106,7 +106,7 @@ try {
   // Wait for debounced persistence (150ms) to write snapshot before reload
   const rawCheck = await waitFor(async () => {
     const res = await w.page.evaluate(({ room, peerId }) => {
-      const key = `tabtown-player-v1:${room}:${peerId}`;
+      const key = `tabtown-player-v2:${room}:${peerId}`;
       const raw = localStorage.getItem(key);
       return raw ? { exists: true, hasRawBytes: /rawBytes|bytes":\[/.test(raw), len: raw.length, key, allKeys: Object.keys(localStorage) } : null;
     }, { room: ROOM_ID, peerId: setup.peerId });

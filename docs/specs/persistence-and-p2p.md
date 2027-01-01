@@ -61,7 +61,20 @@ Chunk persistence IS room-scoped as of `v3.10`:
 
 ## 6. Daemon Persistence (`daemon.ts`, `archiveStore.ts`)
 
-- **State file**: `createFileStorage(dirname(resolve(identityFile)))` persists JSON keys in **`state.json`** beside `--identity` (`state:citizen`, `state:creditLists`, `state:episodicMemory`, `state:budgetUsage`, `state:materials`, `state:firstSeen`, `state:natives`, `state:nativeRedeemed`).
+- **State file**: `createFileStorage(dirname(resolve(identityFile)))` persists JSON keys in **`state.json`** beside `--identity` (`state:citizen`, `state:creditLists`, `state:episodicMemory`, `state:budgetUsage`, `state:materials`, `state:firstSeen`, `state:nativeRedeemed`, `state:outputRedeemed`).
 - **Clean flush**: `flushCitizenState()` runs debounced (`250 ms`), immediately after `record_memory`, after critical tool results, and unconditionally inside `stop()` before shutdown exits.
 - **Disk archive (`--archive-dir` / `TABTOWN_ARCHIVE_DIR`)**: When set, `createDaemonArchiveStore()` persists `<archiveDir>/<cid>.bin` plus `index.json`, re-verifying SHA-256 on every `put()` and enforcing `MAX_RELIC_BYTES`. When unset, it runs cleanly in memory.
 - **Chunk snapshots (`chunkStore`)**: raw per-chunk Yjs snapshots live under **`<dataDir>/chunks-v2/<roomId>/<chunkKey>.ydoc`** (atomic tmp-write + rename, debounced). Pre-P5 `chunks/` snapshots are intentionally ignored.
+- Native residents and sponsors live in the room's chunk documents. Successful `create_native` and `sponsor_native` replies wait for both the citizen save and the chunk flush. The two stores do not form a single disk transaction. A failed checkpoint can return `native_persistence_failed` with `applied: true`.
+- An explicit chunk flush makes one pass over pending snapshots. A failed write rejects the flush and retains the bytes for the next debounced pass unless a newer edit supersedes them. Reads during a retry prefer the pending snapshot. Shutdown attempts a final flush and reports errors.
+
+### Offline recovery of legacy native residents
+
+The P5 startup path ignores legacy `state:natives` data. To inspect a pre-P5 backup, use the explicit room ID and a **new** output directory whose parent exists. Run from the repository root after installing dependencies.
+
+```sh
+npm run build:packages
+node scripts/export-legacy-natives.mjs --state ./backup/state.json --room example-town --out ./native-recovery
+```
+
+The exporter reads the backup without modifying it and rebuilds only the native and sponsor maps from verified registry entries under `native-recovery/chunks-v2/<room>/<chunk>.ydoc`. It refuses an existing output directory. Compare `residents`, `sponsors` and `sourceSponsors` against the backup and test the result in a separate data directory. A smaller sponsor count can indicate skipped records. The exporter does not merge with a live room or recover unrelated world maps.

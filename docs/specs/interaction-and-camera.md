@@ -76,6 +76,8 @@ Prefer **zero-modal tactile world feedback** over interrupting popups:
 
 ## 5. Pure ZH Source String & `t(...)` Discipline
 
+- Render stock `world_` prop labels through `propDisplayLabel` for the system creator. Preserve player labels, sign text, protocol names and landmark identifiers across locales.
+- Position prop labels relative to the same terrain and object height as their meshes. Give tall props such as street lamps enough clearance above the model without disabling depth testing.
 - Chinese is the source key language in `src/i18n/index.ts`: `t('坐下')` returns the Chinese string verbatim in ZH mode and looks up `src/i18n/en.ts` (merging `en-a.ts`–`en-d.ts` + `EN_V35`) in EN mode.
 - Every new UI label, toast, prompt, ARIA label, and modal string MUST wrap pure Chinese source copy in `t(...)` and add the corresponding English key in `src/i18n/en.ts` (or a shard). Avoid hardcoded English strings leaking into ZH mode.
 - Note: User-authored chat, signs, notes, and relic titles remain in their original language.

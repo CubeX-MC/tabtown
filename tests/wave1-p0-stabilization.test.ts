@@ -4,11 +4,15 @@ import {
   ACTIVITY_KINDS,
   bytesToBase64,
   computeCid,
+  countItemInInventory,
+  createOutputClaim,
   createSigner,
   DEFAULT_APP_ID,
   DEFAULT_RELAYS,
   DEFAULT_ROOM_ID,
   generateSecretKeyHex,
+  generateSeedSmallvilleArtifacts,
+  inventoryFromPackSlots,
   MAX_CHAT_LENGTH,
   MAX_CRDT_STATE_VECTOR_B64,
   MAX_CRDT_UPDATE_B64,
@@ -19,6 +23,7 @@ import {
   MAX_TURN_SERVERS,
   MEDIA_CHUNK_SLICE_BYTES,
   normalizeRoomId,
+  OUTPUT_CLAIM_WINDOW_MS,
   poseCode as corePoseCode,
   poseFrom as corePoseFrom,
   POSES as CORE_POSES,
@@ -26,6 +31,8 @@ import {
   SOFT_CAPS,
   stationForCatalog,
   TAP_TOOLS,
+  toClaimReceiptRecord,
+  type ActorInventory,
   type CoreTransformPacket,
   type MediaRelicMeta,
   type PeerId,
@@ -108,6 +115,71 @@ const makeMockWebRtcTransport = (): MockWebRtcTransport => {
 };
 
 describe('Wave 1 P0 stabilization regressions', () => {
+  it.each([110, OUTPUT_CLAIM_WINDOW_MS - 1])('withdraws a pending redemption when an earlier receipt arrives at %i ms', async (delay) => {
+    const stove = generateSeedSmallvilleArtifacts('0_0').find(a => a.catalogId === 'cooking_stove')!;
+    const storage = makeMemoryStorage();
+    await storage.set('state:citizen', {
+      pos: stove.pos, inventory: inventoryFromPackSlots([{ slotIndex: 0, itemId: 'flour', qty: 1 }]),
+    });
+    const transport = makeMockWebRtcTransport();
+    const peer = newSigner();
+    transport.addPeer(peer.peerId);
+    const daemon = await createDaemonCitizen({
+      displayName: 'Baker', storage, transport, nativeStepMs: 0, antiEntropyMs: 0, now: () => Date.now(),
+    });
+    const remote = new Y.Doc();
+    vi.useFakeTimers();
+    try {
+      await daemon.start();
+      const invoke = (action: string) => daemon.callTool('artifact_action', { artifactId: stove.artifactId, action });
+      const baked = await invoke('bake_bread');
+      expect(baked.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(120);
+      const local = await invoke('take_output');
+      expect(local).toMatchObject({ ok: true, data: { pending: true } });
+      const { batchId } = local.data as { batchId: string };
+      const earlier = createOutputClaim(peer.peerId, batchId, Date.now() - 5, 'peer-first');
+      const record = toClaimReceiptRecord((baked.data as { artifact: SemanticArtifact }).artifact, earlier);
+      remote.getMap('artifactStates').set(record.id, peer.sign(record));
+      await vi.advanceTimersByTimeAsync(delay);
+      transport.emitIncoming(peer.sign({
+        type: 'crdt_update', chunk: '0_0', update: bytesToBase64(Y.encodeStateAsUpdate(remote)),
+      }), peer.peerId);
+      await vi.advanceTimersByTimeAsync(OUTPUT_CLAIM_WINDOW_MS + 100);
+      expect(countItemInInventory(daemon.readResource('town://inventory') as ActorInventory, 'bread')).toBe(0);
+      const artifacts = daemon.readResource('town://artifacts') as SemanticArtifact[];
+      expect(artifacts.find(a => a.artifactId === stove.artifactId)?.production?.output).toMatchObject({ itemId: 'bread', qty: 1 });
+    } finally {
+      await daemon.stop();
+      vi.useRealTimers();
+      remote.destroy();
+    }
+  });
+
+  it('finishes the last few millimetres of a WebRTC move within the speed cap', async () => {
+    const transport = makeMockWebRtcTransport();
+    let at = Date.now();
+    const daemon = await createDaemonCitizen({
+      displayName: 'WalkBot', storage: makeMemoryStorage(), transport, now: () => at, nativeStepMs: 0,
+    });
+    await daemon.start();
+    try {
+      const move = () => daemon.callTool('move_to', { x: 2, z: 9 });
+      // At 12 m/s, 67 + 119 ms covers 2.232 m of the sqrt(5) m walk from (0, 8).
+      await move();
+      at += 119;
+      await move();
+      const penultimate = transport.transforms.at(-1)!;
+      expect(Math.hypot(2 - penultimate.pos.x, 9 - penultimate.pos.z)).toBeCloseTo(Math.sqrt(5) - 2.232, 6);
+      expect(penultimate.anim).toBe('walk');
+      at += 67;
+      await move();
+      expect(transport.transforms.at(-1)).toMatchObject({ pos: { x: 2, z: 9 }, anim: 'idle' });
+    } finally {
+      await daemon.stop();
+    }
+  });
+
   it('shares canonical pose codes between core, browser, and daemon', async () => {
     expect(POSES).toBe(CORE_POSES);
     expect(poseCode('sit')).toBe(3);

@@ -163,6 +163,70 @@ const makeFakeNode = (id: string, hasPeers: () => boolean, clock: () => number):
 };
 
 describe('P1.2 two-node redemption (unit simulation of browser/Daemon coordinators)', () => {
+  const won = (id: string, actorId = A, batch = 'first') => {
+    const batchId = `out:${id}:${batch}`;
+    const base = { ...original(), artifactId: id, id, production: { ...oven().production, outputBatchId: batchId } };
+    const claim = createOutputClaim(actorId, batchId, NOW, `claim-${id}-${batch}`);
+    return composeArtifacts([base], [toClaimReceiptRecord(base, claim)], [])[0]!;
+  };
+
+  test('a losing receipt cancels only its own timer, and replacing a batch cannot grant the old one', () => {
+    const { node, timers, fireTimers } = makeFakeNode(A, () => true, () => NOW);
+    node.coordinator.observe(won('a'));
+    node.coordinator.observe(won('b'));
+    node.coordinator.observe(won('b', B));
+    expect(node.coordinator.pendingBatchId('b')).toBeNull();
+    expect(node.coordinator.pendingBatchId('a')).toBe('out:a:first');
+    const stale = [...timers.values()][0]!;
+    node.coordinator.observe(won('a', A, 'second'));
+    stale.fn();
+    expect(node.redeemed).toEqual([]);
+    fireTimers();
+    expect(node.redeemed).toEqual(['out:a:second']);
+    node.coordinator.observe(won('c'));
+    node.coordinator.observe(won('d'));
+    node.coordinator.reset();
+    expect(timers.size).toBe(0);
+  });
+
+  test('a live refresh can re-enter observation, withdraw a batch or refuse a grant without recording success', () => {
+    const timers = new Set<() => void>();
+    const live = new Map<string, SemanticArtifact>();
+    const granted: string[] = [];
+    const saved: string[] = [];
+    const coordinator = createOutputClaimCoordinator({
+      selfActorId: A, now: () => NOW, hasPeers: () => true,
+      setTimer: fn => { timers.add(fn); return fn; },
+      clearTimer: handle => { timers.delete(handle as () => void); },
+      currentArtifact: id => {
+        const current = live.get(id);
+        if (current) coordinator.observe(current);
+        return current;
+      },
+      onRedeem: (artifact, batchId) => {
+        if (artifact.artifactId === 'full') return false;
+        if (artifact.artifactId === 'failed') throw new Error('write failed');
+        granted.push(batchId);
+        return true;
+      },
+      onRedeemed: id => { saved.push(id); },
+    });
+    for (const id of ['gone', 'lost', 'full', 'failed', 'recorded', 'ready']) {
+      const view = won(id);
+      if (id !== 'gone') live.set(id, id === 'lost' ? won(id, B) : view);
+      coordinator.observe(view);
+    }
+    coordinator.markRedeemed('out:recorded:first');
+    coordinator.markRedeemed('out:recorded:first');
+    expect(timers.size).toBe(5);
+    expect(coordinator.redeemNow()).toBe(true);
+    expect(timers.size).toBe(0);
+    expect(granted).toEqual(['out:ready:first']);
+    expect(saved).toEqual(['out:recorded:first', 'out:ready:first']);
+    expect(coordinator.redeemedBatchIds()).toEqual(saved);
+    expect(coordinator.redeemNow()).toBe(false);
+  });
+
   test('two nodes concurrently take_output on one batchId: exactly the deterministic winner gets +1', () => {
     const base = oven();
     const originalRec = original();

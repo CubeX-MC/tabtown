@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from 'vitest';
+import { afterEach, describe, expect, test, vi } from 'vitest';
 import * as Y from 'yjs';
 import { createSigner, generateSecretKeyHex, naturalLandmarkId, type SemanticLandmark } from '../packages/core/src/index';
 import { createBuilder } from '../src/app/builder';
@@ -39,7 +39,6 @@ const findWonderChunk = () => {
   }
   throw new Error('no wonder chunk in test range');
 };
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 afterEach(() => {
   while (worlds.length) worlds.pop()!.close();
@@ -110,21 +109,19 @@ describe('natural wonder landmark discovery & concurrent naming across reloads',
     // Exchange Yjs updates both ways (concurrent naming).
     Y.applyUpdate(worldA.docOf(chunk)!, Y.encodeStateAsUpdate(worldB.docOf(chunk)!));
     Y.applyUpdate(worldB.docOf(chunk)!, Y.encodeStateAsUpdate(worldA.docOf(chunk)!));
-    worldA.flushView(); worldB.flushView();
-    await sleep(20);
-    worldA.flushView(); worldB.flushView();
     const expected = { canonical_name: '风铃古树', named_by: 'alice', aliases: { bob: '月影古树' } };
-    expect(worldA.view(chunk).landmarks.find((l) => l.id === lm.id)).toMatchObject(expected);
-    expect(worldB.view(chunk).landmarks.find((l) => l.id === lm.id)).toMatchObject(expected);
+    // Foreign envelopes are verified asynchronously in time slices. Wait for the merged view.
+    const expectMerged = (world: YjsWorld) => vi.waitFor(() => {
+      world.flushView();
+      expect(world.view(chunk).landmarks.find((l) => l.id === lm.id)).toMatchObject(expected);
+    });
+    await Promise.all([expectMerged(worldA), expectMerged(worldB)]);
     // A fresh client loading persisted updates sees the same winner, alias, and Y.Map records.
     const worldC = makeWorld('naming-reload');
     worldC.setWindow([chunk]);
     worldC.flushView();
     await worldC.absorb(chunk, Y.encodeStateAsUpdate(worldA.docOf(chunk)!));
-    worldC.flushView();
-    await sleep(20);
-    worldC.flushView();
-    expect(worldC.view(chunk).landmarks.find((l) => l.id === lm.id)).toMatchObject(expected);
+    await expectMerged(worldC);
     expect(worldC.docOf(chunk)!.getMap('landmarks').size).toBeGreaterThanOrEqual(3);
   });
 

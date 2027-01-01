@@ -184,6 +184,8 @@ try {
     });
     const inv = window.__town.debug().state.inventory.slots;
     const idx = inv.findIndex((s) => s?.kind === 'item' && s.relic?.title === 'Shelf Note');
+    const target = window.__town.debug().state.artifacts.find(a => a.artifactId === 'sv_0_0_bookshelf');
+    Object.assign(window.__town.self.pos, { x: target.pos.x + 0.6, z: target.pos.z });
     const put = window.__town.shelfInsert('sv_0_0_bookshelf', idx);
     const shelf = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_bookshelf');
     const cid = shelf?.station?.bookshelf?.slots?.find(Boolean)?.cid;
@@ -205,7 +207,7 @@ try {
     const log = window.__town.debug().state.worldLog ?? [];
     return { minted, put, cid, gone, ejected: ejected?.relic?.cid, incidents: incidents.length, log: log.some((e) => String(e.text).includes('Bookshelf') || String(e.text).includes('书架')) };
   });
-  report.check('smashed bookshelf ejected the book and recorded an incident', !smashed.minted && !smashed.put && smashed.gone && smashed.ejected === smashed.cid && smashed.incidents > 0 && smashed.log, JSON.stringify(smashed));
+  report.check('smashed bookshelf ejected the book and recorded an incident', !smashed.minted && !smashed.put && !!smashed.cid && smashed.gone && smashed.ejected === smashed.cid && smashed.incidents > 0 && smashed.log, JSON.stringify(smashed));
 
   const rej = (await debug(w)).state.network?.rejected ?? {};
   const totalRej = Object.values(rej).reduce((a, b) => a + Number(b), 0);

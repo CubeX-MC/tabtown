@@ -968,6 +968,16 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     if (saveCitizenTimer) clearTimeout(saveCitizenTimer);
     saveCitizenTimer = setTimeout(() => { void flushCitizenState().catch(() => {}); }, 250);
   };
+  // Native records live in the chunk Y.Doc. state.json alone cannot restore them.
+  const checkpointNative = async (data: { nativeId: string } | { claimId: string }, eventSeq?: number): Promise<TapToolResult> => {
+    try {
+      await Promise.all([flushCitizenState(), chunkStore.flush()]);
+      return { ok: true, eventSeq, data };
+    } catch {
+      // The operation is already applied in memory. Preserve its id for reconciliation.
+      return { ok: false, error: 'native_persistence_failed', eventSeq, data: { ...data, applied: true } };
+    }
+  };
   const rememberEvent = (kind: string, summary: string, importance = 4, entities?: PeerId[]) => {
     episodicMemory.push({
       id: `mem_${now().toString(36)}_${randomUUID().slice(0, 6)}`,
@@ -1534,7 +1544,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     const dx = pos.x - visualPos.x;
     const dz = pos.z - visualPos.z;
     const dist = Math.hypot(dx, dz);
-    if (dist > 0.01) {
+    // Finish even a sub-centimetre remainder without changing the final heading.
+    if (dist > 0) {
       // A new peer can receive the initial pose and a delayed tick together.
       // Stay inside the browser's 2m jitter allowance even after a long idle.
       const maxStep = Math.min(1.8, MAX_TRANSFORM_STEP_SPEED * dtS);
@@ -1546,7 +1557,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         visualPos = { x: visualPos.x + dx * ratio, y: pos.y, z: visualPos.z + dz * ratio };
         anim = 'walk';
       }
-      rotY = Math.atan2(dx, dz);
+      if (dist > 0.01) rotY = Math.atan2(dx, dz);
     } else {
       anim = 'idle';
     }
@@ -1588,8 +1599,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       existing: states.entries(),
     });
     if (plan.staleKeys.length) doc.transact(() => { for (const key of plan.staleKeys) states.delete(key); });
-    writeChunkRecord(home, 'artifactStates', plan.record);
-    return plan.claim;
+    return writeChunkRecord(home, 'artifactStates', plan.record) ? plan.claim : null;
   };
   const redeemOutputBatchForSelf = (artifact: SemanticArtifact, batchId: string): boolean => {
     const current = artifacts.get(artifact.artifactId) ?? artifact;
@@ -1623,6 +1633,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     selfActorId: peerId,
     windowMs: OUTPUT_CLAIM_WINDOW_MS,
     initialRedeemed: [...redeemedOutputBatches],
+    currentArtifact: id => {
+      // A remote receipt may already be in the doc but still inside the
+      // coalescing delay when the claim window expires.
+      flushPendingChunkViews();
+      return artifacts.get(id);
+    },
     onRedeemed: (batchId) => {
       redeemedOutputBatches.add(batchId);
       void opts.storage.set('state:outputRedeemed', [...redeemedOutputBatches].slice(-1024));
@@ -1633,11 +1649,20 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
     onRedeem: (artifact, batchId) => redeemOutputBatchForSelf(artifact, batchId),
   });
-  const observeOutputClaimsForChunk = (chunk: ChunkKey) => {
+  const observeOutputClaimsForChunk = (chunk: ChunkKey, winners: ReadonlyMap<string, ArtifactOutputClaimWinner[]>) => {
     for (const artifact of artifacts.values()) {
-      if (!artifact.claimWinners?.some((w) => w.claimedBy === peerId)) continue;
-      if (artifact.pos && chunkAtPos(artifact.pos) !== chunk) continue;
-      outputClaimCoordinator.observe(withResolvedPhysics(artifact));
+      if (!outputClaimCoordinator.pendingBatchId(artifact.artifactId) &&
+          !artifact.claimWinners?.some((w) => w.claimedBy === peerId)) continue;
+      if (homeChunkOf(artifact) !== chunk) continue;
+      // A deleted or pruned receipt must not survive in the cached projection.
+      if (artifact.claimWinners?.length && !winners.has(artifact.artifactId)) {
+        const clean = { ...artifact };
+        delete clean.claimWinners;
+        artifacts.set(clean.artifactId, clean);
+        outputClaimCoordinator.observe(withResolvedPhysics(clean));
+      } else {
+        outputClaimCoordinator.observe(withResolvedPhysics(artifact));
+      }
     }
   };
 
@@ -1913,7 +1938,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const cur = artifacts.get(artifactId);
       if (cur && winners.length) artifacts.set(artifactId, { ...cur, claimWinners: winners });
     }
-    observeOutputClaimsForChunk(chunk);
+    observeOutputClaimsForChunk(chunk, claimWinnersByArtifact);
     // v2.4: sync ground items, physical containers, and incident evidence from Yjs
     const gMap = doc.getMap<unknown>('groundItems');
     const groundRecords: GroundItemRecord[] = [];
@@ -4133,6 +4158,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const mutateQuota = budget.checkArtifactMutate();
         if (!mutateQuota.ok) return { ok: false, error: mutateQuota.reason };
         const claim = writeArtifactClaimReceipt(existing, claimable.batchId);
+        if (!claim) return { ok: false, error: artifactWriteError('claim_rejected') };
         budget.consumeArtifactMutate();
         // Solo nodes redeem synchronously inside the doc observer; with peers the coordinator waits
         // for the convergence window (or an explicit sync confirmation) before granting the items.
@@ -4169,18 +4195,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       // Mutating actions share the hourly artifact-mutation quota; read-only/failed ones cost nothing.
       // `applyArtifactAction` is pure, so refusing here leaves inventory/artifact/persistence untouched.
-      if (result.changed) {
-        const mutateQuota = budget.consumeArtifactMutate();
-        if (!mutateQuota.ok) return { ok: false, error: mutateQuota.reason, data: { action: requestedArtifactAction, artifactId } };
-      }
-      inventory = result.inventory;
-      if (result.changed) scheduleCitizenSave(); // backpack snapshot must survive a crash before the next periodic save
       let eventSeq: number | undefined;
       if (result.changed) {
+        const mutateQuota = budget.checkArtifactMutate();
+        if (!mutateQuota.ok) return { ok: false, error: mutateQuota.reason, data: { action: requestedArtifactAction, artifactId } };
         // Persist to the artifact's own home chunk, not the actor's current chunk.
         if (!writeArtifactStateRecord(result.artifact, attachedClaim)) {
           return { ok: false, error: artifactWriteError('write_rejected'), data: { action: requestedArtifactAction, artifactId } };
         }
+        budget.consumeArtifactMutate();
+        inventory = result.inventory;
+        scheduleCitizenSave();
         artifacts.set(result.artifact.artifactId, result.artifact);
         if (result.artifact.creatorPeerId !== peerId) {
           recordPeerWitness(result.artifact.creatorPeerId, peerId, 'restore_or_mutate');
@@ -4833,12 +4858,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'create_native': {
         const res = natives.create(args);
         if (res.ok) await flushCitizenState().catch(() => {});
-        return res.ok ? { ok: true, eventSeq: res.eventSeq, data: { nativeId: res.nativeId } } : { ok: false, error: res.error };
+        return res.ok ? checkpointNative({ nativeId: res.nativeId }, res.eventSeq) : { ok: false, error: res.error };
       }
       case 'sponsor_native': {
         const res = natives.sponsor(args);
         if (res.ok) await flushCitizenState().catch(() => {});
-        return res.ok ? { ok: true, eventSeq: res.eventSeq, data: { claimId: res.claimId } } : { ok: false, error: res.error };
+        return res.ok ? checkpointNative({ claimId: res.claimId }, res.eventSeq) : { ok: false, error: res.error };
       }
       case 'create_artifact': {
         const check = budget.consumeArtifactCreate();
@@ -5537,6 +5562,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           const claimable = claimableOutputOf(withResolvedPhysics(found), now());
           if (!claimable) return { ok: false, error: 'empty_slot' };
           const claim = writeArtifactClaimReceipt(found, claimable.batchId);
+          if (!claim) return { ok: false, error: artifactWriteError('claim_rejected') };
           const after = artifacts.get(artifactId) ?? found;
           const pending = !outputClaimCoordinator.isRedeemed(claim.batchId) &&
             claimableOutputOf(withResolvedPhysics(after), now())?.batchId === claimable.batchId;

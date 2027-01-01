@@ -792,6 +792,8 @@ export interface OutputClaimCoordinatorOptions {
   initialRedeemed?: Iterable<string>;
   /** Persist one idempotency key after a successful redemption or explicit markRedeemed(). */
   onRedeemed?: (batchId: string) => void;
+  /** Include receipts waiting in a coalesced projection before granting an output. */
+  currentArtifact?: (artifactId: string) => SemanticArtifact | undefined;
   /** True while any connected peer could still contribute a competing claim. */
   hasPeers: () => boolean;
   now: () => number;
@@ -852,6 +854,7 @@ export const createOutputClaimCoordinator = (opts: OutputClaimCoordinatorOptions
   const latestByArtifact = new Map<string, SemanticArtifact>();
   const pending = new Map<string, { batchId: string; handle: unknown }>();
   const lostReported = new Set<string>();
+  const settling = new Set<string>();
 
   const rememberRedeemed = (batchId: string): void => {
     if (redeemed.has(batchId)) return;
@@ -881,24 +884,32 @@ export const createOutputClaimCoordinator = (opts: OutputClaimCoordinatorOptions
   };
 
   const tryRedeem = (artifactId: string): boolean => {
-    const artifact = latestByArtifact.get(artifactId);
-    if (!artifact) return false;
-    const claimable = claimableOutputOf(artifact, opts.now());
-    if (!claimable || redeemed.has(claimable.batchId)) return false;
-    const winner = outputClaimWinnerFor(artifact, claimable.batchId);
-    if (!winner || winner.claimedBy !== opts.selfActorId) return false;
-    let ok = false;
+    const observed = latestByArtifact.get(artifactId);
+    if (!observed) return false;
+    const batchId = claimableOutputOf(observed, opts.now())?.batchId;
+    if (!batchId || redeemed.has(batchId) || settling.has(batchId)) return false;
+    // Refreshing the view can synchronously re-enter observe().
+    settling.add(batchId);
     try {
-      ok = opts.onRedeem(artifact, claimable.batchId, winner, { itemId: claimable.itemId, qty: claimable.qty });
+      const artifact = opts.currentArtifact ? opts.currentArtifact(artifactId) : observed;
+      if (!artifact) return false;
+      const claimable = claimableOutputOf(artifact, opts.now());
+      if (!claimable || claimable.batchId !== batchId) return false;
+      const winner = outputClaimWinnerFor(artifact, batchId);
+      if (!winner || winner.claimedBy !== opts.selfActorId) {
+        reportLost(artifact, batchId, winner ?? null);
+        return false;
+      }
+      if (!opts.onRedeem(artifact, batchId, winner, { itemId: claimable.itemId, qty: claimable.qty })) return false;
+      rememberRedeemed(batchId);
+      lostReported.delete(batchId);
+      if (pending.get(artifactId)?.batchId === batchId) cancelPending(artifactId);
+      return true;
     } catch {
-      ok = false;
+      return false;
+    } finally {
+      settling.delete(batchId);
     }
-    if (ok) {
-      rememberRedeemed(claimable.batchId);
-      lostReported.delete(claimable.batchId);
-      if (pending.get(artifactId)?.batchId === claimable.batchId) pending.delete(artifactId);
-    }
-    return ok;
   };
 
   const observe = (artifact: SemanticArtifact): boolean => {
@@ -917,6 +928,7 @@ export const createOutputClaimCoordinator = (opts: OutputClaimCoordinatorOptions
       }
       return false;
     }
+    if (settling.has(claimable.batchId)) return false;
     if (redeemed.has(claimable.batchId)) {
       if (pendingHere) cancelPending(artifactId);
       return false;
@@ -976,7 +988,10 @@ export const createOutputClaimCoordinator = (opts: OutputClaimCoordinatorOptions
       }
       return any;
     },
-    markRedeemed: (batchId) => rememberRedeemed(batchId),
+    markRedeemed: (batchId) => {
+      for (const [id, item] of pending) if (item.batchId === batchId) cancelPending(id);
+      rememberRedeemed(batchId);
+    },
     isRedeemed: (batchId) => redeemed.has(batchId),
     redeemedBatchIds: () => [...redeemed],
     pendingBatchId: (artifactId?: string) => artifactId !== undefined

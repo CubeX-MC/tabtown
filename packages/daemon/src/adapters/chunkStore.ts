@@ -49,7 +49,8 @@ export const createChunkStore = (options: ChunkStoreOptions): ChunkStore => {
   const roomId = normalizeRoomId(options.roomId);
   const debounceMs = Math.max(1, options.debounceMs ?? CHUNK_STORE_DEBOUNCE_MS);
   const onError = options.onError ?? ((error: unknown) => console.warn('[chunkStore] 写盘失败', error));
-  const dirty = new Map<ChunkKey, Y.Doc>();
+  // Evicted documents may have been destroyed before their async write fails.
+  const dirty = new Map<ChunkKey, Y.Doc | Uint8Array>();
   const pendingBytes = new Map<ChunkKey, Uint8Array>();
   let timer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
@@ -67,6 +68,13 @@ export const createChunkStore = (options: ChunkStoreOptions): ChunkStore => {
       const tmp = `${path}.tmp`;
       await writeFile(tmp, snapshot);
       await rename(tmp, path);
+    }).catch((error: unknown) => {
+      // Never replace a newer edit or eviction with a failed, older snapshot.
+      if (pendingBytes.get(chunk) === snapshot && !dirty.has(chunk)) {
+        dirty.set(chunk, snapshot);
+        schedule();
+      }
+      throw error;
     }).finally(() => {
       if (pendingBytes.get(chunk) === snapshot) pendingBytes.delete(chunk);
     });
@@ -78,6 +86,8 @@ export const createChunkStore = (options: ChunkStoreOptions): ChunkStore => {
     validateChunkStoreKey(chunk);
     const pending = pendingBytes.get(chunk);
     if (pending) return copyBytes(pending);
+    const retry = dirty.get(chunk);
+    if (retry instanceof Uint8Array) return copyBytes(retry);
     try {
       return new Uint8Array(readFileSync(pathFor(chunk)));
     } catch {
@@ -99,27 +109,20 @@ export const createChunkStore = (options: ChunkStoreOptions): ChunkStore => {
       clearTimeout(timer);
       timer = null;
     }
+    await writeChain;
     let firstError: unknown;
-    while (dirty.size > 0) {
-      const batch = [...dirty.entries()];
-      dirty.clear();
-      for (const [chunk, doc] of batch) {
-        let bytes: Uint8Array;
-        try {
-          bytes = Y.encodeStateAsUpdate(doc);
-        } catch (error) {
-          firstError ??= error;
-          continue;
-        }
-        try {
-          await enqueueWrite(chunk, bytes);
-        } catch (error) {
-          firstError ??= error;
-          if (!dirty.has(chunk)) dirty.set(chunk, doc);
-        }
+    // One pass per request. Retries and new edits belong to the next flush.
+    for (const [chunk, source] of [...dirty]) {
+      if (dirty.get(chunk) !== source) continue;
+      try {
+        const bytes = source instanceof Uint8Array ? source : Y.encodeStateAsUpdate(source);
+        dirty.delete(chunk);
+        await enqueueWrite(chunk, bytes);
+      } catch (error) {
+        firstError ??= error;
       }
     }
-    if (writeChain) await writeChain;
+    await writeChain;
     if (dirty.size > 0) schedule();
     if (firstError) throw firstError;
   };
@@ -142,6 +145,7 @@ export const createChunkStore = (options: ChunkStoreOptions): ChunkStore => {
       schedule();
     },
     evict: (chunk, doc) => {
+      if (disposed) return;
       dirty.delete(chunk);
       let bytes: Uint8Array;
       try {
@@ -154,13 +158,8 @@ export const createChunkStore = (options: ChunkStoreOptions): ChunkStore => {
     },
     flush,
     dispose: async () => {
-      if (timer) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      await flush();
-      await writeChain;
       disposed = true;
+      await flush();
     },
     dirtyCount: () => dirty.size,
   };

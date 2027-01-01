@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { BAKE_BREAD_RECIPE } from 'tabtown-core';
 import { createReport, debug, launch, openTown, serveDist, sleep } from './harness.mjs';
 
 const CLI_PATH = resolve(import.meta.dirname, '../packages/daemon/dist/cli.js');
@@ -114,8 +115,51 @@ try {
 
   const moved = await callTool(port, 'move_to', STOVE);
   report.check('daemon walked to the stove', moved.ok === true);
-  const took = await callTool(port, 'artifact_action', { artifactId: stoveId, action: 'station_take', slot: 'output' });
-  report.check('daemon took cooked meat', took.ok === true && took.data?.took?.itemId === 'cooked_meat', JSON.stringify(took));
+  const browserStove = () => w.page.evaluate(id =>
+    window.__town.debug().state.artifacts.find(a => a.artifactId === id), stoveId);
+  const daemonStove = async () => (await readResource(port, 'town://artifacts')).find(a => a.artifactId === stoveId);
+  const countInPack = async itemId => (await readResource(port, 'town://inventory')).slots
+    .reduce((sum, slot) => sum + (slot?.itemId === itemId ? slot.qty : 0), 0);
+  const takeOutput = async itemId => {
+    const before = await countInPack(itemId);
+    const took = await callTool(port, 'artifact_action', { artifactId: stoveId, action: 'station_take', slot: 'output' });
+    // In a live room the receipt precedes the winning inventory update.
+    report.check(`daemon submitted a claim for ${itemId}`, took.ok && took.data?.claimed && !!took.data.batchId
+      && (took.data.pending ? took.data.took === null : took.data.took?.itemId === itemId), JSON.stringify(took));
+    await waitFor(async () => {
+      const stove = await browserStove();
+      const daemon = await daemonStove();
+      return stove?.lastActionVerb === 'take' && !stove.station?.smelter?.output && !stove.production?.output
+        && daemon && !daemon.station?.smelter?.output && !daemon.production?.output && await countInPack(itemId) === before + 1;
+    }, `one ${itemId} redeemed and both stove views cleared`, 15_000);
+    const retry = await callTool(port, 'artifact_action', { artifactId: stoveId, action: 'take_output' });
+    report.check(`daemon received exactly one ${itemId}`, !retry.ok && retry.error === 'not_available'
+      && retry.data?.code === 'LOCKED_PRECONDITION'
+      && await countInPack(itemId) === before + 1, JSON.stringify(retry));
+  };
+  await takeOutput('cooked_meat');
+
+  const flourSlot = await w.page.evaluate(([x, z]) => {
+    const town = window.__town;
+    Object.assign(town.self.pos, { x, z: z + 1.4 });
+    town.debugGive('flour', 2);
+    return town.debug().state.inventory.slots.findIndex(s => s?.itemId === 'flour');
+  }, [STOVE.x, STOVE.z]);
+  await waitFor(async () => (await debug(w)).state.nearbyId === stoveId, 'stove interaction prompt', 10_000);
+  await w.page.keyboard.press('KeyF');
+  await w.page.locator('.station-panel .station-pack .station-slot').nth(flourSlot).click({ timeout: 8_000 });
+  await waitFor(async () => (await daemonStove())?.station?.smelter?.output?.itemId === 'bread', 'daemon sees baked loaf', 15_000);
+  await takeOutput('bread');
+  await waitFor(async () => Date.now() >= (await browserStove()).production.lastBakedAt + BAKE_BREAD_RECIPE.cooldownMs,
+    'baking cooldown', 10_000);
+  await w.page.keyboard.press(`Digit${flourSlot + 1}`);
+  await waitFor(async () => (await browserStove())?.station?.smelter?.output?.itemId === 'bread', 'keyboard bake', 8_000);
+  await w.page.keyboard.press('Space');
+  await waitFor(async () => !(await browserStove())?.station?.smelter?.output, 'player takes second loaf', 8_000);
+  const slots = (await debug(w)).state.inventory.slots;
+  report.check('number key bakes once and Space collects one loaf', slots.some(s => s?.itemId === 'bread' && s.qty === 1)
+    && !slots.some(s => s?.itemId === 'flour'));
+  await w.page.keyboard.press('Escape');
 
   await w.page.evaluate(() => window.__town.debugSetVitals(0, 12));
   await waitFor(async () => {

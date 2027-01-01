@@ -8,6 +8,7 @@ import { actors, createActor } from '../src/state/actors';
 import { SUPPORT_TOPIC, thoughtArcs } from '../src/state/arcs';
 import type { Casting } from '../src/state/cast';
 import { useTownStore } from '../src/state/useTownStore';
+import { plotOriginOf } from '../src/state/voxelSync';
 import { perception, wait } from './helpers';
 
 const A = 'a'.repeat(64); const B = '0'.repeat(64);
@@ -147,12 +148,30 @@ describe('智能体控制器', () => {
   const setup = async (isDeployed = true) => {
     vi.useFakeTimers(); vi.stubGlobal('Worker', FakeWorker); vi.stubGlobal('window', { matchMedia: () => ({ matches: false }) }); vi.stubGlobal('navigator', { hardwareConcurrency: 8 }); actors.clear(); online = 1; isLeading = false; useTownStore.setState({ props: [], engine: { tier: 2, state: 'ready', progress: 1, message: '' } });
     const { createAgentController } = await import('../src/agent/agentController'); const self = createActor({ id: actorIdFor(A, 'self'), ownerPeerId: A, kind: 'human', name: '甲', avatarSeed: 1, pos: { x: 0, y: 0, z: 8 } }, true); actors.set(self.id, self);
-    const deps = { peerId: A, ...(isDeployed && { sovereignPeerId: 'c'.repeat(64) }), self, zone: { online: () => online, isLeading: () => isLeading, clock: { seconds: () => 0, weather: () => 'sunny' } }, builder: { place: vi.fn(), post: vi.fn(), usedQuota: vi.fn(() => 0), nudge: vi.fn(() => true) }, chunk: vi.fn(() => '0_0'), persona: () => '人设', speakAs: vi.fn(), onActivity: vi.fn(), survivalAs: vi.fn(() => null as string | null), broadcast: vi.fn(), isHidden: () => false, syncActorIds: vi.fn(), onBeat: vi.fn(), onProxyReply: vi.fn(), onProxyFailed: vi.fn(), onSnapshot: vi.fn(), onPostcard: vi.fn(), keeper: { restoreProp: vi.fn(() => null as PlacedProp | null) } };
+    const deps = { peerId: A, ...(isDeployed && { sovereignPeerId: 'c'.repeat(64) }), self, zone: { online: () => online, isLeading: () => isLeading, clock: { seconds: () => 0, weather: () => 'sunny' } }, builder: { place: vi.fn(), post: vi.fn(), usedQuota: vi.fn(() => 0), nudge: vi.fn(() => true) }, chunk: vi.fn(() => '0_0'), persona: () => '人设', speakAs: vi.fn(), onActivity: vi.fn(), survivalAs: vi.fn(() => null as string | null | { receipt: string }), broadcast: vi.fn(), isHidden: () => false, syncActorIds: vi.fn(), onBeat: vi.fn(), onProxyReply: vi.fn(), onProxyFailed: vi.fn(), onSnapshot: vi.fn(), onPostcard: vi.fn(), keeper: { restoreProp: vi.fn(() => null as PlacedProp | null) } };
     const c = createAgentController(deps as unknown as AgentDeps); const act = (agentId: string, ...actions: Extract<FromWorker, { type: 'actions' }>['actions']) => FakeWorker.last.onmessage!({ data: { type: 'actions', agentId, actions } }); const resident = () => [...actors.values()].find((a) => a.kind === 'agent' && a.isLocal);
     return { c, deps, self, act, resident, worker: FakeWorker.last };
   };
   const chat = (actorId: string, text: string) => ({ type: 'chat', actorId, channel: 'proximity', text, pos: { x: 0, y: 0, z: 8 } }) as const;
 
+  test('读告示使用真实子动作、保留回执，失败时不发布成功活动', async () => {
+    const x = await setup();
+    vi.advanceTimersByTime(SETTLED_MS);
+    const r = x.resident()!;
+    const latest = () => x.worker.posted.flatMap(m => m.type === 'perceive' ? m.perceptions.filter(p => p.agentId === r.id) : []).at(-1);
+    x.deps.survivalAs.mockReturnValueOnce({ receipt: 'Meet at noon' });
+    x.act(r.id, { type: 'artifact_action', artifactId: 'notice', action: 'read_sign' });
+    expect(x.deps.onActivity).toHaveBeenLastCalledWith(r, 'reading');
+    vi.advanceTimersByTime(1_000);
+    expect(latest()?.lastActionResult).toBe('OK: read_sign notice Meet at noon');
+    x.deps.onActivity.mockClear();
+    x.deps.survivalAs.mockReturnValueOnce('missing_message');
+    x.act(r.id, { type: 'artifact_action', artifactId: 'notice', action: 'leave_message' });
+    expect(x.deps.onActivity).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1_000);
+    expect(latest()?.lastActionResult).toBe('FAILED: leave_message notice missing_message');
+    x.c.close();
+  });
   test('路上不调用模型或提前操作，旁听不打断，真人提问立即送达', async () => {
     const x = await setup();
     vi.advanceTimersByTime(SETTLED_MS);
@@ -262,7 +281,13 @@ describe('智能体控制器', () => {
     friend.pos = { ...r.pos };
     x.act(r.id, { type: 'say', text: '嗨', toId: 'f', topic: '话' }); expect(x.deps.broadcast).toHaveBeenCalledWith(expect.objectContaining({ type: 'agent_thought_arc' })); x.c.step(0.1, Date.now()); expect(r.anim).toBe('idle');
     x.act(r.id, { type: 'goto', x: r.pos.x + 3, z: r.pos.z + 3 }); x.c.step(0.1, Date.now()); expect(r.anim).toBe('walk');
-    x.act(r.id, { type: 'post', title: 't', body: 'b' }, { type: 'answer', questionId: 'q', title: 't', body: 'b' }, { type: 'build', prefabId: 'tree' }); expect(x.deps.builder.post).toHaveBeenCalledTimes(2); expect(x.deps.builder.place).toHaveBeenCalledOnce(); x.act('不存在', { type: 'wave' }); x.c.close();
+    // 固定朝东建造，随机方向有时恰好落在体素地块内。
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    x.act(r.id, { type: 'post', title: 't', body: 'b' }, { type: 'answer', questionId: 'q', title: 't', body: 'b' }, { type: 'build', prefabId: 'tree' });
+    expect(x.deps.builder.post).toHaveBeenCalledTimes(2);
+    expect(x.deps.builder.place).toHaveBeenCalledOnce();
+    x.act('不存在', { type: 'wave' });
+    x.c.close();
   });
   test('替邻居推理：转交 Worker、回复带请求编号、显示支援脉冲；可被召唤', async () => {
     const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); const r = x.resident()!; const asker = createActor({ id: `${B.slice(0, 24)}:self`, ownerPeerId: B, kind: 'human', name: '乙', avatarSeed: 1, pos: { x: 3, y: 0, z: 8 } }, false); actors.set(asker.id, asker);
@@ -274,7 +299,20 @@ describe('智能体控制器', () => {
     x.worker.onmessage!({ data: { type: 'inferring', isActive: true } }); expect(useTownStore.getState().isInferring).toBe(true); x.worker.onmessage!({ data: { type: 'inferring', isActive: false } }); x.c.close();
   });
   test('智能体与人类共享同一建造配额（不再设 AGENT_BUILD_SHARE = 2 限制）', async () => {
-    const x = await setup(); vi.advanceTimersByTime(SETTLED_MS); x.deps.builder.usedQuota.mockReturnValue(2); x.act(x.resident()!.id, { type: 'build', prefabId: 'tree' }); expect(x.deps.builder.place).toHaveBeenCalledOnce(); x.c.close();
+    const x = await setup();
+    vi.advanceTimersByTime(SETTLED_MS);
+    x.deps.builder.usedQuota.mockReturnValue(2);
+    const resident = x.resident()!;
+    const plot = plotOriginOf('0_0');
+    vi.spyOn(Math, 'random').mockReturnValue(0);
+    // 向东 10 米落入地块内，配额充足也应拒绝。退到地块外再试。
+    Object.assign(resident.pos, { x: plot.x - 9, z: plot.z + 1 });
+    x.act(resident.id, { type: 'build', prefabId: 'tree' });
+    expect(x.deps.builder.place).not.toHaveBeenCalled();
+    resident.pos.z = plot.z - 1;
+    x.act(resident.id, { type: 'build', prefabId: 'tree' });
+    expect(x.deps.builder.place).toHaveBeenCalledExactlyOnceWith(resident, expect.objectContaining({ prefabId: 'tree' }), plot.x + 1, plot.z - 1);
+    x.c.close();
   });
   test('没有模型：不出现人形居民，也没人能替人作答', async () => {
     const x = await setup(); useTownStore.setState({ engine: { tier: 0, state: 'ready', progress: 1, message: '' } }); vi.advanceTimersByTime(10_000); expect(x.resident()).toBeUndefined(); expect(x.c.speaker()).toBeNull(); x.c.close();

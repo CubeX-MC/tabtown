@@ -86,7 +86,7 @@ describe('architecture invariants', () => {
     for (const file of srcFiles) {
       const source = readFileSync(file, 'utf8');
       const sourceFile = ts.createSourceFile(
-        file, source, ts.ScriptTarget.Latest, true,
+        file, source, ts.ScriptTarget.Latest, false,
         file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
       );
       const addEdge = (specifier: string | null) => {
@@ -123,7 +123,7 @@ describe('architecture invariants', () => {
       }
     }
     expect(pairs.length, `Bidirectional src/ directory pairs: ${pairs.join(', ')}`).toBeLessThanOrEqual(4);
-  });
+  }, 20_000); // Full-project AST traversal shares the CPU with the coverage workers.
 
   it('ensures every deterministic starter SemanticArtifact seed has valid physics and collider', () => {
     const seeds = [

@@ -189,7 +189,10 @@ try {
   report.check('browser observed daemon artifact create + mutate via WebRTC', true);
 
   const browserArtErr = await w.page.evaluate(() =>
-    window.__town.createArtifact({ name: 'BrowserScroll', stateText: 'sealed', accessRule: 'public', portable: true }),
+    window.__town.createArtifact({
+      name: 'BrowserScroll', stateText: 'sealed', accessRule: 'public', portable: true,
+      traits: ['signboard'], interactionRadius: 5.5,
+    }),
   );
   report.check('browser createArtifact succeeded', browserArtErr === null, browserArtErr ?? '');
   const browserArt = await waitFor(async () => {
@@ -205,6 +208,18 @@ try {
     return list.some((a) => a.artifactId === browserArt.artifactId && String(a.stateText).includes('opened in plaza'));
   }, 'daemon town://artifacts sees browser mutation', 15_000);
   report.check('daemon observed browser artifact create + mutate via WebRTC', true);
+
+  // A custom sign, outside the default 2.8 m reach, must retain its traits on replay.
+  const scroll = { artifactId: browserArt.artifactId };
+  const speech = 'Meet by the bell at noon';
+  const wrote = await callTool(port, 'artifact_action', { ...scroll, action: 'leave_message', speech });
+  report.check('daemon used browser-defined sign and reach', wrote.ok && wrote.data?.changed, wrote.error ?? '');
+  await until(w, ([id, message]) => window.__town.debug().state.artifacts.some((a) =>
+    a.artifactId === id && a.interactionRadius === 5.5 && a.production?.message === message,
+  ), [scroll.artifactId, speech], 15_000);
+  const read = await callTool(port, 'artifact_action', { ...scroll, action: 'read_sign' });
+  report.check('browser received full message and MCP fenced the read receipt',
+    read.ok && read.data?.receipt?.startsWith('<<<UNTRUSTED_WORLD_TEXT') && read.data.receipt.includes(speech));
 
   const claimRes = await callTool(port, 'issue_claim', {
     beneficiaryPeerId: browserPeerId,

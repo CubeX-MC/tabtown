@@ -571,17 +571,11 @@ export const buildArtifactMenu = (
   return list.slice(0, MAX_ARRIVED_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
 
-const PLANNING_EXCLUDED_KINDS: ReadonlySet<AffordanceKind> = new Set<AffordanceKind>([
-  'station_insert', 'station_take', 'gramophone_insert', 'gramophone_eject',
-  'gramophone_toggle', 'shelf_insert', 'shelf_take', 'toggle_lamp', 'wish_fountain',
-  'play_piano', 'mutate_artifact', 'start_haul', 'sit',
-]);
-
-/** Planning phase: only high-level choices + capability-tag advertisements for far landmarks. */
+/** Advertise distant landmarks after urgent actions, before routine choices. */
 const buildPlanningList = (
   me: AffordancePerception,
   legacy: readonly Omit<CoreAffordanceOption, 'index'>[],
-  extras: readonly Omit<CoreAffordanceOption, 'index'>[],
+  priorityCount: number,
   labels: AffordanceLabels,
 ): CoreAffordanceOption[] => {
   const approaches: Omit<CoreAffordanceOption, 'index'>[] = (me.artifacts ?? [])
@@ -605,8 +599,8 @@ const buildPlanningList = (
         yield: tags.join(' / '),
       };
     });
-  const rest = [...legacy, ...extras].filter((o) => !PLANNING_EXCLUDED_KINDS.has(o.kind) && o.kind !== 'approach_artifact');
-  return [...approaches, ...rest].slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
+  return [...legacy.slice(0, priorityCount), ...approaches, ...legacy.slice(priorityCount)]
+    .slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
 
 const near = (me: Pick<AffordancePerception, 'pos'>, p: { x: number; z: number }, radius: number) =>
@@ -731,6 +725,8 @@ export const buildCoreAffordances = (
   me = { ...me, crops: byCrowding(me.crops), artifacts: byCrowding(me.artifacts), fauna: byCrowding(me.fauna) };
   const push = (opt: Omit<CoreAffordanceOption, 'index'>) => {
     if (headless && HEADLESS_UNSUPPORTED_AFFORDANCES.has(opt.kind)) return;
+    // Production and generic mutation use the arrival menu. Filter before the cap.
+    if (opts.planning && (opt.kind === 'station_insert' || opt.kind === 'station_take' || opt.kind === 'mutate_artifact')) return;
     if (list.length < MAX_AFFORDANCES) list.push(opt);
   };
   const packSlots = me.packSlots ?? [];
@@ -780,6 +776,17 @@ export const buildCoreAffordances = (
     });
   }
 
+  // Props without an arrival menu still need their local controls. Filter before
+  // selecting the first of each kind so a distant prop cannot hide a nearby one.
+  const localProps = opts.planning
+    ? (me.artifacts ?? []).filter(a => !a.dismantled && isWithinInteractionRadius(a, me.pos))
+    : me.artifacts ?? [];
+  const haulable = localProps.find((a) => !a.buildingKind && !a.relic && a.accessRule === 'public' && a.dist <= 6 && (a.massKg ?? 24) <= 120);
+  if (haulable && !myLeadHaul) {
+    push({ kind: 'start_haul', label: `Haul ${escapeUntrustedWorldText(haulable.name, 24)}`, artifact: haulable });
+  }
+  const priorityCount = list.length;
+
   // 3. Direct conversation / echoes
   const lastHeard = opts.autonomous ? undefined : me.heard.at(-1);
   if (lastHeard && (lastHeard.fromKind === 'human' || lastHeard.isAddressed)) {
@@ -809,7 +816,7 @@ export const buildCoreAffordances = (
 
   // 4. Lost Media & Gramophone interactions
   const discSlot = packSlots.find((s) => s.itemId === 'disc_relic' && s.kind === 'midi');
-  const gramophone = (me.artifacts ?? []).find((a) => (a.catalogId === 'gramophone' || a.stationSummary?.startsWith('Gramophone')) && a.dist <= 14);
+  const gramophone = localProps.find((a) => (a.catalogId === 'gramophone' || a.stationSummary?.startsWith('Gramophone')) && a.dist <= 14);
   if (gramophone) {
     const isEmpty = !gramophone.relic && (gramophone.stationSummary?.includes('[empty]') ?? false);
     if (isEmpty && discSlot) {
@@ -824,7 +831,7 @@ export const buildCoreAffordances = (
     push({ kind: 'restore_relic', label: `Wipe dust / restore faded relic "${escapeUntrustedWorldText(fadedRelic.title, 24)}"`, relicId: fadedRelic.id, x: fadedRelic.x, z: fadedRelic.z });
   }
   const relicSlot = packSlots.find((s) => (s.itemId === 'book_relic' || s.itemId === 'floppy_relic' || s.itemId === 'disc_relic') && !!s.relicId);
-  const shelf = (me.artifacts ?? []).find((a) => (a.catalogId === 'bookshelf' || a.catalogId === 'lectern') && a.dist <= 12);
+  const shelf = localProps.find((a) => (a.catalogId === 'bookshelf' || a.catalogId === 'lectern') && a.dist <= 12);
   if (shelf && relicSlot) {
     push({ kind: 'shelf_insert', label: `Shelve "${escapeUntrustedWorldText(relicSlot.relicTitle ?? 'relic', 24)}" on ${shelf.catalogId}`, artifact: shelf, slotIndex: relicSlot.slotIndex });
   } else if (shelf && shelf.relic) {
@@ -866,13 +873,13 @@ export const buildCoreAffordances = (
   }
 
   // 6. Tactile unified props (lamp, fountain, piano, bench)
-  const lamp = (me.artifacts ?? []).find((a) => a.propKind === 'lamp' && a.dist <= 12);
+  const lamp = localProps.find((a) => a.propKind === 'lamp' && a.dist <= 12);
   if (lamp) push({ kind: 'toggle_lamp', label: `${lamp.lit === false ? 'Light' : 'Dim'} street lamp`, artifact: lamp });
-  const fountain = (me.artifacts ?? []).find((a) => a.propKind === 'fountain' && a.dist <= 12);
+  const fountain = localProps.find((a) => a.propKind === 'fountain' && a.dist <= 12);
   if (fountain) push({ kind: 'wish_fountain', label: 'Make a wish at the fountain', artifact: fountain });
-  const piano = (me.artifacts ?? []).find((a) => a.catalogId === 'upright_piano' && a.dist <= 12);
+  const piano = localProps.find((a) => a.catalogId === 'upright_piano' && a.dist <= 12);
   if (piano) push({ kind: 'play_piano', label: 'Play a short melody on the piano', artifact: piano });
-  const benchArt = (me.artifacts ?? []).find((a) => a.propKind === 'bench' && !a.occupied && a.dist <= 10);
+  const benchArt = localProps.find((a) => a.propKind === 'bench' && !a.occupied && a.dist <= 10);
   if (benchArt) push({ kind: 'sit', label: 'Sit on the nearby bench', artifact: benchArt });
 
   // 7. Civic / creative / social options
@@ -903,10 +910,6 @@ export const buildCoreAffordances = (
     const unread = me.notes.find((n) => !n.isMine && !mind.readIds.includes(n.id));
     if (unread) push({ kind: 'read_note', label: labels.readNote(unread.title), requiresSpeech: true, note: unread });
   }
-  const haulable = (me.artifacts ?? []).find((a) => !a.buildingKind && !a.relic && a.accessRule === 'public' && a.dist <= 6 && (a.massKg ?? 24) <= 120);
-  if (haulable && !myLeadHaul) {
-    push({ kind: 'start_haul', label: `Haul ${escapeUntrustedWorldText(haulable.name, 24)}`, artifact: haulable });
-  }
   if (list.length < MAX_AFFORDANCES - 1) {
     const bpOptions = ['pavilion', 'hut', 'plaza_arch', 'signpost', 'tower'] as const;
     const pickedBp = bpOptions[Math.floor(rng() * bpOptions.length)]!;
@@ -935,7 +938,7 @@ export const buildCoreAffordances = (
     if (bench) push({ kind: 'sit', label: labels.sitBench });
   }
   if (!list.some(o => o.kind === 'wander')) push({ kind: 'wander', label: labels.wander });
-  if (opts.planning) return buildPlanningList(me, list, [], labels);
+  if (opts.planning) return buildPlanningList(me, list, priorityCount, labels);
   return list.slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
 

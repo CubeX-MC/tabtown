@@ -6,6 +6,7 @@ import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics
 import { getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
 import { useTown } from '../app/context';
 import { artifactToPlacedProp } from '../state/artifactProps';
+import { propDisplayLabel } from '../app/artifactCopy';
 import { artifactSpatialIndexOf, queryArtifactIndices } from '../state/artifactSpatialIndex';
 import { checkCatalogPlacement } from '../state/ux';
 import { patchTown, useTownStore } from '../state/useTownStore';
@@ -71,9 +72,11 @@ const shapeOf = (p: PlacedProp) => place(buildPrefab(p.prefabId, isLampOff(p) ? 
 const PropLabel = ({ staged: { prop, look } }: { staged: StagedProp }) => {
   const label = useMemo(() => createTextSprite(NAME_STYLE), []);
   useEffect(() => () => label.dispose(), [label]);
-  label.set(look === 'blueprint' ? t('{0}（待共鸣）', prop.label || PREFABS[prop.prefabId].name) : prop.label ?? '');
+  const title = propDisplayLabel(prop);
+  label.set(look === 'blueprint' ? t('{0}（待共鸣）', title || PREFABS[prop.prefabId].name) : title);
   label.setOpacity(look === 'phantom' ? 0.45 : 1);
-  return <primitive object={label.sprite} position={[prop.pos.x, labelHeightForPrefab(prop.prefabId) + heightAt(prop.pos.x, prop.pos.z), prop.pos.z]} />;
+  const { x, y, z } = prop.pos;
+  return <primitive object={label.sprite} position={[x, y + heightAt(x, z) + labelHeightForPrefab(prop.prefabId), z]} />;
 };
 
 /** 告示牌正文直接画在牌面上，两面都能读 */

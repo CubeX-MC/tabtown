@@ -226,14 +226,59 @@ try {
   }, 'Format 1 disc ejected back to backpack via [F]', 5_000, 100);
   report.check('second [F] ejected Format 1 disc cleanly back to backpack with zero modal', ejected.modalCount === 0, JSON.stringify(ejected));
 
+  // Both transfers start before the first media lookup has resolved.
+  const race = await w.page.evaluate(async () => {
+    const town = window.__town;
+    const id = 'sv_0_0_gramophone';
+    const gram = () => town.debug().state.artifacts.find(a => a.artifactId === id);
+    const active = () => gram().station.gramophone.disc?.id;
+    const discs = () => town.debug().state.inventory.slots.flatMap((s, index) =>
+      s?.itemId === 'disc_relic' ? [{ index, id: s.relic.id }] : []);
+    const move = dx => {
+      town.body.reset();
+      Object.assign(town.self.pos, { x: gram().pos.x + dx, z: gram().pos.z + 1.4 });
+    };
+    move(0);
+    const before = discs();
+    if (before.length !== 2) return { before };
+    const results = await Promise.all(before.map(d => town.gramophoneInsert(id, d.index)));
+    const first = active();
+    const remaining = discs();
+    if (remaining.length !== 1) return { results, first, remaining };
+    const other = remaining[0];
+    move(12);
+    const far = await town.gramophoneSwap(id, other.index);
+    move(0);
+    const pending = town.gramophoneSwap(id, other.index);
+    move(12);
+    const left = await pending;
+    const intact = active() === first && discs()[0]?.id === other.id;
+    move(0);
+    const swap = await town.gramophoneSwap(id, other.index);
+    const swapped = active() === other.id && discs()[0]?.id === first;
+    const eject = town.gramophoneEject(id);
+    const after = discs();
+    const conserved = !active() && after.length === 2 && before.every(d => after.some(a => a.id === d.id));
+    return { results, far, left, intact, swap, swapped, eject, conserved };
+  });
+  report.check('concurrent inserts preserve both discs and swaps recheck reach after loading',
+    race.results?.filter(r => r === null).length === 1 && /走近|米内/.test(race.far) && /走近|米内/.test(race.left) &&
+    race.intact && race.swap === null && race.swapped && race.eject === null && race.conserved, JSON.stringify(race));
+
   // 3. Place book onto Lectern & Bookshelf
   const shelfRes = await w.page.evaluate(() => {
+    const approach = id => {
+      const { pos } = window.__town.debug().state.artifacts.find(a => a.artifactId === id);
+      Object.assign(window.__town.self.pos, { x: pos.x + 0.8, z: pos.z });
+    };
+    approach('sv_0_0_lectern');
     const takeStarter = window.__town.shelfTake('sv_0_0_lectern', 0);
     const inv1 = window.__town.debug().state.inventory.slots;
     const bookIdx = inv1.findIndex((s) => s?.kind === 'item' && s.itemId === 'book_relic' && s.relic?.title === 'Archive Handbook');
     const putLectern = window.__town.shelfInsert('sv_0_0_lectern', bookIdx, 0);
     const inv2 = window.__town.debug().state.inventory.slots;
     const starterIdx = inv2.findIndex((s) => s?.kind === 'item' && s.itemId === 'book_relic');
+    approach('sv_0_0_bookshelf');
     const putShelf = window.__town.shelfInsert('sv_0_0_bookshelf', starterIdx);
     const shelf = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_bookshelf');
     const shelfCount = shelf?.station?.bookshelf?.slots?.filter(Boolean).length ?? 0;

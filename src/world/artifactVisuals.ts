@@ -61,6 +61,7 @@ export const artifactLabelHeight = (artifact: SemanticArtifact): number =>
 
 /** Deterministic label heights for prefab rows derived from the same collider rules. */
 export const PREFAB_LABEL_HEIGHT: Partial<Record<string, number>> = {
+  lamp: 3.95,
   signpost: 2.15,
   stall: 2.9,
   lighthouse: 6.5,

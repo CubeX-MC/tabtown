@@ -131,8 +131,10 @@ try {
     window.__town.self.pos.x = gram.pos.x + 0.8;
     window.__town.self.pos.z = gram.pos.z;
     const toggleErr = window.__town.gramophoneToggle('sv_0_0_gramophone');
-    return { toggleErr, pos: { x: gram.pos.x, z: gram.pos.z } };
+    return { toggleErr, hasDisc: !!gram.station?.gramophone?.disc, wasPlaying: gram.station?.gramophone?.playing,
+      pos: { x: gram.pos.x, z: gram.pos.z } };
   });
+  report.check('browser started the loaded gramophone', !gramSetup.toggleErr && gramSetup.hasDisc && !gramSetup.wasPlaying, JSON.stringify(gramSetup));
   await callTool(port1, 'move_to', { x: gramSetup.pos.x + 2, z: gramSetup.pos.z });
   // Verify daemon receives a genuine signed distress_call from browser via WebRTC by knocking down browser with real strikes or checking heardSounds
   const spatialSeen = await waitFor(async () => {

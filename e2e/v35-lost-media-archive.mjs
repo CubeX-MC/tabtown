@@ -154,12 +154,13 @@ try {
   const lostCheck = await w.page.evaluate(async (cid) => {
     // Open tabtown-media-blobs directly and delete only this CID
     await new Promise((resolve, reject) => {
-      const req = indexedDB.open('tabtown-media-blobs', 1);
+      const req = indexedDB.open('tabtown-media-blobs');
       req.onsuccess = () => {
         const tx = req.result.transaction('blobs', 'readwrite');
         tx.objectStore('blobs').delete(cid);
         tx.oncomplete = () => resolve(true);
-        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error);
+        req.result.close();
       };
       req.onerror = () => reject(req.error);
     });

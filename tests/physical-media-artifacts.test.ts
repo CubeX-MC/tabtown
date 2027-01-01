@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as Y from 'yjs';
 import {
   addSlotToInventory,
   emptyInventory,
@@ -12,6 +13,7 @@ import {
   inferRelicForm,
   isMediaRelicMeta,
   normalizeRelicForm,
+  STARTER_MEDIA_IDS,
   type MediaRelicMeta,
 } from '../packages/core/src/protocol/mediaRelic';
 import {
@@ -25,6 +27,7 @@ import {
   summarizeStationForAgents,
 } from '../packages/core/src/protocol/stations';
 import { createSigner } from '../src/crypto/signing';
+import { createYjsWorld } from '../src/state/yjsWorld';
 import { isLinkPayload } from '../src/net/validator';
 import { gramophoneGainForDistance } from '../src/audio/gramophoneAudio';
 
@@ -50,6 +53,50 @@ const makeRelic = async (title: string, kind: 'text' | 'midi' | 'pointer', form:
 };
 
 describe('v3.6 Unified Physical Media & Non-Stackable Inventory', () => {
+  it('hydrates untouched archive stations locally and replays signed ejections over the defaults', async () => {
+    const makeWorld = (room: string) => createYjsWorld({
+      signer: createSigner('3'.repeat(64)), roomId: `media-${room}-${Date.now()}`,
+      links: () => [], send: () => {}, onChange: () => {},
+    });
+    const disc = await makeRelic('First disc', 'midi', 'disc');
+    const book = await makeRelic('First book', 'text', 'book');
+    const stations = {
+      [STARTER_MEDIA_IDS.gramophone]: { kind: 'gramophone' as const, gramophone: { ...emptyGramophone(), disc, durationSec: 12 } },
+      [STARTER_MEDIA_IDS.lectern]: { kind: 'lectern' as const, lectern: { relic: book } },
+    };
+    const first = makeWorld('first');
+    const other = makeWorld('other');
+    const reload = makeWorld('reload');
+    const find = (world: typeof first, id: string) => world.allArtifacts().find(a => a.artifactId === id)!;
+    try {
+      for (const world of [first, other, reload]) {
+        world.setWindow(['0_0']);
+        world.flushView();
+      }
+      const before = Y.encodeStateVector(first.docOf('0_0')!);
+      first.setSeedStations('0_0', stations);
+      expect(Y.encodeStateVector(first.docOf('0_0')!)).toEqual(before);
+      expect(find(first, STARTER_MEDIA_IDS.lectern).station).toMatchObject({ lectern: { relic: book } });
+      const gram = find(first, STARTER_MEDIA_IDS.gramophone);
+      expect(gram.station).toMatchObject({ gramophone: { disc } });
+      expect(find(other, gram.artifactId).station).toMatchObject({ gramophone: { disc: null } });
+      expect(first.putArtifact('0_0', {
+        ...gram, lastMutatedAt: Date.now(), station: { kind: 'gramophone', gramophone: emptyGramophone() },
+      })).toBe(true);
+      first.flushView();
+      expect(find(first, gram.artifactId).station).toMatchObject({ gramophone: { disc: null } });
+      await reload.absorb('0_0', Y.encodeStateAsUpdate(first.docOf('0_0')!));
+      reload.setSeedStations('0_0', stations);
+      await vi.waitFor(() => {
+        reload.flushView();
+        expect(find(reload, gram.artifactId).station).toMatchObject({ gramophone: { disc: null } });
+        expect(find(reload, STARTER_MEDIA_IDS.lectern).station).toMatchObject({ lectern: { relic: book } });
+      });
+    } finally {
+      await Promise.all([first.close(), other.close(), reload.close()]);
+    }
+  });
+
   it('accepts only canonical relic forms (legacy cassette is rejected, not normalized) and generates deterministic label colors', () => {
     expect(normalizeRelicForm('cassette')).toBe('book');
     expect(normalizeRelicForm('disc')).toBe('disc');

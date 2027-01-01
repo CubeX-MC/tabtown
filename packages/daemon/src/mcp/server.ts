@@ -1,6 +1,6 @@
 import { createServer, type Server } from 'node:http';
 import { createInterface } from 'node:readline';
-import { TAP_RESOURCES, TAP_TOOLS } from 'tabtown-core';
+import { fenceWorldText, TAP_RESOURCES, TAP_TOOLS } from 'tabtown-core';
 import type { DaemonCitizen } from '../daemon.js';
 
 interface JsonRpcRequest {
@@ -12,6 +12,19 @@ interface JsonRpcRequest {
 
 const ok = (id: JsonRpcRequest['id'], result: unknown) => ({ jsonrpc: '2.0', id: id ?? null, result });
 const err = (id: JsonRpcRequest['id'], code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+
+// Keep game state and machine-readable ids intact. Both MCP representations must
+// fence nested world text, including sign messages, history and carried relics.
+const artifactTextFields = new Set([
+  'name', 'stateText', 'lastActorName', 'lastActionVerb', 'verb', 'statePreview',
+  'message', 'receipt', 'title', 'authorName', 'stationSummary', 'smallvilleSummary', 'reason',
+]);
+const fenceArtifactField = (key: string, value: unknown) =>
+  typeof value === 'string' && artifactTextFields.has(key) ? fenceWorldText(key, value, 256) : value;
+
+// Direct resource consumers already receive a fenced production.message.
+const fenceArtifactResource = (key: string, value: unknown) =>
+  key === 'message' ? value : fenceArtifactField(key, value);
 
 /**
  * Zero-dependency standard Model Context Protocol (MCP) JSON-RPC 2.0 handler.
@@ -33,7 +46,8 @@ export const handleMcpRequest = async (citizen: DaemonCitizen, req: JsonRpcReque
       const uri = String(req.params?.uri ?? '');
       const data = citizen.readResource(uri);
       if (data === null) return err(req.id, -32002, `Resource not found: ${uri}`);
-      return ok(req.id, { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify(data) }] });
+      const text = JSON.stringify(data, uri.split('?')[0] === 'town://artifacts' ? fenceArtifactResource : undefined);
+      return ok(req.id, { contents: [{ uri, mimeType: 'application/json', text }] });
     }
     case 'tools/list':
       return ok(req.id, { tools: TAP_TOOLS });
@@ -41,10 +55,12 @@ export const handleMcpRequest = async (citizen: DaemonCitizen, req: JsonRpcReque
       const name = String(req.params?.name ?? '');
       const args = (req.params?.arguments ?? {}) as Record<string, unknown>;
       const result = await citizen.callTool(name, args);
+      const artifactTool = name === 'artifact_action';
+      const text = JSON.stringify(result, artifactTool ? fenceArtifactField : undefined);
       return ok(req.id, {
         isError: !result.ok,
-        content: [{ type: 'text', text: JSON.stringify(result) }],
-        structuredContent: result,
+        content: [{ type: 'text', text }],
+        structuredContent: artifactTool ? JSON.parse(text) : result,
       });
     }
     default:

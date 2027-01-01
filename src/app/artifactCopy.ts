@@ -1,5 +1,6 @@
 import { gardenStateAt, getSmallvilleTemplate } from '../../packages/core/src/protocol/smallvilleCatalog';
-import type { SemanticArtifact } from '../types/protocol';
+import { SYSTEM_PEER } from '../../packages/core/src/protocol/world';
+import type { PlacedProp, SemanticArtifact } from '../types/protocol';
 import { lang, t } from '../i18n';
 import { describeCommandError } from './commandCopy';
 
@@ -59,6 +60,12 @@ const seedTitle = (name: string): string | null => {
   if (name === 'Lectern' || name === t('讲台')) return t('讲台');
   if (name === 'Bookshelf' || name === t('书架')) return t('书架');
   return null;
+};
+
+/** Translate built-in world labels at render time, leaving player names and wire data intact. */
+export const propDisplayLabel = (prop: Pick<PlacedProp, 'id' | 'creatorPeerId' | 'label'>): string => {
+  const name = prop.label ?? '';
+  return prop.creatorPeerId === SYSTEM_PEER && prop.id.startsWith('world_') ? seedTitle(name) ?? name : name;
 };
 
 export const artifactTitle = (artifact: Pick<SemanticArtifact, 'name' | 'catalogId'>): string => {

@@ -423,6 +423,7 @@ const EN_ARTIFACT: Readonly<Record<string, string>> = {
   '炉膛已有 {0} x{1}，请先取走': 'Hearth already holds {0} x{1}; take it first',
   '炉膛燃料已满': 'Hearth fuel is full',
   '台面上没有可取出的产物': 'Nothing to take from the surface',
+  '唱片或留声机已变化，请重试': 'The disc or gramophone changed. Please try again.',
   '背包已满，无法取走 {0} x{1}': 'Backpack full; cannot take {0} x{1}',
   '需要 可存入的物品 x1（当前背包: {0}）': 'Requires a storable item x1 (backpack: {0})',
   '容器已满（{0}/{1}）': 'Container is full ({0}/{1})',

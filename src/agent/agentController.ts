@@ -90,7 +90,8 @@ interface Puppet extends Walker {
 }
 
 /** Browser actions return null on success, an error on rejection, or void if unavailable. */
-type ActionOutcome = string | null | void | Promise<string | null>;
+type ActionResult = string | null | void | { receipt: string };
+type ActionOutcome = ActionResult | Promise<ActionResult>;
 
 export interface AgentDeps {
   nodeReadyAt?: ReadonlyMap<string, number>;
@@ -503,9 +504,13 @@ export const createAgentController = (deps: AgentDeps) => {
       deps.onActivity?.(puppet.actor, code);
       return;
     }
-    const finish = (error: string | null | void) => {
-      puppet.lastActionResult = error === null ? 'OK: ' + name : 'FAILED: ' + name + ' ' + (error ?? 'unavailable');
-      if (error === null) deps.onActivity?.(puppet.actor, code);
+    const finish = (outcome: ActionResult) => {
+      if (outcome === null || typeof outcome === 'object') {
+        puppet.lastActionResult = ['OK:', name, outcome?.receipt].filter(Boolean).join(' ').slice(0, 256);
+        deps.onActivity?.(puppet.actor, code);
+      } else {
+        puppet.lastActionResult = 'FAILED: ' + name + ' ' + (outcome ?? 'unavailable');
+      }
     };
     if (result instanceof Promise) void result.then(finish, () => finish('rejected'));
     else finish(result);

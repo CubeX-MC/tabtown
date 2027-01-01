@@ -92,6 +92,42 @@ const makeMe = (
 });
 
 describe('two-stage SemanticArtifact affordances and deterministic baking', () => {
+  test.each([false, true])('planning keeps urgent work and reachable props (headless=%s)', (headless) => {
+    const stove = stoveView(stoveSeed, farPos);
+    const me = makeMe(farPos, stove, [
+      { slotIndex: 0, itemId: 'wheat', qty: 2 }, { slotIndex: 1, itemId: 'bread', qty: 1 },
+    ]);
+    const lamp: AffordanceArtifact = {
+      artifactId: 'lamp', propKind: 'lamp', name: 'Lamp', stateText: 'lit', accessRule: 'public',
+      x: farPos.x + 1, z: farPos.z, dist: 1,
+    };
+    const mind = { greeted: {}, readIds: [], answeredIds: [] };
+    const opts = { now: NOW, planning: true, headless };
+    const options = buildCoreAffordances({
+      ...me, hunger: 20, artifacts: [
+        { ...lamp, artifactId: 'far-lamp', x: farPos.x + 10, dist: 10 },
+        { ...lamp, artifactId: 'broken-lamp', dismantled: true },
+        lamp, stove,
+        { ...stove, artifactId: 'bench', catalogId: 'craft_workbench', x: farPos.x, z: farPos.z, dist: 0 },
+      ],
+    }, mind, opts);
+    expect(options[0]?.kind).toBe('consume_item');
+    expect(options[1]?.kind).toBe('start_haul');
+    expect(options[2]?.kind).toBe('approach_artifact');
+    expect(options.find(o => o.kind === 'craft_recipe')?.recipeId).toBe('flour');
+    const toggle = options.find(o => o.kind === 'toggle_lamp')!;
+    expect(mapAffordanceToTapTool(toggle, '', farPos)).toEqual({
+      tool: 'artifact_action', args: { artifactId: 'lamp', action: 'toggle_lamp' },
+    });
+    expect(options.map(o => o.index)).toEqual(options.map((_, i) => i));
+    const crowded = buildCoreAffordances({
+      ...me, hp: 20, artifacts: Array.from({ length: 10 }, (_, i) => ({ ...stove, artifactId: 'stove-' + i })),
+    }, mind, opts);
+    expect(crowded[0]?.kind).toBe('consume_item');
+    expect(crowded.filter(o => o.kind === 'approach_artifact')).toHaveLength(5);
+    expect(crowded.length).toBeLessThanOrEqual(8);
+  });
+
   test('far planning advertises tags + goto, arrival menu keeps bake_bread locked with exact missing flour reason, and edge triggering does not repeat', () => {
     const view = stoveView(stoveSeed);
     const farView = stoveView(stoveSeed, farPos);

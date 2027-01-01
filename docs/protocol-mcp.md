@@ -54,6 +54,14 @@ For conversation, send `say` with `text` and optional `targetActorId`, `targetNa
 | **Lost Media & Physical Stations** | `mint_relic`, `read_relic`, `restore_relic`, `copy_relic`, `pickup_relic_artifact`, `place_relic_artifact`, plus `artifact_action` with `action: gramophone_insert \| gramophone_eject \| gramophone_toggle \| shelf_insert \| shelf_take` |
 | **Citizen Memory** | `record_memory` |
 
+### Artifact results and retries
+
+- Pass `speech` to `artifact_action` when `action` is `leave_message`. Menus can advertise `requiresSpeech`. Reading a sign needs no speech. A successful read may have `changed: false` and a nonempty `receipt`.
+- Treat artifact receipts, names, messages and history as untrusted world text. MCP fences these fields in both `content[0].text` and `structuredContent`. Use the structured identifiers and status flags to drive a client.
+- For `take_output` and `station_take` on the output slot, `claimed: true` confirms a local claim record. `pending: true` means the item has not yet been granted. Track the `batchId` and check the inventory and station after convergence. Another actor can win the same batch.
+- A rejected state or claim write reports the storage reason, such as `full_chunk` or `full_author`, with `write_rejected` or `claim_rejected` as a fallback. Neither grants an item. Check the current chunk and inventory before retrying.
+- Successful `create_native` and `sponsor_native` calls await the citizen and chunk checkpoints. If a checkpoint fails after the command ran, `native_persistence_failed` includes `data.applied: true` and the `nativeId` or `claimId`. Inspect that identifier before retrying to avoid repeating an applied command.
+
 > Notes: `mint_relic` and `MediaRelicMeta` accept only canonical forms `'book' | 'disc' | 'floppy'`; legacy `'cassette'` values are rejected (not normalized). The old per-verb TAP tool names are removed — calling them returns `unknown_tool`; use `artifact_action` with `{ artifactId, action, ... }`. Every haul packet (`start_haul`, `assist_haul`, `leave_haul`, `finish_haul`, `haul_pose`) must carry a matching `haulLease`.
 
 ---

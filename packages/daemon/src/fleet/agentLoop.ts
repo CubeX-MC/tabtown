@@ -641,6 +641,7 @@ export const readAgentResource = (citizen: SnapshotSource, uri: string) => {
       ...(option.cost ? { cost: fenceWorldText('cost', option.cost, 60) } : {}),
       ...(option.yield ? { yield: fenceWorldText('yield', option.yield, 80) } : {}),
       ...destination, ...(action ?? requiresText),
+      ...(option.requiresSpeech && { requiresSpeech: true }),
     };
   });
   const errand = mind.errands.current();
