@@ -1979,6 +1979,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     const composedCrops = composeCropPlots(enforceReadCaps(storedCrops, {
       collection: 'crops', authorOf: (c) => c.authorPeerId, timestampOf: (c) => c.createdAt, idOf: (c) => c.id,
+      protectedOf: (c) => c.cleared === true,
     }), chunk, now());
     const cropKeep = new Set(composedCrops.map((c) => c.id));
     for (const rec of composedCrops) crops.set(rec.id, rec);
@@ -1994,6 +1995,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     const composedAnimals = composeAnimals(enforceReadCaps(storedAnimals, {
       collection: 'animals', authorOf: (a) => a.authorPeerId, timestampOf: (a) => a.createdAt, idOf: (a) => a.id,
+      protectedOf: (a) => !a.alive,
     }), chunk, now());
     const animalKeep = new Set(composedAnimals.map((a) => a.id));
     for (const rec of composedAnimals) animals.set(rec.id, rec);

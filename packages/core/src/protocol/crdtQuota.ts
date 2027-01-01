@@ -3,6 +3,9 @@ import { isEnvelopeShape } from '../crypto/signing.js';
 import type { PeerId, SignedEnvelope } from '../adapters/index.js';
 import { isSignedClaim } from './claims.js';
 import { COLLECTION_LIMITS, type CollectionName } from './constants.js';
+import { generateSeedAnimals } from './ecology.js';
+import { generateSeedCrops } from './farming.js';
+import type { ChunkKey } from './types.js';
 
 export type CrdtCollectionName = CollectionName;
 type Loose = Record<string, unknown>;
@@ -103,6 +106,77 @@ const isEntryProtected = (
   return !!payload && typeof payload.artifactId === 'string' && tombstonedOriginals.has(payload.artifactId);
 };
 
+const payloadOf = (raw: unknown): Loose | null => {
+  const env = isEnvelopeShape(raw) ? raw : null;
+  const payload = (env?.payload ?? raw) as Loose | null;
+  return payload && typeof payload === 'object' ? payload : null;
+};
+
+/** Who placed a shared resource. The last signer is NOT the owner; animals have no owner. */
+const sharedEntryCreator = (collection: SharedCrdtCollection, raw: unknown): PeerId | null => {
+  const payload = payloadOf(raw);
+  const creator = collection === 'containers' ? payload?.creatorPeerId : collection === 'crops' ? payload?.plantedBy : null;
+  return typeof creator === 'string' ? creator : null;
+};
+
+/** Harvested soil, dead animals and broken empty containers no longer use up a slot. */
+const isSpentSharedEntry = (collection: SharedCrdtCollection, raw: unknown): boolean => {
+  const payload = payloadOf(raw);
+  if (!payload) return false;
+  if (collection === 'crops') return payload.cleared === true;
+  if (collection === 'animals') return payload.alive === false;
+  return typeof payload.durability === 'number' && payload.durability <= 0 &&
+    Array.isArray(payload.slots) && payload.slots.every((slot) => slot === null);
+};
+
+/** A spent SEED record must stay forever: deleting it would bring the virtual seed back. */
+const isSeedSharedEntry = (collection: SharedCrdtCollection, key: string, raw: unknown): boolean => {
+  const chunk = payloadOf(raw)?.chunkKey;
+  if (collection === 'containers' || typeof chunk !== 'string') return false;
+  const seeds = collection === 'crops' ? generateSeedCrops(chunk as ChunkKey) : generateSeedAnimals(chunk as ChunkKey);
+  return seeds.some((seed) => seed.id === key);
+};
+
+/**
+ * Shared resources are updated by many peers, so quotas apply only when a NEW entry is
+ * created and never delete an active record. Only spent leftovers may be recycled.
+ */
+const writeSharedEntry = (
+  doc: Y.Doc,
+  collection: SharedCrdtCollection,
+  key: string,
+  value: unknown,
+  author: PeerId | null,
+): WriteCollectionEntryResult => {
+  const map = doc.getMap<unknown>(collection);
+  if (map.has(key)) {
+    doc.transact(() => { map.set(key, value); });
+    return { ok: true };
+  }
+  const limit = COLLECTION_LIMITS[collection];
+  const entries = [...map.entries()];
+  const active = entries.filter(([, raw]) => !isSpentSharedEntry(collection, raw));
+  if (!isSpentSharedEntry(collection, value)) {
+    const creator = sharedEntryCreator(collection, value);
+    if (creator && creator === author) {
+      const own = active.filter(([, raw]) => sharedEntryCreator(collection, raw) === creator).length;
+      if (own + 1 > limit.maxPerAuthor) return { ok: false, reason: 'full_author' };
+    }
+    if (active.length + 1 > limit.maxTotal) return { ok: false, reason: 'full_chunk' };
+  }
+  const overflow = Math.max(0, entries.length + 1 - limit.maxTotal);
+  const recycled = entries
+    .filter(([id, raw]) => isSpentSharedEntry(collection, raw) && !isSeedSharedEntry(collection, id, raw))
+    .sort(([, a], [, b]) => collectionEntryRevision(collection, a) - collectionEntryRevision(collection, b))
+    .slice(0, overflow)
+    .map(([id]) => id);
+  doc.transact(() => {
+    for (const id of recycled) map.delete(id);
+    map.set(key, value);
+  });
+  return recycled.length ? { ok: true, pruned: recycled } : { ok: true };
+};
+
 /**
  * Single quota-controlled write path shared by browser, daemon, and landmark helpers.
  * - Never evicts another author's entries.
@@ -131,6 +205,7 @@ export const writeCollectionEntryResult = (
       if (!sharedNewer) return { ok: false, reason: 'author_locked' };
     }
   }
+  if (isSharedCollection(collection)) return writeSharedEntry(doc, collection, key, value, author);
   const ownEntries: Array<[string, unknown]> = author
     ? [...map.entries()].filter(([id, raw]) => id !== key && collectionEntryAuthor(collection, raw) === author)
     : [];

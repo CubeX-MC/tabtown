@@ -66,3 +66,10 @@ Chunk persistence IS room-scoped as of `v3.10`:
 - **Clean flush**: `flushCitizenState()` runs debounced (`250 ms`), immediately after `record_memory`, after critical tool results, and unconditionally inside `stop()` before shutdown exits.
 - **Disk archive (`--archive-dir` / `TABTOWN_ARCHIVE_DIR`)**: When set, `createDaemonArchiveStore()` persists `<archiveDir>/<cid>.bin` plus `index.json`, re-verifying SHA-256 on every `put()` and enforcing `MAX_RELIC_BYTES`. When unset, it runs cleanly in memory.
 - **Chunk snapshots (`chunkStore`)**: raw per-chunk Yjs snapshots live under **`<dataDir>/chunks-v2/<roomId>/<chunkKey>.ydoc`** (atomic tmp-write + rename, debounced). Pre-P5 `chunks/` snapshots are intentionally ignored.
+
+## 7. Shared Records, Receipts & Live Caps
+
+Shared collections (`containers`, `crops`, `animals`) have no single owner: whoever acted last signs the record.
+
+- **Updating never deletes (P7.1)**: writing an existing shared key is exempt from quotas and never prunes other keys. Only a **new** key is charged, to its creator (`creatorPeerId` / `plantedBy`; animals have none), and only spent leftovers (cleared plot, dead non-seed animal, broken empty container) may be recycled to make room ([`packages/core/src/protocol/crdtQuota.ts`](../../packages/core/src/protocol/crdtQuota.ts)).
+- **Fair reads (P7.1)**: when a collection exceeds its read cap, slots are dealt round-robin per author, newest first. Protected records (tombstones, cleared plots, dead animals) are always kept and never use up a slot ([`packages/core/src/protocol/readCaps.ts`](../../packages/core/src/protocol/readCaps.ts)).

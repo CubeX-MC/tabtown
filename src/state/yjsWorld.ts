@@ -251,11 +251,11 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       }),
       crops: composeCropPlots(enforceReadCaps(
         readRecords(entries('crops'), isCropPlotRecord, (c) => c.authorPeerId, verifier),
-        { collection: 'crops', authorOf: (c) => c.authorPeerId, timestampOf: (c) => c.createdAt, idOf: (c) => c.id },
+        { collection: 'crops', authorOf: (c) => c.authorPeerId, timestampOf: (c) => c.createdAt, idOf: (c) => c.id, protectedOf: (c) => c.cleared === true },
       ), chunk),
       animals: composeAnimals(enforceReadCaps(
         readRecords(entries('animals'), isAnimalRecord, (a) => a.authorPeerId, verifier),
-        { collection: 'animals', authorOf: (a) => a.authorPeerId, timestampOf: (a) => a.createdAt, idOf: (a) => a.id },
+        { collection: 'animals', authorOf: (a) => a.authorPeerId, timestampOf: (a) => a.createdAt, idOf: (a) => a.id, protectedOf: (a) => !a.alive },
       ), chunk),
       relics: enforceReadCaps(
         readRecords(entries('relics'), isMediaRelicMeta, (r) => r.authorId, verifier),
