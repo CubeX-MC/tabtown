@@ -953,6 +953,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     : defaultVitals(now());
   let lastDistressAt = 0;
 
+  let citizenStateSaveWarned = false;
+  const warnCitizenStateSave = (error: unknown): void => {
+    if (citizenStateSaveWarned) return;
+    citizenStateSaveWarned = true;
+    console.warn('[citizen] 状态保存失败', error);
+  };
   const flushCitizenState = async () => {
     if (saveCitizenTimer) {
       clearTimeout(saveCitizenTimer);
@@ -973,10 +979,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     await opts.storage.set('state:mutes', trustNet.mutedList());
     await opts.storage.set('state:reputation', reputation.snapshot());
     await opts.storage.set('state:policy', { schedulerMode, whitelistPeerIds, delegatedPolicyPeers });
+    citizenStateSaveWarned = false;
   };
   const scheduleCitizenSave = () => {
     if (saveCitizenTimer) clearTimeout(saveCitizenTimer);
-    saveCitizenTimer = setTimeout(() => { void flushCitizenState().catch(() => {}); }, 250);
+    saveCitizenTimer = setTimeout(() => { void flushCitizenState().catch(warnCitizenStateSave); }, 250);
   };
   const rememberEvent = (kind: string, summary: string, importance = 4, entities?: PeerId[]) => {
     episodicMemory.push({
@@ -3631,8 +3638,57 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       chat.push({ peerId: nativeId, actorId: nativeId, name, text, channel: 'proximity', seq, ts, echoCount: 0, echoedBy: new Set() });
       if (chat.length > 100) chat.shift();
     },
+    onBorn: (record) => {
+      void chunkStore.flushChunk(record.state.chunk).catch((error: unknown) => {
+        console.warn('[chunkStore] 新居民落盘失败', record.state.chunk, error);
+      });
+    },
   });
   nativeHostRef = natives;
+  type UndurableNative = { chunk: ChunkKey; data: Record<string, unknown>; eventSeq?: number };
+  const undurableNatives = new Map<string, UndurableNative>();
+  const settleNativeDurability = async (
+    key: string,
+    createResult: () => ReturnType<typeof natives.create> | ReturnType<typeof natives.sponsor>,
+  ): Promise<TapToolResult> => {
+    let entry = undurableNatives.get(key);
+    if (!entry) {
+      const result = createResult();
+      if (!result.ok) return result;
+      const data: Record<string, unknown> = { nativeId: result.nativeId, persisted: true };
+      if ('claimId' in result) data.claimId = result.claimId;
+      const eventSeq = 'eventSeq' in result ? result.eventSeq : undefined;
+      entry = { chunk: result.chunk, data, ...(eventSeq !== undefined ? { eventSeq } : {}) };
+      undurableNatives.set(key, entry);
+      if (undurableNatives.size > 32) {
+        const oldest = undurableNatives.keys().next().value;
+        if (oldest !== undefined) undurableNatives.delete(oldest);
+      }
+    }
+    try {
+      await chunkStore.flushChunk(entry.chunk);
+    } catch {
+      return {
+        ok: false,
+        error: 'persist_failed',
+        data: {
+          nativeId: entry.data.nativeId,
+          ...(typeof entry.data.claimId === 'string' ? { claimId: entry.data.claimId } : {}),
+          chunk: entry.chunk,
+          created: true,
+          persisted: false,
+          retry: 'same_args',
+        },
+      };
+    }
+    undurableNatives.delete(key);
+    await flushCitizenState().catch(warnCitizenStateSave);
+    return {
+      ok: true,
+      ...(entry.eventSeq !== undefined ? { eventSeq: entry.eventSeq } : {}),
+      data: entry.data,
+    };
+  };
   let stepTimer: ReturnType<typeof setInterval> | undefined;
   let transformTimer: ReturnType<typeof setInterval> | undefined;
   let navTimer: ReturnType<typeof setInterval> | undefined;
@@ -4971,14 +5027,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return res.ok ? { ok: true, data: { nativeId: res.nativeId } } : { ok: false, error: res.error };
       }
       case 'create_native': {
-        const res = natives.create(args);
-        if (res.ok) await flushCitizenState().catch(() => {});
-        return res.ok ? { ok: true, eventSeq: res.eventSeq, data: { nativeId: res.nativeId } } : { ok: false, error: res.error };
+        const key = JSON.stringify(['create_native', args.name, args.temperament, args.coreValues, args.goal, args.ticks]);
+        return settleNativeDurability(key, () => natives.create(args));
       }
       case 'sponsor_native': {
-        const res = natives.sponsor(args);
-        if (res.ok) await flushCitizenState().catch(() => {});
-        return res.ok ? { ok: true, eventSeq: res.eventSeq, data: { claimId: res.claimId } } : { ok: false, error: res.error };
+        const key = JSON.stringify(['sponsor_native', args.nativeId, args.ticks]);
+        return settleNativeDurability(key, () => natives.sponsor(args));
       }
       case 'create_artifact': {
         const check = budget.checkArtifactCreate();
@@ -6687,7 +6741,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       incomingSyncFrames.clear();
       for (const r of chunkRefreshers.values()) r.cancel();
       chunkRefreshers.clear();
-      await flushCitizenState().catch(() => {});
+      await flushCitizenState().catch(warnCitizenStateSave);
       for (const w of pendingRedeems.values()) clearTimeout(w.timer);
       pendingRedeems.clear();
       for (const p of pendingProxies.values()) {
@@ -6702,7 +6756,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       offLinkUp?.();
       offInterest?.();
       offLinkDown?.();
-      await chunkStore.dispose().catch((err: unknown) => console.warn('[chunkStore] 关闭前落盘失败', err));
+      await chunkStore.dispose().catch((err: unknown) => {
+        const failures = (err as { failures?: Array<{ chunk?: string }> }).failures ?? [];
+        const keys = failures.map((failure) => failure.chunk).filter(Boolean).join(', ');
+        console.warn(`[chunkStore] 关闭前落盘失败${keys ? `: ${keys}` : ''}`, err);
+      });
       for (const firewall of chunkFirewalls.values()) firewall.destroy();
       chunkFirewalls.clear();
       for (const doc of chunkDocs.values()) doc.destroy();
