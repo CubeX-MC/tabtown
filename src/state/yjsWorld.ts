@@ -39,7 +39,7 @@ import { isEnvelopeShape } from '../crypto/signing';
 
 import { createCoalescedScheduler } from './syncCoalesce';
 import { cachedSeedArtifacts } from '../world/seedCache';
-import { isLegacyV1DatabaseName } from './legacyCleanup';
+import { isLegacyV1DatabaseName, legacyV1ChunkDbPrefixForRoom } from './legacyCleanup';
 
 const REFRESH_DEBOUNCE_MS = 64;
 const EMPTY_UPDATE_BYTES = 2;
@@ -989,7 +989,7 @@ export type YjsWorld = ReturnType<typeof createYjsWorld>;
 /** 清空本机保存的世界副本；传 roomId 仅清除该房间，不传清除全部本地区块 */
 export const wipeLocalWorld = async (roomId?: string): Promise<void> => {
   const databases = await indexedDB.databases();
-  const legacyPrefix = roomId !== undefined ? chunkDbPrefix(roomId).replace(/^town-v2/, 'town-v1') : null;
+  const legacyPrefix = roomId !== undefined ? legacyV1ChunkDbPrefixForRoom(roomId) : null;
   const names = databases
     .map((d) => d.name ?? '')
     .filter((n) => {

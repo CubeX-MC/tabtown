@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import { createAmbience, type Ambience, type SoundScene } from '../app/ambience';
 import { useTown } from '../app/context';
-import { isAmbienceOn, soundContext } from '../app/sounds';
+import { isAmbientAudible, soundContext } from '../app/sounds';
 import type { TownClient } from '../app/townClient';
 import { chunkAt, chunkCenter } from '../types/world';
 import { air } from '../world/atmosphere';
@@ -25,13 +25,13 @@ const sceneOf = (town: TownClient): SoundScene => {
   return { night: air.night.value, isRaining: town.clock.weather() === 'rain', isIndoors: roomAt(x, z) !== null, waterM: waterDistance(x, z), green: Math.min(1, biome.grass * (1 - biome.snow)) };
 };
 
-/** 背景里的风雨虫鸟；标签页切走或在设置里关掉时静音 */
+/** 背景里的风雨虫鸟；全局静音、标签页切走或在设置里关掉时静音 */
 export const AmbientSound = () => {
   const town = useTown();
   useEffect(() => {
     let ambience: Ambience | null = null;
     const tick = () => {
-      const isWanted = isAmbienceOn() && !document.hidden;
+      const isWanted = isAmbientAudible();
       if (!ambience && !isWanted) return;
       const ctx = soundContext();
       if (!ctx) return;

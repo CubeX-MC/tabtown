@@ -1,4 +1,5 @@
 import { kvGet, kvSet } from '../crypto/idb';
+import { isStartupWriteClosed } from '../crypto/writeGate';
 import {
   BACKPACK_SLOTS,
   ITEM_SPECS,
@@ -357,6 +358,8 @@ export const loadPlayerState = async (
 export const savePlayerStateNow = (
   snapshot: PersistedPlayerStateV1,
 ): Promise<void> => {
+  // P3-10：启动时角色快照读取失败，本会话禁止把内存态回写覆盖原 localStorage/IndexedDB 旧档。
+  if (isStartupWriteClosed('playerState')) return Promise.resolve();
   const key = playerStateKey(snapshot.room, snapshot.actorId);
   writeLocalSnapshot(key, snapshot);
   return kvSet(key, snapshot)

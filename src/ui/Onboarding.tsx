@@ -2,9 +2,9 @@ import { useState, type ReactNode } from 'react';
 import { useTownStore } from '../state/useTownStore';
 import { keyLabel } from '../state/keymap';
 import { t } from '../i18n';
+import { hasSeenOnboarding, markOnboarded } from './onboardingState';
 
-const ONBOARD_KEY = 'tabtown-onboarded-v2';
-const hasSeen = () => { try { return !!localStorage.getItem(ONBOARD_KEY); } catch { return false; } };
+const hasSeen = hasSeenOnboarding;
 
 const Kbd = ({ children }: { children: ReactNode }) => <kbd>{children}</kbd>;
 
@@ -43,7 +43,7 @@ export const Onboarding = () => {
   const [isOpen, setOpen] = useState(() => !hasSeen());
   if (!isOpen) return null;
   const close = () => {
-    try { localStorage.setItem(ONBOARD_KEY, '1'); } catch { /* 隐私模式下不强求 */ }
+    markOnboarded();
     setOpen(false);
   };
   return (

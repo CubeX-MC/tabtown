@@ -7,9 +7,35 @@
     <meta name="description" content="由访客浏览器共同运行的 3D 小镇" />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath d='M4 16 16 5l12 11v12H4z' fill='%23c8553d'/%3E%3Cpath d='M13 19h6v9h-6z' fill='%23f3e9d8'/%3E%3C/svg%3E" />
     <title>TabTown</title>
+    <!-- P3-6: zero-JS first-paint skeleton, visible before any module is parsed or the 3D bundle loads. -->
+    <style>
+      html, body { margin: 0; height: 100%; background: #f3e9d8; color: #2f2a26; }
+      body { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif; }
+      #boot-splash { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 14px; text-align: center; padding: 24px; background: radial-gradient(circle at 50% 38%, #fffaf0 0%, #f3e9d8 62%, #e8dcc5 100%); }
+      #boot-splash .boot-mark { width: 58px; height: 58px; border-radius: 16px; background: #c8553d; box-shadow: 0 12px 32px rgb(120 56 36 / 0.28), inset 0 1px 0 rgb(255 255 255 / 0.45); display: grid; place-items: center; }
+      #boot-splash .boot-mark svg { width: 34px; height: 34px; }
+      #boot-splash strong { font-size: 26px; letter-spacing: 0.06em; }
+      #boot-splash p { margin: 0; font-size: 14px; color: #6d6257; }
+      #boot-splash .boot-bar { width: min(220px, 62vw); height: 4px; border-radius: 999px; overflow: hidden; background: rgb(47 42 38 / 0.12); }
+      #boot-splash .boot-bar i { display: block; width: 42%; height: 100%; border-radius: inherit; background: #35706f; animation: boot-slide 1.25s ease-in-out infinite alternate; }
+      @keyframes boot-slide { from { transform: translateX(-18%); } to { transform: translateX(158%); } }
+      @media (prefers-reduced-motion: reduce) { #boot-splash .boot-bar i { animation: none; width: 100%; opacity: 0.6; } }
+      #boot-splash .boot-hint { font-size: 11.5px; color: #8a7d6c; }
+    </style>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <div id="boot-splash" role="status" aria-live="polite">
+        <div class="boot-mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" fill="none"><path d="M4 16 16 5l12 11v12H4z" fill="#fffaf0"/><path d="M13 19h6v9h-6z" fill="#c8553d"/></svg>
+        </div>
+        <strong>TabTown</strong>
+        <div class="boot-bar" aria-hidden="true"><i></i></div>
+        <p>正在点亮路灯…</p>
+        <p class="boot-hint">Loading the town · 无需下载模型也能先逛逛</p>
+      </div>
+    </div>
+    <noscript><p style="text-align:center;padding:24px">TabTown 需要启用 JavaScript 才能运行。</p></noscript>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

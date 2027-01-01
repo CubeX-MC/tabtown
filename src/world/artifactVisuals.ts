@@ -59,14 +59,24 @@ export const artifactColliderHeight = (artifact: SemanticArtifact): number => {
 export const artifactLabelHeight = (artifact: SemanticArtifact): number =>
   artifactColliderHeight(artifact) + ARTIFACT_LABEL_LIFT_M;
 
-/** Deterministic label heights for prefab rows derived from the same collider rules. */
+/**
+ * Deterministic label heights for prefab rows: P3-1 unifies every anchor to
+ * `collider height + 0.3 m` (same rule as `artifactLabelHeight`). Values are
+ * pinned to the core collider table in `protocol/collision.ts`; the test suite
+ * asserts they stay in sync for every prefab in `PREFABS`.
+ */
 export const PREFAB_LABEL_HEIGHT: Partial<Record<string, number>> = {
+  bench: 1.15,
+  lamp: 3.7,
+  tree: 1.4,
   signpost: 2.15,
   stall: 2.9,
+  cube_block: 1.3,
   lighthouse: 6.5,
   knowledge_pavilion: 4.1,
   portal_gate: 3.5,
   sculpture: 3.1,
+  native_cradle: 3.1,
 };
 
 export const labelHeightForPrefab = (prefabId: string): number => PREFAB_LABEL_HEIGHT[prefabId] ?? 1.9;

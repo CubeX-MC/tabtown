@@ -7,6 +7,7 @@
  *   and ultra-soft analog hiss. Calling `setFade(0)` clears it up in real time!
  */
 import { parseSmfMidi, type ParsedMidi } from '../../packages/core/src/protocol/midiParser';
+import { currentSoundContext, masterOutput, unlockSoundContext } from '../state/audioState';
 
 export const MAX_VOICES = 20;
 export const LOOKAHEAD_WINDOW_SEC = 0.25;
@@ -42,33 +43,13 @@ export interface MidiPlayer {
   dispose: () => void;
 }
 
-const getAudioCtor = (): (typeof AudioContext) | undefined =>
-  globalThis.AudioContext ?? (globalThis as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-
-let sharedCtx: AudioContext | null = null;
-
 /**
  * Synchronously create/resume the shared Web AudioContext inside a user gesture
  * (pointerdown / keydown / [E] interaction) so browser autoplay policies never mute playback.
  */
-export const unlockGramophoneAudio = (): AudioContext | null => {
-  const AC = getAudioCtor();
-  if (!AC) return null;
-  if (!sharedCtx || sharedCtx.state === 'closed') {
-    try {
-      sharedCtx = new AC();
-    } catch {
-      return null;
-    }
-  }
-  if (sharedCtx.state === 'suspended') {
-    try { void sharedCtx.resume(); } catch { /* ignore */ }
-  }
-  return sharedCtx;
-};
+export const unlockGramophoneAudio = (): AudioContext | null => unlockSoundContext();
 
-export const getSharedAudioContext = (): AudioContext | null =>
-  sharedCtx && sharedCtx.state !== 'closed' ? sharedCtx : null;
+export const getSharedAudioContext = (): AudioContext | null => currentSoundContext();
 
 const midiNoteToFreq = (note: number): number => 440 * Math.pow(2, (note - 69) / 12);
 
@@ -104,7 +85,6 @@ export const createMidiPlayer = (
     midiBytesOrParsed instanceof Uint8Array ? parseSmfMidi(midiBytesOrParsed) : midiBytesOrParsed;
 
   let ctx: AudioContext | null = null;
-  let ownsCtx = false;
   let masterGain: GainNode | null = null;
   let compressor: DynamicsCompressorNode | null = null;
   let lowpass: BiquadFilterNode | null = null;
@@ -124,46 +104,36 @@ export const createMidiPlayer = (
 
   const ensureAudio = (): AudioContext | null => {
     if (ctx && ctx.state !== 'closed') return ctx;
-    if (opts.audioContext && opts.audioContext.state !== 'closed') {
-      ctx = opts.audioContext;
-      ownsCtx = false;
-    } else if (sharedCtx && sharedCtx.state !== 'closed') {
-      ctx = sharedCtx;
-      ownsCtx = false;
-    } else {
-      const AC = getAudioCtor();
-      if (!AC) return null;
-      try {
-        ctx = new AC();
-        ownsCtx = true;
-      } catch {
-        return null;
-      }
-    }
+    const audio = opts.audioContext && opts.audioContext.state !== 'closed'
+      ? opts.audioContext
+      : getSharedAudioContext();
+    if (!audio) return null;
+    const output = masterOutput(audio);
+    if (!output) return null;
 
-    lowpass = ctx.createBiquadFilter();
+    lowpass = audio.createBiquadFilter();
     lowpass.type = 'lowpass';
     lowpass.frequency.value = lowpassFreqForFade(fade01);
     lowpass.Q.value = 0.7;
 
-    compressor = ctx.createDynamicsCompressor();
+    compressor = audio.createDynamicsCompressor();
     compressor.threshold.value = -18;
     compressor.knee.value = 18;
     compressor.ratio.value = 4;
     compressor.attack.value = 0.01;
     compressor.release.value = 0.15;
 
-    masterGain = ctx.createGain();
+    masterGain = audio.createGain();
     masterGain.gain.value = MASTER_BASE_GAIN * volume01;
 
     lowpass.connect(compressor);
     compressor.connect(masterGain);
-    masterGain.connect(ctx.destination);
+    masterGain.connect(output);
 
     // Ultra-soft tape hiss buffer (only audible when fade01 > 0.35)
-    const sampleRate = ctx.sampleRate || 44100;
+    const sampleRate = audio.sampleRate || 44100;
     const len = sampleRate * 2;
-    const noiseBuf = ctx.createBuffer(1, len, sampleRate);
+    const noiseBuf = audio.createBuffer(1, len, sampleRate);
     const data = noiseBuf.getChannelData(0);
     let b0 = 0;
     for (let i = 0; i < len; i += 1) {
@@ -171,10 +141,10 @@ export const createMidiPlayer = (
       b0 = 0.92 * b0 + white * 0.08;
       data[i] = b0;
     }
-    hissGain = ctx.createGain();
+    hissGain = audio.createGain();
     hissGain.gain.value = 0;
     hissGain.connect(masterGain);
-    hissSource = ctx.createBufferSource();
+    hissSource = audio.createBufferSource();
     hissSource.buffer = noiseBuf;
     hissSource.loop = true;
     hissSource.connect(hissGain);
@@ -182,12 +152,13 @@ export const createMidiPlayer = (
 
     // Short white-noise buffer for soft Channel 10 percussion clicks
     const percLen = Math.max(128, Math.floor(sampleRate * 0.05));
-    percBuffer = ctx.createBuffer(1, percLen, sampleRate);
+    percBuffer = audio.createBuffer(1, percLen, sampleRate);
     const pd = percBuffer.getChannelData(0);
     for (let i = 0; i < percLen; i += 1) {
       pd[i] = (Math.random() * 2 - 1) * (1 - i / percLen);
     }
 
+    ctx = audio;
     updateTapeEffects();
     return ctx;
   };
@@ -469,11 +440,7 @@ export const createMidiPlayer = (
     try { lowpass?.disconnect(); } catch { /* ignore */ }
     try { compressor?.disconnect(); } catch { /* ignore */ }
     try { masterGain?.disconnect(); } catch { /* ignore */ }
-    if (ctx && ownsCtx) {
-      void ctx.close();
-    }
     ctx = null;
-    ownsCtx = false;
     masterGain = null;
     compressor = null;
     lowpass = null;

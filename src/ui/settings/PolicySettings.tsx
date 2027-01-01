@@ -1,4 +1,5 @@
 import { useTown } from '../../app/context';
+import { actorDisplayName } from '../../app/actorCopy';
 import type { ServeMode } from '../../net/policy';
 import { useTownStore, type TrustListRow } from '../../state/useTownStore';
 import { t } from '../../i18n';
@@ -17,12 +18,12 @@ const ListRow = ({ row }: { row: TrustListRow }) => {
   return (
     <li data-publisher={row.peerId}>
       <div>
-        <b>{row.name}</b> <code>{row.peerId.slice(0, 8)}</code>
+        <b>{actorDisplayName(row.name)}</b> <code>{row.peerId.slice(0, 8)}</code>
         <span className="hint"> {row.isKnown ? t('{0} 条意见', row.count) : t('等对方上线后取回名单')}</span>
       </div>
       <span className="row">
         {isFollowed && (
-          <input type="range" min={0.1} max={1} step={0.1} value={row.weight} aria-label={t('对{0}名单的采信程度', row.name)}
+          <input type="range" min={0.1} max={1} step={0.1} value={row.weight} aria-label={t('对{0}名单的采信程度', actorDisplayName(row.name))}
             title={t('采信 {0}%', Math.round(row.weight * 100))} onChange={(e) => town.followList(row.peerId, Number(e.target.value))} />
         )}
         {isFollowed && <span className="hint">{Math.round(row.weight * 100)}%</span>}

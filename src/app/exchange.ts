@@ -1,4 +1,5 @@
 import { readRoomStorage, writeRoomStorage } from '../state/roomStorage';
+import { isStartupWriteClosed } from '../crypto/writeGate';
 import { isPeerId, type EnvelopeSigner } from '../crypto/signing';
 import { conflictBetween, endorseClaim, holderOf, isAuthentic, issueClaim, isExpired, judge, type Verdict } from '../net/claims';
 import { MAX_CLAIM_TEXT, MAX_DISPUTE_NOTE, MAX_ENDORSEMENTS } from '../net/claimShape';
@@ -83,6 +84,8 @@ export const createExchange = (stored: unknown, deps: ExchangeDeps) => {
     if (next === ledger) return;
     ledger = next;
     show();
+    // P3-10：启动读取失败后本次会话仍可操作，但不再把内存账簿写回覆盖原存储。
+    if (isStartupWriteClosed('claims')) return;
     writeRoomStorage(KEY, deps.roomId, ledger).catch((err: unknown) => {
       console.warn('[exchange] 账簿保存失败', err);
       showToast(t('承诺函没能存到这台设备，刷新后可能丢失'));

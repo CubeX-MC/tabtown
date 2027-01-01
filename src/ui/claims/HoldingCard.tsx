@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { Holding } from '../../app/claimLedger';
 import { useTown } from '../../app/context';
+import { actorDisplayName } from '../../app/actorCopy';
 import { REJECT_LABEL } from '../../app/exchange';
 import { isExpired } from '../../net/claims';
 import { MAX_DISPUTE_NOTE } from '../../net/claimShape';
@@ -68,7 +69,7 @@ export const HoldingCard = ({ holding }: { holding: Holding }) => {
       {mode === 'transfer' && (
         <div className="row wrap">
           {others.length === 0 && <p className="hint">{t('附近没有可以转给的人。')}</p>}
-          {others.map((p) => <button key={p.peerId} type="button" onClick={() => finish(town.exchange.transfer(id, p.peerId))}>{t('转给')}{' '}{p.name}</button>)}
+          {others.map((p) => <button key={p.peerId} type="button" onClick={() => finish(town.exchange.transfer(id, p.peerId))}>{t('转给')}{' '}{actorDisplayName(p.name)}</button>)}
         </div>
       )}
       {mode === 'accuse' && (

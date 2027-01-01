@@ -1,4 +1,5 @@
 import { kvGet, kvSet } from '../crypto/idb';
+import { isStartupWriteClosed } from '../crypto/writeGate';
 import { isServeMode, opinionOf, priorityFor, type Requester, type ServeMode, type Subscription, type TrustList } from '../net/policy';
 import type { AuthedLink, Transport } from '../net/transport';
 import { MAX_TRUST_ENTRIES } from '../net/validator';
@@ -57,6 +58,7 @@ export const createDelegation = (stored: StoredDelegation, deps: DelegationDeps)
   const sync = () => patchTown({ serveMode: mode, isPublishingTrust: isPublishing, trustLists: rows(), credits: Object.fromEntries([...credits].map(([id, c]) => [id, c.tag])) });
   const save = () => {
     sync();
+    if (isStartupWriteClosed('delegation')) return;
     const state: StoredDelegation = { mode, isPublishing, follows: [...follows], credits: [...credits] };
     kvSet(STORE_KEY, state).catch((err: unknown) => console.warn('[delegation] 保存失败', err));
   };

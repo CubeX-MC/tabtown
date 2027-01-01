@@ -4,7 +4,7 @@ import { playEffect, } from '../../app/sounds';
 import { playWarmChord } from '../../audio/foley';
 import type { TownClient } from '../../app/townClient';
 import { t } from '../../i18n';
-import { isMcCameraMode, isTouchDevice, shouldReleasePointerLock, usesPointerLock } from '../../state/cameraMode';
+import { isMcCameraMode, isTouchDevice, usesPointerLock } from '../../state/cameraMode';
 import { cycleHotbarSlot, sampleVoxelMaterial } from '../../state/ux';
 import { patchTown, showToast, useTownStore } from '../../state/useTownStore';
 import { clampOverviewPitch } from '../directActions';
@@ -15,6 +15,7 @@ import { beginReply } from '../../app/reply';
 import { placeCatalogAt } from './freePointer';
 import { decideMcLmbAction, decideMcRmbAction } from './mouseControls';
 import { isCatalogPlacing, isMasonry, type Picker } from './picker';
+import { createPointerLockRestorer, isPointerLockBlocked } from './pointerLockPolicy';
 import { createWheelHotbarController } from './wheelHotbar';
 
 const TURN = 0.0024;
@@ -250,10 +251,14 @@ export const attachLockedMouse = ({ canvas, town, rig, picker }: LockedMouseDeps
   let mineRaf = 0;
   let mineStart = 0;
   const isLocked = () => document.pointerLockElement === canvas;
+  /** P3-9：面板自动释放鼠标时记住这份锁定，面板关闭后在同一手势里恢复。 */
+  const restorer = createPointerLockRestorer();
 
   const lock = () => {
     if (isTouchDevice()) return;
-    if (!usesPointerLock(useTownStore.getState().cameraMode)) return;
+    const { cameraMode, controls } = useTownStore.getState();
+    // 只有 3D/1P/俯瞰 且 mc 操作方式才自动锁鼠标；drag 永远保留光标。
+    if (controls !== 'mc' || !usesPointerLock(cameraMode)) return;
     try {
       const asked: Promise<void> | void = canvas.requestPointerLock?.();
       asked?.catch(() => { /* Esc cooldown or browser security rejection — stay quiet */ });
@@ -400,22 +405,25 @@ export const attachLockedMouse = ({ canvas, town, rig, picker }: LockedMouseDeps
       }
       return;
     }
-    const blocked = (st.panel !== 'none' && st.panel !== 'debug')
-      || !!st.inspectedArtifactId || !!st.inspectedRelicId || !!st.mediaStationId || !!st.stationModalId || !!st.containerModalId
-      || st.isChronicleOpen || st.isArchiveMintOpen || st.isChatSheetOpen || st.isPoseMenuOpen || st.isCraftOpen;
-    if (st.isBuilding && usesPointerLock(st.cameraMode) && !isTouchDevice() && !blocked && !isLocked()) lock();
+    if (st.isBuilding && usesPointerLock(st.cameraMode) && !isTouchDevice() && !isPointerLockBlocked(st) && !isLocked()) lock();
   };
   const onChange = () => {
-    if (!isLocked()) stopRepeat();
+    const locked = isLocked();
+    if (!locked) stopRepeat();
     const st = useTownStore.getState();
+    // P3-9：无面板时主动松开（Esc / Alt 临时释放）属于玩家意愿，撤销待恢复标记，之后关面板不再自动重锁。
+    if (!locked && !isPointerLockBlocked(st)) restorer.onPointerLockLost();
     rig.pitch = st.cameraMode === 'overview'
       ? clampOverviewPitch(rig.pitch)
-      : clampPitch(rig.pitch, { ...st, isLocked: isLocked() });
-    patchTown({ isLocked: isLocked() });
+      : clampPitch(rig.pitch, { ...st, isLocked: locked });
+    patchTown({ isLocked: locked });
   };
-  // 打开任何面板、抽屉、弹窗、建造栏、聊天或切回 2.5D/俯瞰时立即释放鼠标
+  // 打开任何面板、抽屉、弹窗、聊天或切回 2.5D 时立即释放鼠标；
+  // P3-9：3D/1P 锁鼠标模式下关闭面板（按键或点击）时，在同一个手势里自动重新请求锁定。
   const unsubscribe = useTownStore.subscribe((s, before) => {
-    if (shouldReleasePointerLock(s, before) || s.controls !== before.controls) release();
+    const action = restorer.onStoreChange(s, before, { isLocked: isLocked(), isTouch: isTouchDevice() });
+    if (action === 'release') release();
+    else if (action === 'relock' && !isLocked()) lock();
   });
   const onFocus = (e: FocusEvent) => {
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement) release();

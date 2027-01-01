@@ -7,6 +7,7 @@ import {
 } from '../../packages/core/src/protocol/stations';
 import { countItemInInventory, type ItemId } from '../../packages/core/src/protocol/items';
 import { useTown } from '../app/context';
+import { itemName } from '../app/itemCopy';
 import { describeCommandError } from '../app/commandCopy';
 import { stationOf } from '../app/survival';
 import { t } from '../i18n';
@@ -142,7 +143,7 @@ const SmelterCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onClos
             key={idx}
             type="button"
             className="station-slot"
-            title={slot?.kind === 'item' ? `${ITEM_VISUALS[slot.itemId]?.label ?? slot.itemId} ×${slot.qty}` : `${idx + 1}`}
+            title={slot?.kind === 'item' ? `${itemName(slot.itemId)} ×${slot.qty}` : `${idx + 1}`}
             onClick={(e) => insertFromPack(idx, { shiftKey: e.shiftKey, altKey: e.altKey })}
           >
             <span className="slot-key">{idx + 1}</span>
@@ -222,7 +223,7 @@ const WorkbenchCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onCl
     <div className="station-card workbench-card">
       <div className="recipe-strip">
         {WORKBENCH_RECIPES.map((r) => (
-          <button key={r.id} type="button" className={canMake(r.id) ? 'ready' : ''} onClick={() => fill(r.id)} title={ITEM_VISUALS[r.output]?.label ?? r.output}>
+          <button key={r.id} type="button" className={canMake(r.id) ? 'ready' : ''} onClick={() => fill(r.id)} title={itemName(r.output)}>
             <Glyph itemId={r.output} />
           </button>
         ))}

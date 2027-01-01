@@ -1,21 +1,33 @@
+import { isSoundAudible, masterOutput, soundContext } from '../state/audioState';
 import { melodyDurationMs, scheduleMelody, type Melody } from './noteBox';
 
 /**
  * 音符盒发声：WebAudio 现场合成八音盒音色（基频 + 三次泛音，指数衰减），
- * 不加载任何音频文件。AudioContext 懒创建并复用；浏览器在用户操作之前不允许出声，
+ * 不加载任何音频文件。共享 audioState 的 AudioContext 与总音量闸门：
+ * 全局静音、标签页切到后台时不出声；浏览器在用户操作之前不允许出声，
  * 无 WebAudio 的环境（测试、旧浏览器）静默跳过。
  */
 
-let context: AudioContext | null = null;
+interface NoteOutput {
+  ctx: AudioContext;
+  out: AudioNode;
+}
 
-const audioContext = (): AudioContext | null => {
-  if (typeof window === 'undefined') return null;
-  const Ctor = window.AudioContext
-    ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-  if (!Ctor) return null;
-  context ??= new Ctor();
-  if (context.state === 'suspended') context.resume().catch((err: unknown) => console.warn('[audio] 暂时不能出声', err));
-  return context;
+const audioOutput = (): NoteOutput | null => {
+  if (!isSoundAudible()) return null;
+  try {
+    const ctx = soundContext();
+    if (!ctx) return null;
+    const out = masterOutput(ctx);
+    if (!out) return null;
+    if (ctx.state === 'suspended') {
+      const pending = ctx.resume();
+      if (pending && typeof pending.catch === 'function') void pending.catch(() => { /* ignore autoplay restriction */ });
+    }
+    return { ctx, out };
+  } catch {
+    return null;
+  }
 };
 
 const strike = (ctx: AudioContext, output: AudioNode, frequency: number, start: number): void => {
@@ -38,20 +50,22 @@ const strike = (ctx: AudioContext, output: AudioNode, frequency: number, start: 
 
 /** 立刻敲一个音 */
 export const playFrequency = (frequency: number): void => {
-  const ctx = audioContext();
-  if (ctx) strike(ctx, ctx.destination, frequency, ctx.currentTime);
+  const audio = audioOutput();
+  if (!audio) return;
+  strike(audio.ctx, audio.out, frequency, audio.ctx.currentTime);
 };
 
 /** 街角钢琴：比音符盒更亮、衰减更短，按一下响一下 */
 export const playPianoNote = (frequency: number): void => {
-  const ctx = audioContext();
-  if (!ctx) return;
+  const audio = audioOutput();
+  if (!audio) return;
+  const { ctx, out } = audio;
   const start = ctx.currentTime;
   const gain = ctx.createGain();
   gain.gain.setValueAtTime(0.0001, start);
   gain.gain.exponentialRampToValueAtTime(0.28, start + 0.01);
   gain.gain.exponentialRampToValueAtTime(0.0001, start + 1.15);
-  gain.connect(ctx.destination);
+  gain.connect(out);
   for (const [multiple, level, type] of [[1, 1, 'triangle'], [2, 0.22, 'sine'], [3, 0.08, 'sine']] as const) {
     const osc = ctx.createOscillator();
     osc.type = type;
@@ -80,11 +94,13 @@ const LEAD_MS = 50;
 
 /** 回放整段旋律。每次回放有自己的音量节点，停下一段不影响别的声音 */
 export const playMelody = (melody: Melody, { volume = 1, onStep, onDone }: PlaybackOptions = {}): MelodyPlayback => {
-  const ctx = audioContext();
-  const output = ctx?.createGain();
-  if (ctx && output) {
+  const audio = audioOutput();
+  let output: GainNode | null = null;
+  if (audio) {
+    const { ctx, out } = audio;
+    output = ctx.createGain();
     output.gain.value = volume;
-    output.connect(ctx.destination);
+    output.connect(out);
     const startAt = ctx.currentTime + LEAD_MS / 1000;
     for (const note of scheduleMelody(melody)) strike(ctx, output, note.frequency, startAt + note.atMs / 1000);
   }

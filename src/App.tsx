@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { TownContext } from './app/context';
 import { loadReputation } from './app/mutualAid';
 import { createTownClient, SEEDING_KEY, type TownClient } from './app/townClient';
+import { notifyStartupDegraded, runStartupLoad, type StartupFailureSummary } from './app/startupLoad';
 import { kvGet } from './crypto/idb';
 import { loadDelegation } from './app/delegation';
 import { enableSelfSync, loadOwnDevices } from './app/ownDevices';
@@ -41,6 +42,9 @@ const describeStartupError = (err: unknown): string => {
   return err instanceof Error ? err.message : t('启动失败，请刷新重试。');
 };
 
+/** 降级提示比普通 toast 长一些，确保玩家有足够时间读到未保存说明。 */
+const DEGRADED_STARTUP_TOAST_MS = 6_000;
+
 /**
  * 从另一台设备的二维码进来：先问清楚再换身份。
  * 别人也能发来这样的链接，骗人改用一个对方同样掌握私钥的身份，所以必须说明来源要求。
@@ -63,41 +67,72 @@ const adoptDeviceCode = async (current: Identity): Promise<Identity> => {
 export const App = () => {
   const [town, setTown] = useState<TownClient | null>(null);
   const [webglOk, setWebglOk] = useState(() => probeWebGL());
+  const [startupNotice, setStartupNotice] = useState<StartupFailureSummary | null>(null);
   const leaseRef = useRef<TabLeaseHandle | null>(null);
   const clientRef = useRef<TownClient | null>(null);
+  const announcedStartupNotice = useRef<StartupFailureSummary | null>(null);
   const status = useTownStore((s) => s.status);
   const error = useTownStore((s) => s.error);
+
+  // town 提交后 HUD 才挂载；在这里提示，避免 showToast 在加载界面期间就开始倒计时。
+  useEffect(() => {
+    if (!town || !startupNotice || announcedStartupNotice.current === startupNotice) return;
+    announcedStartupNotice.current = startupNotice;
+    notifyStartupDegraded(
+      startupNotice,
+      (message) => showToast(message, { durationMs: DEGRADED_STARTUP_TOAST_MS }),
+      t('部分本地数据读取失败，已使用默认值；本次不会保存任何改动。'),
+    );
+  }, [town, startupNotice]);
 
   useEffect(() => {
     if (!webglOk) return;
     let client: TownClient | null = null;
     let isDisposed = false;
     const start = async () => {
-      await cleanupLegacyV1Storage();
-      const isGuest = isGuestUrlParam();
-      const stored = isGuest ? loadOrCreateGuestIdentity() : await loadOrCreateMasterIdentity();
-      const identity = isGuest ? stored : await adoptDeviceCode(stored).catch((err: unknown) => {
-        showToast(err instanceof Error ? err.message : t('没能读取身份密钥串'));
-        return stored;
-      });
-      if (!isGuest) {
-        const lease = await acquireTabLease({
-          masterId: identity.peerId,
-          onTakenOver: () => {
-            patchTown({ tabLeaseMode: 'observer', cameraMode: 'overview', viewMode: 'observer', isFirstPerson: false });
-            showToast(t('另一个标签页已接管角色，当前窗口已切为观察者'));
-          },
-        });
-        leaseRef.current = lease.handle;
-        patchTown({ tabLeaseMode: lease.conflict ? 'conflict' : 'active' });
-      } else {
-        patchTown({ tabLeaseMode: 'guest' });
-      }
-      const normRoom = normalizeRoomId(new URLSearchParams(window.location.search).get('room') ?? undefined);
-      const roomId = normRoom === DEFAULT_ROOM_ID ? undefined : normRoom;
-      const [relays, mutes, reputation, isSeeding, delegation, devices, materials, claims, sovereign, sovereignKeyPeerId, playerState] = await Promise.all([
-        loadRelayConfig(), loadMutes(), loadReputation(roomId), kvGet<boolean>(SEEDING_KEY), loadDelegation(), loadOwnDevices(), loadMaterials(roomId), loadExchange(roomId), loadSovereignIdentity(), readStoredSovereignPeerId(), loadPlayerState(roomId, identity.peerId),
-      ]);
+      // P3-10：身份创建/接管与标签页租约仍是关键步骤，失败会中止启动；只有其后的本地读取容错降级。
+      const startup = await runStartupLoad(
+        async () => {
+          await cleanupLegacyV1Storage();
+          const isGuest = isGuestUrlParam();
+          const stored = isGuest ? loadOrCreateGuestIdentity() : await loadOrCreateMasterIdentity();
+          const identity = isGuest ? stored : await adoptDeviceCode(stored).catch((err: unknown) => {
+            showToast(err instanceof Error ? err.message : t('没能读取身份密钥串'));
+            return stored;
+          });
+          if (!isGuest) {
+            const lease = await acquireTabLease({
+              masterId: identity.peerId,
+              onTakenOver: () => {
+                patchTown({ tabLeaseMode: 'observer', cameraMode: 'overview', viewMode: 'observer', isFirstPerson: false });
+                showToast(t('另一个标签页已接管角色，当前窗口已切为观察者'));
+              },
+            });
+            leaseRef.current = lease.handle;
+            patchTown({ tabLeaseMode: lease.conflict ? 'conflict' : 'active' });
+          } else {
+            patchTown({ tabLeaseMode: 'guest' });
+          }
+          const normRoom = normalizeRoomId(new URLSearchParams(window.location.search).get('room') ?? undefined);
+          const roomId = normRoom === DEFAULT_ROOM_ID ? undefined : normRoom;
+          return { identity, roomId };
+        },
+        ({ identity, roomId }) => ({
+          relays: loadRelayConfig,
+          mutes: loadMutes,
+          reputation: () => loadReputation(roomId),
+          isSeeding: () => kvGet<boolean>(SEEDING_KEY),
+          delegation: loadDelegation,
+          devices: loadOwnDevices,
+          materials: () => loadMaterials(roomId),
+          claims: () => loadExchange(roomId),
+          sovereign: loadSovereignIdentity,
+          sovereignKeyPeerId: readStoredSovereignPeerId,
+          playerState: () => loadPlayerState(roomId, identity.peerId),
+        }),
+      );
+      const { identity, roomId } = startup.critical;
+      const { relays, mutes, reputation, isSeeding, delegation, devices, materials, claims, sovereign, sovereignKeyPeerId, playerState } = startup.data;
       let customIce: ReturnType<typeof parseCustomIceJson> = { stun: [], turn: [] };
       try {
         customIce = parseCustomIceJson(loadCustomIceJson());
@@ -119,6 +154,10 @@ export const App = () => {
       clientRef.current = client;
       window.__town = client;
       setTown(client);
+      if (startup.degraded) {
+        console.warn('[startup] 部分本地数据读取失败，已使用默认值', startup.failures);
+      }
+      setStartupNotice(startup.degraded ? { degraded: true, failures: startup.failures } : null);
     };
     start().catch((err: unknown) => {
       console.error('[town] 启动失败', err);

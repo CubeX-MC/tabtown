@@ -1,4 +1,5 @@
 import { kvGet, kvSet } from '../crypto/idb';
+import { isStartupWriteClosed } from '../crypto/writeGate';
 import { createSelfCipher, selfSyncTopic } from '../net/selfSync';
 import type { AuthedLink, Transport } from '../net/transport';
 import { fromBase64, toBase64 } from '../state/base64';
@@ -28,7 +29,8 @@ export const loadOwnDevices = async (): Promise<StoredDevices> => {
   return { isEnabled: isEnabled === true, preferences: sanitizePreferences(raw, Date.now()) };
 };
 /** 在新设备上导入身份后，进入小镇前就开启同步 */
-export const enableSelfSync = () => kvSet(ENABLED_KEY, true);
+export const enableSelfSync = (): Promise<unknown> =>
+  isStartupWriteClosed('devices') ? Promise.resolve() : kvSet(ENABLED_KEY, true);
 
 type Message =
   | { kind: 'offer'; cards: { id: string; createdAt: number }[]; preferences: Preferences; vectors: Record<string, string> }
@@ -57,6 +59,7 @@ export const createOwnDevices = (stored: StoredDevices, deps: OwnDevicesDeps) =>
 
   const siblings = () => transport().links().filter((l) => l.peerId === peerId);
   const savePreferences = () => {
+    if (isStartupWriteClosed('devices')) return;
     kvSet(PREFS_KEY, preferences).catch((err: unknown) => console.warn('[devices] 名单保存失败', err));
   };
   /** 逐条处理：并发读写相册会互相覆盖 */
@@ -131,7 +134,9 @@ export const createOwnDevices = (stored: StoredDevices, deps: OwnDevicesDeps) =>
     offerSoon,
     setEnabled: (next: boolean) => {
       isEnabled = next;
-      kvSet(ENABLED_KEY, next).catch((err: unknown) => console.warn('[devices] 设置保存失败', err));
+      if (!isStartupWriteClosed('devices')) {
+        kvSet(ENABLED_KEY, next).catch((err: unknown) => console.warn('[devices] 设置保存失败', err));
+      }
       applyEnabled();
       offerSoon();
     },

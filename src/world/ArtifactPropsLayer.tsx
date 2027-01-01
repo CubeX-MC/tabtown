@@ -41,7 +41,9 @@ import { ResonanceBell } from './ResonanceBell';
 import { SIGN_H, SIGN_W, signTexture } from './signTexture';
 import { createTextSprite, NAME_STYLE } from './textSprite';
 import { t } from '../i18n';
+import { seedDisplayName } from '../state/seedCopy';
 import {
+  artifactLabelHeight,
   ARTIFACT_WEAR_COLORS,
   artifactShadowRule,
   labelHeightForPrefab,
@@ -68,12 +70,103 @@ const isLampOff = (p: Pick<PlacedProp, 'prefabId' | 'activityKind'>): boolean =>
   p.prefabId === 'lamp' && p.activityKind === 'off';
 const shapeOf = (p: PlacedProp) => place(buildPrefab(p.prefabId, isLampOff(p) ? '#3b403d' : p.colorHex), p);
 
-const PropLabel = ({ staged: { prop, look } }: { staged: StagedProp }) => {
+interface PropLabelInfo {
+  /** Live artifact id (absent for synthesized portal gates). */
+  artifactId?: string;
+  /** Localized label text (seed defaults pass through seedDisplayName). */
+  text: string;
+  height: number;
+  /** Only player-chosen names stay visible all the time; seed names show on hover/selection. */
+  custom: boolean;
+}
+
+const HOVER_RADIUS_M: Partial<Record<PrefabId, number>> = {
+  lamp: 0.8,
+  bench: 1.25,
+  tree: 1.0,
+  stall: 2.0,
+  portal_gate: 2.2,
+  lighthouse: 2.2,
+  knowledge_pavilion: 2.4,
+  native_cradle: 1.8,
+};
+
+const PropLabel = ({ prop, text, height, opacity = 1 }: { prop: PlacedProp; text: string; height: number; opacity?: number }) => {
   const label = useMemo(() => createTextSprite(NAME_STYLE), []);
   useEffect(() => () => label.dispose(), [label]);
-  label.set(look === 'blueprint' ? t('{0}（待共鸣）', prop.label || PREFABS[prop.prefabId].name) : prop.label ?? '');
-  label.setOpacity(look === 'phantom' ? 0.45 : 1);
-  return <primitive object={label.sprite} position={[prop.pos.x, labelHeightForPrefab(prop.prefabId) + heightAt(prop.pos.x, prop.pos.z), prop.pos.z]} />;
+  useEffect(() => {
+    label.set(text);
+    label.setOpacity(opacity);
+  }, [label, text, opacity]);
+  // P3-1: cap the on-screen share of near labels so they never balloon over the scene.
+  useFrame(({ camera }) => label.fitToCamera(camera));
+  return <primitive object={label.sprite} position={[prop.pos.x, height + heightAt(prop.pos.x, prop.pos.z), prop.pos.z]} />;
+};
+
+/**
+ * P3-1 label pass: player-named props keep a permanent overhead label; system seed
+ * names (Lamp / Bench / Stall …) are translated and only appear while hovered or
+ * selected. Blueprint ritual ghosts keep their pending label.
+ */
+const PropLabels = ({ stages, labelInfo }: { stages: ChunkStage[]; labelInfo: ReadonlyMap<string, PropLabelInfo> }) => {
+  const selectedId = useTownStore((s) => s.inspectedArtifactId);
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const hoveredRef = useRef<string | null>(null);
+  useFrame(() => {
+    const state = useTownStore.getState();
+    let next: string | null = null;
+    if (state.cameraMode === '2.5d' && pointer.isValid) {
+      let best = Infinity;
+      for (const stage of stages) {
+        for (const { prop } of stage.props) {
+          const info = labelInfo.get(prop.id);
+          if (!info) continue;
+          const radius = HOVER_RADIUS_M[prop.prefabId] ?? 1.2;
+          const d = Math.hypot(pointer.x - prop.pos.x, pointer.z - prop.pos.z);
+          if (d <= radius && d < best) {
+            best = d;
+            next = prop.id;
+          }
+        }
+      }
+    } else if (pointer.crosshair?.kind === 'artifact') {
+      const targetId = pointer.crosshair.artifact.artifactId;
+      for (const [id, info] of labelInfo) {
+        if (info.artifactId === targetId) {
+          next = id;
+          break;
+        }
+      }
+    }
+    if (next !== hoveredRef.current) {
+      hoveredRef.current = next;
+      setHoveredId(next);
+    }
+  });
+  const visible: Array<{ key: string; prop: PlacedProp; info: PropLabelInfo; look: StagedProp['look'] }> = [];
+  for (const stage of stages) {
+    for (const { prop, look } of stage.props) {
+      if (look === 'forgotten') continue;
+      const info = labelInfo.get(prop.id);
+      if (!info) continue;
+      const selected = !!selectedId && info.artifactId === selectedId;
+      if (!info.custom && look !== 'blueprint' && prop.id !== hoveredId && !selected) continue;
+      visible.push({ key: prop.id, prop, info, look });
+    }
+  }
+  return (
+    <>
+      {visible.map(({ key, prop, info, look }) => (
+        <PropLabel
+          key={key}
+          prop={prop}
+          text={look === 'blueprint' ? t('{0}（待共鸣）', info.text) : info.text}
+          height={look === 'blueprint' ? labelHeightForPrefab(prop.prefabId) : info.height}
+          opacity={look === 'phantom' ? 0.45 : 1}
+        />
+      ))}
+    </>
+  );
 };
 
 /** 告示牌正文直接画在牌面上，两面都能读 */
@@ -142,7 +235,6 @@ const ChunkProps = memo(({ stage: { props } }: { stage: ChunkStage }) => {
       {has(layers.blueprint) && <mesh geometry={layers.blueprint} material={blueprintMaterial} />}
       {props.filter((s) => s.morph).map((s) => <Morph key={s.prop.id} staged={s} />)}
       {props.filter((s) => s.prop.text && isSolid(s.look)).map((s) => <SignText key={s.prop.id} prop={s.prop} />)}
-      {props.filter((s) => (s.prop.label && s.look !== 'forgotten') || s.look === 'blueprint').map((s) => <PropLabel key={s.prop.id} staged={s} />)}
     </>
   );
 });
@@ -539,6 +631,28 @@ export const ArtifactPropsLayer = () => {
     () => [...placedRows, ...portals.filter((a) => a.activationState === 'active' && visible.includes(a.targetChunk)).map(gateProp)],
     [placedRows, portals, visible],
   );
+  // P3-1: labels carry collider-derived heights (collider + 0.3m) and know whether
+  // the name is a player custom name or a translatable system seed default.
+  const labelInfo = useMemo(() => {
+    const map = new Map<string, PropLabelInfo>();
+    for (const artifact of prefabArtifacts) {
+      const row = artifactToPlacedProp(artifact);
+      if (!row || !row.label) continue;
+      const seedText = seedDisplayName(row.label);
+      map.set(row.id, {
+        artifactId: artifact.artifactId,
+        text: seedText ?? row.label,
+        height: artifactLabelHeight(artifact),
+        custom: seedText === null,
+      });
+    }
+    for (const portal of portals) {
+      if (portal.activationState !== 'active' || !visible.includes(portal.targetChunk)) continue;
+      const row = gateProp(portal);
+      map.set(row.id, { text: row.label ?? '', height: labelHeightForPrefab('portal_gate'), custom: true });
+    }
+    return map;
+  }, [prefabArtifacts, portals, visible]);
   const [stager] = useState(createStager);
   const [stages, setStages] = useState<ChunkStage[]>([]);
   useEffect(() => {
@@ -619,6 +733,7 @@ export const ArtifactPropsLayer = () => {
       {individuals.map((artifact) => <PropMesh key={artifact.artifactId} artifact={artifact} />)}
       {hauledPrefabs.map(({ artifact, row }) => <HauledPrefabMesh key={artifact.artifactId} artifact={artifact} row={row} />)}
       {stages.map((stage) => <ChunkProps key={stage.chunk} stage={stage} />)}
+      <PropLabels stages={stages} labelInfo={labelInfo} />
       {isBuilding && <BuildGhost />}
     </>
   );

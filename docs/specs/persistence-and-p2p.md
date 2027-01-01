@@ -37,11 +37,12 @@ Both browsers and `tabtown-daemon` default to a single unified WebRTC P2P mesh (
 
 Introduced in `v3.9.6` so returning players never lose items, media relics, vitals, or location across reloads:
 - **Dual storage**: Writes both IndexedDB (`kvSet` via `src/crypto/idb.ts`) and a synchronous `localStorage` mirror (survives abrupt tab close / reload races). On load, `loadPlayerState()` picks the valid snapshot with the newer `savedAt`.
-- **Keying & schema**: Key format `tabtown-player-v2:<normalizedRoom>:<stableActorId>` with `schemaVersion: 1` (`PLAYER_STATE_VERSION`). Debounced saves run at `PLAYER_SAVE_DEBOUNCE_MS = 150`, with explicit `flushNow()` on visibility/unload hooks and `dispose()` on shutdown. Legacy `tabtown-player-v1:*`, old room KV rows and `town-v1-*` IndexedDB databases are removed silently at boot (`legacyCleanup.ts`) and never migrated.
+- **Keying & schema**: Key format `tabtown-player-v2:<normalizedRoom>:<stableActorId>` with `schemaVersion: 1` (`PLAYER_STATE_VERSION`). Debounced saves run at `PLAYER_SAVE_DEBOUNCE_MS = 150`, with explicit `flushNow()` on visibility/unload hooks and `dispose()` on shutdown. Legacy v1 player localStorage keys, old room KV rows, legacy output-redemption keys and legacy v1 chunk IndexedDB databases are removed silently at boot (`legacyCleanup.ts`) and never migrated.
 - **Hydration order**: `src/app/townClient.ts` calls `hydratePlayerState(stored.playerState ?? null, ...)` **before** any starter-pack/spawn initialization.
 - **Non-stackable relic protection**: `sanitizeItemSlot()` explicitly allowlists compact `MediaRelicMeta` fields (stripping unexpected bytes) and enforces `qty: 1` on non-stackable / `slot.relic` items.
 - **Offline vitals freeze**: `hydratePlayerState()` resets `lastVitalSyncAt = now` so offline elapsed time never starves or kills a returning player. Downed state persists cleanly with `downedReason`.
 - **Post-seed anti-trap**: Restored positions set `needsPostSeedAntiTrap = true` so players are pushed cleanly outward if new world geometry overlaps their saved coordinates.
+- **Tolerant boot reads (P6.4)**: identity creation/adoption and tab-lease acquisition remain fatal, but the eleven non-critical local reads (relays, mutes, reputation, seeding flag, delegation, own devices, materials, exchange, sovereign identity/peer, player state) are isolated by `src/app/startupLoad.ts`. A single failed reader falls back to its documented default while the rest load normally; any failure surfaces one toast (`部分本地数据读取失败，已使用默认值；本次不会保存任何改动。`) and never blocks entering the town. Failed domains are also closed for the rest of the page session by the in-memory write gate in `src/crypto/writeGate.ts`: their writers skip persistence (in-memory state still works) so fallback defaults can never overwrite the player's still-valid stored data; reloading the page opens a fresh gate.
 
 ## 4. Browser Media Store & `Local Vault` (`mediaBlobStore.ts`, `ArchiveMintModal.tsx`)
 
@@ -57,7 +58,7 @@ Chunk persistence IS room-scoped as of `v3.10`:
 - **Custom `?room=<id>` rooms**: sanitized (`[a-zA-Z0-9_-]`, max 48 chars) and namespaced to **`town-v2-room-<safeId>-chunk-<chunk>`** (`ROOM_DB_PREFIX`).
 - **Clean break**: v1 browser IndexedDB databases are never opened for reads, and `cleanupLegacyV1Storage()` deletes legacy v1 databases/local keys silently so pre-P5 `props` records cannot leak into the artifact track. Room-scoped KV keys use **`v2:<normalizedRoomId>:<base>`** (`roomStorageKey`) with no legacy bare-key fallback; output-claim redemption keys use `tabtown-v2-output-redeemed:<roomId>`.
 - Both live docs (`createYjsWorld`) and cold-store access (`readCold`, `writeCold`, `listStoredChunks`) take `roomId` and route through `chunkDbName(chunk, roomId)`.
-- `wipeLocalWorld(roomId?)` clears only the targeted room when `roomId` is passed, or all `DB_PREFIX` / `ROOM_DB_PREFIX` chunk DBs plus legacy `town-v1-*` databases when omitted.
+- `wipeLocalWorld(roomId?)` clears only the targeted room when `roomId` is passed (its v2 chunk DBs plus any legacy v1 chunk DBs for that room), or all `DB_PREFIX` / `ROOM_DB_PREFIX` chunk DBs plus all legacy v1 chunk DBs when omitted.
 
 ## 6. Daemon Persistence (`daemon.ts`, `archiveStore.ts`)
 

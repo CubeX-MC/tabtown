@@ -1,7 +1,10 @@
 /** 轻量音效：全部现场合成，不下载任何音频文件。 */
-import { isSoundOn, noiseOf, soundContext } from '../state/audioState';
-export { isSoundOn, noiseOf, soundContext };
-export { isAmbienceOn, setAmbienceOn, setSoundOn } from '../state/audioState';
+import { isSoundAudible, masterOutput, noiseOf, soundContext } from '../state/audioState';
+export { isSoundOn, noiseOf, soundContext } from '../state/audioState';
+export {
+  isAmbienceOn, isAmbientAudible, isAudioMuted, isBackgroundMuted, isSoundAudible,
+  setAmbienceOn, setSoundOn,
+} from '../state/audioState';
 
 const VOLUME = 0.14;
 
@@ -21,14 +24,17 @@ const VOICES: Record<Effect, Voice> = {
 };
 
 export const playEffect = (effect: Effect): void => {
-  const ctx = isSoundOn() ? soundContext() : null;
+  if (!isSoundAudible()) return;
+  const ctx = soundContext();
   if (!ctx) return;
+  const out = masterOutput(ctx);
+  if (!out) return;
   const { type, from, to, ms, gain } = VOICES[effect];
   const [start, end] = [ctx.currentTime, ctx.currentTime + ms / 1000];
   const level = ctx.createGain();
   level.gain.setValueAtTime(VOLUME * gain, start);
   level.gain.exponentialRampToValueAtTime(0.0001, end);
-  level.connect(ctx.destination);
+  level.connect(out);
   if (type === 'noise') {
     const source = Object.assign(ctx.createBufferSource(), { buffer: noiseOf(ctx) });
     const filter = Object.assign(ctx.createBiquadFilter(), { type: 'lowpass' as const });

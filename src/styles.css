@@ -1644,3 +1644,261 @@ button:active { transform: translateY(0) scale(.98); }
 /* P1-15: 只在编译模型或本地推理降帧时出现的说明 */
 .inferring-notice { position: fixed; left: 50%; top: 14px; transform: translateX(-50%); z-index: 40; margin: 0; padding: 5px 12px; border-radius: 999px; background: rgb(47 32 28 / 0.86); color: #fff6ea; font-size: 12px; pointer-events: none; white-space: nowrap; }
 @media (max-width: 768px) { .inferring-notice { top: calc(max(10px, env(safe-area-inset-top)) + 48px); font-size: 11px; white-space: normal; max-width: calc(100vw - 24px); text-align: center; } }
+
+/* ================= P6.4: top-layer toast, lazy fallback, single-row toolbar, unified bottom HUD grid ================= */
+
+/* P3-4: toast lives in the top layer (Popover API), so native <dialog> backdrops
+   and modal overlays can never dim it. The fixed fallback covers older browsers. */
+.toast-area {
+  position: fixed;
+  left: 50%;
+  top: 92px;
+  transform: translateX(-50%);
+  pointer-events: none;
+  z-index: 1000;
+  max-width: min(520px, calc(100vw - 48px));
+}
+.toast-area[popover] {
+  inset: 92px auto auto 50%;
+  margin: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  overflow: visible;
+  width: auto;
+  height: auto;
+}
+.toast-area[popover]:not(:popover-open) { display: none; }
+.toast { pointer-events: auto; }
+.lazy-fallback {
+  position: fixed;
+  left: 50%;
+  top: 92px;
+  transform: translateX(-50%);
+  z-index: 999;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgb(47 42 38 / 0.9);
+  color: var(--paper);
+  font-size: 12px;
+  pointer-events: none;
+}
+
+/* P3-5: toolbar is a single line. Secondary tools fold into 更多 below 1180px. */
+.toolbar {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  max-width: calc(100vw - 264px);
+  overflow: visible;
+}
+.toolbar > * { flex: none; }
+.toolbar .divider { flex: none; }
+.toolbar-secondary { display: flex; align-items: center; gap: 2px; flex: none; }
+.toolbar-more-wrap { position: relative; display: none; flex: none; }
+.toolbar-more-menu {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  min-width: 208px;
+  padding: 6px;
+  display: grid;
+  gap: 2px;
+  z-index: 80;
+  background: rgb(255 250 240 / 0.97);
+}
+.toolbar-more-menu button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  padding: 7px 9px;
+  font-size: 13px;
+  text-align: left;
+}
+.toolbar-more-menu button:hover { background: rgb(180 155 120 / 0.18); }
+.toolbar-more-menu button[aria-pressed="true"] { background: rgb(53 112 111 / 0.12); color: var(--teal); }
+.toolbar-more-menu kbd { margin-left: auto; font-size: 10px; opacity: 0.6; }
+.toolbar-more-menu .icon { width: 15px; height: 15px; }
+.ai-status-pill { max-width: 210px; }
+.ai-status-pill > span { overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1180px) {
+  .toolbar-secondary { display: none; }
+  .toolbar-more-wrap { display: block; }
+}
+
+/* P3-5: every docked bottom block participates in one grid (desktop / tablet landscape).
+   - top row: build bar / nearby / haul strip (centred; leaves room for the chronicle drawer)
+   - lower rows: chat (left, spans both) | vitals (right, above hotbar) | hotbar (right)
+   No child uses independent bottom offsets, so blocks cannot intersect. */
+.hud-bottom { pointer-events: none; }
+.hud-bottom > * { pointer-events: auto; }
+@media (min-width: 769px) {
+  .hud-bottom {
+    position: absolute;
+    left: max(12px, env(safe-area-inset-left));
+    right: max(12px, env(safe-area-inset-right));
+    bottom: max(12px, env(safe-area-inset-bottom));
+    display: grid;
+    grid-template-columns: minmax(0, 392px) minmax(0, 1fr);
+    grid-template-areas:
+      "top top"
+      "chat vitals"
+      "chat inventory";
+    column-gap: 16px;
+    row-gap: 8px;
+    align-items: end;
+  }
+  .hud-bottom-top {
+    grid-area: top;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    pointer-events: none;
+    padding-right: 0;
+  }
+  .hud-bottom-top > * { pointer-events: auto; }
+  .hud[data-chronicle-open="1"] .hud-bottom-top { padding-right: calc(min(368px, 100vw - 28px) + 26px); }
+  .hud-bottom .chat {
+    grid-area: chat;
+    position: relative;
+    inset: auto;
+    width: 100%;
+    max-width: 392px;
+    justify-self: start;
+    align-self: end;
+    z-index: auto;
+  }
+  .hud-bottom .vitals-dock {
+    grid-area: vitals;
+    position: relative;
+    inset: auto;
+    transform: none;
+    justify-self: end;
+    align-self: end;
+    z-index: auto;
+  }
+  .hud-bottom .inventory-dock {
+    grid-area: inventory;
+    position: relative;
+    inset: auto;
+    justify-self: end;
+    align-self: end;
+    z-index: auto;
+  }
+  .hud-bottom .nearby {
+    position: relative;
+    inset: auto;
+    transform: none;
+    z-index: auto;
+    max-width: min(640px, 100%);
+  }
+  .hud-bottom .nearby.haul-pill { white-space: normal; }
+  .hud-bottom .build {
+    position: relative;
+    inset: auto;
+    transform: none;
+    z-index: auto;
+    max-width: min(740px, 100%);
+    max-height: min(40dvh, 230px);
+  }
+  .chronicle-drawer {
+    top: max(62px, calc(env(safe-area-inset-top) + 52px));
+    max-height: min(calc(100dvh - 200px), 560px);
+  }
+  /* Voxel material strip (3D locked build) sits above the grid instead of over the vitals pill. */
+  .hotbar { bottom: calc(max(12px, env(safe-area-inset-bottom)) + 136px); }
+}
+
+/* Mobile: keep the proven touch layout; the wrapper becomes layout-neutral and
+   the top stack gets explicit non-overlapping lanes (header → vitals → status → onboarding). */
+@media (max-width: 768px) {
+  .hud-bottom, .hud-bottom-top { display: contents; }
+  .mobile-header { top: max(8px, env(safe-area-inset-top)); }
+  .vitals-dock { top: calc(max(8px, env(safe-area-inset-top)) + 58px); }
+  .status { top: calc(max(8px, env(safe-area-inset-top)) + 94px); }
+  .onboarding { top: calc(max(8px, env(safe-area-inset-top)) + 154px); }
+  .hud[data-chronicle-open="1"] .hud-bottom,
+  .hud[data-chronicle-open="1"] .mobile-controls { display: none; }
+  .hud[data-chronicle-open="1"] .chronicle-drawer { max-height: 76dvh; }
+}
+
+/* First-run guide yields to active build / chronicle overlays at every width so
+   the readable HUD blocks never collide while the player is working. */
+.hud[data-chronicle-open="1"] .onboarding,
+.hud[data-building="1"] .onboarding { display: none; }
+
+/* P3-2: interactive top-down landmark map + grouped list */
+.town-map-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.town-map-filters button { border-radius: 999px; padding: 4px 11px; font-size: 12px; }
+.town-map-filters button[aria-pressed="true"] { background: var(--clay); border-color: var(--clay); color: #fff; }
+.town-map-wrap {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: linear-gradient(160deg, #f7f1e3, #e9f0e8);
+}
+.town-map-svg { display: block; width: 100%; height: auto; max-height: 260px; touch-action: manipulation; }
+.town-map-bg { fill: #edf3ec; stroke: rgb(47 42 38 / 0.12); stroke-width: 1; }
+.town-map-grid line { stroke: rgb(47 42 38 / 0.09); stroke-width: 1; stroke-dasharray: 3 4; }
+.town-map-pin circle { cursor: pointer; transition: r .12s ease; }
+.town-map-pin circle:focus-visible { outline: 2px solid var(--teal); outline-offset: 2px; }
+.town-map-pin.destroyed circle { opacity: 0.55; }
+.town-map-pin-label {
+  font-size: 11px;
+  font-weight: 700;
+  fill: var(--ink);
+  paint-order: stroke;
+  stroke: rgb(255 250 240 / 0.95);
+  stroke-width: 3px;
+  pointer-events: none;
+}
+.town-map-me-halo { fill: rgb(53 112 111 / 0.2); }
+.town-map-me-dot { fill: var(--teal); stroke: #fffdf7; stroke-width: 1.5; }
+.town-map-me text { font-size: 10px; font-weight: 700; fill: var(--teal); paint-order: stroke; stroke: #fffdf7; stroke-width: 3px; }
+.town-map-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 11px; color: var(--ink-soft); padding: 0 2px 2px; }
+.town-map-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.town-map-legend i { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.town-map-groups {
+  display: grid;
+  gap: 8px;
+  max-height: min(300px, 42dvh);
+  overflow-y: auto;
+  padding-right: 2px;
+  align-content: start;
+}
+.town-map-group {
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgb(255 255 255 / 0.72);
+  padding: 8px 10px;
+  display: grid;
+  gap: 4px;
+}
+.town-map-group.selected { border-color: var(--clay); box-shadow: 0 0 0 2px rgb(184 69 46 / 0.14); }
+.town-map-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.town-map-group-head strong { font-size: 14px; }
+.town-map-group-head .mini-pill { margin-left: 0; }
+.town-map-swatch { width: 10px; height: 10px; border-radius: 50%; flex: none; display: inline-block; }
+.town-map-dist { margin-left: auto; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.town-map-group .row { margin-top: 2px; }
+.town-map-group .row button { padding: 4px 11px; font-size: 12.5px; }
+.town-map-members {
+  margin-top: 4px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+  display: grid;
+  gap: 5px;
+}
+.town-map-members li { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 8px; }
+.town-map-members li button { padding: 2px 9px; font-size: 12px; }
+@media (max-width: 640px) {
+  .town-map-svg { max-height: 210px; }
+  .town-map-groups { max-height: 34dvh; }
+}

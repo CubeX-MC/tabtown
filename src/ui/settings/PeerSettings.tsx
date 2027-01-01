@@ -1,4 +1,5 @@
 import { useTown } from '../../app/context';
+import { actorDisplayName } from '../../app/actorCopy';
 import { patchTown, useTownStore } from '../../state/useTownStore';
 import { t } from '../../i18n';
 
@@ -23,7 +24,7 @@ export const PeerSettings = () => {
         {peers.map((p) => (
           <li key={p.peerId} data-peer={p.peerId}>
             <div>
-              <b>{p.name}</b> <code>{p.peerId.slice(0, 8)}</code>
+              <b>{actorDisplayName(p.name)}</b> <code>{p.peerId.slice(0, 8)}</code>
               {p.isFlagged && <em className="flag" title={t('本区块过半居民拉黑了此人')}>{t('社区标记')}{' '}{p.votes}/{p.eligible}</em>}
               {p.score > 0 && <span className="hint">{' '}{t('互助分')}{' '}{Math.round(p.score * 10) / 10}</span>}
               {p.isLighthouse && <em className="flag good">{t('灯塔')}</em>}

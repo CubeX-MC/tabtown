@@ -7,6 +7,7 @@
 import { computeFadeForProfile } from '../../packages/core/src/protocol/fading';
 import { parseSmfMidiSafe } from '../../packages/core/src/protocol/midiParser';
 import { evaluateGramophoneState, type GramophoneState } from '../../packages/core/src/protocol/stations';
+import { isSoundAudible, onAudioStateChange } from '../state/audioState';
 import {
   createMidiPlayer,
   getSharedAudioContext,
@@ -76,9 +77,11 @@ export const createSpatialGramophoneController = (
   let syncEpoch = 0;
   let latestSnapshots: readonly GramophoneSnapshot[] = [];
   let latestPos: { x: number; z: number } = { x: 0, z: 0 };
+  let latestFetch: ((cid: string) => Promise<Uint8Array | null>) | null = null;
   let lastError: GramophoneStatus['lastError'] = null;
   const loadingCids = new Set<string>();
   const failedAt = new Map<string, number>();
+  let audible = isSoundAudible();
 
   const stopActive = () => {
     syncEpoch += 1;
@@ -108,7 +111,8 @@ export const createSpatialGramophoneController = (
   ) => {
     latestSnapshots = gramophones;
     latestPos = playerPos;
-    if (muted || !unlocked) {
+    latestFetch = fetchBytes;
+    if (muted || !unlocked || !isSoundAudible()) {
       if (player) stopActive();
       return;
     }
@@ -157,7 +161,7 @@ export const createSpatialGramophoneController = (
     void fetchBytes(cid)
       .then((bytes) => {
         loadingCids.delete(cid);
-        if (myEpoch !== syncEpoch || muted || !unlocked) return;
+        if (myEpoch !== syncEpoch || muted || !unlocked || !isSoundAudible()) return;
         const fresh = latestSnapshots.find((g) => g.artifactId === targetId);
         if (!fresh || fresh.state.disc?.cid !== cid) return;
         const liveNow = Date.now();
@@ -196,6 +200,24 @@ export const createSpatialGramophoneController = (
       });
   };
 
+  /** 静音或标签页回来时，按最近一次同步到的现场状态重新拉起留声机 */
+  const refresh = () => {
+    if (unlocked && !muted && isSoundAudible() && latestFetch) {
+      sync(latestPos, latestSnapshots, latestFetch);
+    }
+  };
+
+  const unsubscribeAudio = onAudioStateChange(() => {
+    if (!isSoundAudible()) {
+      audible = false;
+      if (player) stopActive();
+      return;
+    }
+    if (audible) return;
+    audible = true;
+    refresh();
+  });
+
   const getStatus = (): GramophoneStatus => {
     const ps = player?.getState();
     return {
@@ -218,12 +240,18 @@ export const createSpatialGramophoneController = (
   return {
     sync,
     setMuted: (m) => {
+      const wasMuted = muted;
       muted = m;
       if (muted) stopActive();
+      else if (wasMuted) refresh();
     },
     isMuted: () => muted,
     unlock,
     getStatus,
-    dispose: () => stopActive(),
+    dispose: () => {
+      unsubscribeAudio();
+      latestFetch = null;
+      stopActive();
+    },
   };
 };
