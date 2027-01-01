@@ -426,7 +426,7 @@ describe('P3-10 App boot wiring', () => {
 
   it('shows one degraded notice after town/HUD are ready, with the required zh copy and no alert', () => {
     expect(app).toContain('notifyStartupDegraded(');
-    expect(app).toContain("t('部分本地数据读取失败，已使用默认值；本次不会保存任何改动。')");
+    expect(app).toContain("t('部分本地数据读取失败，已使用默认值；这些数据本次不会保存，刷新页面可以重试。')");
     expect(app).toContain('本次不会保存');
     expect(app).not.toContain('window.alert');
     // 提示由 town + startupNotice 的 effect 触发，确保 HUD 已挂载；同一份 notice 只提示一次。
@@ -434,7 +434,7 @@ describe('P3-10 App boot wiring', () => {
     expect(app).toContain('}, [town, startupNotice]);');
     expect(app).toContain('announcedStartupNotice.current === startupNotice');
     expect(app.match(/notifyStartupDegraded\(/g)).toHaveLength(1);
-    expect(app.match(/t\('部分本地数据读取失败，已使用默认值；本次不会保存任何改动。'\)/g)).toHaveLength(1);
+    expect(app.match(/t\('部分本地数据读取失败，已使用默认值；这些数据本次不会保存，刷新页面可以重试。'\)/g)).toHaveLength(1);
     // 多失败只汇总成一份 notice（degraded + failures 数组），不是逐项弹 toast。
     expect(app).toContain('setStartupNotice(startup.degraded ? { degraded: true, failures: startup.failures } : null);');
     expect(app).toContain('durationMs: DEGRADED_STARTUP_TOAST_MS');

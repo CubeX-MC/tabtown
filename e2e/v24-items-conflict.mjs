@@ -136,13 +136,15 @@ try {
     report.check('daemon deposited item into crate', dep.ok === true, dep.error);
   }
   let broken = false;
-  let spilledCount = 0;
+  // 有人同屏时，掉落要等共享写入确认（约 300 毫秒）后才出现，所以看地面而不是看工具的即时返回。
+  const groundCount = async () => ((await debug(w)).state.groundItems ?? []).length;
+  const groundBefore = await groundCount();
   for (let i = 0; i < 6 && !broken; i += 1) {
     const dmgRes = await callTool(port, 'damage_prop', { targetKind: 'container', targetId: contId });
     broken = Boolean(dmgRes.data?.broken);
-    spilledCount = (dmgRes.data?.spilled ?? []).length;
   }
-  report.check('daemon broke crate and spilled stored item', broken && spilledCount >= 1, `broken=${broken} spilled=${spilledCount}`);
+  const spilled = await waitFor(async () => (await groundCount()) > groundBefore, 'spilled crate contents', 5_000).catch(() => false);
+  report.check('daemon broke crate and spilled stored item', broken && spilled, `broken=${broken} spilled=${spilled}`);
   await until(w, (id) => window.__town.debug().state.containers?.some((c) => c.id === id && c.durability === 0), contId, 15_000);
   report.check('browser observed broken crate durability=0 via Yjs', true);
 

@@ -1,4 +1,4 @@
-import { lazy } from 'react';
+import { isolatedLazy as lazy } from './isolatedLazy';
 
 /**
  * P3-6: low-frequency panels live behind React.lazy so the first-paint bundle only
@@ -61,6 +61,6 @@ const PREFETCH: Readonly<Record<string, () => Promise<unknown>>> = {
 export const prefetchPanel = (key: string): void => {
   const load = PREFETCH[key];
   if (!load) return;
-  void load().catch(() => { /* chunk load failures surface through the error boundary */ });
+  void load().catch(() => { /* opening the panel shows its own failure card */ });
 };
 

@@ -1902,3 +1902,6 @@ button:active { transform: translateY(0) scale(.98); }
   .town-map-svg { max-height: 210px; }
   .town-map-groups { max-height: 34dvh; }
 }
+
+/* 单个面板加载失败时的小卡片，不影响后面的小镇 */
+.panel-failure { display: grid; gap: 10px; position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 999; width: min(380px, calc(100vw - 48px)); padding: 18px 20px; pointer-events: auto; }

@@ -10,7 +10,7 @@ import { buildChronicleEntries, filterChronicle, localizeChronicleEntries } from
 import { keyLabel } from '../state/keymap';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import { downloadText } from './download';
-import { t } from '../i18n';
+import { LOCALE, t } from '../i18n';
 
 const CATS: readonly { id: 'all' | ChronicleCategory; label: () => string }[] = [
   { id: 'all', label: () => t('全部') },
@@ -117,7 +117,7 @@ export const ChronicleDrawer = () => {
             <div className="chronicle-meta">
               <span className="mini-pill">{CATS.find((c) => c.id === e.category)?.label() ?? t('全部')}</span>
               <span>{e.verified ? '✓' : '·'} {e.actorName}</span>
-              <time>{new Date(e.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</time>
+              <time>{new Date(e.ts).toLocaleTimeString(LOCALE, { hour: '2-digit', minute: '2-digit' })}</time>
             </div>
             <p>{e.summary}</p>
           </li>

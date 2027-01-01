@@ -14,6 +14,7 @@ import { useTown } from '../app/context';
 import { t } from '../i18n';
 import { heightAt } from '../world/relief';
 import { MicroGeometryMesh } from '../world/MicroGeometryMesh';
+import { registerDialog } from './topDialog';
 
 export function MicroSculptModal({ close }: { close: () => void }) {
   const town = useTown();
@@ -32,7 +33,11 @@ export function MicroSculptModal({ close }: { close: () => void }) {
   const isEn = typeof document !== 'undefined' && document.documentElement.lang.startsWith('en');
   const update = (patch: Partial<MicroPart>) => setParts(parts.map((p, i) => i === index ? { ...p, ...patch } : p));
   const checked = validateMicroGeometry({ version: 1, parts });
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => {
+    if (!dialog.current) return;
+    dialog.current.showModal();
+    return registerDialog(dialog.current);
+  }, []);
 
   function pickSmallville(tpl: SmallvilleTemplate) {
     refresh((n) => n + 1);

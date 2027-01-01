@@ -10,6 +10,8 @@ import { createReport, debug, launch, openTown, serveDist, sleep } from './harne
 
 const CLI_PATH = resolve(import.meta.dirname, '../packages/daemon/dist/cli.js');
 const ROOM_ID = `e2e-v34e-${randomUUID().slice(0, 10)}`;
+/** 有人同屏时，收割和打猎的所得要等共享写入确认后才到账 */
+const SETTLE_MS = 600;
 const PLANT = { x: 9.4, z: 16.2 };
 const SHEEP_A = { id: 'animal_0_0_sheep_1', x: 20.4, z: 15.6 };
 const SHEEP_B = { id: 'animal_0_0_sheep_2', x: 22.0, z: 16.8 };
@@ -112,6 +114,7 @@ try {
   const beforeSeeds = countItem((await debug(w)).state.inventory, 'wheat_seed');
   const harvested = await w.page.evaluate((id) => window.__town.harvestCrop(id), plotId);
   report.check('browser harvested ripe wheat', harvested == null, String(harvested));
+  await sleep(SETTLE_MS);
   const after = (await debug(w)).state.inventory;
   report.check('harvest granted wheat and seeds once', countItem(after, 'wheat') >= 2 && countItem(after, 'wheat_seed') === beforeSeeds + 2, JSON.stringify({ wheat: countItem(after, 'wheat'), seeds: countItem(after, 'wheat_seed'), beforeSeeds }));
   const again = await w.page.evaluate((id) => window.__town.harvestCrop(id), plotId);
@@ -146,6 +149,7 @@ try {
     if (!liveC) break;
     await w.page.evaluate((p) => Object.assign(window.__town.self.pos, { x: p.x, z: p.z }), liveC);
     await w.page.evaluate((id) => window.__town.huntAnimal(id), CHICKEN.id);
+    await sleep(SETTLE_MS);
     meat = countItem((await debug(w)).state.inventory, 'raw_meat');
   }
   report.check('hunting dropped raw meat', meat >= 1, String(meat));

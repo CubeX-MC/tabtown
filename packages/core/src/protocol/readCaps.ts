@@ -10,6 +10,22 @@ export interface ReadCapOptions<T> {
   protectedOf?: (record: T) => boolean;
 }
 
+/** Anyone may be the last signer of a plot or animal, so a per-author cap would hide live records. */
+const UNOWNED_COLLECTIONS = new Set<CollectionName>(['crops', 'animals']);
+
+/** Round-robin selection: when slots run out, every author keeps an equal share. */
+export const takeFairShare = <T>(groups: readonly (readonly T[])[], max: number): T[] => {
+  const total = groups.reduce((sum, group) => sum + group.length, 0);
+  if (total <= max) return groups.flat();
+  const picked: T[] = [];
+  for (let round = 0; picked.length < max; round += 1) {
+    for (const group of groups) {
+      if (round < group.length && picked.length < max) picked.push(group[round]!);
+    }
+  }
+  return picked;
+};
+
 const compareDesc = <T>(opts: ReadCapOptions<T>) => (a: T, b: T): number => {
   const time = opts.timestampOf(b) - opts.timestampOf(a);
   if (time !== 0) return time;
@@ -32,19 +48,18 @@ export const enforceReadCaps = <T>(records: readonly T[], opts: ReadCapOptions<T
   const compare = compareDesc(opts);
   const sorted = [...records].sort(compare);
   const protectedRecords: T[] = [];
-  const liveByAuthor = new Map<PeerId, number>();
-  const live: T[] = [];
+  const maxPerAuthor = UNOWNED_COLLECTIONS.has(opts.collection) ? limit.maxTotal : limit.maxPerAuthor;
+  const liveByAuthor = new Map<PeerId, T[]>();
   for (const record of sorted) {
     if (opts.protectedOf?.(record)) {
       protectedRecords.push(record);
       continue;
     }
     const author = opts.authorOf(record);
-    const count = liveByAuthor.get(author) ?? 0;
-    if (count >= limit.maxPerAuthor) continue;
-    liveByAuthor.set(author, count + 1);
-    live.push(record);
+    const own = liveByAuthor.get(author) ?? [];
+    if (own.length >= maxPerAuthor) continue;
+    liveByAuthor.set(author, [...own, record]);
   }
-  const budget = Math.max(0, limit.maxTotal - protectedRecords.length);
-  return [...protectedRecords, ...live.slice(0, budget)].sort(compare);
+  const groups = [...liveByAuthor.entries()].sort(([a], [b]) => (a < b ? -1 : 1)).map(([, own]) => own);
+  return [...protectedRecords, ...takeFairShare(groups, limit.maxTotal)].sort(compare);
 };

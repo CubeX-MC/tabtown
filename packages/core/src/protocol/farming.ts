@@ -2,6 +2,7 @@ import type { ChunkKey, PeerId } from '../adapters/index.js';
 import type { ItemId } from './items.js';
 import { WORLD_COORD_LIMIT } from './world.js';
 import { REACH } from './reach.js';
+import { isRecentOps } from './sharedOps.js';
 
 /**
  * Pure-timestamp crop farming. Growth is never ticked onto the wire:
@@ -78,6 +79,8 @@ export interface CropPlotRecord {
   cleared?: boolean;
   createdAt: number;
   authorPeerId: PeerId;
+  /** Receipts of the latest writes (see sharedOps.ts). */
+  recentOps?: string[];
 }
 
 export interface CropStageView {
@@ -111,7 +114,8 @@ export const isCropPlotRecord = (v: unknown): v is CropPlotRecord => {
     isFiniteNum(p.createdAt) && isPeer(p.authorPeerId) &&
     (p.wateredAt === undefined || isFiniteNum(p.wateredAt)) &&
     (p.lastHarvestedAt === undefined || isFiniteNum(p.lastHarvestedAt)) &&
-    (p.cleared === undefined || typeof p.cleared === 'boolean');
+    (p.cleared === undefined || typeof p.cleared === 'boolean') &&
+    isRecentOps(p.recentOps);
 };
 
 /** Integrate 1.0× dry time and 1.6× watered time from `fromMs` to `toMs`. */

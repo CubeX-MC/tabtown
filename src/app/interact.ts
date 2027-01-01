@@ -19,6 +19,7 @@ import { pointer } from '../world/pointer';
 import { isArchiveDeskArtifact } from '../../packages/core/src/protocol/commands';
 import { artifactTitle, mutateHint } from './artifactCopy';
 import { describeCommandError } from './commandCopy';
+import { writePendingDismantles } from './pendingDismantleStore';
 import type { TownClient } from './townClient';
 import { cancelReviveHold, startReviveHold } from './reviveHold';
 export { cancelReviveHold };
@@ -66,7 +67,13 @@ export const hasPendingDismantle = (artifactId: string): boolean => pendingDisma
 
 /** 页面关闭前把撤销窗口里的拆除提交掉，避免刷新后「没拆掉」。 */
 export const flushPendingDismantles = (): void => {
-  for (const [artifactId, pending] of [...pendingDismantles]) {
+  const flushed = [...pendingDismantles];
+  const town = flushed[0]?.[1].town;
+  if (town) {
+    const at = Date.now();
+    writePendingDismantles(town.roomId, town.peerId, flushed.map(([artifactId]) => ({ artifactId, at })));
+  }
+  for (const [artifactId, pending] of flushed) {
     clearTimeout(pending.timer);
     pendingDismantles.delete(artifactId);
     pending.town.unhideArtifact(artifactId);

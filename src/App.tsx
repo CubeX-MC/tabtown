@@ -81,7 +81,7 @@ export const App = () => {
     notifyStartupDegraded(
       startupNotice,
       (message) => showToast(message, { durationMs: DEGRADED_STARTUP_TOAST_MS }),
-      t('部分本地数据读取失败，已使用默认值；本次不会保存任何改动。'),
+      t('部分本地数据读取失败，已使用默认值；这些数据本次不会保存，刷新页面可以重试。'),
     );
   }, [town, startupNotice]);
 

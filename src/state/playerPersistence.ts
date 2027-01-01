@@ -343,15 +343,18 @@ export const loadPlayerState = async (
 ): Promise<PersistedPlayerStateV1 | null> => {
   const key = playerStateKey(roomId, stableActorId);
   let idbRaw: unknown;
+  let idbFailure: { error: unknown } | null = null;
   try {
     idbRaw = await kvGet<unknown>(key);
-  } catch {
-    idbRaw = undefined;
+  } catch (error) {
+    idbFailure = { error };
   }
   const localRaw = readLocalSnapshot(key);
   const fromIdb = parsePlayerSnapshot(idbRaw, roomId, stableActorId);
   const fromLocal = parsePlayerSnapshot(localRaw, roomId, stableActorId);
   if (fromIdb && fromLocal) return fromLocal.savedAt >= fromIdb.savedAt ? fromLocal : fromIdb;
+  // 读取失败不等于“没有存档”：抛出去让调用方关掉保存，否则新手背包会盖住旧档。
+  if (!fromLocal && idbFailure) throw idbFailure.error;
   return fromLocal ?? fromIdb;
 };
 

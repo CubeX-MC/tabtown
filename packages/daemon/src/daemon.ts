@@ -193,6 +193,10 @@ import {
   createChunkFirewall,
   writeCollectionEntry,
   writeCollectionEntryResult,
+  pruneArtifactTombstones,
+  isFinalDismantle,
+  migrationSnapshotOwners,
+  toMigratedStateRecord,
   type ChunkFirewall,
   type ReputationState,
   type Subscription,
@@ -237,6 +241,7 @@ import {
   type OutputClaimCoordinator,
   createSharedMutationCoordinator,
   sharedRecordRevision,
+  withSharedOp,
   SHARED_MUTATION_WINDOW_MS,
   type SharedMutationStamp,
   artifactMutatePayload,
@@ -1769,26 +1774,23 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       authorOf: (r) => r.actorPeerId,
       timestampOf: (r) => r.createdAt,
       idOf: (r) => r.id,
-      protectedOf: (r) => r.dismantled === true || r.migratedTo !== undefined || r.migratedArtifact !== undefined,
+      protectedOf: (r) => r.dismantled === true || r.migratedTo !== undefined,
     });
     stateRecords.length = 0;
     stateRecords.push(...cappedStateRecords);
     stateRecords.sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
-    const tombstonedIds = new Set(
-      stateRecords.filter((r) => r.dismantled === true || r.migratedTo !== undefined).map((r) => r.artifactId),
-    );
-    const cappedBaseArtifacts = enforceReadCaps([...baseArtifacts.values()], {
-      collection: 'artifacts',
-      authorOf: (a) => a.creatorPeerId,
-      timestampOf: (a) => a.createdAt,
-      idOf: (a) => a.artifactId,
-      protectedOf: (a) => a.dismantled === true || tombstonedIds.has(a.artifactId),
-    });
-    baseArtifacts.clear();
-    for (const a of cappedBaseArtifacts) baseArtifacts.set(a.artifactId, a);
+    // Same live caps as the browser view: composeArtifacts decides which artifacts keep a slot.
+    const visibleIds = new Set(composeArtifacts(
+      [...baseArtifacts.values()].map((a) => ({ ...a, id: a.artifactId })),
+      stateRecords,
+      seedArtifacts(chunk),
+      positiveTrustOfHolder,
+      { now: now() },
+    ).map((a) => a.artifactId));
+    for (const id of [...baseArtifacts.keys()]) if (!visibleIds.has(id)) baseArtifacts.delete(id);
     const latestMigrationByArtifact = new Map<string, ArtifactStateRecord>();
     for (const r of stateRecords) {
-      if (!r.migratedArtifact) continue;
+      if (!r.migratedArtifact || !visibleIds.has(r.artifactId)) continue;
       const prev = latestMigrationByArtifact.get(r.artifactId);
       if (!prev || r.createdAt > prev.createdAt || (r.createdAt === prev.createdAt && r.id > prev.id)) {
         latestMigrationByArtifact.set(r.artifactId, r);
@@ -1837,13 +1839,14 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (previewReplayed.has(r.artifactId)) continue;
       if (r.migratedArtifact) continue;
       const since = migrationSince.get(r.artifactId);
-      if (since !== undefined && r.createdAt < since) continue;
+      if (since !== undefined && r.createdAt < since && !isFinalDismantle(r)) continue;
       let cur = artifacts.get(r.artifactId);
       if (!cur) {
         const seeded = seedSv.find((s) => s.artifactId === r.artifactId);
         if (seeded) cur = seeded;
       }
-      if (!cur || r.createdAt < cur.lastMutatedAt) continue;
+      // Final dismantles are monotonic across newer migration snapshots; permission checks below still apply.
+      if (!cur || (r.createdAt < cur.lastMutatedAt && !isFinalDismantle(r))) continue;
       if (cur.parentKind === 'actor_inventory' && r.actorPeerId !== cur.parentId) continue;
       const isMoved = r.parentKind !== cur.parentKind || r.parentId !== cur.parentId;
       if (isMoved && !cur.portable) continue;
@@ -1885,7 +1888,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         parentKind: r.parentKind,
         parentId: r.parentId,
         pos: r.pos,
-        lastMutatedAt: r.createdAt,
+        lastMutatedAt: Math.max(cur.lastMutatedAt, r.createdAt),
         lastWitnessedAt: isExternal ? Math.max(cur.lastWitnessedAt, r.createdAt) : cur.lastWitnessedAt,
         recentWitnesses: isExternal
           ? recordWitnessReceipt(cur.recentWitnesses, { witnessPeerId: r.actorPeerId, kind: 'restore_or_mutate', ts: r.createdAt }, r.createdAt)
@@ -1979,6 +1982,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     const composedCrops = composeCropPlots(enforceReadCaps(storedCrops, {
       collection: 'crops', authorOf: (c) => c.authorPeerId, timestampOf: (c) => c.createdAt, idOf: (c) => c.id,
+      protectedOf: (c) => c.cleared === true,
     }), chunk, now());
     const cropKeep = new Set(composedCrops.map((c) => c.id));
     for (const rec of composedCrops) crops.set(rec.id, rec);
@@ -1994,6 +1998,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     const composedAnimals = composeAnimals(enforceReadCaps(storedAnimals, {
       collection: 'animals', authorOf: (a) => a.authorPeerId, timestampOf: (a) => a.createdAt, idOf: (a) => a.id,
+      protectedOf: (a) => !a.alive,
     }), chunk, now());
     const animalKeep = new Set(composedAnimals.map((a) => a.id));
     for (const rec of composedAnimals) animals.set(rec.id, rec);
@@ -2103,10 +2108,16 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     const result = writeCollectionEntryResult(doc, mapName as Parameters<typeof writeCollectionEntry>[1], record.id, env, { author: peerId, pruneOwn: false });
     lastArtifactWriteError = result.ok ? null : result.reason;
+    if (result.ok && mapName === 'artifactStates') pruneArtifactTombstones(doc, now());
     return result.ok ? env : null;
   };
-  const writeArtifactStateRecord = (artifact: SemanticArtifact, attachedClaim?: CoreSignedClaim) =>
-    writeChunkRecord(homeChunkOf(artifact), 'artifactStates', toArtifactStateRecord(artifact, peerId, attachedClaim));
+  const writeArtifactStateRecord = (artifact: SemanticArtifact, attachedClaim?: CoreSignedClaim) => {
+    const home = homeChunkOf(artifact);
+    const states = ensureChunkDoc(home).getMap<unknown>('artifactStates').values();
+    const isMover = migrationSnapshotOwners(states, artifact.artifactId).includes(peerId);
+    const record = isMover ? toMigratedStateRecord(artifact, peerId, attachedClaim) : toArtifactStateRecord(artifact, peerId, attachedClaim);
+    return writeChunkRecord(home, 'artifactStates', record);
+  };
   /** Unified portal anchor cleanup for daemon damage and dismantle paths. */
   const removePortalForArtifact = (artifact: SemanticArtifact): void => {
     if (artifact.propKind !== 'portal_gate') return;
@@ -2166,9 +2177,37 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     chunk: ChunkKey,
     id: string,
     revision: number,
+    opId: string,
   ): SharedMutationStamp => ({
-    collection, chunk, id, actorPeerId: peerId, revision,
+    collection, chunk, id, actorPeerId: peerId, revision, opId,
   });
+  const newSharedOpId = (): string => randomUUID().slice(0, 13);
+  /** Hand a slot to the citizen; what does not fit lands at their feet, so nothing is ever lost. */
+  const giveSlotToSelf = (slot: ItemSlot): string | undefined => {
+    const added = addSlotToInventory(inventory, slot);
+    if (slot.kind === 'artifact') {
+      const error = added.ok ? moveSlot(slot, 'actor_inventory', peerId) : moveSlot(slot, 'chunk_ground', currentChunk, pos);
+      if (error) return error;
+    }
+    if (added.slotIndex >= 0) inventory = added.inventory;
+    if (slot.kind === 'item' && added.remainder > 0) dropGroundItem({ ...slot, qty: added.remainder }, pos);
+    sendTransformNow();
+    scheduleCitizenSave();
+    return undefined;
+  };
+  /** Undo on top of the CURRENT record; writing an old snapshot back would erase later operations. */
+  const returnSlotToContainer = (origin: PhysicalContainer, slot: ItemSlot): void => {
+    const current = containers.get(origin.id);
+    const free = current ? current.slots.findIndex((s) => s === null) : -1;
+    const restored = current && free >= 0 && saveContainer(withSharedOp({
+      ...current,
+      slots: current.slots.map((s, i) => (i === free ? slot : s)),
+      lastMutatedAt: nextSharedTime(current.lastMutatedAt),
+    }, newSharedOpId()));
+    if (restored) return;
+    if (slot.kind === 'artifact') moveSlot(slot, 'chunk_ground', origin.chunk, origin.pos);
+    else dropGroundItem(slot, origin.pos, 'spill', origin.chunk);
+  };
   const settleSharedMutation = (
     stamp: SharedMutationStamp,
     onWin: () => void,
@@ -3171,7 +3210,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           detail: `damage_prop ${targetKind} dmg=${dmg}`,
           ts: now(),
         }));
-        if (targetKind === 'container') {
+        // Over WebRTC the attacker already wrote the damage into the shared chunk; applying the
+        // notice as well would hit twice and spill the contents twice.
+        if (targetKind === 'container' && !isWebRtc) {
           const cont = containers.get(targetId);
           if (cont && cont.durability > 0) {
             const nextDur = Math.max(0, cont.durability - dmg);
@@ -5135,37 +5176,28 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (emptyIdx < 0) return { ok: false, error: 'container_full' };
         const rem = removeSlotFromInventory(inventory, idx);
         if (!rem.ok || !rem.removed) return { ok: false, error: 'empty_slot' };
+        const stored = rem.removed;
+        // Mount an artifact first: if that fails nothing has been written yet.
+        const mountError = moveSlot(stored, 'prop', cont.id);
+        if (mountError) return { ok: false, error: mountError };
         const nextSlots = [...cont.slots];
-        nextSlots[emptyIdx] = rem.removed;
-        const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) };
-        if (!isWebRtc) {
-          const error = moveSlot(rem.removed,'prop',cont.id);
-          if (error) return {ok:false,error};
-          inventory = rem.inventory;
-          containers.set(updated.id, updated);
-          sendTransformNow();
-          return { ok: true, data: { container: updated, slotIndex: emptyIdx, inventory } };
+        nextSlots[emptyIdx] = stored;
+        const opId = newSharedOpId();
+        const updated: PhysicalContainer = withSharedOp(
+          { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) },
+          opId,
+        );
+        if (!saveContainer(updated)) {
+          moveSlot(stored, 'actor_inventory', peerId);
+          return { ok: false, error: 'write_rejected' };
         }
-        if (!writeChunkRecord(cont.chunk, 'containers', updated)) return { ok: false, error: 'write_rejected' };
-        const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
-        settleSharedMutation(stamp, () => {
-          const fresh = removeSlotFromInventory(inventory, idx);
-          if (!fresh.ok || !fresh.removed) {
-            const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
-            if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
-            return;
-          }
-          const error = moveSlot(rem.removed!, 'prop', cont.id);
-          if (error) {
-            const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
-            if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
-            return;
-          }
-          inventory = fresh.inventory;
-          containers.set(updated.id, updated);
-          sendTransformNow();
-        });
-        return { ok: true, data: { container: updated, slotIndex: emptyIdx, inventory: rem.inventory } };
+        // Reserve: the item leaves the backpack now and comes back only if the write loses.
+        inventory = rem.inventory;
+        sendTransformNow();
+        scheduleCitizenSave();
+        const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
+        settleSharedMutation(stamp, () => {}, () => { giveSlotToSelf(stored); });
+        return { ok: true, data: { container: updated, slotIndex: emptyIdx, inventory } };
       }
       case 'container_withdraw': {
         if (isStaggered()) return { ok: false, error: 'staggered' };
@@ -5185,7 +5217,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!added.ok) return { ok: false, error: 'backpack_full' };
         const nextSlots = [...cont.slots];
         nextSlots[slotIdx] = null;
-        const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) };
+        const opId = newSharedOpId();
+        const updated: PhysicalContainer = withSharedOp(
+          { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) },
+          opId,
+        );
         if (!isWebRtc) {
           const error = moveSlot(item,'actor_inventory',peerId);
           if (error) return {ok:false,error};
@@ -5196,22 +5232,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           return { ok: true, data: { container: updated, withdrew: item, inventory } };
         }
         if (!writeChunkRecord(cont.chunk, 'containers', updated)) return { ok: false, error: 'write_rejected' };
-        const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
+        const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
         settleSharedMutation(stamp, () => {
-          const addedNow = addSlotToInventory(inventory, item);
-          if (!addedNow.ok) {
-            const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
-            if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
-            return;
-          }
-          const error = moveSlot(item, 'actor_inventory', peerId);
-          if (error) {
-            const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
-            if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
-            return;
-          }
-          inventory = addedNow.inventory;
-          containers.set(updated.id, updated);
+          if (giveSlotToSelf(item)) { returnSlotToContainer(cont, item); return; }
           emitSound('container_withdraw', cont.id, cont.pos, HEAR_PILFER_RADIUS_M);
           sendTransformNow();
         });
@@ -5270,12 +5293,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           stamina -= DAMAGE_PROP_STAMINA_COST;
           const nextDur = Math.max(0, cont.durability - dmg);
           const spilled: GroundItemRecord[] = [];
-          const updated: PhysicalContainer = {
+          const opId = newSharedOpId();
+          const updated: PhysicalContainer = withSharedOp({
             ...cont,
             durability: nextDur,
             lastMutatedAt: nextSharedTime(cont.lastMutatedAt),
             ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}),
-          };
+          }, opId);
           if (!isWebRtc) {
             if (nextDur <= 0) {
               spillContainerSlots(cont).forEach((s, i) => {
@@ -5286,7 +5310,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             containers.set(updated.id, updated);
           } else {
             if (!writeChunkRecord(cont.chunk, 'containers', updated)) return { ok: false, error: 'write_rejected' };
-            const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
+            const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
             settleSharedMutation(stamp, () => {
               if (nextDur <= 0) {
                 spillContainerSlots(cont).forEach((s, i) => {
@@ -5294,7 +5318,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
                   spilled.push(dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
                 });
               }
-              containers.set(updated.id, updated);
             });
           }
           const env = emit({ type: 'damage_prop', targetKind: 'container', targetId: cont.id, damage: dmg, pos: { ...cont.pos }, chunk: cont.chunk });
@@ -5333,7 +5356,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (!added.ok) return { ok: false, error: 'backpack_full' };
           const nextSlots = [...cont.slots];
           nextSlots[slotIdx] = null;
-          const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) };
+          const opId = newSharedOpId();
+          const updated: PhysicalContainer = withSharedOp(
+            { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) },
+            opId,
+          );
           if (!isWebRtc) {
             const error = moveSlot(item,'actor_inventory',peerId);
             if (error) return {ok:false,error};
@@ -5341,22 +5368,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             containers.set(updated.id, updated);
           } else {
             if (!writeChunkRecord(cont.chunk, 'containers', updated)) return { ok: false, error: 'write_rejected' };
-            const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
+            const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
             settleSharedMutation(stamp, () => {
-              const addedNow = addSlotToInventory(inventory, item);
-              if (!addedNow.ok) {
-                const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
-                if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
-                return;
-              }
-              const error = moveSlot(item, 'actor_inventory', peerId);
-              if (error) {
-                const rollback = { ...cont, lastMutatedAt: nextSharedTime(updated.lastMutatedAt) };
-                if (writeChunkRecord(cont.chunk, 'containers', rollback)) containers.set(rollback.id, rollback);
-                return;
-              }
-              inventory = addedNow.inventory;
-              containers.set(updated.id, updated);
+              if (giveSlotToSelf(item)) returnSlotToContainer(cont, item);
             });
           }
           const env = emit({ type: 'pilfer', targetKind: 'container', targetId: cont.id, slotIndex: slotIdx, pos: { ...cont.pos }, chunk: cont.chunk });
@@ -5661,7 +5675,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (added.slotIndex < 0) return { ok: false, error: 'backpack_full' };
           checkInv = added.inventory;
         }
-        const next = applyHarvestPlot(plot, tnow, peerId);
+        const opId = newSharedOpId();
+        const next = withSharedOp(applyHarvestPlot(plot, tnow, peerId), opId);
         if (!isWebRtc) {
           let invNow = inventory;
           for (const y of yields) invNow = addSlotToInventory(invNow, { kind: 'item', itemId: y.itemId, qty: y.qty }).inventory;
@@ -5671,7 +5686,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         } else {
           if (!writeChunkRecord(currentChunk, 'crops', next)) return { ok: false, error: 'write_rejected' };
           crops.set(plotId, next);
-          const stamp = sharedMutationStamp('crops', currentChunk, plotId, sharedRecordRevision('crops', next));
+          const stamp = sharedMutationStamp('crops', currentChunk, plotId, sharedRecordRevision('crops', next), opId);
           settleSharedMutation(stamp, () => {
             let invNow = inventory;
             for (const y of yields) {
@@ -5699,21 +5714,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (!fed.ok) return { ok: false, error: fed.error };
         const nextInv = consumeItemCount(inventory, itemId as never, 1);
         if (!nextInv) return { ok: false, error: 'missing_item' };
-        if (!isWebRtc) {
-          inventory = nextInv;
-          animals.set(animalId, fed.animal);
+        const opId = newSharedOpId();
+        const fedAnimal = withSharedOp(fed.animal, opId);
+        if (isWebRtc && !writeChunkRecord(currentChunk, 'animals', fedAnimal)) return { ok: false, error: 'write_rejected' };
+        // Reserve: the food leaves the backpack now and comes back only if the write loses.
+        inventory = nextInv;
+        animals.set(animalId, fedAnimal);
+        scheduleCitizenSave();
+        const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', fedAnimal), opId);
+        settleSharedMutation(stamp, () => {
           emit({ type: 'feed_animal', actorId, animalId, itemId: itemId as ItemId, chunk: currentChunk });
-        } else {
-          if (!writeChunkRecord(currentChunk, 'animals', fed.animal)) return { ok: false, error: 'write_rejected' };
-          animals.set(animalId, fed.animal);
-          const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', fed.animal));
-          settleSharedMutation(stamp, () => {
-            const fresh = consumeItemCount(inventory, itemId as never, 1);
-            if (fresh) inventory = fresh;
-            emit({ type: 'feed_animal', actorId, animalId, itemId: itemId as ItemId, chunk: currentChunk });
-            scheduleCitizenSave();
-          });
-        }
+        }, () => { giveSlotToSelf({ kind: 'item', itemId: itemId as ItemId, qty: 1 }); });
         return { ok: true, data: { animal: fed.animal } };
       }
       case 'collect_animal': {
@@ -5733,9 +5744,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           animals.set(animalId, got.animal);
           emit({ type: 'collect_animal', actorId, animalId, chunk: currentChunk });
         } else {
-          if (!writeChunkRecord(currentChunk, 'animals', got.animal)) return { ok: false, error: 'write_rejected' };
-          animals.set(animalId, got.animal);
-          const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', got.animal));
+          const opId = newSharedOpId();
+          const collected = withSharedOp(got.animal, opId);
+          if (!writeChunkRecord(currentChunk, 'animals', collected)) return { ok: false, error: 'write_rejected' };
+          animals.set(animalId, collected);
+          const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', collected), opId);
           settleSharedMutation(stamp, () => {
             const granted = addSlotToInventory(inventory, { kind: 'item', itemId: got.itemId, qty: got.qty });
             inventory = granted.inventory;
@@ -5757,21 +5770,25 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const hit = applyHuntAnimal(animal, nextSharedTime(animal.createdAt), peerId);
         if (!hit.ok) return { ok: false, error: hit.error };
         const applyHuntOutcome = () => {
-          animals.set(animalId, hit.animal);
           if (hit.died && hit.drop) {
             const added = addSlotToInventory(inventory, { kind: 'item', itemId: hit.drop.itemId, qty: hit.drop.qty });
             inventory = added.inventory;
+            if (added.remainder > 0) dropGroundItem({ kind: 'item', itemId: hit.drop.itemId, qty: added.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', currentChunk);
           }
           if (hit.retaliation > 0) vitals = applyDamage(vitals, hit.retaliation, now(), 'combat');
           emit({ type: 'hunt_animal', actorId, animalId, chunk: currentChunk });
           sendTransformNow();
           scheduleCitizenSave();
         };
+        const opId = newSharedOpId();
+        const struck = withSharedOp(hit.animal, opId);
         if (!isWebRtc) {
+          animals.set(animalId, struck);
           applyHuntOutcome();
         } else {
-          if (!writeChunkRecord(currentChunk, 'animals', hit.animal)) return { ok: false, error: 'write_rejected' };
-          const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', hit.animal));
+          if (!writeChunkRecord(currentChunk, 'animals', struck)) return { ok: false, error: 'write_rejected' };
+          animals.set(animalId, struck);
+          const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', struck), opId);
           settleSharedMutation(stamp, applyHuntOutcome);
         }
         return { ok: true, data: { animal: hit.animal, drop: hit.drop ?? null, retaliation: hit.retaliation, vitals } };
@@ -6532,6 +6549,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }, WAYPOINT_INTERVAL_MS);
     },
     stop: async () => {
+      // Redeem or refund what is still waiting before the citizen state is flushed.
+      sharedMutationGuard.settleAll();
       if (transformTimer) clearInterval(transformTimer);
       if (haulSweepTimer) clearInterval(haulSweepTimer);
       if (navTimer) clearInterval(navTimer);

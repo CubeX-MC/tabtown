@@ -108,19 +108,14 @@ export const createBody = (
   /** 起身：从椅子上站到它前面 */
   const rise = () => {
     if (isSeated) {
-      const ignoreIds = seatedArtifactId ? new Set([seatedArtifactId]) : undefined;
-      const candidates = standUpCandidates(self.pos, self.rotY);
-      const free = candidates.find((candidate) => {
-        const resolved = resolveCollisions(
-          candidate.x, candidate.z, PLAYER_RADIUS, self.pos.y,
-          ignoreIds ? { ignoreIds } : undefined,
-        );
-        return Math.hypot(resolved.x - candidate.x, resolved.z - candidate.z) < 1e-3;
+      // 站起来后椅子也会挡人，所以这里连自己的座位一起算；取被推开最少的方向，并直接站到推开后的位置。
+      const spots = standUpCandidates(self.pos, self.rotY).map((candidate) => {
+        const spot = resolveCollisions(candidate.x, candidate.z, PLAYER_RADIUS, self.pos.y);
+        return { spot, pushed: Math.hypot(spot.x - candidate.x, spot.z - candidate.z) };
       });
-      // Fallback to the old front spot only if every direction is blocked (avoids teleporting).
-      const spot = free ?? candidates[3]!;
-      self.pos.x = spot.x;
-      self.pos.z = spot.z;
+      const best = spots.reduce((a, b) => (b.pushed < a.pushed - 1e-3 ? b : a));
+      self.pos.x = best.spot.x;
+      self.pos.z = best.spot.z;
     }
     held = 'none';
     isSeated = false;

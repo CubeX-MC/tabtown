@@ -228,12 +228,20 @@ try {
 
   // 3. Place book onto Lectern & Bookshelf
   const shelfRes = await w.page.evaluate(() => {
+    // 先走到家具旁边，离得远放不进去
+    const standBy = (id) => {
+      const spot = window.__town.debug().state.artifacts.find((a) => a.artifactId === id).pos;
+      window.__town.self.pos.x = spot.x + 0.6;
+      window.__town.self.pos.z = spot.z;
+    };
+    standBy('sv_0_0_lectern');
     const takeStarter = window.__town.shelfTake('sv_0_0_lectern', 0);
     const inv1 = window.__town.debug().state.inventory.slots;
     const bookIdx = inv1.findIndex((s) => s?.kind === 'item' && s.itemId === 'book_relic' && s.relic?.title === 'Archive Handbook');
     const putLectern = window.__town.shelfInsert('sv_0_0_lectern', bookIdx, 0);
     const inv2 = window.__town.debug().state.inventory.slots;
     const starterIdx = inv2.findIndex((s) => s?.kind === 'item' && s.itemId === 'book_relic');
+    standBy('sv_0_0_bookshelf');
     const putShelf = window.__town.shelfInsert('sv_0_0_bookshelf', starterIdx);
     const shelf = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'sv_0_0_bookshelf');
     const shelfCount = shelf?.station?.bookshelf?.slots?.filter(Boolean).length ?? 0;
