@@ -1,6 +1,7 @@
 import type { PeerId } from '../adapters/index.js';
 import { isEnvelopeShape } from '../crypto/signing.js';
 import { collectionEntryRevision, isSharedCollection } from './crdtQuota.js';
+import { recentOpsOf } from './sharedOps.js';
 import type { ChunkKey } from './types.js';
 
 /**
@@ -20,10 +21,12 @@ export interface SharedMutationStamp {
   id: string;
   actorPeerId: PeerId;
   revision: number;
+  /** Receipt written into the record's `recentOps`; when present it decides the winner. */
+  opId?: string;
 }
 
 export const sharedMutationKey = (stamp: SharedMutationStamp): string =>
-  `${stamp.collection}:${stamp.chunk}:${stamp.id}`;
+  `${stamp.collection}:${stamp.chunk}:${stamp.id}${stamp.opId ? `:${stamp.opId}` : ''}`;
 
 export const sharedRecordRevision = (
   collection: SharedMutationStamp['collection'],
@@ -32,7 +35,9 @@ export const sharedRecordRevision = (
 
 export const isSharedMutationWinner = (raw: unknown, stamp: SharedMutationStamp): boolean => {
   if (!isSharedCollection(stamp.collection)) return false;
-  if (!isEnvelopeShape(raw) || raw.senderPeerId !== stamp.actorPeerId) return false;
+  if (!isEnvelopeShape(raw)) return false;
+  if (stamp.opId !== undefined) return recentOpsOf(raw.payload).includes(stamp.opId);
+  if (raw.senderPeerId !== stamp.actorPeerId) return false;
   return collectionEntryRevision(stamp.collection, raw) === stamp.revision;
 };
 

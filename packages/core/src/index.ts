@@ -38,6 +38,7 @@ export * from './protocol/artifactSync.js';
 export * from './protocol/artifactView.js';
 export * from './protocol/artifactSolid.js';
 export * from './protocol/artifactClaims.js';
+export * from './protocol/sharedOps.js';
 export * from './protocol/sharedResource.js';
 export * from './protocol/readCaps.js';
 export * from './protocol/artifactMutate.js';

@@ -271,6 +271,7 @@ import { homeChunkOf } from '../../packages/core/src/protocol/artifactSync';
 import { MAX_ARTIFACTS_PER_AUTHOR } from '../../packages/core/src/protocol/constants';
 import { redeemOutputClaim } from '../../packages/core/src/protocol/outputClaimFlow';
 import { createSharedMutationCoordinator, sharedRecordRevision, SHARED_MUTATION_WINDOW_MS, type SharedMutationStamp } from '../../packages/core/src/protocol/sharedResource';
+import { withSharedOp } from '../../packages/core/src/protocol/sharedOps';
 import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import { createHaulLease, evaluateHaulLease, isHaulLeaseActive, refreshHaulLease, renewHaulLeaseOnReceipt } from '../../packages/core/src/protocol/haulLease';
 import { type TraitActionId, type WorldActorContext, type WorldCommand, type WorldCommandOutcome, type WorldCommandSnapshot, type WorldCommandValidation } from '../../packages/core/src/protocol/commands';
@@ -507,9 +508,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     chunk: ChunkKey,
     id: string,
     revision: number,
+    opId: string,
   ): SharedMutationStamp => ({
-    collection, chunk, id, actorPeerId: peerId, revision,
+    collection, chunk, id, actorPeerId: peerId, revision, opId,
   });
+  const newSharedOpId = (): string => crypto.randomUUID().slice(0, 13);
   const sharedMutationLose = (message: string) => {
     syncWorldView();
     showToast(message);
@@ -1569,6 +1572,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   });
   let hiddenAt: number | null = null;
   const onPageHide = () => {
+    // Redeem or refund what is still waiting; timers never fire after the page is gone.
+    sharedMutationGuard.settleAll();
     void playerPersistence.flushNow(capturePlayerSnapshot());
   };
   const onVisibilityChange = () => {
@@ -1974,19 +1979,20 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     self.lastSwingAt = at;
     patchTown((s) => ({ stamina: Math.max(0, s.stamina - DAMAGE_PROP_STAMINA_COST) }));
     const nextDur = Math.max(0, cont.durability - dmg);
-    const updated: PhysicalContainer = {
+    const opId = newSharedOpId();
+    const updated: PhysicalContainer = withSharedOp({
       ...cont,
       durability: nextDur,
       lastMutatedAt: nextSharedTime(cont.lastMutatedAt),
       ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}),
-    };
+    }, opId);
     if (!world.putContainer(cont.chunk, updated)) return t('写入失败，操作未生效');
-    const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
+    syncWorldView();
+    const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
     sharedMutationGuard.schedule(stamp, () => {
       if (nextDur <= 0) {
         spillContainerSlots(cont).forEach((s, i) => dropToGround(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
       }
-      patchTown((s) => ({ containers: s.containers.map((c) => (c.id === cont.id ? updated : c)) }));
       emitSound('damage_prop', cont.id, cont.pos, HEAR_COMBAT_RADIUS_M);
       syncWorldView();
     }, () => sharedMutationLose(t('操作失败：被别人抢先一步')));
@@ -2004,6 +2010,33 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       patchTown((s) => ({ soundEvents: [...s.soundEvents, evt].slice(-30) }));
       broadcast({ type: 'sensory_sound', kind, actorPeerId: peerId, ...(targetId && { targetId }), ...(label && { label }), pos: evt.pos, radiusM, ts: evt.ts });
     };
+    /** Hand a slot to the player; what does not fit lands at their feet, so nothing is ever lost. */
+    const giveSlotToSelf = (slot: ItemSlot): string | null => {
+      const added = addSlotToInventory(useTownStore.getState().inventory, slot);
+      const feet = { x: self.pos.x, y: 0, z: self.pos.z };
+      if (slot.kind === 'artifact') {
+        const moved = added.ok ? moveArtifact(slot.artifactId, 'actor_inventory', peerId) : dropToGround(slot, feet);
+        if (typeof moved === 'string') return moved;
+      }
+      if (added.slotIndex >= 0) patchTown({ inventory: added.inventory });
+      if (slot.kind === 'item' && added.remainder > 0) dropToGround({ ...slot, qty: added.remainder }, feet);
+      if (added.remainder > 0) showToast(t('背包满了，放在了脚边'));
+      syncWorldView();
+      syncSelfHeld();
+      return null;
+    };
+    /** Undo on top of the CURRENT record; writing an old snapshot back would erase later operations. */
+    const returnSlotToContainer = (origin: PhysicalContainer, slot: ItemSlot): void => {
+      const now = useTownStore.getState().containers.find((c) => c.id === origin.id);
+      const free = now ? now.slots.findIndex((s) => s === null) : -1;
+      const restored = now && free >= 0 && world.putContainer(now.chunk, withSharedOp({
+        ...now,
+        slots: now.slots.map((s, i) => (i === free ? slot : s)),
+        lastMutatedAt: nextSharedTime(now.lastMutatedAt),
+      }, newSharedOpId()));
+      if (!restored) dropToGround(slot, { ...origin.pos }, 'spill', origin.chunk);
+      syncWorldView();
+    };
     const withdrawFromContainer = (containerId: string, slotIndex: number): string | null => {
       const cont = useTownStore.getState().containers.find((c) => c.id === containerId);
       if (!cont) return t('找不到容器');
@@ -2018,33 +2051,21 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (!added.ok) return t('背包已满');
       const nextSlots = [...cont.slots];
       nextSlots[slotIndex] = null;
-      const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) };
+      const opId = newSharedOpId();
+      const updated: PhysicalContainer = withSharedOp(
+        { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) },
+        opId,
+      );
       if (!world.putContainer(cont.chunk, updated)) return t('写入失败，操作未生效');
-      const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
+      syncWorldView();
+      const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
       sharedMutationGuard.schedule(stamp, () => {
-        const current = useTownStore.getState();
-        const fresh = current.containers.find((c) => c.id === cont.id) ?? updated;
-        const freshInv = current.inventory;
-        const addedNow = addSlotToInventory(freshInv, item);
-        if (!addedNow.ok) {
-          showToast(t('背包已满'));
+        const err = giveSlotToSelf(item);
+        if (err) {
+          returnSlotToContainer(cont, item);
+          showToast(err);
           return;
         }
-        if (item.kind === 'artifact') {
-          const err = moveArtifact(item.artifactId, 'actor_inventory', peerId);
-          if (err) {
-            world.putContainer(cont.chunk, cont);
-            syncWorldView();
-            showToast(err);
-            return;
-          }
-        }
-        patchTown((s) => ({
-          inventory: addedNow.inventory,
-          containers: s.containers.map((c) => (c.id === fresh.id ? updated : c)),
-        }));
-        syncWorldView();
-        syncSelfHeld();
         emitSound('container_withdraw', cont.id, cont.pos, HEAR_PILFER_RADIUS_M);
       }, () => sharedMutationLose(t('操作失败：被别人抢先一步')));
       return null;
@@ -3764,11 +3785,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
             const added = addStack(inv, { kind: 'item', itemId: y.itemId, qty: y.qty });
             if (added.slotIndex < 0 || added.remainder > 0) return 'backpack_full';
           }
-          const next = applyHarvestPlot(plot, now, actor.ownerPeerId);
+          const opId = newSharedOpId();
+          const next = withSharedOp(applyHarvestPlot(plot, now, actor.ownerPeerId), opId);
           if (!world.putCrop(plot.chunkKey, next, signerFor(actor.ownerPeerId))) return 'write_rejected';
           const stamp: SharedMutationStamp = {
             collection: 'crops', chunk: plot.chunkKey, id: plot.id, actorPeerId: actor.ownerPeerId,
-            revision: sharedRecordRevision('crops', next),
+            revision: sharedRecordRevision('crops', next), opId,
           };
           sharedMutationGuard.schedule(stamp, () => {
             let nextInv = inventoryOfActor(actor);
@@ -3803,17 +3825,21 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           if (!fed.ok) return fed.error;
           const nextInv = consumeItemCount(inv, action.itemId as never, 1);
           if (!nextInv) return 'missing_item';
-          if (!world.putAnimal(animal.chunkKey, fed.animal, signerFor(actor.ownerPeerId))) return 'write_rejected';
+          const opId = newSharedOpId();
+          const fedAnimal = withSharedOp(fed.animal, opId);
+          if (!world.putAnimal(animal.chunkKey, fedAnimal, signerFor(actor.ownerPeerId))) return 'write_rejected';
+          setInventoryOfActor(actor, nextInv);
           const stamp: SharedMutationStamp = {
             collection: 'animals', chunk: animal.chunkKey, id: animal.id, actorPeerId: actor.ownerPeerId,
-            revision: sharedRecordRevision('animals', fed.animal),
+            revision: sharedRecordRevision('animals', fedAnimal), opId,
           };
           sharedMutationGuard.schedule(stamp, () => {
-            const fresh = consumeItemCount(inventoryOfActor(actor), action.itemId as never, 1);
-            if (fresh) setInventoryOfActor(actor, fresh);
             broadcast({ type: 'feed_animal', actorId: actor.id, animalId: animal.id, itemId: action.itemId as never, chunk: animal.chunkKey });
             syncWorldView();
           }, () => {
+            const refund = addStack(inventoryOfActor(actor), { kind: 'item', itemId: action.itemId as never, qty: 1 });
+            setInventoryOfActor(actor, refund.inventory);
+            if (refund.remainder > 0) dropToGround({ kind: 'item', itemId: action.itemId as never, qty: refund.remainder }, { ...actor.pos });
             syncWorldView();
             if (actor.id === self.id) showToast(t('操作失败：被别人抢先一步'));
           });
@@ -3824,10 +3850,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           if (!got.ok) return got.error;
           const added = addStack(inv, { kind: 'item', itemId: got.itemId, qty: got.qty });
           if (added.slotIndex < 0 || added.remainder > 0) return 'backpack_full';
-          if (!world.putAnimal(animal.chunkKey, got.animal, signerFor(actor.ownerPeerId))) return 'write_rejected';
+          const opId = newSharedOpId();
+          const collected = withSharedOp(got.animal, opId);
+          if (!world.putAnimal(animal.chunkKey, collected, signerFor(actor.ownerPeerId))) return 'write_rejected';
           const stamp: SharedMutationStamp = {
             collection: 'animals', chunk: animal.chunkKey, id: animal.id, actorPeerId: actor.ownerPeerId,
-            revision: sharedRecordRevision('animals', got.animal),
+            revision: sharedRecordRevision('animals', collected), opId,
           };
           sharedMutationGuard.schedule(stamp, () => {
             const granted = addStack(inventoryOfActor(actor), { kind: 'item', itemId: got.itemId, qty: got.qty });
@@ -4226,9 +4254,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const added = addStack(s.inventory, { kind: 'item', itemId: y.itemId, qty: y.qty });
       if (added.remainder > 0 || added.slotIndex < 0) return t('背包已满');
     }
-    const next = applyHarvestPlot(plot, now, peerId);
+    const opId = newSharedOpId();
+    const next = withSharedOp(applyHarvestPlot(plot, now, peerId), opId);
     if (!world.putCrop(plot.chunkKey, next)) return t('写入失败，操作未生效');
-    const stamp = sharedMutationStamp('crops', plot.chunkKey, plot.id, sharedRecordRevision('crops', next));
+    syncWorldView();
+    const stamp = sharedMutationStamp('crops', plot.chunkKey, plot.id, sharedRecordRevision('crops', next), opId);
     sharedMutationGuard.schedule(stamp, () => {
       let inv = useTownStore.getState().inventory;
       const dropped: ItemSlot[] = [];
@@ -4237,7 +4267,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         inv = added.inventory;
         if (added.remainder > 0) dropped.push({ kind: 'item', itemId: y.itemId, qty: added.remainder });
       }
-      patchTown((st) => ({ inventory: inv, crops: next.cleared ? st.crops.filter((c) => c.id !== plotId) : st.crops.map((c) => (c.id === plotId ? next : c)) }));
+      patchTown({ inventory: inv });
       for (const slot of dropped) dropToGround(slot, { x: plot.x, y: 0, z: plot.z }, 'harvest', plot.chunkKey);
       syncSelfHeld();
       broadcast({ type: 'harvest_crop', actorId: self.id, plotId, chunk: plot.chunkKey });
@@ -4261,20 +4291,22 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (!fed.ok) return t('它不吃这个');
     const nextInv = consumeItemCount(s.inventory, itemId as never, 1);
     if (!nextInv) return t('背包里没有这个');
-    if (!world.putAnimal(durable.chunkKey, fed.animal)) return t('写入失败，操作未生效');
-    const stamp = sharedMutationStamp('animals', durable.chunkKey, durable.id, sharedRecordRevision('animals', fed.animal));
+    const opId = newSharedOpId();
+    const fedAnimal = withSharedOp(fed.animal, opId);
+    if (!world.putAnimal(durable.chunkKey, fedAnimal)) return t('写入失败，操作未生效');
+    patchTown({ inventory: nextInv });
+    syncSelfHeld();
+    syncWorldView();
+    const stamp = sharedMutationStamp('animals', durable.chunkKey, durable.id, sharedRecordRevision('animals', fedAnimal), opId);
     sharedMutationGuard.schedule(stamp, () => {
-      const freshInv = consumeItemCount(useTownStore.getState().inventory, itemId as never, 1);
-      patchTown((st) => ({
-        ...(freshInv ? { inventory: freshInv } : {}),
-        animals: st.animals.map((a) => (a.id === animalId ? fed.animal : a)),
-      }));
-      syncSelfHeld();
       broadcast({ type: 'feed_animal', actorId: self.id, animalId, itemId: itemId as never, chunk: durable.chunkKey });
       playWarmChord();
       showToast(t('喂过了'));
       syncWorldView();
-    }, () => sharedMutationLose(t('操作失败：被别人抢先一步')));
+    }, () => {
+      giveSlotToSelf({ kind: 'item', itemId: itemId as never, qty: 1 });
+      sharedMutationLose(t('操作失败：被别人抢先一步'));
+    });
     return null;
   };
   const collectOne = (animalId: string): string | null => {
@@ -4288,14 +4320,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (!got.ok) return t('还不能收取');
     const added = addStack(s.inventory, { kind: 'item', itemId: got.itemId, qty: got.qty });
     if (added.slotIndex < 0) return t('背包已满');
-    if (!world.putAnimal(durable.chunkKey, got.animal)) return t('写入失败，操作未生效');
-    const stamp = sharedMutationStamp('animals', durable.chunkKey, durable.id, sharedRecordRevision('animals', got.animal));
+    const opId = newSharedOpId();
+    const collected = withSharedOp(got.animal, opId);
+    if (!world.putAnimal(durable.chunkKey, collected)) return t('写入失败，操作未生效');
+    syncWorldView();
+    const stamp = sharedMutationStamp('animals', durable.chunkKey, durable.id, sharedRecordRevision('animals', collected), opId);
     sharedMutationGuard.schedule(stamp, () => {
       const addedNow = addStack(useTownStore.getState().inventory, { kind: 'item', itemId: got.itemId, qty: got.qty });
-      patchTown((st) => ({
-        inventory: addedNow.inventory,
-        animals: st.animals.map((a) => (a.id === animalId ? got.animal : a)),
-      }));
+      patchTown({ inventory: addedNow.inventory });
       if (addedNow.remainder > 0) {
         dropToGround({ kind: 'item', itemId: got.itemId, qty: addedNow.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', durable.chunkKey);
       }
@@ -4316,8 +4348,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const now = nextSharedTime(durable.createdAt);
     const hit = applyHuntAnimal(durable, now, peerId);
     if (!hit.ok) return t('已经倒下了');
-    if (!world.putAnimal(durable.chunkKey, hit.animal)) return t('写入失败，操作未生效');
-    const stamp = sharedMutationStamp('animals', durable.chunkKey, durable.id, sharedRecordRevision('animals', hit.animal));
+    const opId = newSharedOpId();
+    const struck = withSharedOp(hit.animal, opId);
+    if (!world.putAnimal(durable.chunkKey, struck)) return t('写入失败，操作未生效');
+    syncWorldView();
+    const stamp = sharedMutationStamp('animals', durable.chunkKey, durable.id, sharedRecordRevision('animals', struck), opId);
     sharedMutationGuard.schedule(stamp, () => {
       const state = useTownStore.getState();
       let inv = state.inventory;
@@ -4326,7 +4361,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         inv = added.inventory;
         if (added.remainder > 0) dropToGround({ kind: 'item', itemId: hit.drop.itemId, qty: added.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', animal.chunkKey);
       }
-      patchTown((st) => ({ inventory: inv, animals: st.animals.map((a) => (a.id === animalId ? hit.animal : a)) }));
+      patchTown({ inventory: inv });
       if (hit.retaliation > 0) {
         const hurtVitals = hurt(vitalsFromStore(useTownStore.getState()), hit.retaliation, now);
         patchTown({
@@ -4817,25 +4852,30 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (!rem.ok || !rem.removed) return t('该格为空');
       const nextSlots = [...cont.slots];
       nextSlots[emptyIdx] = rem.removed;
-      const updated: PhysicalContainer = { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) };
-      if (!world.putContainer(cont.chunk, updated)) return t('写入失败，操作未生效');
-      const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated));
-      sharedMutationGuard.schedule(stamp, () => {
-        const removed = removeSlotFromInventory(useTownStore.getState().inventory, slotIndex);
-        if (!removed.ok || !removed.removed) return;
-        if (rem.removed!.kind === 'artifact') {
-          const err = moveArtifact(rem.removed!.artifactId, 'prop', cont.id);
-          if (err) {
-            world.putContainer(cont.chunk, cont);
-            syncWorldView();
-            showToast(err);
-            return;
-          }
-        }
-        patchTown((s) => ({ inventory: removed.inventory, containers: s.containers.map((c) => (c.id === cont.id ? updated : c)) }));
-        syncSelfHeld();
-        syncWorldView();
-      }, () => sharedMutationLose(t('操作失败：被别人抢先一步')));
+      const stored = rem.removed;
+      // Mount an artifact first: if that fails nothing has been written yet.
+      if (stored.kind === 'artifact') {
+        const err = moveArtifact(stored.artifactId, 'prop', cont.id);
+        if (err) return err;
+      }
+      const opId = newSharedOpId();
+      const updated: PhysicalContainer = withSharedOp(
+        { ...cont, slots: nextSlots, lastMutatedAt: nextSharedTime(cont.lastMutatedAt) },
+        opId,
+      );
+      if (!world.putContainer(cont.chunk, updated)) {
+        if (stored.kind === 'artifact') moveArtifact(stored.artifactId, 'actor_inventory', peerId);
+        return t('写入失败，操作未生效');
+      }
+      // Reserve: the item leaves the backpack now and comes back only if the write loses.
+      patchTown({ inventory: rem.inventory });
+      syncSelfHeld();
+      syncWorldView();
+      const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
+      sharedMutationGuard.schedule(stamp, () => syncWorldView(), () => {
+        giveSlotToSelf(stored);
+        sharedMutationLose(t('操作失败：被别人抢先一步'));
+      });
       return null;
     },
     containerWithdraw: withdrawFromContainer,
@@ -4898,6 +4938,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       await saveIdentity(identity);
     },
     close: async () => {
+      sharedMutationGuard.settleAll();
       unsubPlayerState();
       unsubNavObstacles();
       unsubLease();

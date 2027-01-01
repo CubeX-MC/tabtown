@@ -204,6 +204,7 @@ const EN_V35: Readonly<Record<string, string>> = {
   '打开书架': 'Open Bookshelf',
   '把唱片放进广场留声机即可播放': 'Insert this disc into a Gramophone to play',
   '背包已满': 'Backpack is full',
+  '背包满了，放在了脚边': 'Backpack full, so it was left at your feet',
   '该槽位没有媒体物品': 'No media item in that slot',
   '取出失败': 'Could not remove item',
   '找不到该媒体物件': 'Media artifact not found',

@@ -5,6 +5,7 @@ import { escapeUntrustedWorldText } from './v2_1.js';
 import { WORLD_COORD_LIMIT } from './world.js';
 import { MAX_GROUND_ITEMS_PER_CHUNK } from './limits.js';
 import { REACH } from './reach.js';
+import { isRecentOps } from './sharedOps.js';
 
 export { MAX_GROUND_ITEMS_PER_CHUNK };
 
@@ -216,6 +217,8 @@ export interface PhysicalContainer {
   slots: Array<ItemSlot | null>;
   createdAt: number;
   lastMutatedAt: number;
+  /** Receipts of the latest writes (see sharedOps.ts). */
+  recentOps?: string[];
 }
 
 export interface ResourceNode {
@@ -286,7 +289,8 @@ export const isPhysicalContainer = (v: unknown): v is PhysicalContainer => {
     Array.isArray(c.slots) && c.slots.length === c.capacity &&
     c.slots.every((s) => s === null || isItemSlot(s)) &&
     typeof c.createdAt === 'number' && Number.isFinite(c.createdAt) &&
-    typeof c.lastMutatedAt === 'number' && Number.isFinite(c.lastMutatedAt);
+    typeof c.lastMutatedAt === 'number' && Number.isFinite(c.lastMutatedAt) &&
+    isRecentOps(c.recentOps);
 };
 
 export const emptyInventory = (capacity = BACKPACK_SLOTS): ActorInventory => ({

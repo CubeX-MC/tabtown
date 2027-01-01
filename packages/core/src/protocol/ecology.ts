@@ -2,6 +2,7 @@ import type { ChunkKey, PeerId } from '../adapters/index.js';
 import type { ItemId } from './items.js';
 import { MAX_ANIMALS_PER_CHUNK } from './limits.js';
 import { REACH } from './reach.js';
+import { isRecentOps } from './sharedOps.js';
 
 export { MAX_ANIMALS_PER_CHUNK };
 
@@ -84,6 +85,8 @@ export interface AnimalRecord {
   alive: boolean;
   createdAt: number;
   authorPeerId: PeerId;
+  /** Receipts of the latest writes (see sharedOps.ts). */
+  recentOps?: string[];
 }
 
 export interface ShepherdPeer {
@@ -114,7 +117,8 @@ export const isAnimalRecord = (v: unknown): v is AnimalRecord => {
   if (!isFiniteNum(a.createdAt) || !isPeer(a.authorPeerId)) return false;
   const opt = (n: unknown) => n === undefined || isFiniteNum(n);
   return opt(a.lastFedAt) && opt(a.loveUntil) && opt(a.lastBredAt) && opt(a.lastYieldAt) &&
-    (a.woolReady === undefined || typeof a.woolReady === 'boolean');
+    (a.woolReady === undefined || typeof a.woolReady === 'boolean') &&
+    isRecentOps(a.recentOps);
 };
 
 export const isAnimalAdult = (animal: Pick<AnimalRecord, 'adultAt' | 'alive'>, nowMs: number): boolean =>
