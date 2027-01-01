@@ -10,7 +10,7 @@ import { isCropPlotRecord } from './farming.js';
 import { isGroundItemRecord, isPhysicalContainer } from './items.js';
 import { isLandmarkCrdtEntry } from './landmarks.js';
 import { isMediaRelicMeta } from './mediaRelic.js';
-import { isArtifactStateRecord } from './artifactSync.js';
+import { isArtifactRecordFromFuture, isArtifactStateRecord } from './artifactSync.js';
 import {
   collectionEntryAuthor,
   collectionEntryTimestamp,
@@ -213,6 +213,10 @@ const validateEntry = (
   }
   if (!Number.isFinite(raw.timestamp) || raw.timestamp > now + maxFutureMs) {
     return { ok: false, reason: 'clock', detail: `${collection}:${key}:future` };
+  }
+  // Replay orders artifact states by their own `createdAt`, so that is the field that must be checked too.
+  if (collection === 'artifactStates' && isArtifactRecordFromFuture(payload.createdAt as number, now, maxFutureMs)) {
+    return { ok: false, reason: 'clock', detail: `${collection}:${key}:record_future` };
   }
   if (!verifyEnvelope(raw)) return { ok: false, reason: 'signature', detail: `${collection}:${key}:signature` };
   return { ok: true, author: raw.senderPeerId, envelope: raw };

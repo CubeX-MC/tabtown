@@ -153,6 +153,7 @@ import {
   shouldRequireArtifactPow,
   toStateRecord,
   composeArtifacts,
+  isArtifactRecordFromFuture,
   type ArtifactRecord,
   artifactClaimReceiptId,
   isArtifactOutputClaim,
@@ -1652,6 +1653,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       if (key !== `${r.artifactId}:${r.actorPeerId.slice(0, 12)}`) continue;
       if (r.microGeo !== undefined && !isWireMicroGeometry(r.microGeo)) continue;
+      // Same clock tolerance as the browser reader and the inbound firewall.
+      if (isArtifactRecordFromFuture(r.createdAt, now())) continue;
       stateRecords.push(r);
     }
     const claimWinnersByArtifact = new Map<string, ArtifactOutputClaimWinner[]>();
@@ -1706,6 +1709,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         recs,
         seed ? [seed] : [],
         positiveTrustOfHolder,
+        { now: now() },
       ).find((a) => a.artifactId === id);
       if (!composed) continue;
       artifacts.set(id, composed);
