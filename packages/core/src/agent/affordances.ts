@@ -142,23 +142,11 @@ export const HEADLESS_AFFORDANCE_TAP_TOOLS: ReadonlySet<string> = new Set<string
   'plant_crop',
   'feed_animal',
   'collect_animal',
-  'station_insert',
-  'station_take',
-  'craft_recipe',
-  'gramophone_insert',
-  'gramophone_eject',
-  'gramophone_toggle',
-  'shelf_insert',
-  'shelf_take',
-  'toggle_lamp',
-  'wish_fountain',
-  'play_piano',
   'mutate_artifact',
   'create_artifact',
   'build_blueprint',
   'place_voxel',
   'artifact_action',
-  ...ARTIFACT_ACTION_IDS,
   'sit',
   'emit_thought_trace',
   'record_memory',
@@ -1270,9 +1258,10 @@ export const mapAffordanceToTapTool = (
       const far = approachArtifactIfFar(option, selfPos);
       if (far) return far;
       return {
-        tool: option.kind,
+        tool: 'artifact_action',
         args: {
           artifactId: option.artifact.artifactId,
+          action: option.kind,
           ...(option.kind === 'leave_message' && clean ? { speech: clean } : {}),
         },
       };
@@ -1347,47 +1336,47 @@ export const mapAffordanceToTapTool = (
     case 'station_insert':
       if (!option.artifact || !option.itemId) return null;
       return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
-        ?? { tool: 'station_insert', args: { artifactId: option.artifact.artifactId, slot: option.stationSlot === 'fuel' ? 'fuel' : 'input', itemId: option.itemId, qty: 1 } };
+        ?? { tool: 'artifact_action', args: { artifactId: option.artifact.artifactId, action: 'station_insert', slot: option.stationSlot === 'fuel' ? 'fuel' : 'input', itemId: option.itemId, qty: 1 } };
     case 'station_take':
       if (!option.artifact) return null;
       return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
-        ?? { tool: 'station_take', args: { artifactId: option.artifact.artifactId, slot: option.stationSlot ?? 'output' } };
+        ?? { tool: 'artifact_action', args: { artifactId: option.artifact.artifactId, action: 'station_take', slot: option.stationSlot ?? 'output' } };
     case 'craft_recipe':
       if (!option.artifact || !option.recipeId) return null;
       return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
-        ?? { tool: 'craft_recipe', args: { artifactId: option.artifact.artifactId, recipeId: option.recipeId, count: 1 } };
+        ?? { tool: 'artifact_action', args: { artifactId: option.artifact.artifactId, action: 'craft_recipe', recipeId: option.recipeId, count: 1 } };
     case 'gramophone_insert':
       if (!option.artifact || option.slotIndex === undefined) return null;
       return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
-        ?? { tool: 'gramophone_insert', args: { artifactId: option.artifact.artifactId, slotIndex: option.slotIndex } };
+        ?? { tool: 'artifact_action', args: { artifactId: option.artifact.artifactId, action: 'gramophone_insert', slotIndex: option.slotIndex } };
     case 'gramophone_eject':
       if (!option.artifact) return null;
       return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
-        ?? { tool: 'gramophone_eject', args: { artifactId: option.artifact.artifactId } };
+        ?? { tool: 'artifact_action', args: { artifactId: option.artifact.artifactId, action: 'gramophone_eject' } };
     case 'gramophone_toggle':
       if (!option.artifact) return null;
       return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
-        ?? { tool: 'gramophone_toggle', args: { artifactId: option.artifact.artifactId } };
+        ?? { tool: 'artifact_action', args: { artifactId: option.artifact.artifactId, action: 'gramophone_toggle' } };
     case 'shelf_insert':
       if (!option.artifact || option.slotIndex === undefined) return null;
       return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
-        ?? { tool: 'shelf_insert', args: { artifactId: option.artifact.artifactId, backpackSlotIndex: option.slotIndex } };
+        ?? { tool: 'artifact_action', args: { artifactId: option.artifact.artifactId, action: 'shelf_insert', backpackSlotIndex: option.slotIndex } };
     case 'shelf_take':
       if (!option.artifact) return null;
       return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
-        ?? { tool: 'shelf_take', args: { artifactId: option.artifact.artifactId, sourceSlotIndex: option.slotIndex ?? 0 } };
+        ?? { tool: 'artifact_action', args: { artifactId: option.artifact.artifactId, action: 'shelf_take', sourceSlotIndex: option.slotIndex ?? 0 } };
     case 'toggle_lamp':
       if (!option.artifact) return null;
       return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
-        ?? { tool: 'toggle_lamp', args: { artifactId: option.artifact.artifactId } };
+        ?? { tool: 'artifact_action', args: { artifactId: option.artifact.artifactId, action: 'toggle_lamp' } };
     case 'wish_fountain':
       if (!option.artifact) return null;
       return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
-        ?? { tool: 'wish_fountain', args: { artifactId: option.artifact.artifactId } };
+        ?? { tool: 'artifact_action', args: { artifactId: option.artifact.artifactId, action: 'wish_fountain' } };
     case 'play_piano':
       if (!option.artifact) return null;
       return approachIfFar(selfPos, option.artifact.x, option.artifact.z, reachFor(option.kind))
-        ?? { tool: 'play_piano', args: { artifactId: option.artifact.artifactId, ...(clean ? { phrase: clean.slice(0, 80) } : {}) } };
+        ?? { tool: 'artifact_action', args: { artifactId: option.artifact.artifactId, action: 'play_piano', ...(clean ? { phrase: clean.slice(0, 80) } : {}) } };
     case 'mutate_artifact': {
       if (!option.artifact) return null;
       const tpl = getSmallvilleTemplate(option.artifact.catalogId);

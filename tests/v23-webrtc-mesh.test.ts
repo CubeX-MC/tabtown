@@ -508,7 +508,7 @@ describe('v2.3 daemon WebRTC wire compatibility (fast transform + Yjs CRDT)', ()
     }, { timeout: 1_500 });
     expect(sentToBrowser.some((e) => e.payload.type === 'move')).toBe(false);
 
-    // Prefab blueprint writes signed PlacedProp into Yjs and emits crdt_update (open spot respecting passage clearance)
+    // Prefab blueprint writes a signed SemanticArtifact into Yjs and emits crdt_update (open spot respecting passage clearance)
     const bpRes = await daemon.callTool('build_blueprint', { blueprintId: 'signpost', x: 0, z: 10, label: 'Hi' });
     expect(bpRes.ok).toBe(true);
     expect(sentToBrowser.some((e) => e.payload.type === 'blueprint_placed')).toBe(false);
@@ -517,8 +517,8 @@ describe('v2.3 daemon WebRTC wire compatibility (fast transform + Yjs CRDT)', ()
     const browserDoc = new Y.Doc();
     Y.applyUpdate(browserDoc, base64ToBytes(crdtProp!.payload.update as string));
     const propId = (bpRes.data as { propId: string }).propId;
-    const storedProp = browserDoc.getMap('props').get(propId) as SignedEnvelope<{ prefabId: string; label: string }>;
-    expect(storedProp.payload).toMatchObject({ prefabId: 'signpost', label: 'Hi' });
+    const storedProp = browserDoc.getMap('artifacts').get(`prop_${propId}`) as SignedEnvelope<{ propKind: string; name: string }>;
+    expect(storedProp.payload).toMatchObject({ propKind: 'signpost', name: 'Hi' });
 
     // Voxel blueprint writes signed VoxelEditRecord into Yjs
     sentToBrowser.length = 0;
@@ -560,12 +560,14 @@ describe('v2.3 daemon WebRTC wire compatibility (fast transform + Yjs CRDT)', ()
       authorPeerId: browserSigner.peerId, authorName: 'BrowserBob', authorKind: 'human', createdAt: Date.now(),
     };
     const bProp = {
-      id: 'prop-1', prefabId: 'bench', pos: { x: 4, y: 0, z: 4 }, rotY: 0, colorHex: '#a8683f',
-      label: 'Oak Bench', creatorPeerId: browserSigner.peerId, createdAt: Date.now(),
+      artifactId: 'prop-1', name: 'Oak Bench', parentKind: 'chunk_ground' as const, parentId: '0_0' as const,
+      pos: { x: 4, y: 0, z: 4 }, rot: 0, propKind: 'bench', creatorPeerId: browserSigner.peerId, holderPeerId: browserSigner.peerId,
+      stateText: 'Oak Bench', accessRule: 'public' as const, portable: false, createdAt: Date.now(), lastMutatedAt: Date.now(),
+      lastWitnessedAt: Date.now(), recentWitnesses: [], historyTail: [],
     };
     const peerDoc = new Y.Doc();
     peerDoc.getMap('notes').set('note-1', browserSigner.sign(bNote));
-    peerDoc.getMap('props').set('prop-1', browserSigner.sign(bProp));
+    peerDoc.getMap('artifacts').set('prop-1', browserSigner.sign({ ...bProp, id: 'prop-1' }));
     msgHandler!(browserSigner.sign({
       type: 'crdt_update',
       chunk: '0_0',
@@ -1094,6 +1096,7 @@ describe('v2.3 post-audit: v2.1/v2.2 wire parity, stdio EOF, glare hardening & c
         { id: 'pr-bp', prefabId: 'portal_gate', colorHex: '#fff', pos: { x: 6, y: 0, z: 0 }, rotY: 0, creatorPeerId: 'p-hu', createdAt: now, lastWitnessedAt: now, activationState: 'blueprint' } as never,
       ],
       artifacts: [
+        { artifactId: 'pr-chair', name: 'Chair', parentKind: 'chunk_ground', parentId: '0_0', pos: propPos, propKind: 'bench', creatorPeerId: 'p-hu', holderPeerId: 'p-hu', stateText: 'Chair', accessRule: 'public', portable: false, createdAt: now, lastMutatedAt: now, lastWitnessedAt: now, recentWitnesses: [], historyTail: [] },
         { artifactId: 'a-prop', name: 'Cup', parentKind: 'prop', parentId: 'pr-chair', creatorPeerId: 'p-me', holderPeerId: 'p-me', stateText: 'warm', lastActionVerb: 'pour', accessRule: 'public', portable: true, createdAt: now, lastMutatedAt: now, lastWitnessedAt: now, recentWitnesses: [], historyTail: [] },
         { artifactId: 'a-far', name: 'Far', parentKind: 'chunk_ground', parentId: '0_0', pos: { x: 99, y: 0, z: 99 }, creatorPeerId: 'p-me', holderPeerId: 'p-me', stateText: 'x', accessRule: 'public', portable: true, createdAt: now, lastMutatedAt: now, lastWitnessedAt: now, recentWitnesses: [], historyTail: [] },
         { artifactId: 'a-miss', name: 'Miss', parentKind: 'prop', parentId: 'missing', creatorPeerId: 'p-me', holderPeerId: 'p-me', stateText: 'x', accessRule: 'public', portable: true, createdAt: now, lastMutatedAt: now, lastWitnessedAt: now, recentWitnesses: [], historyTail: [] },
@@ -1110,7 +1113,7 @@ describe('v2.3 post-audit: v2.1/v2.2 wire parity, stdio EOF, glare hardening & c
     expect(around.questions).toHaveLength(1);
     expect(around.blueprints).toHaveLength(1);
     const perc = senses.perceive({ actor: selfActor, persona: 'hi', home: { x: 0, z: 0 }, isMoving: false, activity: 'idle', citizenKind: 'sovereign_citizen' }, around);
-    expect(perc.artifacts).toHaveLength(1);
+    expect(perc.artifacts?.some((a) => a.artifactId === 'a-prop')).toBe(true);
     expect(perc.furniture?.map((f) => f.movedBy)).toContain('me');
     expect(perc.furniture?.map((f) => f.movedBy)).toContain('human');
     expect(perc.furniture?.map((f) => f.movedBy)).toContain('agent');
@@ -1133,16 +1136,20 @@ describe('v2.3 post-audit: v2.1/v2.2 wire parity, stdio EOF, glare hardening & c
     world.ask('9_9', fakeLink as never);
     world.ask('0_0', fakeLink as never);
     expect(sent.some((p) => p.type === 'crdt_state_vector')).toBe(true);
-    const prop = { id: 'p-rem', prefabId: 'bench' as const, colorHex: '#ffffff', pos: { x: 0, y: 0, z: 0 }, rotY: 0, creatorPeerId: signerA.peerId, createdAt: now, lastWitnessedAt: now };
-    world.placeProp(prop);
+    const prop = {
+      artifactId: 'prop_p-rem', name: 'Bench', parentKind: 'chunk_ground' as const, parentId: '0_0' as const, pos: { x: 0, y: 0, z: 0 },
+      creatorPeerId: signerA.peerId, holderPeerId: signerA.peerId, stateText: 'Bench', accessRule: 'public' as const, portable: false,
+      createdAt: now, lastMutatedAt: now, lastWitnessedAt: now, recentWitnesses: [], historyTail: [], propKind: 'bench', rot: 0,
+    };
+    expect(world.putArtifact('0_0', prop)).toBe(true);
     world.witness('0_0', { id: `p-rem:${signerA.peerId.slice(0, 12)}`, targetId: 'p-rem', targetKind: 'prop', witnessPeerId: signerA.peerId, createdAt: now });
-    world.movePropTo('0_0', { id: 'p-rem', pos: { x: 1, y: 0, z: 1 }, rotY: 1, actorId: `${signerA.peerId}:self`, moverPeerId: signerA.peerId, createdAt: now });
+    expect(world.putArtifact('0_0', { ...prop, pos: { x: 1, y: 0, z: 1 }, rot: 1, lastMutatedAt: now + 1 })).toBe(true);
     world.addLog('0_0', { id: 'log1', text: 's', authorPeerId: signerA.peerId, createdAt: now });
     world.writeVoxelTag('0_0', { id: 'vt1', cell: 1, text: 'arch', authorPeerId: signerA.peerId, createdAt: now });
     await world.addPortal({ id: 'port1', sourceChunk: '0_0', targetChunk: '1_0', sourcePos: { x: 0, y: 0, z: 0 }, targetPos: { x: 64, y: 0, z: 0 }, label: 'P', creatorPeerId: signerA.peerId, createdAt: now, activationState: 'blueprint' });
     await vi.waitFor(() => expect(world.portals().length).toBeGreaterThanOrEqual(1));
     await world.removePortal({ id: 'port1', sourceChunk: '0_0', targetChunk: '1_0', sourcePos: { x: 0, y: 0, z: 0 }, targetPos: { x: 64, y: 0, z: 0 }, label: 'P', creatorPeerId: signerA.peerId, createdAt: now });
-    world.removeProp(prop);
+    expect(world.putArtifact('0_0', { ...prop, dismantled: true, lastMutatedAt: now + 2, physics: { massKg: 38, durability: 0, maxDurability: 80, hardness: 1, footprintRadiusM: 0.9 } })).toBe(true);
     const emptyDoc = new Y.Doc();
     world.receive({ type: 'crdt_state_vector', chunk: '0_0', vector: bytesToBase64(Y.encodeStateVector(emptyDoc)) } as never, fakeLink as never);
     emptyDoc.destroy();

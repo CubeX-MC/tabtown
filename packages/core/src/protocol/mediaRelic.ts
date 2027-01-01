@@ -11,11 +11,11 @@ import { MAX_RELICS_PER_CHUNK } from './limits.js';
 export { MAX_RELICS_PER_CHUNK };
 
 export type RelicKind = 'text' | 'midi' | 'pointer';
-/** Canonical physical form: 'disc' replaces legacy 'cassette' (normalized on read). */
+/** Canonical physical forms only; unknown/legacy form strings are not normalized into disc. */
 export type RelicForm = 'book' | 'disc' | 'floppy';
 
 export const normalizeRelicForm = (form: unknown): RelicForm => {
-  if (form === 'disc' || form === 'cassette') return 'disc';
+  if (form === 'disc') return 'disc';
   if (form === 'floppy') return 'floppy';
   return 'book';
 };
@@ -218,7 +218,7 @@ export const isMediaRelicMeta = (v: unknown): v is MediaRelicMeta => {
   if (typeof r.z !== 'number' || !Number.isFinite(r.z) || Math.abs(r.z) > WORLD_COORD_LIMIT) return false;
   if (typeof r.title !== 'string' || r.title.trim().length < 1 || r.title.length > MAX_RELIC_TITLE_LEN) return false;
   if (r.kind !== 'text' && r.kind !== 'midi' && r.kind !== 'pointer') return false;
-  if (r.form !== 'book' && r.form !== 'disc' && (r.form as string) !== 'cassette' && r.form !== 'floppy') return false;
+  if (r.form !== 'book' && r.form !== 'disc' && r.form !== 'floppy') return false;
   if (typeof r.ext !== 'string' || r.ext.length < 1 || r.ext.length > 16) return false;
   if (typeof r.byteLength !== 'number' || !Number.isInteger(r.byteLength) || r.byteLength < 0 || r.byteLength > MAX_RELIC_BYTES) return false;
   if (typeof r.authorId !== 'string' || r.authorId.length !== 64) return false;
@@ -261,7 +261,7 @@ Welcome to the **Fading Archive** — TabTown's decentralized Lost Media library
 
 ## How It Works
 - **Metadata only in Yjs**: Only compact pointers (< 350 B) sync automatically.
-- **On-demand P2P blobs**: Books (.md, .txt) and cassette tapes (.mid) live in your browser's local store and stream over WebRTC.
+- **On-demand P2P blobs**: Books (.md, .txt) and vinyl disc tracks (.mid) live in your browser's local store and stream over WebRTC.
 - **0-Seeder Lost Media**: If nobody online holds a relic's CID, its signal fades until a resident or **Archivist Daemon** reconnects.
 - **Fade & Restore**: Neglect adds dust and warm tape flutter. Click **Restore / Wipe Dust** to clear it back to 0%.
 

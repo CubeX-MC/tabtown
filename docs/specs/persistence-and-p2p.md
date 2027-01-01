@@ -18,7 +18,7 @@ Both browsers and `tabtown-daemon` default to a single unified WebRTC P2P mesh (
 | --- | --- | --- | --- |
 | **A — Transform** | Unreliable | `~15 Hz` (suppressed when idle) | `pos`, `rotY`, `anim`, `pose`, `heldItemId`, `hp`, `hunger`, `vitalState`, `poise` (never persisted) |
 | **B — Signed Events** | Reliable, Ed25519-signed | Event-driven | `chat`, `distress_call`, `sensory_sound`, `haul_pose` (`120 ms` ephemeral), `media_probe`/`have`/`want`/`chunk`, `ballot_*`, `checkpoint_publish`, `claim_*`, `trust_list`, `native_*` |
-| **C — Yjs CRDT** | State-vector anti-entropy | On mutation only | Signed envelopes in per-chunk `Y.Doc` maps (`props`, `notes`, `knowledge`, `log`, `portals`, `witness`, `activations`, `poses`, `voxels`, `voxelTags`, `disputes`, `artifacts`, `artifactStates`, `groundItems`, `containers`, `incidents`, `crops`, `animals`, `relics`, `landmarks`, `nativeAgents`, `nativeSponsors`) |
+| **C — Yjs CRDT** | State-vector anti-entropy | On mutation only | Signed envelopes in per-chunk `Y.Doc` maps (`notes`, `knowledge`, `log`, `portals`, `witness`, `activations`, `voxels`, `voxelTags`, `disputes`, `artifacts`, `artifactStates`, `groundItems`, `containers`, `incidents`, `crops`, `animals`, `relics`, `landmarks`, `nativeAgents`, `nativeSponsors`). The legacy `props` map is no longer read or written; see §5 for the clean-break details. |
 
 **Receiver-side verification (`packages/core/src/protocol/validator.ts`)**: Receivers independently reject invalid records by checking Ed25519 signature (via `verifyCrossSignedEnvelope`), clock bounds (`isFromFuture`), per-type rate limits (`RATE_RULES`), replay `seq` window, reach distance, speed cap (`createMovementValidator`), downed-actor movement freeze, and payload schema.
 
@@ -53,8 +53,9 @@ Introduced in `v3.9.6` so returning players never lose items, media relics, vita
 ## 5. Room-Scoped Chunk IndexedDB (`yjsWorld.ts`, `coldStore.ts`)
 
 Chunk persistence IS room-scoped as of `v3.10`:
-- **Default / public main room** (`DEFAULT_ROOM_ID = 'town'`; `normalizeRoomId()` maps `undefined`, `''`, `'default'`, `'main'`, and `'town'` identically): preserves backward-compatible prefix **`town-v1-chunk-<chunk>`** (`DB_PREFIX`).
-- **Custom `?room=<id>` rooms**: sanitized (`[a-zA-Z0-9_-]`, max 48 chars) and namespaced to **`town-v1-room-<safeId>-chunk-<chunk>`** (`ROOM_DB_PREFIX`).
+- **Default / public main room** (`DEFAULT_ROOM_ID = 'town'`; `normalizeRoomId()` maps `undefined`, `''`, `'default'`, `'main'`, and `'town'` identically): **`town-v2-chunk-<chunk>`** (`DB_PREFIX`).
+- **Custom `?room=<id>` rooms**: sanitized (`[a-zA-Z0-9_-]`, max 48 chars) and namespaced to **`town-v2-room-<safeId>-chunk-<chunk>`** (`ROOM_DB_PREFIX`).
+- **Clean break**: v1 browser IndexedDB databases are never opened, so stale pre-P5 caches cannot leak legacy `props` records into the artifact track. Room-scoped KV keys use **`v2:<normalizedRoomId>:<base>`** (`roomStorageKey`) with no legacy bare-key fallback; output-claim redemption keys use `tabtown-v2-output-redeemed:<roomId>`.
 - Both live docs (`createYjsWorld`) and cold-store access (`readCold`, `writeCold`, `listStoredChunks`) take `roomId` and route through `chunkDbName(chunk, roomId)`.
 - `wipeLocalWorld(roomId?)` clears only the targeted room when `roomId` is passed, or all `DB_PREFIX` / `ROOM_DB_PREFIX` chunk DBs when omitted.
 
@@ -63,3 +64,4 @@ Chunk persistence IS room-scoped as of `v3.10`:
 - **State file**: `createFileStorage(dirname(resolve(identityFile)))` persists JSON keys in **`state.json`** beside `--identity` (`state:citizen`, `state:creditLists`, `state:episodicMemory`, `state:budgetUsage`, `state:materials`, `state:firstSeen`, `state:natives`, `state:nativeRedeemed`).
 - **Clean flush**: `flushCitizenState()` runs debounced (`250 ms`), immediately after `record_memory`, after critical tool results, and unconditionally inside `stop()` before shutdown exits.
 - **Disk archive (`--archive-dir` / `TABTOWN_ARCHIVE_DIR`)**: When set, `createDaemonArchiveStore()` persists `<archiveDir>/<cid>.bin` plus `index.json`, re-verifying SHA-256 on every `put()` and enforcing `MAX_RELIC_BYTES`. When unset, it runs cleanly in memory.
+- **Chunk snapshots (`chunkStore`)**: raw per-chunk Yjs snapshots live under **`<dataDir>/chunks-v2/<roomId>/<chunkKey>.ydoc`** (atomic tmp-write + rename, debounced). Pre-P5 `chunks/` snapshots are intentionally ignored.

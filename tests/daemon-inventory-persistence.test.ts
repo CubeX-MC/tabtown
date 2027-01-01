@@ -39,11 +39,11 @@ describe('#52 daemon persists the backpack snapshot after object/station writes 
       // A failed action must not touch the stored snapshot.
       expect((await daemon.callTool('artifact_action', { artifactId, action: 'store_item' })).ok).toBe(false);
 
-      expect((await daemon.callTool('bake_bread', { artifactId })).ok).toBe(true);
+      expect((await daemon.callTool('artifact_action', { artifactId, action: 'bake_bread' })).ok).toBe(true);
       await settle(600);
       expect(countItemInInventory(await stored(storage), 'flour')).toBe(0);
 
-      const taken = await daemon.callTool('station_take', { artifactId, slot: 'output' });
+      const taken = await daemon.callTool('artifact_action', { artifactId, action: 'station_take', slot: 'output' });
       expect(taken.ok).toBe(true);
       await settle(600);
       expect(countItemInInventory(daemon.readResource('town://inventory') as ActorInventory, 'bread')).toBe(1);

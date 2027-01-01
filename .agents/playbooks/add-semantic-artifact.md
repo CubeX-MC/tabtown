@@ -17,7 +17,7 @@ Read [docs/specs/semantic-artifact.md](../../docs/specs/semantic-artifact.md) an
 - [ ] **Model factory** — Author a pure procedural vertex-colored factory in [`src/world/artifactModels.ts`](../../src/world/artifactModels.ts) or [`src/world/landmarkGeometry.ts`](../../src/world/landmarkGeometry.ts) using primitives from [`src/world/geometry.ts`](../../src/world/geometry.ts).
 - [ ] **Canonical orientation** — Orient the front face strictly toward local **`+Z`** at `rot = 0` (matching OBB, `haulPreviewGeometry.ts`, and `seats.ts`).
 - [ ] **Materials & budget** — Use matte clay (`roughness: 0.85, metalness: 0.05`); limit brass/metal accent material (`0.35 / 0.35`) to small hardware details. Target ~100–350 tris for furniture/props, `< 700` tris for hero landmarks.
-- [ ] **Disposal** — Return `.dispose()` from the factory, pass `dispose={null}` on manually managed `<mesh>`, and call `model.dispose()` in `useEffect` cleanup inside [`src/world/ArtifactsLayer.tsx`](../../src/world/ArtifactsLayer.tsx) or [`src/world/UnifiedPropsLayer.tsx`](../../src/world/UnifiedPropsLayer.tsx).
+- [ ] **Disposal** — Return `.dispose()` from the factory, pass `dispose={null}` on manually managed `<mesh>`, and call `model.dispose()` in `useEffect` cleanup inside [`src/world/ArtifactsLayer.tsx`](../../src/world/ArtifactsLayer.tsx) or [`src/world/ArtifactPropsLayer.tsx`](../../src/world/ArtifactPropsLayer.tsx).
 - [ ] **Destruction ejection** — If the object slots `MediaRelicMeta`, update `slottedRelicsOf()` in `physics.ts` so reaching `0` durability safely ejects relics onto the ground without deleting CID blobs.
 
 ## 3. Direct Interaction, Proximity, Seats & Haul Alignment

@@ -27,7 +27,7 @@ import type { ChunkKey } from '../types/protocol';
 
 export const PLAYER_STATE_VERSION = 1;
 export const PLAYER_SAVE_DEBOUNCE_MS = 150;
-const KEY_PREFIX = 'tabtown-player-v1';
+const KEY_PREFIX = 'tabtown-player-v2';
 const CHUNK_RE = /^-?\d{1,3}_-?\d{1,3}$/;
 const MAX_COORD_ABS = 900;
 const MIN_Y = -20;

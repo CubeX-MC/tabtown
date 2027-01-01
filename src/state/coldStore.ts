@@ -3,7 +3,7 @@ import { IndexeddbPersistence } from 'y-indexeddb';
 import * as Y from 'yjs';
 import type { ChunkDigest, ChunkKey } from '../types/protocol';
 import { isChunkKey } from '../types/world';
-import { isPlacedProp, isWitnessRecord } from '../net/validator';
+import { isWitnessRecord } from '../net/validator';
 import { stageOf } from './decay';
 import { tallyWitnesses } from './overlays';
 
@@ -11,16 +11,16 @@ import { tallyWitnesses } from './overlays';
 
 import { DEFAULT_ROOM_ID, normalizeRoomId } from '../../packages/core/src/net/relays';
 
-export const DB_PREFIX = 'town-v1-chunk-';
-export const ROOM_DB_PREFIX = 'town-v1-room-';
-const HISTORY_MAPS = ['props', 'notes', 'knowledge', 'portals'] as const;
+export const DB_PREFIX = 'town-v2-chunk-';
+export const ROOM_DB_PREFIX = 'town-v2-room-';
+const HISTORY_MAPS = ['artifacts', 'notes', 'knowledge', 'portals'] as const;
 
 export const sanitizeRoomId = (roomId?: string): string | null => {
   const norm = normalizeRoomId(roomId);
   return norm === DEFAULT_ROOM_ID ? null : norm;
 };
 
-/** Default public main room keeps `town-v1-chunk-`; custom `?room=` namespaces to `town-v1-room-<id>-chunk-`. */
+/** Default public main room keeps `town-v2-chunk-`; custom `?room=` namespaces to `town-v2-room-<id>-chunk-`. */
 export const chunkDbPrefix = (roomId?: string): string => {
   const safe = sanitizeRoomId(roomId);
   return safe ? `${ROOM_DB_PREFIX}${safe}-chunk-` : DB_PREFIX;
@@ -63,13 +63,17 @@ const payloadsIn = (doc: Y.Doc, name: string): unknown[] =>
 /** 处于虚影期、即将被遗忘的摆件数。只用于播报，不作为任何权限依据，因此不逐条验签 */
 const countRuins = (doc: Y.Doc): number => {
   const tallies = tallyWitnesses(payloadsIn(doc, 'witness').filter(isWitnessRecord), 'prop');
-  return payloadsIn(doc, 'props').filter(isPlacedProp)
-    .filter((p) => stageOf({ createdAt: p.createdAt, lastWitnessedAt: tallies.get(p.id)?.lastAt }) === 'phantom').length;
+  return payloadsIn(doc, 'artifacts')
+    .filter((a): a is { propKind?: string; artifactId?: string; createdAt?: number } => !!a && typeof a === 'object' && typeof (a as { propKind?: unknown }).propKind === 'string')
+    .filter((a) => {
+      const id = String(a.artifactId ?? '').replace(/^prop_/, '');
+      return stageOf({ createdAt: a.createdAt ?? 0, lastWitnessedAt: tallies.get(id)?.lastAt }) === 'phantom';
+    }).length;
 };
 
 export const digestDoc = (chunk: ChunkKey, doc: Y.Doc): ChunkDigest => ({
   chunk,
-  propCount: Math.min(doc.getMap('props').size, 300),
+  propCount: Math.min(doc.getMap('artifacts').size, 300),
   stateHash: stateHashOf(doc),
   updatedAt: Date.now(),
   ruinCount: Math.min(countRuins(doc), 300),

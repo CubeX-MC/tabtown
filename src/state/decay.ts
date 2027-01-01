@@ -48,10 +48,12 @@ export const timeWarp = {
 export interface Perishable {
   createdAt: number;
   lastWitnessedAt?: number;
+  /** Timeless virtual seed props stay fresh; only player-built/mutated objects decay. */
+  immortal?: boolean;
 }
 
 export const ageOf = (item: Perishable, now = virtualNow()): number =>
-  Math.max(0, now - toVirtual(Math.max(item.createdAt, item.lastWitnessedAt ?? 0)));
+  item.immortal ? 0 : Math.max(0, now - toVirtual(Math.max(item.createdAt, item.lastWitnessedAt ?? 0)));
 
 export const stageAt = (ageMs: number): DecayStage => {
   if (ageMs < FRESH_MS) return 'fresh';

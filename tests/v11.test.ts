@@ -15,7 +15,7 @@ import { pushRipple, RIPPLE_LIFETIME_MS, ripples } from '../src/state/ripples';
 import { enforceBuildLimits } from '../src/state/records';
 import { createYjsWorld, wipeLocalWorld, type Restoration, type YjsWorld } from '../src/state/yjsWorld';
 import type { AuthedLink } from '../src/net/transport';
-import type { ChunkKey, LinkPayload } from '../src/types/protocol';
+import type { ChunkKey, LinkPayload, SemanticArtifact } from '../src/types/protocol';
 import { isBuildable, resolveCollisions } from '../src/world/layout';
 import { makeProp, newSigner, perception, wait } from './helpers';
 
@@ -151,9 +151,17 @@ describe('记忆', () => {
   };
   test('旅人带回的历史被清点一次；即时编辑不算', async () => {
     const { signers, worlds: [a, b], links, restored, served } = pair(); const c: ChunkKey = '0_0'; b.setWindow([c]); await wait(60);
-    const old = Date.now() - 60_000; const doc = new Y.Doc(); for (const i of [0, 1, 2]) { const p = makeProp(signers[0]!.peerId, { id: `old${i}`, createdAt: old + i }); doc.getMap('props').set(p.id, signers[0]!.sign(p)); } doc.getMap('props').set('fake', { payload: { createdAt: 1 } });
+    const benchArt = (artifactId: string, createdAt: number): SemanticArtifact => ({
+      artifactId, name: 'Bench', parentKind: 'chunk_ground', parentId: c, pos: { x: 20, y: 0, z: 20 },
+      creatorPeerId: signers[0]!.peerId, holderPeerId: signers[0]!.peerId, stateText: 'Bench', accessRule: 'public', portable: false,
+      createdAt, lastMutatedAt: createdAt, lastWitnessedAt: createdAt, recentWitnesses: [], historyTail: [], propKind: 'bench', rot: 0,
+    });
+    const old = Date.now() - 60_000; const doc = new Y.Doc(); for (const i of [0, 1, 2]) { const p = benchArt(`old${i}`, old + i); doc.getMap('artifacts').set(p.artifactId, signers[0]!.sign({ ...p, id: p.artifactId })); }
+    doc.getMap('artifacts').set('fake', { payload: { createdAt: 1 } });
+    // Legacy Yjs `props` records are ignored completely by the clean-break reader.
+    const legacy = makeProp(signers[0]!.peerId, { id: 'legacy-ignored', createdAt: old }); doc.getMap('props').set(legacy.id, signers[0]!.sign(legacy));
     Object.assign(links[0]!, { connectedAt: Date.now() + 5000 }); await a.absorb(c, Y.encodeStateAsUpdate(doc)); a.setWindow([c]); await wait(60); b.syncWith(links[0]!); await vi.waitFor(() => expect(restored).toHaveLength(1), 2000); expect(restored[0]).toMatchObject({ count: 3, isCarrier: true, chunk: c }); expect(served).toHaveBeenCalled();
-    Object.assign(links[0]!, { connectedAt: Date.now() - 1000 }); a.placeProp(makeProp(signers[0]!.peerId, { createdAt: Date.now() + 500 })); await wait(950); expect(restored).toHaveLength(1); a.close(); b.close(); await wait(30); await wipeLocalWorld();
+    Object.assign(links[0]!, { connectedAt: Date.now() - 1000 }); expect(a.putArtifact(c, benchArt('prop_late', Date.now() + 500))).toBe(true); await wait(950); expect(restored).toHaveLength(1); a.close(); b.close(); await wait(30); await wipeLocalWorld();
   });
   test('锚点写入两端，未打开的一端直接落盘；可移除', async () => {
     const { signers, worlds: [a, b], cold, links } = pair(); const src: ChunkKey = '1_0'; a.setWindow([src]); await wait(50); const anchor = newAnchor(signers[0]!.peerId, 'g1', '', { x: 85, y: 0, z: 18 }, GATE_SLOTS[1]!, 'prop-1');
@@ -162,8 +170,14 @@ describe('记忆', () => {
     await a.removePortal(anchor); expect(await a.portalsIn('0_0')).toEqual([]); a.close(); b.close(); await wait(30); await wipeLocalWorld();
   });
   test('记忆切片：封装后可在清空的设备上载入；损坏文件整体拒绝', async () => {
-    const signer = newSigner(); const prop = makeProp(signer.peerId); await writeCold('0_0', (d) => void d.getMap('props').set(prop.id, signer.sign(prop))); expect(await listStoredChunks()).toEqual(['0_0']); const { json, count } = await packMemorySlice(); expect(count).toBe(1); await wipeLocalWorld(); expect(await listStoredChunks()).toEqual([]);
-    const { worlds: [a, b] } = pair(); a.setWindow(['0_0']); await wait(50); for (const [chunk, update] of parseMemorySlice(json)) await a.absorb(chunk, update); await vi.waitFor(() => expect(a.view('0_0').props).toMatchObject([prop])); a.close(); b.close(); await wait(30); expect(await readCold('0_0', (d) => d.getMap('props').size)).toBe(1); await wipeLocalWorld();
+    const signer = newSigner();
+    const art: SemanticArtifact = {
+      artifactId: 'slice_bench', name: 'Bench', parentKind: 'chunk_ground', parentId: '0_0', pos: { x: 20, y: 0, z: 20 },
+      creatorPeerId: signer.peerId, holderPeerId: signer.peerId, stateText: 'Bench', accessRule: 'public', portable: false,
+      createdAt: 100, lastMutatedAt: 100, lastWitnessedAt: 100, recentWitnesses: [], historyTail: [], propKind: 'bench', rot: 0,
+    };
+    await writeCold('0_0', (d) => void d.getMap('artifacts').set(art.artifactId, signer.sign({ ...art, id: art.artifactId }))); expect(await listStoredChunks()).toEqual(['0_0']); const { json, count } = await packMemorySlice(); expect(count).toBe(1); await wipeLocalWorld(); expect(await listStoredChunks()).toEqual([]);
+    const { worlds: [a, b] } = pair(); a.setWindow(['0_0']); await wait(50); for (const [chunk, update] of parseMemorySlice(json)) await a.absorb(chunk, update); await vi.waitFor(() => expect(a.view('0_0').props.find((p) => p.id === 'slice_bench')).toMatchObject({ prefabId: 'bench', pos: { x: 20, y: 0, z: 20 } })); a.close(); b.close(); await wait(30); expect(await readCold('0_0', (d) => d.getMap('artifacts').size)).toBe(1); await wipeLocalWorld();
     for (const bad of ['x', '{}', 'null', JSON.stringify({ format: 'symbiotic-town-memory-slice', chunks: { bad: 'x' } }), JSON.stringify({ format: 'symbiotic-town-memory-slice', chunks: { '0_0': '!!' } }), JSON.stringify({ format: 'symbiotic-town-memory-slice', chunks: { '0_0': 'AQID' } })]) expect(() => parseMemorySlice(bad)).toThrow(/记忆切片/);
   });
 });

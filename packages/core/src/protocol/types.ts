@@ -302,11 +302,11 @@ export interface HaulLease {
 }
 
 export type PhysicsPayload =
-  | { type: 'start_haul'; artifactId: string; chunk: ChunkKey; haulLease?: HaulLease }
-  | { type: 'assist_haul'; artifactId: string; chunk: ChunkKey; haulLease?: HaulLease }
-  | { type: 'leave_haul'; artifactId: string; chunk: ChunkKey; haulLease?: HaulLease }
-  | { type: 'finish_haul'; artifactId: string; x: number; z: number; rot: number; chunk: ChunkKey; haulLease?: HaulLease }
-  | { type: 'haul_pose'; artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; haulLease?: HaulLease }
+  | { type: 'start_haul'; artifactId: string; chunk: ChunkKey; haulLease: HaulLease }
+  | { type: 'assist_haul'; artifactId: string; chunk: ChunkKey; haulLease: HaulLease }
+  | { type: 'leave_haul'; artifactId: string; chunk: ChunkKey; haulLease: HaulLease }
+  | { type: 'finish_haul'; artifactId: string; x: number; z: number; rot: number; chunk: ChunkKey; haulLease: HaulLease }
+  | { type: 'haul_pose'; artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; haulLease: HaulLease }
   | { type: 'damage_artifact'; artifactId: string; toolItemId?: string; chunk: ChunkKey }
   | { type: 'repair_artifact'; artifactId: string; itemId: string; chunk: ChunkKey }
   | { type: 'remove_artifact'; artifactId: string; chunk: ChunkKey };
@@ -356,6 +356,8 @@ export interface PlacedProp {
   witnessCount?: number;
   originPos?: Vec3;
   movedBy?: string;
+  /** Derived-view flag: timeless virtual seed props (baseline town furniture) never weather into ruins. */
+  immortal?: boolean;
 }
 
 export interface WitnessRecord {

@@ -17,6 +17,6 @@ export interface HaulSession {
   engagedHelperIds?: PeerId[];
   holdOffsetM?: number;
   strainWobbleUntil?: number;
-  /** P1.3: short-lived leader lease; only its unexpired leader may drive this haul. */
-  haulLease?: HaulLease;
+  /** P5: every haul session owns a lease; only its unexpired leader may drive this haul. */
+  haulLease: HaulLease;
 }

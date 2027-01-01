@@ -140,8 +140,8 @@ export const ITEM_SPECS: Record<ItemId, ItemSpec> = {
   floppy_relic: { id: 'floppy_relic', category: 'media', maxStack: 1, label: 'Floppy Disk', nonStackable: true },
 };
 
-export const itemIdForRelicForm = (form: 'book' | 'disc' | 'cassette' | 'floppy'): MediaRelicItemId => {
-  if (form === 'disc' || form === 'cassette') return 'disc_relic';
+export const itemIdForRelicForm = (form: 'book' | 'disc' | 'floppy'): MediaRelicItemId => {
+  if (form === 'disc') return 'disc_relic';
   if (form === 'floppy') return 'floppy_relic';
   return 'book_relic';
 };

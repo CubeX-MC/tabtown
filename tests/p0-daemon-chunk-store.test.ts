@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 describe('P0.4 chunkStore and state.json decoupling', () => {
-  test('writes raw Yjs binary snapshots atomically under chunks/<roomId>/<chunkKey>.ydoc after debounce', async () => {
+  test('writes raw Yjs binary snapshots atomically under chunks-v2/<roomId>/<chunkKey>.ydoc after debounce', async () => {
     expect(CHUNK_STORE_DEBOUNCE_MS).toBeGreaterThanOrEqual(3_000);
     expect(CHUNK_STORE_DEBOUNCE_MS).toBeLessThanOrEqual(5_000);
     const dir = tempDir();
@@ -52,7 +52,7 @@ describe('P0.4 chunkStore and state.json decoupling', () => {
     doc.getMap('props').set('p', { id: 'p', label: 'stored' });
     store.markDirty('0_0', doc);
     const path = chunkStatePath(dir, 'qa-room', '0_0');
-    expect(path).toBe(join(dir, 'chunks', 'qa-room', '0_0.ydoc'));
+    expect(path).toBe(join(dir, 'chunks-v2', 'qa-room', '0_0.ydoc'));
     await vi.waitFor(() => expect(existsSync(path)).toBe(true));
     expect(existsSync(`${path}.tmp`)).toBe(false);
     const bytes = new Uint8Array(readFileSync(path));
@@ -121,7 +121,8 @@ describe('P0.4 chunkStore and state.json decoupling', () => {
     expect(existsSync(path)).toBe(true);
     const storedDoc = new Y.Doc();
     Y.applyUpdate(storedDoc, new Uint8Array(readFileSync(path)));
-    expect(storedDoc.getMap('props').size).toBeGreaterThan(0);
+    expect(storedDoc.getMap('artifacts').size).toBeGreaterThan(0);
+    expect(storedDoc.getMap('props').size).toBe(0);
     expect([...storedDoc.getMap('nativeAgents').values()].map((r) => (r as { state: { nativeId: string } }).state.nativeId))
       .toContain(nativeId);
 

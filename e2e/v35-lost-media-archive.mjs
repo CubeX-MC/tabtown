@@ -107,7 +107,7 @@ try {
       ? await window.__town.mintRelic({
           title: 'Evening Tape',
           kind: 'midi',
-          form: 'cassette',
+    form: 'disc',
           ext: '.mid',
           bytes: midBytes,
         })

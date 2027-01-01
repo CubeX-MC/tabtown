@@ -29,15 +29,16 @@ const messageOf = (citizen: { readResource: (u: string) => unknown }, id: string
     .find((a) => a.artifactId === id)?.production?.message;
 
 describe('#53 artifact actions share approval and the hourly mutation quota across entry points', () => {
-  test('direct and generic calls get the same approval verdict and ask at most once', async () => {
+  test('artifact_action carries the approval gate and the removed top-level alias is rejected', async () => {
     const asked: string[] = [];
     const { citizen, artifactId } = await spawn({ requireHumanApprovalFor: ['leave_message'] }, (tool) => { asked.push(tool); return false; });
     try {
       const direct = await citizen.callTool('leave_message', { artifactId, speech: 'hi' });
       const generic = await citizen.callTool('artifact_action', { artifactId, action: 'leave_message', speech: 'hi' });
-      expect(direct).toMatchObject({ ok: false, error: 'human_approval_required:leave_message' });
+      // P5 clean break: legacy per-verb tool names no longer exist; only artifact_action reaches approval.
+      expect(direct).toMatchObject({ ok: false, error: 'unknown_tool' });
       expect(generic).toMatchObject({ ok: false, error: 'human_approval_required:leave_message' });
-      expect(asked).toEqual(['leave_message', 'leave_message']); // one prompt per operation, not two
+      expect(asked).toEqual(['leave_message']); // one prompt per operation
       expect(messageOf(citizen, artifactId)).toBeUndefined();
     } finally {
       await citizen.stop();
@@ -71,7 +72,7 @@ describe('#53 artifact actions share approval and the hourly mutation quota acro
       expect(first.ok).toBe(true);
       if (startLeft !== undefined) expect(left()).toBe(0);
       const before = messageOf(citizen, artifactId);
-      const second = await citizen.callTool('leave_message', { artifactId, speech: 'second' });
+      const second = await citizen.callTool('artifact_action', { artifactId, action: 'leave_message', speech: 'second' });
       expect(second).toMatchObject({ ok: false, error: 'budget_exceeded:maxHourlyArtifactMutations' });
       expect(messageOf(citizen, artifactId)).toBe(before);
       expect((await citizen.callTool('artifact_action', { artifactId, action: 'read_sign' })).ok).toBe(true);

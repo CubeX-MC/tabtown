@@ -34,7 +34,7 @@ describe('P1.3 haul lease shape & wire validation', () => {
     expect(refreshHaulLease(lease, NOW + 1_000)).toEqual({ ...lease, expiresAt: NOW + 1_000 + HAUL_LEASE_TTL_MS });
   });
 
-  test('validator accepts optional haulLease on haul packets and rejects forged/malformed ones', () => {
+  test('validator requires haulLease on every haul packet and rejects missing/forged/malformed ones', () => {
     const lease = createHaulLease('haul-1', A, NOW);
     expect(isLinkPayload({ type: 'start_haul', chunk: '0_0', artifactId: 'bench', haulLease: lease }, A)).toBe(true);
     // A start_haul lease must name the sender as leader.
@@ -54,11 +54,17 @@ describe('P1.3 haul lease shape & wire validation', () => {
     expect(isLinkPayload({
       type: 'finish_haul', chunk: '0_0', artifactId: 'bench', x: 1, z: 2, rot: 0, haulLease: { sessionId: 'x' },
     }, A)).toBe(false);
-    // Legacy packets without a lease remain wire-compatible (receiver enforces the live session).
-    expect(isLinkPayload({ type: 'finish_haul', chunk: '0_0', artifactId: 'bench', x: 1, z: 2, rot: 0 }, A)).toBe(true);
+    // Clean break: packets without a lease are rejected on every haul action.
+    expect(isLinkPayload({ type: 'start_haul', chunk: '0_0', artifactId: 'bench' }, A)).toBe(false);
+    expect(isLinkPayload({ type: 'assist_haul', chunk: '0_0', artifactId: 'bench' }, A)).toBe(false);
+    expect(isLinkPayload({ type: 'leave_haul', chunk: '0_0', artifactId: 'bench' }, A)).toBe(false);
+    expect(isLinkPayload({ type: 'finish_haul', chunk: '0_0', artifactId: 'bench', x: 1, z: 2, rot: 0 }, A)).toBe(false);
     expect(isLinkPayload({
       type: 'haul_pose', artifactId: 'bench', leaderId: A, helperIds: [], x: 1, z: 2, rot: 0, strain01: 0.2,
-    }, A)).toBe(true);
+    }, A)).toBe(false);
+    expect(isLinkPayload({ type: 'assist_haul', chunk: '0_0', artifactId: 'bench', haulLease: lease }, A)).toBe(true);
+    expect(isLinkPayload({ type: 'leave_haul', chunk: '0_0', artifactId: 'bench', haulLease: lease }, A)).toBe(true);
+    expect(isLinkPayload({ type: 'assist_haul', chunk: '0_0', artifactId: 'bench', haulLease: { sessionId: 'x' } }, A)).toBe(false);
   });
 });
 
@@ -129,14 +135,17 @@ describe('P1.3 lease authority for haul_pose / finish_haul / start_haul', () => 
   test('helpers may join a live session and leave; packets without a session are ignored', () => {
     const { leaderId, haulLease } = makeSession();
     const session = { leaderId, haulLease };
-    expect(evaluateHaulLease({ kind: 'assist_haul', sender: C, now: NOW, session })).toEqual({ ok: true });
-    expect(evaluateHaulLease({ kind: 'leave_haul', sender: C, now: NOW, session })).toEqual({ ok: true });
-    expect(evaluateHaulLease({ kind: 'leave_haul', sender: A, now: NOW, session })).toEqual({ ok: true });
+    expect(evaluateHaulLease({ kind: 'assist_haul', sender: C, now: NOW, session, lease: haulLease })).toEqual({ ok: true });
+    expect(evaluateHaulLease({ kind: 'leave_haul', sender: C, now: NOW, session, lease: haulLease })).toEqual({ ok: true });
+    expect(evaluateHaulLease({ kind: 'leave_haul', sender: A, now: NOW, session, lease: haulLease })).toEqual({ ok: true });
+    // Missing/mismatched lease on helper packets is rejected as well.
+    expect(evaluateHaulLease({ kind: 'assist_haul', sender: C, now: NOW, session })).toEqual({ ok: false, reason: 'lease_mismatch' });
+    expect(evaluateHaulLease({ kind: 'leave_haul', sender: C, now: NOW, session })).toEqual({ ok: false, reason: 'lease_mismatch' });
     expect(evaluateHaulLease({ kind: 'haul_pose', sender: A, now: NOW, session: null })).toEqual({ ok: false, reason: 'no_session' });
     expect(evaluateHaulLease({ kind: 'finish_haul', sender: A, now: NOW, session: null })).toEqual({ ok: false, reason: 'no_session' });
   });
 
-  test('anti-downgrade: a leased session rejects haul_pose / finish_haul that omit haulLease; legacy lease-less sessions stay compatible', () => {
+  test('clean break: lease-less sessions and lease-less packets are rejected on every action', () => {
     const { leaderId, haulLease } = makeSession();
     const session = { leaderId, haulLease };
     // Active lease exists → missing lease field is now rejected, even from the leader.
@@ -144,12 +153,14 @@ describe('P1.3 lease authority for haul_pose / finish_haul / start_haul', () => 
       .toEqual({ ok: false, reason: 'lease_mismatch' });
     expect(evaluateHaulLease({ kind: 'finish_haul', sender: A, now: NOW, session }))
       .toEqual({ ok: false, reason: 'lease_mismatch' });
-    // A legacy session that never carried a lease (old peer) still accepts lease-less leader packets.
-    const legacy = { leaderId: A };
-    expect(evaluateHaulLease({ kind: 'haul_pose', sender: A, now: NOW, session: legacy, announcedLeaderId: A }))
-      .toEqual({ ok: true });
-    expect(evaluateHaulLease({ kind: 'finish_haul', sender: A, now: NOW, session: legacy }))
-      .toEqual({ ok: true });
+    // A session without a lease is no longer accepted, even with a matching leader packet.
+    const leaseLess = { leaderId: A } as unknown as { leaderId: string; haulLease: HaulLease };
+    expect(evaluateHaulLease({ kind: 'haul_pose', sender: A, now: NOW, session: leaseLess, lease: haulLease, announcedLeaderId: A }))
+      .toEqual({ ok: false, reason: 'lease_mismatch' });
+    expect(evaluateHaulLease({ kind: 'finish_haul', sender: A, now: NOW, session: leaseLess, lease: haulLease }))
+      .toEqual({ ok: false, reason: 'lease_mismatch' });
+    expect(evaluateHaulLease({ kind: 'assist_haul', sender: B, now: NOW, session: leaseLess, lease: haulLease }))
+      .toEqual({ ok: false, reason: 'lease_mismatch' });
     // Replayed old-session lease does not match the new session id.
     expect(evaluateHaulLease({
       kind: 'haul_pose', sender: A, now: NOW, session, lease: { ...haulLease, sessionId: 'older-session' }, announcedLeaderId: A,
@@ -158,7 +169,7 @@ describe('P1.3 lease authority for haul_pose / finish_haul / start_haul', () => 
 
   test('session sequence simulation: forged packets never move or finish the haul', () => {
     const lease = createHaulLease('haul-seq', A, NOW);
-    let session: { leaderId: string; haulLease?: HaulLease } | null = { leaderId: A, haulLease: lease };
+    let session: { leaderId: string; haulLease: HaulLease } | null = { leaderId: A, haulLease: lease };
     const accepted: HaulLease[] = [];
     const offer = (kind: Parameters<typeof evaluateHaulLease>[0]) => {
       const verdict = evaluateHaulLease(kind);

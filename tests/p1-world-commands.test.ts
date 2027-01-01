@@ -379,11 +379,10 @@ describe('P1.4 four entry points share the same ACCESS_DENIED verdict', () => {
       await holder.callTool('move_to', { x: 0, z: 0 });
       await visitor.callTool('move_to', { x: 0, z: 0 });
 
-      // Daemon legacy trait tool entry: top-level ACCESS_DENIED + structured code.
+      // Old top-level trait tool names are removed in P5: calling one directly is an unknown tool.
       const legacy = await visitor.callTool('play_piano', { artifactId });
       expect(legacy.ok).toBe(false);
-      expect(legacy.error).toBe('ACCESS_DENIED');
-      expect((legacy.data as { code?: string }).code).toBe('ACCESS_DENIED');
+      expect(legacy.error).toBe('unknown_tool');
       // Daemon artifact_action entry with a trait verb: legacy access string + structured code.
       const viaAction = await visitor.callTool('artifact_action', { artifactId, action: 'play_piano' });
       expect(viaAction.ok).toBe(false);

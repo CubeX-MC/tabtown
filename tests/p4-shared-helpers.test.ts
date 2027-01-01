@@ -194,9 +194,9 @@ describe('P4A.4 artifactMutatePayload shared builder', () => {
       });
       expect(created.ok).toBe(true);
       const artifactId = (created.data as { artifactId: string }).artifactId;
-      expect((await daemon.callTool('bake_bread', { artifactId })).ok).toBe(true);
+      expect((await daemon.callTool('artifact_action', { artifactId, action: 'bake_bread' })).ok).toBe(true);
       const beforeCount = emitted.length;
-      const taken = await daemon.callTool('take_output', { artifactId });
+      const taken = await daemon.callTool('artifact_action', { artifactId, action: 'take_output' });
       expect(taken.ok).toBe(true);
 
       let event: Record<string, unknown> | undefined;

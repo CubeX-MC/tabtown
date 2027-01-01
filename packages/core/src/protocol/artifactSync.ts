@@ -163,22 +163,16 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
   const isExternal = actor !== current.creatorPeerId;
   const history = [...current.historyTail, ...record.historyTail.filter((h) => h.actorPeerId === actor)];
   const unique = [...new Map(history.map((h) => [`${h.ts}:${h.actorPeerId}`, h])).values()].sort((a, b) => a.ts - b.ts).slice(-5);
-  // Delta-Record durability: union receipts by eventId across every node's record, then sum.
+  // Delta-Record durability is the only source of truth: union receipts by eventId across every
+  // node's record, then derive durability from maxDurability - Σdamage + Σrepair. Absolute
+  // durability snapshots (legacy physics without a ledger) are never trusted.
   const damageDeltas = mergeDamageEvents(current.damageDeltas, record.damageDeltas);
   const repairDeltas = mergeRepairEvents(current.repairDeltas, record.repairDeltas);
-  const hasLedger = damageDeltas.length > 0 || repairDeltas.length > 0;
   const mergedPhysics = record.physics ? { ...(current.physics ?? {}), ...record.physics } : current.physics;
-  let physics: SemanticArtifact['physics'];
-  let depleted = false;
-  if (hasLedger) {
-    const resolved = resolveArtifactPhysics({ ...current, ...(mergedPhysics ? { physics: mergedPhysics } : {}) });
-    const durability = composeArtifactDurability(resolved.maxDurability, damageDeltas, repairDeltas);
-    physics = { ...resolved, durability };
-    depleted = durability <= 0;
-  } else if (record.physics) {
-    // Legacy records without a ledger keep their absolute physics snapshot.
-    physics = { ...record.physics };
-  }
+  const resolved = resolveArtifactPhysics({ ...current, ...(mergedPhysics ? { physics: mergedPhysics } : {}) });
+  const durability = composeArtifactDurability(resolved.maxDurability, damageDeltas, repairDeltas);
+  const physics: SemanticArtifact['physics'] = { ...resolved, durability };
+  const depleted = durability <= 0;
   const dismantled = Boolean(current.dismantled || record.dismantled || depleted);
   return {
     ...current,
@@ -201,7 +195,7 @@ const apply = (current: SemanticArtifact, record: ArtifactStateRecord): Semantic
     historyTail: unique,
     ...(record.station && { station: record.station }),
     ...(record.relic && { relic: record.relic }),
-    ...(physics ? { physics } : {}),
+    physics,
     ...(record.traits?.length && { traits: record.traits }),
     ...(record.interactionRadius !== undefined && { interactionRadius: record.interactionRadius }),
     ...(record.production && { production: record.production }),

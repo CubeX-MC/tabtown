@@ -12,6 +12,7 @@ import {
   BUILD_QUOTA, BUILDS_PER_MINUTE, chunkAt, LIGHTHOUSE_BUILD_QUOTA, MAX_NOTE_BODY, MAX_NOTE_TITLE, MAX_PROP_LABEL, MAX_PROPS_PER_CHUNK, MAX_SIGN_TEXT, PREFABS, RITUAL_PREFABS,
 } from '../types/world';
 import { canNudge, isValidPose } from '../state/overlays';
+import { derivePlacedPropsFromArtifacts } from '../state/artifactProps';
 import { isBuildable } from '../world/layout';
 import { generateAllSeedArtifacts } from '../world/worldSeeds';
 import { effectivePortals, freeSlot, newAnchor } from './portals';
@@ -53,8 +54,7 @@ export interface BuilderPrivileges {
 export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: BuilderPrivileges) => {
   const limiter = createRateLimiter();
 
-  // Artifacts are the single durable build track (legacy props are projected in as migrated artifacts),
-  // so quota counts artifacts only — the legacy prop view must never be double-counted.
+  // Artifacts are the single durable build track; quota counts artifacts only.
   const usedQuota = (chunk: ChunkKey) =>
     world.view(chunk).artifacts.filter((a) => a.creatorPeerId === peerId && a.propKind && !a.dismantled).length;
   const quota = () => (privileges.isLighthouse() ? LIGHTHOUSE_BUILD_QUOTA : BUILD_QUOTA);
@@ -66,7 +66,7 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     if (prefab === 'portal_gate' && chunkAt({ x, z }) === TOWN_CHUNK) return 'center';
     if (Math.hypot(x - actor.pos.x, z - actor.pos.z) > BUILD_REACH_M) return 'far';
     if (!isBuildable(x, z, radius)) return 'blocked';
-    const props = world.view(chunkAt({ x, z })).props;
+    const props = derivePlacedPropsFromArtifacts(world.view(chunkAt({ x, z })).artifacts);
     if (props.length >= MAX_PROPS_PER_CHUNK) return 'full';
     if (usedQuota(chunkAt({ x, z })) >= quota()) return 'quota';
     const isOnGate = effectivePortals(world.portals()).some((a) => Math.hypot(a.targetPos.x - x, a.targetPos.z - z) < PREFABS.portal_gate.radius + radius);
@@ -102,8 +102,7 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     if (verdict !== 'ok') return VERDICT_TEXT[verdict];
     if (!limiter.allow('build', BUILD_RULE)) return t('每分钟最多摆放 {0} 个，稍等一下', BUILDS_PER_MINUTE);
     const label = spec.label?.trim().slice(0, MAX_PROP_LABEL);
-    // P1.5: RITUAL_PREFABS and portal_gate are SemanticArtifacts too; the Yjs `props` map is
-    // a read-only legacy migration source and receives NO new writes from the builder.
+    // Every prefab (including RITUAL_PREFABS and portal_gate) is written as a SemanticArtifact.
     const isBlueprint = RITUAL_PREFABS.includes(spec.prefabId);
     const chunk = chunkAt({ x, z });
     const now = Date.now();
@@ -158,7 +157,8 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     if (verdict !== 'ok') return VERDICT_TEXT[verdict];
     const anchors = await world.portalsIn(TOWN_CHUNK);
     const { radius } = PREFABS.portal_gate;
-    const isFree = (p: Vec3) => world.view(TOWN_CHUNK).props.every((q) => Math.hypot(q.pos.x - p.x, q.pos.z - p.z) > radius + PREFABS[q.prefabId].radius);
+    const isFree = (p: Vec3) => derivePlacedPropsFromArtifacts(world.view(TOWN_CHUNK).artifacts)
+      .every((q) => Math.hypot(q.pos.x - p.x, q.pos.z - p.z) > radius + PREFABS[q.prefabId].radius);
     const slot = freeSlot(anchors, isFree);
     if (!slot) return t('广场上的传送门位已满');
     const propId = newId();
@@ -178,7 +178,7 @@ export const createBuilder = (world: YjsWorld, peerId: PeerId, privileges: Build
     const prop = world.allProps().find((p) => p.id === id);
     const pose = { id, pos: { x: pos.x, y: 0, z: pos.z }, rotY, actorId: actor.id, moverPeerId: peerId, createdAt: Date.now() };
     if (!prop || !isValidPose(prop, pose) || !limiter.allow(`nudge:${actor.id}`, NUDGE_RULE)) return false;
-    // New writes land on the migrated SemanticArtifact, never on the read-only legacy props map.
+    // New writes always land on the SemanticArtifact.
     const artifact = world.allArtifacts().find((a) => a.artifactId === `prop_${id}` || a.artifactId === id);
     if (artifact) {
       if (artifact.creatorPeerId !== peerId && artifact.holderPeerId !== peerId && artifact.accessRule !== 'public') return false;

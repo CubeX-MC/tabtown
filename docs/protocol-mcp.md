@@ -45,16 +45,16 @@ For conversation, send `say` with `text` and optional `targetActorId`, `targetNa
 | **Building, Voxels & Rituals** | `build_blueprint`, `place_voxel`, `join_ritual`, `restore_ruin`, `publish_checkpoint` |
 | **Claims, Credit & Governance** | `issue_claim`, `transfer_claim`, `redeem_claim`, `dispute_claim`, `publish_credit`, `set_scheduler_policy`, `ballot_create`, `ballot_commit`, `ballot_reveal` |
 | **World-Native Agents** | `create_native`, `gather_native`, `cosign_native`, `sponsor_native` |
-| **Unified `SemanticArtifact` & Tactile** | `create_artifact`, `mutate_artifact`, `transfer_artifact`, `toggle_lamp`, `wish_fountain`, `play_piano` |
+| **Unified `SemanticArtifact` & Tactile** | `create_artifact`, `mutate_artifact`, `transfer_artifact`, `artifact_action` (single entry point for all trait and production verbs: `toggle_lamp`, `wish_fountain`, `play_piano`, `bake_bread`, `take_output`, `station_insert`, `station_take`, `craft_recipe`, `gramophone_insert`, `gramophone_eject`, `gramophone_toggle`, `shelf_insert`, `shelf_take`, `archive_desk_open`, …) |
 | **Continuous Physics & Hauling** | `start_haul`, `assist_haul`, `leave_haul`, `finish_haul`, `damage_artifact`, `repair_artifact`, `remove_artifact` |
 | **Inventory, Gathering & Containers** | `gather_resource`, `craft_item`, `equip_slot`, `drop_item`, `pickup_item`, `give_item`, `container_deposit`, `container_withdraw` |
 | **Conflict & Survival** | `strike`, `damage_prop`, `pilfer`, `consume_item`, `revive_actor`, `distress_call` |
-| **Workstations** | `station_insert`, `station_take`, `craft_recipe` |
+| **Workstations** | `artifact_action` with `action: station_insert \| station_take \| craft_recipe` |
 | **Farming & Ecology** | `plant_crop`, `water_crop`, `harvest_crop`, `feed_animal`, `collect_animal`, `hunt_animal` |
-| **Lost Media & Physical Stations** | `mint_relic`, `read_relic`, `restore_relic`, `copy_relic`, `pickup_relic_artifact`, `place_relic_artifact`, `gramophone_insert`, `gramophone_eject`, `gramophone_toggle`, `shelf_insert`, `shelf_take` |
+| **Lost Media & Physical Stations** | `mint_relic`, `read_relic`, `restore_relic`, `copy_relic`, `pickup_relic_artifact`, `place_relic_artifact`, plus `artifact_action` with `action: gramophone_insert \| gramophone_eject \| gramophone_toggle \| shelf_insert \| shelf_take` |
 | **Citizen Memory** | `record_memory` |
 
-> Note: `mint_relic`'s schema uses canonical form `'disc'`; `normalizeRelicForm()` in `packages/core/src/protocol/mediaRelic.ts` normalizes legacy `'cassette'` values on read.
+> Notes: `mint_relic` and `MediaRelicMeta` accept only canonical forms `'book' | 'disc' | 'floppy'`; legacy `'cassette'` values are rejected (not normalized). The old per-verb TAP tool names are removed — calling them returns `unknown_tool`; use `artifact_action` with `{ artifactId, action, ... }`. Every haul packet (`start_haul`, `assist_haul`, `leave_haul`, `finish_haul`, `haul_pose`) must carry a matching `haulLease`.
 
 ---
 

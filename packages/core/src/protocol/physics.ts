@@ -97,8 +97,7 @@ const compactOwnEvents = <T extends DurabilityLedgerEvent>(
   valueKey: 'damageDelta' | 'repairDelta',
 ): T[] => {
   const sorted = [...events].sort(compareLedgerEvents);
-  // Legacy anchors are shared across peers by deterministic id; never fold them into an actor aggregate.
-  const mine = sorted.filter((e) => e.actorId === actorId && !e.eventId.startsWith('legacy-dmg:'));
+  const mine = sorted.filter((e) => e.actorId === actorId);
   if (mine.length <= MAX_ARTIFACT_DELTA_EVENTS) return sorted;
   const keep = MAX_ARTIFACT_DELTA_EVENTS - 1;
   const folded = mine.slice(0, mine.length - keep);
@@ -113,18 +112,6 @@ const compactOwnEvents = <T extends DurabilityLedgerEvent>(
   } as unknown as T;
   const others = sorted.filter((e) => e.actorId !== actorId);
   return [...others, aggregate, ...recent].sort(compareLedgerEvents);
-};
-
-/** Fold legacy absolute damage into an idempotent anchor event when a ledger is created on top of it. */
-const legacyDamageAnchor = (artifact: SemanticArtifact, physics: ArtifactPhysics, actorId: string): ArtifactDamageEvent[] => {
-  const deficit = physics.maxDurability - physics.durability;
-  if (!(deficit > 0.0001)) return [];
-  return [{
-    eventId: `legacy-dmg:${artifact.artifactId}:${Math.round(deficit * 1000)}`,
-    damageDelta: deficit,
-    actorId,
-    ts: Math.max(0, artifact.lastMutatedAt || 0),
-  }];
 };
 
 /** Continuous physical properties shared by every SemanticArtifact. Zero DOM. */
@@ -377,10 +364,8 @@ export const applyArtifactDamage = (
   const physics = resolveArtifactPhysics(artifact);
   const actorId = opts.actorId ?? artifact.holderPeerId ?? artifact.creatorPeerId;
   const amount = Number.isFinite(damage) ? Math.max(0, damage) : 0;
-  const hadLedger = Boolean(artifact.damageDeltas?.length || artifact.repairDeltas?.length);
   let damageDeltas = [...(artifact.damageDeltas ?? [])];
   const repairDeltas = [...(artifact.repairDeltas ?? [])];
-  if (!hadLedger) damageDeltas = [...legacyDamageAnchor(artifact, physics, actorId), ...damageDeltas];
   if (amount > 0) {
     const event: ArtifactDamageEvent = {
       eventId: opts.eventId ?? nextLedgerEventId('dmg', artifact.artifactId, actorId, now, damageDeltas),
@@ -419,9 +404,7 @@ export const applyArtifactRepair = (
   if (amount <= 0) return { ok: false, error: 'invalid_repair_material' };
   if (physics.durability >= physics.maxDurability) return { ok: false, error: 'already_repaired' };
   const actorId = opts.actorId ?? artifact.holderPeerId ?? artifact.creatorPeerId;
-  const hadLedger = Boolean(artifact.damageDeltas?.length || artifact.repairDeltas?.length);
   let damageDeltas = [...(artifact.damageDeltas ?? [])];
-  if (!hadLedger) damageDeltas = [...legacyDamageAnchor(artifact, physics, actorId), ...damageDeltas];
   const current = composeArtifactDurability(physics.maxDurability, damageDeltas, artifact.repairDeltas);
   if (current >= physics.maxDurability) return { ok: false, error: 'already_repaired' };
   const restored = Math.min(amount, physics.maxDurability - current);

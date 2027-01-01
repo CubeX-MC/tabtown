@@ -91,7 +91,7 @@ try {
   const listTools = await mcpPost(port1, 'tools/list', {});
   report.check('daemon exposes town://memory & v3.8 MCP tools',
     listRes.resources.some((r) => r.uri === 'town://memory')
-    && ['publish_checkpoint', 'sit', 'toggle_lamp', 'wish_fountain', 'play_piano', 'record_memory'].every((t) => listTools.tools.some((x) => x.name === t)),
+    && ['publish_checkpoint', 'sit', 'artifact_action', 'record_memory'].every((t) => listTools.tools.some((x) => x.name === t)),
     `resources=${listRes.resources.length}, tools=${listTools.tools.length}`,
   );
 
@@ -113,9 +113,9 @@ try {
 
   // 3. Daemon tactile tools (toggle_lamp, play_piano, sit) + real haul surface/slopeTan kinesthetics
   await callTool(port1, 'move_to', { x: 11.4, z: 4.7 });
-  const lampRes = await callTool(port1, 'toggle_lamp', { artifactId: 'world_0_0_lamp_12' });
+  const lampRes = await callTool(port1, 'artifact_action', { artifactId: 'world_0_0_lamp_12', action: 'toggle_lamp' });
   await callTool(port1, 'move_to', { x: -6.8, z: -10.0 });
-  const pianoRes = await callTool(port1, 'play_piano', { artifactId: 'sv_0_0_upright_piano', phrase: 'C4 E4 G4 C5' });
+  const pianoRes = await callTool(port1, 'artifact_action', { artifactId: 'sv_0_0_upright_piano', action: 'play_piano', phrase: 'C4 E4 G4 C5' });
   await callTool(port1, 'move_to', { x: -4.2, z: 6.4 });
   const haulStart = await callTool(port1, 'start_haul', { artifactId: 'world_0_0_bench_1' });
   await callTool(port1, 'leave_haul', { artifactId: 'world_0_0_bench_1' });

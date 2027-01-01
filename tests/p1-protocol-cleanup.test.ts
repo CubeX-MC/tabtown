@@ -193,11 +193,11 @@ describe('P1.5 validator field completeness', () => {
   });
 });
 
-describe('P1.5 builder: new portal_gate / ritual objects are SemanticArtifacts; props is read-only legacy', () => {
+describe('P5 clean break: builder writes only SemanticArtifacts and props is a derived view', () => {
   const worlds: YjsWorld[] = [];
   afterEach(() => { while (worlds.length) worlds.pop()!.close(); });
 
-  test('portal_gate, ritual prefab and signpost writes land in artifacts (zero new props records) and still project into the unified prop view', async () => {
+  test('portal_gate, ritual prefab and signpost writes land in artifacts (zero props-map records) and project into the derived prop view', async () => {
     const signer = createSigner(generateSecretKeyHex());
     const world = createYjsWorld({
       signer, links: () => [], send: () => {}, onChange: () => {},
@@ -274,24 +274,23 @@ describe('P1.5 builder: new portal_gate / ritual objects are SemanticArtifacts; 
     expect(world.view('1_0').artifacts.find((a) => a.artifactId === `prop_${signProp.id}`)?.stateText).toBe('Updated notice');
   }, 25_000);
 
-  test('builder source never writes the legacy props map; layers render exactly one track', () => {
+  test('builder source never writes a legacy props map; a single classified ArtifactPropsLayer replaces both legacy layers', () => {
     const builderSrc = read('src/app/builder.ts');
-    expect(builderSrc).not.toContain('placeProp(');
-    expect(builderSrc).not.toContain('movePropTo(');
+    expect(builderSrc).not.toMatch(/\.(placeProp|movePropTo|removeProp)\(/);
     expect(builderSrc).toContain('propKind: spec.prefabId');
     expect(builderSrc).toContain('traits: resolveArtifactTraits');
-    const unified = read('src/world/UnifiedPropsLayer.tsx');
-    expect(unified).toContain('Object.prototype.hasOwnProperty.call(PREFABS, a.propKind)');
-    expect(unified).not.toContain('RITUAL_SET');
-    const placed = read('src/world/PlacedPropsLayer.tsx');
-    expect(placed).not.toContain('migrated.has(');
-    expect(placed).not.toContain('artifacts.slice(5)');
+    expect(() => read('src/world/UnifiedPropsLayer.tsx')).toThrow();
+    expect(() => read('src/world/PlacedPropsLayer.tsx')).toThrow();
+    const layer = read('src/world/ArtifactPropsLayer.tsx');
+    expect(layer).toContain('classifyArtifactRenderer');
+    expect(layer).toContain('isLiveArtifact');
     const yjs = read('src/state/yjsWorld.ts');
-    expect(yjs).toContain('artifactProps');
-    expect(yjs).toContain('rawLegacyProps');
+    expect(yjs).not.toMatch(/placeProp|removeProp|movePropTo|rawLegacyProps|migrateLegacyProp/);
+    expect(yjs).not.toMatch(/getMap<[^>]*>\('props'\)|getMap\('props'\)/);
+    expect(yjs).toContain('derivePlacedPropsFromArtifacts');
   });
 
-  test('legacy props migrate idempotently into artifacts and never duplicate in the unified view', async () => {
+  test('legacy props Y.Map records are ignored while every live seed prop is derived from artifacts', async () => {
     const signer = createSigner(generateSecretKeyHex());
     const world = createYjsWorld({
       signer, links: () => [], send: () => {}, onChange: () => {},
@@ -300,20 +299,19 @@ describe('P1.5 builder: new portal_gate / ritual objects are SemanticArtifacts; 
     worlds.push(world);
     world.setWindow(['0_0']);
     world.flushView();
-    // A legacy prop is read as before and also projected as a migrated SemanticArtifact row.
+    // A legacy prop written straight into Yjs is ignored by the clean-break reader.
     const legacy = {
       id: 'legacy_bench_1', prefabId: 'bench' as const, pos: { x: 20, y: 0, z: 20 }, rotY: 0.3,
       colorHex: '#a8683f', creatorPeerId: signer.peerId, createdAt: 100, label: 'Old Bench',
     };
-    expect(world.placeProp(legacy)).toBe(true);
+    world.docOf('0_0')!.getMap('props').set(legacy.id, signer.sign(legacy));
     world.flushView();
-    const rows = world.view('0_0').props.filter((p) => p.id === 'legacy_bench_1');
-    expect(rows).toHaveLength(1); // legacy row shadowed by the derived artifact-backed row, never both
-    expect(rows[0]).toMatchObject({ prefabId: 'bench', label: 'Old Bench', pos: { x: 20, y: 0, z: 20 } });
-    expect(world.view('0_0').artifacts.some((a) => a.artifactId === 'prop_legacy_bench_1' && a.propKind === 'bench')).toBe(true);
-    // Seed furniture remains artifact-only (no surprise legacy prop explosion).
+    expect(world.view('0_0').props.some((p) => p.id === 'legacy_bench_1')).toBe(false);
+    expect(world.view('0_0').artifacts.some((a) => a.artifactId === 'prop_legacy_bench_1')).toBe(false);
+    // Virtual seed furniture is now part of the derived props view (fixes the invisible seed bench).
     const seedLampIds = generateAllSeedArtifacts('0_0').filter((a) => a.propKind === 'lamp').map((a) => a.artifactId);
     expect(seedLampIds.length).toBeGreaterThan(0);
-    expect(world.view('0_0').props.some((p) => p.id === seedLampIds[0])).toBe(false);
+    expect(world.view('0_0').props.some((p) => p.id === seedLampIds[0])).toBe(true);
+    expect(world.view('0_0').props.find((p) => p.id === 'world_0_0_bench_1')).toMatchObject({ prefabId: 'bench' });
   }, 20_000);
 });

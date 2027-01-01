@@ -368,13 +368,18 @@ describe('Wave 1 P0 stabilization regressions', () => {
     expect(bench).toBeDefined();
     const artId = bench.artifactId;
     await daemon.callTool('move_to', { x: bench.pos!.x, z: bench.pos!.z });
+    const lease = { sessionId: 'wave1-haul', leaderId: leader.peerId, expiresAt: Date.now() + 60_000 };
+    // Clean break: a lease-less start_haul is rejected outright.
     transport.emitIncoming(leader.sign({ type: 'start_haul', artifactId: artId, chunk: '0_0' }), leader.peerId);
-    transport.emitIncoming(helper.sign({ type: 'assist_haul', artifactId: artId, chunk: '0_0' }), helper.peerId);
+    await wait(10);
+    expect((await daemon.callTool('assist_haul', { artifactId: artId })).ok).toBe(false);
+    transport.emitIncoming(leader.sign({ type: 'start_haul', artifactId: artId, chunk: '0_0', haulLease: lease }), leader.peerId);
+    transport.emitIncoming(helper.sign({ type: 'assist_haul', artifactId: artId, chunk: '0_0', haulLease: lease }), helper.peerId);
     await wait(10);
 
     // Bystander finish_haul or leave_haul must NOT delete the haul
-    transport.emitIncoming(bystander.sign({ type: 'finish_haul', artifactId: artId, x: 1, z: 1, rot: 0, chunk: '0_0' }), bystander.peerId);
-    transport.emitIncoming(helper.sign({ type: 'leave_haul', artifactId: artId, chunk: '0_0' }), helper.peerId);
+    transport.emitIncoming(bystander.sign({ type: 'finish_haul', artifactId: artId, x: 1, z: 1, rot: 0, chunk: '0_0', haulLease: lease }), bystander.peerId);
+    transport.emitIncoming(helper.sign({ type: 'leave_haul', artifactId: artId, chunk: '0_0', haulLease: lease }), helper.peerId);
     await wait(10);
     // Helper left, so daemon assisting should still see active haul led by leader!
     const assistAfterHelperLeft = await daemon.callTool('assist_haul', { artifactId: artId });
@@ -387,7 +392,7 @@ describe('Wave 1 P0 stabilization regressions', () => {
     expect(reAssist.ok).toBe(true);
 
     // Leader leaving removes the session
-    transport.emitIncoming(leader.sign({ type: 'leave_haul', artifactId: artId, chunk: '0_0' }), leader.peerId);
+    transport.emitIncoming(leader.sign({ type: 'leave_haul', artifactId: artId, chunk: '0_0', haulLease: lease }), leader.peerId);
     await wait(10);
     const assistAfterLeaderLeft = await daemon.callTool('assist_haul', { artifactId: artId });
     expect(assistAfterLeaderLeft.ok).toBe(false);
@@ -399,7 +404,7 @@ describe('Wave 1 P0 stabilization regressions', () => {
     for (const alias of [undefined, '', 'default', 'main', 'town', 'bad room!']) {
       expect(normalizeRoomId(alias)).toBe(DEFAULT_ROOM_ID);
       expect(signalScopeFor(DEFAULT_APP_ID, alias ?? '')).toBe(DEFAULT_APP_ID);
-      expect(chunkDbName('0_0', alias)).toBe('town-v1-chunk-0_0');
+      expect(chunkDbName('0_0', alias)).toBe('town-v2-chunk-0_0');
       expect(normalizeRoomKey(alias)).toBe(DEFAULT_ROOM_ID);
       expect(buildDaemonCommands(alias, '0_0').cli).not.toContain('--room');
     }
@@ -407,7 +412,7 @@ describe('Wave 1 P0 stabilization regressions', () => {
     expect(roomIdFromSearch('?room=town')).toBe(DEFAULT_ROOM_ID);
     expect(roomIdFromSearch('?room=qa-lab')).toBe('qa-lab');
     expect(signalScopeFor(DEFAULT_APP_ID, 'qa-lab')).toBe(`${DEFAULT_APP_ID}|room:qa-lab`);
-    expect(chunkDbName('0_0', 'qa-lab')).toBe('town-v1-room-qa-lab-chunk-0_0');
+    expect(chunkDbName('0_0', 'qa-lab')).toBe('town-v2-room-qa-lab-chunk-0_0');
   });
 
   it('hardens daemon media_chunk, syncRelicsFromDoc, CRDT caps, native_doc_state cap, and buildRelayConfig/parseIceServers', async () => {

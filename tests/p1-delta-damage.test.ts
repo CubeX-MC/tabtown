@@ -132,16 +132,17 @@ describe('P1.1 Delta-Record durability', () => {
     expect(merged[0]!.physics!.durability).toBe(1000 - 60);
   });
 
-  test('legacy absolute damage is anchored into the ledger when a delta is recorded on top', () => {
+  test('ledger-only contract: pre-existing absolute durability snapshots never act as hidden damage', () => {
     const legacyDamaged: SemanticArtifact = { ...base, physics: { ...base.physics!, durability: 900 } };
     const hit = applyArtifactDamage(legacyDamaged, 20, 5_000, { actorId: A, eventId: 'dmg-new' });
-    expect(hit.artifact.physics!.durability).toBe(880);
-    // Concurrent legacy record (absolute 900) merging with the new delta record must not drop damage.
-    const legacyRecord = toStateRecord(applyArtifactDamage(base, 100, 1_000, { actorId: B, eventId: 'old-absolute' }).artifact, B);
-    // Strip B's ledger to emulate a pre-P1.1 absolute-Physics snapshot.
-    delete legacyRecord.damageDeltas;
+    // Delta-Record durability = maxDurability - Σdamage + Σrepair; the 900 snapshot is not an anchor.
+    expect(hit.artifact.damageDeltas?.map((e) => e.eventId)).toEqual(['dmg-new']);
+    expect(hit.artifact.physics!.durability).toBe(980);
+    // An absolute snapshot record with no ledger composes to maxDurability (no hidden legacy anchor).
+    const legacyRecord = toStateRecord(base, B);
     legacyRecord.physics = { ...base.physics!, durability: 900 };
     const merged = composeArtifacts([original], [legacyRecord, toStateRecord(hit.artifact, A)], []);
-    expect(merged[0]!.physics!.durability).toBe(880);
+    expect(merged[0]!.physics!.durability).toBe(980);
+    expect(composeArtifacts([original], [legacyRecord], [])[0]!.physics!.durability).toBe(1000);
   });
 });

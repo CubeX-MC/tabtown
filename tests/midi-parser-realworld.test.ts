@@ -13,7 +13,7 @@ import { createSpatialGramophoneController } from '../src/audio/gramophoneAudio'
 import { patchTown, useTownStore } from '../src/state/useTownStore';
 import { createYjsWorld } from '../src/state/yjsWorld';
 import type { SemanticArtifact } from '../src/types/protocol';
-import { makeProp, newSigner, wait } from './helpers';
+import { newSigner, wait } from './helpers';
 
 const vlq = (v: number): number[] => {
   let n = Math.max(0, Math.floor(v));
@@ -361,23 +361,22 @@ describe('v3.7.1 Direct Minecraft-style Gramophone [E] interaction', () => {
   });
 });
 
-describe('Legacy prop CRDT state composition', () => {
-  it('applies artifactStates written by another peer onto a migrated legacy prop', async () => {
+describe('Artifact CRDT state composition', () => {
+  it('applies artifactStates written by another peer onto a world seed artifact', async () => {
     const creator = newSigner();
     const mover = newSigner();
     const world = createYjsWorld({ signer: creator, onChange: () => {}, links: () => [], send: () => {} });
     world.setWindow(['0_0']);
     await wait(30);
-    const prop = makeProp(creator.peerId, { id: 'shared-bench', prefabId: 'bench', pos: { x: 2, y: 0, z: 3 } });
-    expect(world.placeProp(prop)).toBe(true);
     world.flushView();
-    const base = world.view('0_0').artifacts.find((a) => a.artifactId === 'prop_shared-bench')!;
+    const base = world.view('0_0').artifacts.find((a) => a.artifactId === 'world_0_0_bench_1')!;
     expect(base).toBeTruthy();
+    world.flushView();
 
     const moved: SemanticArtifact = { ...base, pos: { x: 6, y: 0, z: 7 }, lastMutatedAt: Date.now() + 100 };
     expect(world.putArtifact('0_0', moved, mover)).toBe(true);
     world.flushView();
-    const updated = world.view('0_0').artifacts.find((a) => a.artifactId === 'prop_shared-bench')!;
+    const updated = world.view('0_0').artifacts.find((a) => a.artifactId === 'world_0_0_bench_1')!;
     expect(updated.pos?.x).toBe(6);
     expect(updated.pos?.z).toBe(7);
     world.close();

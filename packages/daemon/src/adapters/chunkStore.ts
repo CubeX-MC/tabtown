@@ -14,11 +14,11 @@ export const validateChunkStoreKey = (chunk: ChunkKey): void => {
 
 export const chunkStatePath = (rootDir: string, roomId: string, chunk: ChunkKey): string => {
   validateChunkStoreKey(chunk);
-  return join(rootDir, 'chunks', normalizeRoomId(roomId), `${chunk}.ydoc`);
+  return join(rootDir, 'chunks-v2', normalizeRoomId(roomId), `${chunk}.ydoc`);
 };
 
 export interface ChunkStoreOptions {
-  /** Root data directory; files live under `<rootDir>/chunks/<roomId>/<chunkKey>.ydoc`. */
+  /** Root data directory; files live under `<rootDir>/chunks-v2/<roomId>/<chunkKey>.ydoc`. */
   rootDir: string;
   roomId?: string;
   debounceMs?: number;

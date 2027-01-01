@@ -8,7 +8,7 @@ import { createRecordVerifier, enforceBuildLimits, readRecords } from '../src/st
 import { COLLECTION_LIMITS } from '../packages/core/src/index';
 import { patchIfChanged, pushChat, showToast, useTownStore } from '../src/state/useTownStore';
 import { createYjsWorld, wipeLocalWorld, type YjsWorld } from '../src/state/yjsWorld';
-import type { ChunkKey, LinkPayload } from '../src/types/protocol';
+import type { ChunkKey, LinkPayload, SemanticArtifact } from '../src/types/protocol';
 import { makeNote, makeProp, newSigner, wait } from './helpers';
 
 const signer = newSigner(); const evil = newSigner();
@@ -40,14 +40,25 @@ describe('Yjs 世界', () => {
   };
   test('增删同步、迟到者补齐、本机持久化可重置', async () => {
     const { signers, worlds: [a, b], links } = cluster(2); const c: ChunkKey = '0_0'; a!.setWindow([c]); b!.setWindow([c]); await wait(80);
-    const prop = makeProp(signers[0]!.peerId); const note = makeNote(signers[0]!.peerId);
-    expect(a!.placeProp(prop)).toBe(true); a!.addNote(c, 'notes', note); a!.addLog(c, { id: 'l', text: '日志', authorPeerId: signers[0]!.peerId, createdAt: 1 });
-    await vi.waitFor(() => { expect(b!.allProps().map((p) => p.id)).toEqual([prop.id]); expect(b!.view(c).notes).toHaveLength(1); expect(b!.view(c).log).toHaveLength(1); });
-    a!.removeProp(prop); a!.removeNote(c, 'notes', note.id); await vi.waitFor(() => { expect(b!.allProps()).toEqual([]); expect(b!.view(c).notes).toEqual([]); });
-    a!.syncWith(links[1]!); expect(a!.openChunks()).toEqual([c]); expect(a!.placeProp(makeProp(signers[0]!.peerId, { pos: { x: 500, y: 0, z: 0 } }))).toBe(false);
+    const now = Date.now();
+    const prop: SemanticArtifact = {
+      artifactId: 'prop_bench-st', name: 'Bench', parentKind: 'chunk_ground', parentId: c, pos: { x: 10, y: 0, z: 10 },
+      creatorPeerId: signers[0]!.peerId, holderPeerId: signers[0]!.peerId, stateText: 'Bench', accessRule: 'public', portable: false,
+      createdAt: now, lastMutatedAt: now, lastWitnessedAt: now, recentWitnesses: [], historyTail: [], propKind: 'bench', rot: 0,
+    };
+    const note = makeNote(signers[0]!.peerId);
+    expect(a!.putArtifact(c, prop)).toBe(true); a!.addNote(c, 'notes', note); a!.addLog(c, { id: 'l', text: '日志', authorPeerId: signers[0]!.peerId, createdAt: 1 });
+    await vi.waitFor(() => { expect(b!.allProps().map((p) => p.id)).toContain('bench-st'); expect(b!.view(c).notes).toHaveLength(1); expect(b!.view(c).log).toHaveLength(1); });
+    const gone: SemanticArtifact = {
+      ...prop, dismantled: true, lastMutatedAt: now + 1,
+      physics: { massKg: 38, durability: 0, maxDurability: 80, hardness: 1, footprintRadiusM: 0.9 },
+    };
+    expect(a!.putArtifact(c, gone)).toBe(true); a!.removeNote(c, 'notes', note.id); await vi.waitFor(() => { expect(b!.allProps().map((p) => p.id)).not.toContain('bench-st'); expect(b!.view(c).notes).toEqual([]); });
+    a!.syncWith(links[1]!); expect(a!.openChunks()).toEqual([c]);
+    expect(a!.putArtifact('8_0' as ChunkKey, { ...prop, artifactId: 'prop_far', parentId: '8_0', pos: { x: 500, y: 0, z: 0 } } as SemanticArtifact)).toBe(false);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {}); a!.receive({ type: 'crdt_update', chunk: c, update: '!!' }, links[1]!); expect(warn).toHaveBeenCalled(); a!.receive({ type: 'actor_leave', actorId: 'x' }, links[1]!);
     a!.setWindow([]); expect(a!.openChunks()).toEqual([]); expect(a!.view(c).props).toEqual([]); a!.close(); b!.close(); await wait(50);
-    await wipeLocalWorld(); expect((await indexedDB.databases()).filter((d) => d.name?.startsWith('town-v1'))).toEqual([]);
+    await wipeLocalWorld(); expect((await indexedDB.databases()).filter((d) => d.name?.startsWith('town-'))).toEqual([]);
   });
   test('公告超过上限时裁掉最旧的', async () => {
     const { signers, worlds: [a] } = cluster(1); a!.setWindow(['0_0']); await wait(50);

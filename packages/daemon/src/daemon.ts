@@ -55,13 +55,11 @@ import {
   CONTAINER_BASE_DURABILITY,
   CONTAINER_RANGE_M,
   coreActorIdFor,
-  CRAFT_RECIPES,
   craftItemInInventory,
   createPoiseTracker,
   createSigner,
   DAMAGE_PROP_RANGE_M,
   DAMAGE_PROP_STAMINA_COST,
-  effectiveDurability,
   emptyInventory,
   endorseCoreClaim,
   equipInventorySlot,
@@ -142,6 +140,7 @@ import {
   receive,
   recordIssued,
   RESONATORS,
+  RITUAL_PREFABS,
   resolveArtifactCollider,
   resolveCircleVsCircle,
   resolveCircleVsOBB,
@@ -248,7 +247,6 @@ import {
   RESOURCE_RESPAWN_MS,
   resourceNodesForChunk,
   spillContainerSlots,
-  spillMaterialsOnBreak,
   STAGGER_DURATION_MS,
   STAMINA_REGEN_PER_SEC,
   STRIKE_COOLDOWN_MS,
@@ -397,12 +395,11 @@ import { createBudgetGate, type BudgetConfig, type BudgetGate, type BudgetUsage 
 
 type LoopbackLegacyPayload =
   | { type: 'move'; actorId: string; pos: Vec3 }
-  | { type: 'blueprint_placed'; prop: { id: string; kind: string; label: string; pos: Vec3; chunk: ChunkKey; activationState: 'active' | 'blueprint' }; cellCount: number }
   | { type: 'place_voxel'; chunk: ChunkKey; x: number; y: number; z: number; material: number };
 
 type DaemonEventPayload = LinkPayload | LoopbackLegacyPayload;
 
-const LOOPBACK_LEGACY_TYPES = new Set(['move', 'blueprint_placed', 'place_voxel']);
+const LOOPBACK_LEGACY_TYPES = new Set(['move', 'place_voxel']);
 const LEGACY_NATIVE_TYPES = new Set(['native_genesis', 'native_sponsor', 'native_lease_beacon']);
 
 export interface DaemonChatEvent extends Pick<ChatPayload, 'targetActorId' | 'targetName'> {
@@ -484,19 +481,6 @@ interface ChatRecord extends Pick<ChatPayload, 'targetActorId' | 'targetName'> {
   pos?: Vec3;
   replyToEventId?: string;
   isDirectQuestion?: boolean;
-}
-
-interface PropRecord {
-  id: string;
-  kind: string;
-  label: string;
-  pos: Vec3;
-  chunk: ChunkKey;
-  activationState: 'active' | 'blueprint';
-  lastWitnessedAt: number;
-  createdAt: number;
-  creatorPeerId: PeerId;
-  resonators: Set<string>;
 }
 
 interface NoteRecord {
@@ -768,7 +752,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   // Landmark dirty version (P3.3): bumped on every write to the maps that feed composeLandmarks.
   let landmarkRevision = 0;
   const bumpLandmarkRevision = (): void => { landmarkRevision += 1; };
-  const props = new RevisionMap<string, PropRecord>(bumpLandmarkRevision);
+  // P5 clean break: no legacy props map. Prop-like records are derived from live artifacts;
+  // witnesses and activations are the only prop-keyed overlays kept here.
+  const witnessAt = new Map<string, number>();
+  const artifactActivation = new Map<string, { resonators: Set<string>; createdAt: number }>();
   const portals = new Map<string, PortalAnchor>();
   const creditLists = new Map<PeerId, CreditAttestationEntry[]>(Array.isArray(savedCreditLists) ? savedCreditLists : []);
   const disputes: DisputeRecord[] = [];
@@ -796,7 +783,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const incomingLimiter = createRateLimiter(now);
   const incomingSyncFrames = createSyncFrameReassembler({ now });
   const legacySeenSeq = new Map<PeerId, number[]>();
-  const daemonHauls = new Map<string, { artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; canMove: boolean; speedMultiplier: number; totalForce: number; loadRatio: number; haulLease?: HaulLease }>();
+  const daemonHauls = new Map<string, { artifactId: string; leaderId: PeerId; helperIds: PeerId[]; x: number; z: number; rot: number; strain01: number; canMove: boolean; speedMultiplier: number; totalForce: number; loadRatio: number; haulLease: HaulLease }>();
   let lastArtifactDamageAt = 0;
   const voxels = new Map<string, { material: number; ownerPeerId: PeerId }>();
   const groundItems = new Map<string, GroundItemRecord>();
@@ -851,18 +838,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         });
       }
     }
-    for (const p of props.values()) {
-      out.push({
-        id: `prop:${p.id}`,
-        ts: p.createdAt,
-        category: 'creations',
-        actorMasterId: p.creatorPeerId,
-        actorName: p.creatorPeerId.slice(0, 8),
-        summary: `Built ${p.kind}${p.label ? ` “${p.label}”` : ''}`,
-        verified: true,
-        refId: p.id,
-      });
-    }
     for (const poll of ballotPolls.values()) {
       const sealed = [...ballotCommits.values()].filter((c) => c.pollId === poll.pollId).length;
       const revealed = [...ballotReveals.values()].filter((r) => r.pollId === poll.pollId).length;
@@ -891,7 +866,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     return dedupeChronicle(out, 200);
   };
-  const propDurability = new Map<string, number>();
   const nodeReadyAt = new Map<string, number>();
   const presenceScores = new Map<PeerId, number>();
   const recentSounds: Array<{ kind: string; actorPeerId: PeerId; actorName?: string; targetId?: string; label?: string; pos: Vec3; radiusM: number; ts: number }> = [];
@@ -1063,8 +1037,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       firstSeen.get(targetPeerId)!,
       targetPeerId,
     );
-    const fadingOwnedPropsCount = [...props.values()].filter(
-      (p) => p.creatorPeerId === targetPeerId && (now() - p.lastWitnessedAt) * snap.decayRateMultiplier >= DAY_FRESH_MS,
+    const fadingOwnedPropsCount = derivedProps().filter(
+      (p) => !p.immortal && p.creatorPeerId === targetPeerId && (now() - p.lastWitnessedAt) * snap.decayRateMultiplier >= DAY_FRESH_MS,
     ).length;
     return {
       tier: snap.tier,
@@ -1082,7 +1056,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     const targetPos = artifact.parentKind === 'chunk_ground'
       ? artifact.pos
       : artifact.parentKind === 'prop'
-        ? props.get(artifact.parentId)?.pos
+        ? findPropArtifact(artifact.parentId)?.pos
         : artifact.parentId === peerId
           ? pos
           : actorPos.get(artifact.parentId);
@@ -1143,12 +1117,64 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (a.dismantled || (a.physics?.durability ?? 1) <= 0) return false;
       if (a.parentKind === 'actor_inventory') return a.parentId === peerId || opts.transport.peers().includes(a.parentId);
       if (a.parentKind === 'chunk_ground') return a.parentId === currentChunk;
-      const prop = props.get(a.parentId);
-      return !prop || prop.chunk === currentChunk;
+      const parent = artifacts.get(a.parentId)
+        ?? artifacts.get(`prop_${a.parentId}`)
+        ?? seedArtifacts(currentChunk).find((seed) => seed.artifactId === a.parentId || seed.artifactId === `prop_${a.parentId}`);
+      return !parent || !parent.pos || chunkAtPos(parent.pos) === currentChunk;
     });
     const ids = new Set([...artifacts.keys()]);
     return [...stored, ...seedArtifacts(currentChunk, ids)].map(withResolvedPhysics);
   };
+  /** Prop id used by witnesses/activations/portals: artifacts are stored as `prop_<id>`. */
+  const propIdOfArtifact = (artifact: SemanticArtifact): string =>
+    artifact.artifactId.startsWith('prop_') ? artifact.artifactId.slice(5) : artifact.artifactId;
+  /** Resolve a prop-shaped live artifact (seed or stored) by prop id or artifact id. */
+  const findPropArtifact = (propId: string): SemanticArtifact | undefined =>
+    visibleArtifacts().find((a) => !!a.propKind && !!a.pos && (a.artifactId === propId || a.artifactId === `prop_${propId}`));
+  const isRitualProp = (propKind: string | undefined): boolean =>
+    !!propKind && (RITUAL_PREFABS as readonly string[]).includes(propKind);
+  const activationStateOf = (artifact: SemanticArtifact): 'active' | 'blueprint' => {
+    if (!isRitualProp(artifact.propKind)) return 'active';
+    const activation = artifactActivation.get(propIdOfArtifact(artifact));
+    return activation && activation.resonators.size >= RESONATORS ? 'active' : 'blueprint';
+  };
+  interface DerivedProp {
+    id: string;
+    kind: string;
+    label: string;
+    pos: Vec3;
+    chunk: ChunkKey;
+    activationState: 'active' | 'blueprint';
+    lastWitnessedAt: number;
+    createdAt: number;
+    creatorPeerId: PeerId;
+    resonators: Set<string>;
+    /** Timeless virtual seed prop (baseline town furniture): never a fading ruin. */
+    immortal: boolean;
+    artifact: SemanticArtifact;
+  }
+  /** Derived prop view (1:1 from live artifacts) for resources, rituals, ruins and checkpoints. */
+  const derivedProps = (): DerivedProp[] => visibleArtifacts()
+    .filter((a) => !!a.propKind && !!a.pos)
+    .map((artifact) => {
+      const id = propIdOfArtifact(artifact);
+      const activation = artifactActivation.get(id);
+      const immortal = artifact.createdAt === 0 && artifact.creatorPeerId === SYSTEM_PEER;
+      return {
+        id,
+        kind: artifact.propKind!,
+        label: artifact.name,
+        pos: artifact.pos!,
+        chunk: chunkAtPos(artifact.pos!),
+        activationState: activationStateOf(artifact),
+        lastWitnessedAt: Math.max(artifact.createdAt, witnessAt.get(id) ?? 0, activation?.createdAt ?? 0),
+        createdAt: artifact.createdAt,
+        creatorPeerId: artifact.creatorPeerId,
+        resonators: activation ? new Set(activation.resonators) : new Set([artifact.creatorPeerId]),
+        immortal,
+        artifact,
+      };
+    });
   /** Composed landmarks are cached and recomputed only when the landmark revision or the view inputs change (P3.3). */
   const currentLandmarks = (): SemanticLandmark[] => {
     const key = `${landmarkRevision}|${currentChunk}|${starterMediaArtifacts.length}|${opts.transport.peers().join(',')}`;
@@ -1550,50 +1576,30 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
 
   const refreshChunkDocView = (chunk: ChunkKey, doc: Y.Doc) => {
-    const witnesses = new Map<string, number>();
     for (const [key, raw] of doc.getMap<unknown>('witness').entries()) {
       const env = raw as SignedEnvelope<{ id?: string; targetId?: string; witnessPeerId?: PeerId; createdAt?: number }>;
       if (!env?.payload || env.payload.id !== key || env.payload.witnessPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
       const targetId = env.payload.targetId;
       const createdAt = Number(env.payload.createdAt) || 0;
-      if (typeof targetId === 'string') witnesses.set(targetId, Math.max(witnesses.get(targetId) ?? 0, createdAt));
+      if (typeof targetId === 'string') {
+        witnessAt.set(targetId, Math.max(witnessAt.get(targetId) ?? 0, createdAt));
+      }
     }
     const activations = new Map<string, Set<string>>();
     for (const [key, raw] of doc.getMap<unknown>('activations').entries()) {
-      const env = raw as SignedEnvelope<{ id?: string; activatorPeerId?: PeerId; resonators?: string[] }>;
+      const env = raw as SignedEnvelope<{ id?: string; activatorPeerId?: PeerId; resonators?: string[]; createdAt?: number }>;
       if (!env?.payload || env.payload.id !== key || env.payload.activatorPeerId !== env.senderPeerId || !verifyEnvelope(env)) continue;
-      if (Array.isArray(env.payload.resonators)) activations.set(key, new Set(env.payload.resonators.map(String)));
+      if (Array.isArray(env.payload.resonators)) {
+        const resonators = new Set(env.payload.resonators.map(String));
+        activations.set(key, resonators);
+        artifactActivation.set(key, { resonators, createdAt: Number(env.payload.createdAt) || 0 });
+      }
     }
     for (const [key, raw] of doc.getMap<unknown>('portals').entries()) {
       const env = raw as SignedEnvelope<PortalAnchor>;
       const anchor = env?.payload;
       if (!anchor || anchor.id !== key || anchor.creatorPeerId !== env.senderPeerId || !isPortalAnchor(anchor) || !verifyEnvelope(env)) continue;
       portals.set(key, activations.has(key) || (anchor.propId && activations.has(anchor.propId)) ? { ...anchor, activationState: 'active' } : anchor);
-    }
-    const propsMap = doc.getMap<unknown>('props');
-    for (const [key, raw] of propsMap.entries()) {
-      const env = raw as SignedEnvelope<{
-        id?: string; prefabId?: string; pos?: Vec3; rotY?: number; colorHex?: string;
-        label?: string; text?: string; creatorPeerId?: PeerId; createdAt?: number;
-        activationState?: 'active' | 'blueprint'; isLocked?: boolean;
-      }>;
-      const p = env?.payload;
-      if (!p || p.id !== key || p.creatorPeerId !== env.senderPeerId || !p.pos || !verifyEnvelope(env)) continue;
-      const createdAt = Number(p.createdAt) || now();
-      const resonators = activations.get(key) ?? props.get(key)?.resonators ?? new Set([p.creatorPeerId]);
-      const activationState = activations.has(key) || p.activationState !== 'blueprint' ? 'active' : 'blueprint';
-      props.set(key, {
-        id: key,
-        kind: String(p.prefabId ?? 'signpost'),
-        label: String(p.label ?? p.text ?? ''),
-        pos: p.pos,
-        chunk: chunkAtPos(p.pos),
-        activationState,
-        lastWitnessedAt: Math.max(createdAt, witnesses.get(key) ?? 0),
-        createdAt,
-        creatorPeerId: p.creatorPeerId,
-        resonators,
-      });
     }
     const notesMap = doc.getMap<unknown>('notes');
     for (const [key, raw] of notesMap.entries()) {
@@ -1671,30 +1677,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     // Signed state for starter stations must overlay the same seeds that perception exposes.
     const seedSv = seedArtifacts(chunk);
-    const legacySeeds: SemanticArtifact[] = [];
-    for (const p of props.values()) {
-      if (p.chunk !== chunk) continue;
-      const propEnv = doc.getMap<unknown>('props').get(p.id) as SignedEnvelope<{ rotY?: number; isLocked?: boolean }> | undefined;
-      legacySeeds.push(withResolvedPhysics({
-        artifactId: `prop_${p.id}`.slice(0, 64),
-        name: (p.label || p.kind).slice(0, 32),
-        parentKind: 'chunk_ground',
-        parentId: chunk,
-        pos: { ...p.pos },
-        creatorPeerId: p.creatorPeerId,
-        holderPeerId: p.creatorPeerId,
-        stateText: (p.label || p.kind).slice(0, 120),
-        accessRule: propEnv?.payload?.isLocked ? 'holder_only' : 'public',
-        portable: false,
-        createdAt: p.createdAt,
-        lastMutatedAt: p.createdAt,
-        lastWitnessedAt: p.lastWitnessedAt,
-        recentWitnesses: [],
-        historyTail: [],
-        propKind: p.kind,
-        rot: propEnv?.payload?.rotY ?? 0,
-      }));
-    }
     // A wire-notice preview must never outrank durable state: rebuild those artifacts with the shared
     // replay (original/seed + valid records) instead of comparing against the local receipt time.
     const previewReplayed = new Set<string>();
@@ -1702,7 +1684,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const recs = stateRecords.filter((r) => r.artifactId === id);
       if (!recs.length) continue;
       const orig = baseArtifacts.get(id);
-      const seed = orig ? undefined : (seedSv.find((s) => s.artifactId === id) ?? legacySeeds.find((s) => s.artifactId === id));
+      const seed = orig ? undefined : seedSv.find((s) => s.artifactId === id);
       if (!orig && !seed) continue;
       const composed = composeArtifacts(
         orig ? [{ ...orig, id } as ArtifactRecord] : [],
@@ -1720,8 +1702,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (previewReplayed.has(r.artifactId)) continue;
       let cur = artifacts.get(r.artifactId);
       if (!cur) {
-        const seeded = seedSv.find((s) => s.artifactId === r.artifactId)
-          ?? legacySeeds.find((s) => s.artifactId === r.artifactId);
+        const seeded = seedSv.find((s) => s.artifactId === r.artifactId);
         if (seeded) cur = seeded;
       }
       if (!cur || r.createdAt < cur.lastMutatedAt) continue;
@@ -1747,14 +1728,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const damageDeltas = mergeDamageEvents(cur.damageDeltas, r.damageDeltas);
       const repairDeltas = mergeRepairEvents(cur.repairDeltas, r.repairDeltas);
       const mergedPhysics = r.physics ? { ...(cur.physics ?? {}), ...r.physics } : cur.physics;
-      let physics = r.physics ?? cur.physics;
-      let depleted = false;
-      if (damageDeltas.length || repairDeltas.length) {
-        const resolved = resolveArtifactPhysics({ ...cur, ...(mergedPhysics ? { physics: mergedPhysics } : {}) });
-        const durability = composeArtifactDurability(resolved.maxDurability, damageDeltas, repairDeltas);
-        physics = { ...resolved, durability };
-        depleted = durability <= 0;
-      }
+      // P5: ledger-only durability (no absolute physics snapshot fallback).
+      const resolved = resolveArtifactPhysics({ ...cur, ...(mergedPhysics ? { physics: mergedPhysics } : {}) });
+      const durability = composeArtifactDurability(resolved.maxDurability, damageDeltas, repairDeltas);
+      const physics: SemanticArtifact['physics'] = { ...resolved, durability };
+      const depleted = durability <= 0;
       const dismantled = Boolean(cur.dismantled || r.dismantled || depleted);
       artifacts.set(r.artifactId, {
         ...curRest,
@@ -2701,24 +2679,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         scheduleCitizenSave();
         return;
       }
-      case 'blueprint_placed': {
-        if (isWebRtc) return;
-        const prop = payload.prop as Partial<PropRecord> | undefined;
-        if (!prop?.id || !prop.pos || !prop.chunk) return;
-        props.set(prop.id, {
-          id: prop.id,
-          kind: String(prop.kind ?? 'blueprint'),
-          label: String(prop.label ?? ''),
-          pos: prop.pos,
-          chunk: prop.chunk,
-          activationState: prop.activationState === 'blueprint' ? 'blueprint' : 'active',
-          lastWitnessedAt: now(),
-          createdAt: now(),
-          creatorPeerId: fromPeerId,
-          resonators: new Set([fromPeerId]),
-        });
-        return;
-      }
       case 'place_voxel': {
         if (isWebRtc) return;
         const [vx, vy, vz, mat] = [Number(payload.x), Number(payload.y), Number(payload.z), Number(payload.material)];
@@ -2730,11 +2690,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return;
       }
       case 'restore_memory': {
-        const prop = props.get(String(payload.targetId ?? ''));
-        if (prop) {
-          const isCreator = fromPeerId === prop.creatorPeerId;
-          prop.lastWitnessedAt = computeSelfRestoreTimestamp(prop.lastWitnessedAt, now(), isCreator);
-          if (!isCreator) recordPeerWitness(prop.creatorPeerId, fromPeerId, 'restore_or_mutate');
+        const targetId = String(payload.targetId ?? '');
+        const artifact = findPropArtifact(targetId);
+        if (artifact) {
+          const isCreator = fromPeerId === artifact.creatorPeerId;
+          const current = Math.max(artifact.createdAt, witnessAt.get(targetId) ?? 0);
+          witnessAt.set(targetId, computeSelfRestoreTimestamp(current, now(), isCreator));
+          if (!isCreator) recordPeerWitness(artifact.creatorPeerId, fromPeerId, 'restore_or_mutate');
         }
         return;
       }
@@ -2977,25 +2939,25 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return;
       }
       case 'ritual_pulse': {
-        const prop = props.get(String(payload.blueprintPropId ?? ''));
-        if (!prop || prop.activationState === 'active') return;
+        const bpId = String(payload.blueprintPropId ?? '');
+        const artifact = findPropArtifact(bpId);
+        if (!artifact || !artifact.pos || activationStateOf(artifact) === 'active') return;
         const pulseActorId = typeof payload.actorId === 'string' && payload.actorId ? payload.actorId : `${fromPeerId.slice(0, 24)}:self`;
         const senderPos = remoteActors.get(pulseActorId)?.pos ?? actorPos.get(fromPeerId);
-        if (senderPos && Math.hypot(senderPos.x - prop.pos.x, senderPos.z - prop.pos.z) > RITUAL_RADIUS + RITUAL_POSITION_SLACK_M) return;
+        if (senderPos && Math.hypot(senderPos.x - artifact.pos.x, senderPos.z - artifact.pos.z) > RITUAL_RADIUS + RITUAL_POSITION_SLACK_M) return;
         const tnow = now();
-        ritualTracker.pulse(prop.id, pulseActorId, tnow + RITUAL_REMOTE_TTL_MS);
-        const { present, heldMs } = ritualTracker.read(prop.id, RESONATORS, tnow);
-        prop.resonators = new Set(present);
+        ritualTracker.pulse(bpId, pulseActorId, tnow + RITUAL_REMOTE_TTL_MS);
+        const { present, heldMs } = ritualTracker.read(bpId, RESONATORS, tnow);
         if (present.length >= RESONATORS && heldMs >= RITUAL_HOLD_MS) {
-          prop.activationState = 'active';
-          ritualTracker.forget(prop.id);
+          artifactActivation.set(bpId, { resonators: new Set(present), createdAt: tnow });
+          ritualTracker.forget(bpId);
           for (const member of present) {
             const mp = remoteActors.get(member)?.ownerPeerId ?? fromPeerId;
             recordPeerWitness(mp, fromPeerId, 'ritual');
           }
           if (isWebRtc) {
-            writeChunkRecord(prop.chunk, 'activations', {
-              id: prop.id,
+            writeChunkRecord(chunkAtPos(artifact.pos), 'activations', {
+              id: bpId,
               resonators: present.slice(0, 12),
               activatorPeerId: peerId,
               createdAt: tnow,
@@ -3047,7 +3009,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const { merkleRoot } = await computeChunkMerkleRoot({
           chunkKey: cp.chunkKey,
           artifacts: [...artifacts.values()].filter((a) => !a.pos || chunkAtPos(a.pos) === cp.chunkKey),
-          props: [...props.values()].filter((p) => chunkAtPos(p.pos) === cp.chunkKey).map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
+          props: derivedProps().filter((p) => p.chunk === cp.chunkKey).map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
           containers: [...containers.values()].filter((c) => c.chunk === cp.chunkKey),
           ballotTallies: tallies,
         });
@@ -3061,15 +3023,15 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const found = findArtifact(artifactId);
         const tnow = now();
         const existing = daemonHauls.get(artifactId);
+        const incomingLease = payload.haulLease;
+        if (!isHaulLease(incomingLease) || incomingLease.leaderId !== fromPeerId) return;
         // P1.3: an unexpired active lease cannot be overwritten by a new haul request.
         const verdict = evaluateHaulLease({
-          kind: 'start_haul', sender: fromPeerId, now: tnow, session: existing ?? null, lease: payload.haulLease as HaulLease | undefined,
+          kind: 'start_haul', sender: fromPeerId, now: tnow, session: existing ?? null, lease: incomingLease,
         });
         if (!verdict.ok) return;
         if (found?.pos) {
-          const haulLease = isHaulLease(payload.haulLease)
-            ? { ...payload.haulLease, leaderId: fromPeerId, expiresAt: Math.min(payload.haulLease.expiresAt, tnow + HAUL_LEASE_TTL_MS) }
-            : createHaulLease(`${artifactId}:${fromPeerId.slice(0, 12)}:${tnow}`, fromPeerId, tnow);
+          const haulLease: HaulLease = { ...incomingLease, leaderId: fromPeerId, expiresAt: Math.min(incomingLease.expiresAt, tnow + HAUL_LEASE_TTL_MS) };
           daemonHauls.set(artifactId, {
             artifactId, leaderId: fromPeerId, helperIds: [], x: found.pos.x, z: found.pos.z, rot: found.rot ?? 0,
             strain01: 0, canMove: true, speedMultiplier: 1, totalForce: 0, loadRatio: 0,
@@ -3121,9 +3083,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           announcedLeaderId: payload.leaderId as PeerId,
         });
         if (!verdict.ok || !prev) return;
-        const haulLease = isHaulLease(payload.haulLease)
-          ? payload.haulLease
-          : refreshHaulLease(prev.haulLease ?? createHaulLease(`${artifactId}:${fromPeerId.slice(0, 12)}:${tnow}`, fromPeerId, tnow), tnow);
+        const haulLease = payload.haulLease as HaulLease;
         daemonHauls.set(artifactId, {
           ...prev,
           artifactId,
@@ -3225,8 +3185,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       return { nearbyArtifacts, nearbyActors, heardSounds };
     },
     cradleAt: (propId) => {
-      const prop = props.get(propId);
-      return prop?.kind === 'native_cradle' && prop.activationState === 'active' ? prop.pos : null;
+      const artifact = findPropArtifact(propId);
+      return artifact?.propKind === 'native_cradle' && activationStateOf(artifact) === 'active' && artifact.pos ? artifact.pos : null;
     },
     others: () => actorPos,
     onSay: (nativeId, name, text, seq, ts) => {
@@ -3551,7 +3511,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return notes;
       }
       case 'town://ruins':
-        return [...props.values()].filter((p) => now() - p.lastWitnessedAt >= DAY_FRESH_MS);
+        return derivedProps()
+          .filter((p) => !p.immortal && now() - p.lastWitnessedAt >= DAY_FRESH_MS)
+          .map((p) => ({
+            id: p.id, kind: p.kind, label: p.label, pos: p.pos, chunk: p.chunk,
+            activationState: p.activationState, lastWitnessedAt: p.lastWitnessedAt,
+            createdAt: p.createdAt, creatorPeerId: p.creatorPeerId,
+          }));
       case 'town://claims':
         return {
           held: claimLedger.holdings.map((h) => h.claim),
@@ -3570,15 +3536,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           chunks,
           currentChunk,
           peers: opts.transport.peers().length,
-          props: [
-            ...[...props.values()].map((p) => ({ id: p.id, kind: p.kind, chunk: p.chunk, activationState: p.activationState })),
-            ...visibleArtifacts().filter((a) => a.propKind && a.pos && !a.dismantled).map((a) => ({
-              id: a.artifactId,
-              kind: a.propKind,
-              chunk: a.parentKind === 'chunk_ground' ? a.parentId : currentChunk,
-              activationState: 'active' as const,
-            })),
-          ],
+          props: derivedProps().map((p) => ({ id: p.id, kind: p.kind, chunk: p.chunk, activationState: p.activationState })),
         };
       case 'town://checkpoint':
         return {
@@ -3719,16 +3677,6 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { type: 'artifact_action', actorId, artifactId, action };
     }
   };
-  const traitNotFoundError = (action: TraitActionId): string => {
-    if (action === 'toggle_lamp') return 'lamp_not_found';
-    if (action === 'wish_fountain') return 'fountain_not_found';
-    if (action === 'play_piano') return 'piano_not_found';
-    if (action === 'gramophone_insert' || action === 'gramophone_eject' || action === 'gramophone_toggle') return 'not_gramophone';
-    if (action === 'shelf_insert' || action === 'shelf_take') return 'not_shelf';
-    if (action === 'station_insert' || action === 'station_take') return 'not_smelter';
-    if (action === 'craft_recipe') return 'not_workbench';
-    return 'artifact_not_found';
-  };
   const finishPureTraitCommand = (action: TraitActionId, outcome: WorldCommandOutcome): TapToolResult => {
     const updated = outcome.artifact;
     if (!updated) return { ok: false, error: 'command_rejected' };
@@ -3762,6 +3710,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
 
   // ---------- MCP Tools ----------
   const executeTool = async (name: string, args: Record<string, unknown> = {}): Promise<TapToolResult> => {
+    // P5 clean break: old top-level action tool names are gone; every trait/production verb
+    // is invoked exclusively through the single `artifact_action` tool. Reject before approval
+    // so removed aliases never trigger approval prompts or mutation quota accounting.
+    if (name !== 'artifact_action' && (isTraitActionId(name) || isArtifactActionId(name))) {
+      return { ok: false, error: 'unknown_tool', data: { hint: 'use artifact_action with { artifactId, action }' } };
+    }
     // Resolve the real operation first so the direct tool and the generic `artifact_action` entry
     // share ONE approval decision (asked once, keyed by the canonical verb).
     const approvalTool = name === 'artifact_action' && (isArtifactActionId(args.action) || isTraitActionId(args.action))
@@ -3770,18 +3724,16 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     const approval = budget.checkApproval(approvalTool, JSON.stringify(args).slice(0, 120), approvalTool === name ? [] : [name]);
     if (!approval.ok) return { ok: false, error: approval.reason };
 
-    // P1.4: trait verbs (legacy tool names and artifact_action trait verbs) share ONE WorldCommand validator.
+    // Trait and production verbs share ONE WorldCommand validator under `artifact_action`.
     const viaArtifactActionTool = name === 'artifact_action';
-    const directTraitAction: TraitActionId | null = viaArtifactActionTool
-      ? (isTraitActionId(args.action) ? args.action : null)
-      : isTraitActionId(name) ? name : null;
+    const directTraitAction: TraitActionId | null = viaArtifactActionTool && isTraitActionId(args.action) ? args.action : null;
     if (directTraitAction) {
       settleVitals();
       if (vitals.state === 'downed') return { ok: false, error: 'downed' };
       const traitArtifactId = String(args.artifactId ?? '');
       const traitTarget = findArtifact(traitArtifactId);
       if (!traitTarget) {
-        return { ok: false, error: viaArtifactActionTool ? 'artifact_not_found' : traitNotFoundError(directTraitAction) };
+        return { ok: false, error: 'artifact_not_found' };
       }
       const traitClaim = attachedClaimFor(traitTarget, args, now());
       const traitCommand = {
@@ -3798,7 +3750,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const legacyAccess = code === 'ACCESS_DENIED' && traitOutcome.reason?.startsWith('access_denied') ? traitOutcome.reason : undefined;
         return {
           ok: false,
-          error: viaArtifactActionTool ? (legacyAccess ?? code) : code,
+          error: legacyAccess ?? code,
           data: {
             code, reason: traitOutcome.reason, action: directTraitAction, artifactId: traitArtifactId,
             ...(traitOutcome.distanceM !== undefined ? { distanceM: traitOutcome.distanceM } : {}),
@@ -3809,15 +3761,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (TRAIT_ACTION_HANDLERS[directTraitAction].kind === 'pure') {
         return finishPureTraitCommand(directTraitAction, traitOutcome);
       }
+      if (TRAIT_ACTION_HANDLERS[directTraitAction].kind === 'ui') {
+        return { ok: true, data: { artifactId: traitArtifactId, action: directTraitAction, ui: directTraitAction } };
+      }
       // Adapter-backed trait verbs keep their existing resource effect branch under the canonical tool name.
       name = directTraitAction;
     }
 
     const requestedArtifactAction: ArtifactActionId | null =
-      name === 'artifact_action'
+      name === 'artifact_action' && !directTraitAction
         ? (isArtifactActionId(args.action) ? args.action : null)
-        : isArtifactActionId(name) ? name : null;
-    if (name === 'artifact_action' || isArtifactActionId(name)) {
+        : null;
+    if (name === 'artifact_action' && !directTraitAction) {
       settleVitals();
       if (vitals.state === 'downed') return { ok: false, error: 'downed' };
       if (!requestedArtifactAction) return { ok: false, error: 'invalid_artifact_action' };
@@ -4229,7 +4184,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const targetId = String(args.targetId ?? '');
         const targetKind = args.targetKind === 'note' ? 'note' : 'prop';
         if (!targetId) return { ok: false, error: 'invalid_target_id' };
-        const prop = targetKind === 'prop' ? props.get(targetId) : undefined;
+        const prop = targetKind === 'prop' ? derivedProps().find((p) => p.id === targetId && !p.immortal) : undefined;
         const note = targetKind === 'note' ? board.find((n) => n.id === targetId) : undefined;
         if (!prop && !note) return { ok: false, error: 'target_not_found' };
         if (prop && Math.hypot(pos.x - prop.pos.x, pos.z - prop.pos.z) > INTERACT_REACH_M + 2) {
@@ -4240,11 +4195,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           return { ok: false, error: 'witness_cooldown' };
         }
         let stage = 'fresh';
+        let lastWitnessedAt: number | undefined;
         if (prop) {
           const isCreator = prop.creatorPeerId === peerId;
-          prop.lastWitnessedAt = computeSelfRestoreTimestamp(prop.lastWitnessedAt, tnow, isCreator);
+          lastWitnessedAt = computeSelfRestoreTimestamp(Math.max(prop.lastWitnessedAt, witnessAt.get(targetId) ?? 0), tnow, isCreator);
+          witnessAt.set(targetId, Math.max(witnessAt.get(targetId) ?? 0, lastWitnessedAt));
           if (!isCreator) recordPeerWitness(prop.creatorPeerId, peerId, 'restore_or_mutate');
-          stage = decayStageOf(prop.lastWitnessedAt, prop.creatorPeerId);
+          stage = decayStageOf(lastWitnessedAt, prop.creatorPeerId);
         }
         materials = Math.min(1024, materials + 16);
         await saveMaterials();
@@ -4258,7 +4215,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           });
         }
         const env = emit({ type: 'restore_memory', targetKind, targetId, chunk: prop?.chunk ?? currentChunk });
-        return { ok: true, eventSeq: env.seq, data: { materials, stage, lastWitnessedAt: prop?.lastWitnessedAt } };
+        return { ok: true, eventSeq: env.seq, data: { materials, stage, lastWitnessedAt } };
       }
       case 'build_blueprint': {
         if (!isBlueprintId(args.blueprintId) || !isFiniteCoord(args.x) || !isFiniteCoord(args.z)) {
@@ -4269,28 +4226,34 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const targetPos = { x: args.x, y: 0, z: args.z };
         const targetChunk = chunkAtPos(targetPos);
         if (Math.hypot(pos.x - args.x, pos.z - args.z) > BUILD_REACH_M) return { ok: false, error: 'too_far' };
-        const ownProps = [...props.values()].filter((p) => p.creatorPeerId === peerId);
+        const ownBuilt = [...artifacts.values()].filter((a) =>
+          a.creatorPeerId === peerId && !!a.propKind && !a.dismantled && resolveArtifactPhysics(a).durability > 0);
         const tnow = now();
         const quota = isLighthouseNow() ? LIGHTHOUSE_BUILD_QUOTA : BUILD_QUOTA;
-        if (ownProps.length >= quota) return { ok: false, error: 'build_quota_exceeded' };
-        if (ownProps.filter((p) => tnow - p.createdAt < 60_000).length >= BUILDS_PER_MINUTE) {
+        if (ownBuilt.length >= quota) return { ok: false, error: 'build_quota_exceeded' };
+        if (ownBuilt.filter((a) => tnow - a.createdAt < 60_000).length >= BUILDS_PER_MINUTE) {
           return { ok: false, error: 'build_rate_limited' };
         }
         const bx = args.x as number;
         const bz = args.z as number;
-        if (spec.kind === 'prefab' && [...props.values()].some((p) => p.chunk === targetChunk && Math.hypot(p.pos.x - bx, p.pos.z - bz) < 0.75)) {
+        if (spec.kind === 'prefab' && derivedProps().some((p) => p.chunk === targetChunk && Math.hypot(p.pos.x - bx, p.pos.z - bz) < 0.75)) {
           return { ok: false, error: 'spot_occupied' };
         }
         syncNavObstacles();
         const id = randomUUID();
+        const artifactId = `prop_${id}`.slice(0, 64);
+        let artifact: SemanticArtifact | undefined;
         if (spec.kind === 'prefab') {
-          const candidateCol = resolveArtifactCollider({
-            artifactId: `prop_${id}`, name: spec.label, parentKind: 'chunk_ground', parentId: targetChunk, pos: targetPos,
+          const candidate: SemanticArtifact = withResolvedPhysics({
+            artifactId, name: spec.label, parentKind: 'chunk_ground', parentId: targetChunk, pos: targetPos,
             creatorPeerId: peerId, holderPeerId: peerId, stateText: spec.label, accessRule: 'public', portable: false,
-            createdAt: tnow, lastMutatedAt: tnow, lastWitnessedAt: tnow, recentWitnesses: [], historyTail: [], propKind: spec.id, rot: rotY,
+            createdAt: tnow, lastMutatedAt: tnow, lastWitnessedAt: tnow, recentWitnesses: [], historyTail: [],
+            propKind: spec.id, traits: resolveArtifactTraits({ propKind: spec.id }), rot: rotY,
           });
-          const clearance = navGrid.validatePlacement({ id: `prop_${id}`, x: bx, z: bz, collider: candidateCol, ownerId: peerId, kind: spec.id, destructible: true }, targetChunk);
+          const candidateCol = resolveArtifactCollider(candidate);
+          const clearance = navGrid.validatePlacement({ id: artifactId, x: bx, z: bz, collider: candidateCol, ownerId: peerId, kind: spec.id, destructible: true }, targetChunk);
           if (!clearance.ok) return { ok: false, error: 'narrow_gap_blocked', data: clearance };
+          artifact = candidate;
         }
         if (materials < spec.materialCost) return { ok: false, error: 'insufficient_materials' };
         materials -= spec.materialCost;
@@ -4300,22 +4263,16 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           : typeof args.label === 'string' && args.label.trim()
             ? args.label.trim().slice(0, 32)
             : spec.label;
-        const prop: PropRecord = {
-          id,
-          kind: spec.id,
-          label: builtName.slice(0, 24),
-          pos: targetPos,
-          chunk: targetChunk,
-          activationState: spec.requiresRitual ? 'blueprint' : 'active',
-          lastWitnessedAt: tnow,
-          createdAt: tnow,
-          creatorPeerId: peerId,
-          resonators: new Set([peerId]),
-        };
-        props.set(id, prop);
+        if (artifact) {
+          artifact = { ...artifact, name: builtName.slice(0, 32), stateText: builtName.slice(0, 120) };
+          artifacts.set(artifact.artifactId, artifact);
+        }
+        const activationState: 'active' | 'blueprint' = artifact
+          ? activationStateOf(artifact)
+          : (spec.requiresRitual ? 'blueprint' : 'active');
         const lmEntry: LandmarkCrdtEntry | null = isLandmarkKindEligible(spec.id)
           ? {
-            entryKind: 'base', id: `prop_${id}`.slice(0, 64), landmarkId: `prop_${id}`.slice(0, 64), kind: spec.id, chunk: targetChunk, pos: targetPos,
+            entryKind: 'base', id: artifactId, landmarkId: artifactId, kind: spec.id, chunk: targetChunk, pos: targetPos,
             ownerId: peerId, source: 'built', initialName: builtName, namedBy: actorId, namedAt: tnow, createdAt: tnow,
           }
           : null;
@@ -4326,27 +4283,16 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         }
         const cells = spec.kind === 'voxel' ? blueprintCells(spec.id, typeof args.palette === 'string' ? args.palette : undefined) : [];
         if (isWebRtc) {
-          if (spec.kind === 'prefab') {
+          if (artifact) {
             const doc = ensureChunkDoc(targetChunk);
-            const propRecord = {
-              id: prop.id,
-              prefabId: spec.id,
-              pos: prop.pos,
-              rotY,
-              colorHex: spec.defaultColor,
-              ...(prop.label ? { label: prop.label } : {}),
-              creatorPeerId: peerId,
-              createdAt: prop.createdAt,
-              ...(spec.requiresRitual ? { activationState: 'blueprint', requiredResonators: RESONATORS } : {}),
-            };
-            const env = signer.sign(propRecord);
+            const env = signer.sign({ ...artifact, id: artifact.artifactId });
             doc.transact(() => {
-              writeCollectionEntry(doc, 'props', propRecord.id, env, { author: peerId });
+              writeCollectionEntry(doc, 'artifacts', artifact!.artifactId, env, { author: peerId });
               if (lmEntry && !doc.getMap(LANDMARKS_MAP_NAME).has(lmEntry.id)) {
                 writeCollectionEntry(doc, 'landmarks', lmEntry.id, signer.sign(lmEntry), { author: peerId });
               }
             });
-            return { ok: true, eventSeq: env.seq, data: { propId: id, cellCount: 0, materials, activationState: prop.activationState } };
+            return { ok: true, eventSeq: env.seq, data: { propId: id, artifactId, cellCount: 0, materials, activationState } };
           }
           const voxelEntries = cells
             .slice(0, MAX_VOXEL_CELLS_PER_EDIT)
@@ -4356,7 +4302,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             id: randomUUID(),
             delta: encodeVoxelDeltaRle(voxelEntries),
             authorPeerId: peerId,
-            createdAt: prop.createdAt,
+            createdAt: tnow,
           };
           const env = signer.sign(voxRecord);
           doc.transact(() => {
@@ -4365,14 +4311,20 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
               writeCollectionEntry(doc, 'landmarks', lmEntry.id, signer.sign(lmEntry), { author: peerId });
             }
           });
-          return { ok: true, eventSeq: env.seq, data: { propId: id, cellCount: voxelEntries.length, materials, activationState: prop.activationState } };
+          return { ok: true, eventSeq: env.seq, data: { propId: id, cellCount: voxelEntries.length, materials, activationState } };
         }
-        const env = emit({
-          type: 'blueprint_placed',
-          prop: { id: prop.id, kind: prop.kind, label: prop.label, pos: prop.pos, chunk: prop.chunk, activationState: prop.activationState },
-          cellCount: cells.length,
-        });
-        return { ok: true, eventSeq: env.seq, data: { propId: id, cellCount: cells.length, materials, activationState: prop.activationState } };
+        if (artifact) {
+          const { recentWitnesses: _rw, historyTail: _ht, ...wireArtifact } = artifact;
+          const env = emit({ type: 'artifact_create', artifact: wireArtifact, chunk: targetChunk });
+          return { ok: true, eventSeq: env.seq, data: { propId: id, artifactId, cellCount: 0, materials, activationState } };
+        }
+        let lastSeq = 0;
+        for (const c of cells.slice(0, MAX_VOXEL_CELLS_PER_EDIT)) {
+          const key = `${targetChunk}:${6 + c.dx}:${c.dy}:${6 + c.dz}`;
+          voxels.set(key, { material: c.material, ownerPeerId: peerId });
+          lastSeq = emit({ type: 'place_voxel', chunk: targetChunk, x: 6 + c.dx, y: c.dy, z: 6 + c.dz, material: c.material }).seq;
+        }
+        return { ok: true, ...(lastSeq ? { eventSeq: lastSeq } : {}), data: { propId: id, cellCount: cells.length, materials, activationState } };
       }
       case 'place_voxel': {
         const [vx, vy, vz, mat] = [Number(args.x), Number(args.y), Number(args.z), Number(args.material)];
@@ -4407,29 +4359,31 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'join_ritual': {
         const bpId = String(args.blueprintPropId ?? '');
         if (!bpId) return { ok: false, error: 'invalid_blueprint_id' };
-        const prop = props.get(bpId);
-        if (!prop) return { ok: false, error: 'blueprint_not_found' };
-        if (Math.hypot(pos.x - prop.pos.x, pos.z - prop.pos.z) > RITUAL_RADIUS + RITUAL_POSITION_SLACK_M) {
+        const artifact = findPropArtifact(bpId);
+        if (!artifact || !artifact.pos) return { ok: false, error: 'blueprint_not_found' };
+        if (Math.hypot(pos.x - artifact.pos.x, pos.z - artifact.pos.z) > RITUAL_RADIUS + RITUAL_POSITION_SLACK_M) {
           return { ok: false, error: 'too_far' };
         }
+        const propId = propIdOfArtifact(artifact);
+        const chunkKey = chunkAtPos(artifact.pos);
         const tnow = now();
-        ritualTracker.pulse(prop.id, actorId, tnow + RITUAL_REMOTE_TTL_MS);
-        const { present, heldMs } = ritualTracker.read(prop.id, RESONATORS, tnow);
-        prop.resonators = new Set(present);
-        if (prop.activationState !== 'active' && present.length >= RESONATORS && heldMs >= RITUAL_HOLD_MS) {
-          prop.activationState = 'active';
-          ritualTracker.forget(prop.id);
+        const wasActive = activationStateOf(artifact) === 'active';
+        ritualTracker.pulse(propId, actorId, tnow + RITUAL_REMOTE_TTL_MS);
+        const { present, heldMs } = ritualTracker.read(propId, RESONATORS, tnow);
+        if (!wasActive && present.length >= RESONATORS && heldMs >= RITUAL_HOLD_MS) {
+          artifactActivation.set(propId, { resonators: new Set(present), createdAt: tnow });
+          ritualTracker.forget(propId);
           if (isWebRtc) {
-            writeChunkRecord(prop.chunk, 'activations', {
-              id: prop.id,
+            writeChunkRecord(chunkKey, 'activations', {
+              id: propId,
               resonators: present.slice(0, 12),
               activatorPeerId: peerId,
               createdAt: tnow,
             });
           }
         }
-        const env = emit({ type: 'ritual_pulse', blueprintPropId: bpId, actorId, chunk: prop.chunk });
-        return { ok: true, eventSeq: env.seq, data: { activationState: prop.activationState, present: present.length, required: RESONATORS, heldMs } };
+        const env = emit({ type: 'ritual_pulse', blueprintPropId: propId, actorId, chunk: chunkKey });
+        return { ok: true, eventSeq: env.seq, data: { activationState: activationStateOf(artifact), present: present.length, required: RESONATORS, heldMs } };
       }
       case 'issue_claim': {
         if (!isPeerId(args.beneficiaryPeerId) || args.beneficiaryPeerId === peerId) return { ok: false, error: 'invalid_beneficiary' };
@@ -4940,6 +4894,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, eventSeq: env.seq, data: { damage, stamina: Math.round(stamina) } };
       }
       case 'damage_prop': {
+        // P5: props only exist as SemanticArtifacts, so prop strikes use the unified artifact pipeline.
+        if (String(args.targetKind ?? 'prop') !== 'container') {
+          return executeTool('damage_artifact', { artifactId: String(args.targetId ?? '') });
+        }
         if (isStaggered()) return { ok: false, error: 'staggered' };
         const check = budget.consumePropDamage();
         if (!check.ok) return { ok: false, error: check.reason };
@@ -4985,38 +4943,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           }));
           return { ok: true, eventSeq: env.seq, data: { durability: nextDur, broken: nextDur <= 0, spilled } };
         }
-        const prop = props.get(targetId);
-        if (!prop) return { ok: false, error: 'prop_not_found' };
-        if (Math.hypot(pos.x - prop.pos.x, pos.z - prop.pos.z) > DAMAGE_PROP_RANGE_M) return { ok: false, error: 'too_far' };
-        stamina -= DAMAGE_PROP_STAMINA_COST;
-        const maxDur = effectiveDurability(CONTAINER_BASE_DURABILITY, metabolismOf(prop.creatorPeerId).tier);
-        const curDur = propDurability.get(prop.id) ?? maxDur;
-        const nextDur = Math.max(0, curDur - dmg);
-        const spilled: GroundItemRecord[] = [];
-        if (nextDur <= 0) {
-          propDurability.delete(prop.id);
-          props.delete(prop.id);
-          if (isWebRtc) ensureChunkDoc(prop.chunk).getMap('props').delete(prop.id);
-          const refund = spillMaterialsOnBreak(CRAFT_RECIPES.crate.ingredients, prop.id.charCodeAt(0));
-          for (const r of refund) spilled.push(dropGroundItem({ kind: 'item', itemId: r.itemId, qty: r.qty }, prop.pos, 'spill', prop.chunk));
-        } else {
-          propDurability.set(prop.id, nextDur);
-        }
-        const env = emit({ type: 'damage_prop', targetKind: 'prop', targetId: prop.id, damage: dmg, pos: { ...prop.pos }, chunk: prop.chunk });
-        emitSound('damage_prop', prop.id, prop.pos, HEAR_COMBAT_RADIUS_M);
-        recordIncident(buildIncidentEvidence({
-          id: `dmg:${env.seq}:${peerId.slice(0, 8)}`,
-          kind: 'damage_prop',
-          perpetratorPeerId: peerId,
-          targetId: prop.id,
-          chunk: prop.chunk,
-          pos: { ...prop.pos },
-          eventSeq: env.seq,
-          eventSignature: env.signature,
-          detail: `damage_prop prop dmg=${dmg} dur=${nextDur}`,
-          ts: tAt,
-        }));
-        return { ok: true, eventSeq: env.seq, data: { durability: nextDur, broken: nextDur <= 0, spilled } };
+        return { ok: false, error: 'container_not_found' };
       }
       case 'pilfer': {
         if (isStaggered()) return { ok: false, error: 'staggered' };
@@ -5121,7 +5048,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const { merkleRoot, itemCount } = await computeChunkMerkleRoot({
           chunkKey: currentChunk,
           artifacts: [...artifacts.values()],
-          props: [...props.values()].map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
+          props: derivedProps().filter((p) => p.chunk === currentChunk).map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
           containers: [...containers.values()],
           ballotTallies: tallies,
         });
@@ -5595,7 +5522,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (name === 'assist_haul') {
           const haul = daemonHauls.get(artifactId);
           if (!haul) return { ok: false, error: 'no_haul' };
-          if (!evaluateHaulLease({ kind: 'assist_haul', sender: peerId, now: now(), session: haul }).ok) {
+          if (!evaluateHaulLease({ kind: 'assist_haul', sender: peerId, now: now(), session: haul, lease: haul.haulLease }).ok) {
             return { ok: false, error: 'lease_expired' };
           }
           if (!physics || dist > physics.footprintRadiusM + 3) return { ok: false, error: 'too_far' };
@@ -5614,17 +5541,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           haul.canMove = evaled.canMove;
           haul.speedMultiplier = evaled.speedMultiplier;
           haul.strain01 = evaled.strain01;
-          const env = emit({ type: 'assist_haul', artifactId, chunk: currentChunk, ...(haul.haulLease ? { haulLease: haul.haulLease } : {}) });
+          const env = emit({ type: 'assist_haul', artifactId, chunk: currentChunk, haulLease: haul.haulLease });
           return { ok: true, eventSeq: env.seq, data: { haul: { ...haul, surface, slopeTan, hungerDrainPerMin: evaled.hungerDrainPerMin } } };
         }
         if (name === 'leave_haul' || name === 'finish_haul') {
           const haul = daemonHauls.get(artifactId);
           if (!haul) return { ok: false, error: 'no_haul' };
           if (name === 'finish_haul' && haul.leaderId !== peerId) return { ok: false, error: 'not_leader' };
-          if (haul.leaderId === peerId && haul.haulLease) haul.haulLease = refreshHaulLease(haul.haulLease, now());
+          if (haul.leaderId === peerId) haul.haulLease = refreshHaulLease(haul.haulLease, now());
           const leaseVerdict = evaluateHaulLease({
             kind: name === 'finish_haul' ? 'finish_haul' : 'leave_haul', sender: peerId, now: now(), session: haul,
-            ...(haul.haulLease ? { lease: haul.haulLease } : {}),
+            lease: haul.haulLease,
           });
           if (!leaseVerdict.ok) return { ok: false, error: leaseVerdict.reason };
           const x = typeof args.x === 'number' ? args.x : haul.x;
@@ -5645,8 +5572,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             syncNavObstacles();
           }
           const env = name === 'finish_haul'
-            ? emit({ type: 'finish_haul', artifactId, x, z, rot, chunk: currentChunk, ...(haul.haulLease ? { haulLease: haul.haulLease } : {}) })
-            : emit({ type: 'leave_haul', artifactId, chunk: currentChunk, ...(haul.haulLease ? { haulLease: haul.haulLease } : {}) });
+            ? emit({ type: 'finish_haul', artifactId, x, z, rot, chunk: currentChunk, haulLease: haul.haulLease })
+            : emit({ type: 'leave_haul', artifactId, chunk: currentChunk, haulLease: haul.haulLease });
           return { ok: true, eventSeq: env.seq, data: { x, z, rot } };
         }
         if (name === 'damage_artifact') {
@@ -6086,7 +6013,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             const digest = {
               type: 'chunk_digest_gossip' as const,
               chunk,
-              propCount: Math.min(doc.getMap('props').size, 300),
+              propCount: Math.min(doc.getMap('artifacts').size, 300),
               stateHash: chunkStateHash(doc),
               updatedAt: tnow,
             };
@@ -6181,7 +6108,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     },
     /** Snapshot export compatible with IPFS/Nostr archival pinning */
     exportSnapshot: async () => {
-      const payload = Buffer.from(JSON.stringify({ chunk: currentChunk, props: [...props.values()], board, ts: now() }), 'utf8');
+      const payload = Buffer.from(JSON.stringify({
+        chunk: currentChunk,
+        props: derivedProps().map((p) => ({ id: p.id, kind: p.kind, label: p.label, pos: p.pos, chunk: p.chunk, activationState: p.activationState, creatorPeerId: p.creatorPeerId, createdAt: p.createdAt })),
+        board, ts: now(),
+      }), 'utf8');
       return opts.storage.exportSnapshot?.(currentChunk, payload);
     },
   };

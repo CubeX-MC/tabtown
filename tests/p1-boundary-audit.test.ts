@@ -286,7 +286,7 @@ describe('Audit 3: redemption idempotency keys are durable', () => {
 
   test('browser and Daemon pass durable redemption keys into the coordinator', () => {
     const town = read('src/app/townClient.ts');
-    expect(town).toContain('tabtown-output-redeemed:');
+    expect(town).toContain('tabtown-v2-output-redeemed:');
     expect(town).toContain('initialRedeemed: [...redeemedOutputBatches]');
     expect(town).toContain('onRedeemed: (batchId) => {');
     expect(town).toContain('saveRedeemedOutputs(redeemedOutputBatches)');
@@ -317,8 +317,8 @@ describe('Audit 3: redemption idempotency keys are durable', () => {
         accessRule: 'public', catalogId: 'cooking_stove',
       });
       const artifactId = (created.data as { artifactId: string }).artifactId;
-      expect((await daemon.callTool('bake_bread', { artifactId })).ok).toBe(true);
-      const taken = await daemon.callTool('take_output', { artifactId });
+      expect((await daemon.callTool('artifact_action', { artifactId, action: 'bake_bread' })).ok).toBe(true);
+      const taken = await daemon.callTool('artifact_action', { artifactId, action: 'take_output' });
       expect(taken.ok).toBe(true);
       const batchId = (taken.data as { batchId: string }).batchId;
       await vi.waitFor(async () => {

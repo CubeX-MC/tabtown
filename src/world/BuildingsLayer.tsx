@@ -2,14 +2,15 @@ import { memo, useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics';
+import { classifyArtifactRenderer, isLiveArtifact } from '../../packages/core/src/protocol/artifactView';
 import { patchTown, useTownStore } from '../state/useTownStore';
-import type { ChunkKey } from '../types/protocol';
-import { chunkCenter } from '../types/world';
-import { house, library } from './buildings';
+import type { ChunkKey, SemanticArtifact } from '../types/protocol';
+import { chunkAt, chunkCenter } from '../types/world';
+import { house, library, type Parts } from './buildings';
 import { BoundedLruCache } from './boundedCache';
 import { glowMaterial, mergeParts } from './geometry';
 import { useBuildingHaulTransform } from './haulAnimator';
-import { layoutOf } from './layout';
+import { layoutOf, type LayoutItem } from './layout';
 import { buildingsOfChunk } from './townBuildings';
 
 const WEAR_MAT_FULL = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.05, color: '#ffffff' });
@@ -45,6 +46,40 @@ const buildingGeometryOf = (chunk: ChunkKey, buildingId: string): BuildingGeomet
     };
   }
   buildingGeometryCache.set(key, built);
+  return built;
+};
+
+/**
+ * P5: buildings classified by `classifyArtifactRenderer === 'buildings'` that are not part of the
+ * deterministic layout registry (e.g. player/agent-created buildingKind artifacts) still get a
+ * real mesh from the same procedural house/library builders, keyed by kind + footprint.
+ */
+const genericBuildingGeometryCache = new BoundedLruCache<string, BuildingGeometry | null>(
+  64,
+  (built) => {
+    if (!built) return;
+    built.solid.dispose();
+    built.glow?.dispose();
+  },
+);
+const genericBuildingGeometryOf = (artifact: SemanticArtifact): BuildingGeometry | null => {
+  const physics = resolveArtifactPhysics(artifact);
+  const w = Math.max(4.4, Math.min(11, physics.footprintRadiusM * 1.9));
+  const d = Math.max(3.8, Math.min(9, physics.footprintRadiusM * 1.5));
+  const h = Math.max(3.4, Math.min(6.2, physics.footprintRadiusM * 0.72));
+  const kind = artifact.buildingKind === 'library' ? 'library' : 'house';
+  const key = `${kind}|${Math.round(w * 10)}|${Math.round(h * 10)}|${Math.round(d * 10)}`;
+  if (genericBuildingGeometryCache.has(key)) return genericBuildingGeometryCache.get(key) ?? null;
+  const item: LayoutItem = {
+    kind, x: 0, z: 0, rotY: 0, size: [w, h, d],
+    color: '#e5dac4', accent: kind === 'library' ? '#4c694d' : '#a64f3e',
+  };
+  const parts: Parts = kind === 'library' ? library(item) : house(item);
+  const built: BuildingGeometry = {
+    solid: mergeParts(parts.solid),
+    glow: parts.glow.length ? mergeParts(parts.glow) : null,
+  };
+  genericBuildingGeometryCache.set(key, built);
   return built;
 };
 
@@ -86,6 +121,41 @@ const BuildingMesh = memo(({ chunk, buildingId }: { chunk: string; buildingId: s
   );
 });
 BuildingMesh.displayName = 'BuildingMesh';
+
+/** Non-registry buildingKind artifact: same haul animation + wear material as registry buildings. */
+const ExtraBuildingMesh = memo(({ artifactId }: { artifactId: string }) => {
+  const artifact = useTownStore((s) => s.artifacts.find((a) => a.artifactId === artifactId));
+  const x = artifact?.pos?.x ?? 0;
+  const z = artifact?.pos?.z ?? 0;
+  const rot = artifact?.rot ?? 0;
+  const groupRef = useBuildingHaulTransform(artifactId, x, z, rot);
+  const source = artifact ? genericBuildingGeometryOf(artifact) : null;
+  const geo = useMemo(() => {
+    if (!source) return null;
+    return { solid: source.solid.clone(), glow: source.glow ? source.glow.clone() : null };
+  }, [source]);
+  useEffect(() => () => { geo?.solid.dispose(); geo?.glow?.dispose(); }, [geo]);
+  if (!artifact || !artifact.pos || !isLiveArtifact(artifact) || !geo) return null;
+  const physics = resolveArtifactPhysics(artifact);
+  const wear = physics.durability / Math.max(1, physics.maxDurability);
+  const material = wear < 0.35 ? WEAR_MAT_CRIT : wear < 0.7 ? WEAR_MAT_WORN : WEAR_MAT_FULL;
+  return (
+    <group
+      ref={groupRef}
+      position={[x, 0, z]}
+      rotation={[0, rot, 0]}
+      onClick={(e) => {
+        if (useTownStore.getState().cameraMode !== '2.5d') return;
+        e.stopPropagation();
+        patchTown({ inspectedArtifactId: artifact.artifactId, inspectedId: null });
+      }}
+    >
+      <mesh geometry={geo.solid} material={material} castShadow receiveShadow dispose={null} />
+      {geo.glow && <mesh geometry={geo.glow} material={glowMaterial} dispose={null} />}
+    </group>
+  );
+});
+ExtraBuildingMesh.displayName = 'ExtraBuildingMesh';
 
 interface BuildingClickEntry { artifactId?: string; x: number; z: number; radius: number; }
 interface BuildingBatch { mesh: THREE.Mesh; entries: BuildingClickEntry[]; }
@@ -136,17 +206,20 @@ export const BuildingsLayer = () => {
   const haulingKey = useTownStore((s) => s.activeHauls.map((h) => h.artifactId).join('|'));
   const haulingSet = useMemo(() => new Set(haulingKey ? haulingKey.split('|') : []), [haulingKey]);
 
-  const { batches, individual } = useMemo(() => {
+  const { batches, individual, extraIndividual } = useMemo(() => {
     const artifacts = useTownStore.getState().artifacts;
     const artifactMap = new Map(artifacts.map((artifact) => [artifact.artifactId, artifact]));
     const groups = new Map<string, { tier: number; clones: THREE.BufferGeometry[]; entries: BuildingClickEntry[] }>();
     const glowClones: THREE.BufferGeometry[] = [];
     const glowEntries: BuildingClickEntry[] = [];
     const lone: { chunk: string; buildingId: string }[] = [];
+    const loneExtra: string[] = [];
+    const registryIds = new Set<string>();
     for (const chunk of windowKeys) {
       const center = chunkCenter(chunk);
       for (const building of buildingsOfChunk(chunk)) {
         const artifactId = `bldg_${building.id}`;
+        registryIds.add(artifactId);
         const artifact = artifactMap.get(artifactId);
         if (artifact && (artifact.dismantled || resolveArtifactPhysics(artifact).durability <= 0)) continue;
         if (haulingSet.has(artifactId)) {
@@ -170,6 +243,28 @@ export const BuildingsLayer = () => {
           glowClones.push(transformedClone(geo.glow, x, z, rot));
           glowEntries.push(entry);
         }
+      }
+    }
+    for (const artifact of artifacts) {
+      if (!artifact.pos || !isLiveArtifact(artifact) || classifyArtifactRenderer(artifact) !== 'buildings') continue;
+      if (registryIds.has(artifact.artifactId) || !windowKeys.includes(chunkAt(artifact.pos))) continue;
+      if (haulingSet.has(artifact.artifactId)) { loneExtra.push(artifact.artifactId); continue; }
+      const geo = genericBuildingGeometryOf(artifact);
+      if (!geo) continue;
+      const physics = resolveArtifactPhysics(artifact);
+      const wear = physics.durability / Math.max(1, physics.maxDurability);
+      const tier = wear < 0.35 ? 2 : wear < 0.7 ? 1 : 0;
+      const x = artifact.pos.x;
+      const z = artifact.pos.z;
+      const rot = artifact.rot ?? 0;
+      const entry: BuildingClickEntry = { artifactId: artifact.artifactId, x, z, radius: Math.max(2.2, physics.footprintRadiusM * 1.2) };
+      let group = groups.get(String(tier));
+      if (!group) { group = { tier, clones: [], entries: [] }; groups.set(String(tier), group); }
+      group.clones.push(transformedClone(geo.solid, x, z, rot));
+      group.entries.push(entry);
+      if (geo.glow) {
+        glowClones.push(transformedClone(geo.glow, x, z, rot));
+        glowEntries.push(entry);
       }
     }
     const built: BuildingBatch[] = [];
@@ -206,13 +301,14 @@ export const BuildingsLayer = () => {
         });
       }
     }
-    return { batches: built, individual: lone };
+    return { batches: built, individual: lone, extraIndividual: loneExtra };
   }, [windowKeys, buildingSig, haulingSet]);
 
   return (
     <group>
       <BatchedBuildings batches={batches} />
       {individual.map(({ chunk, buildingId }) => <BuildingMesh key={`${chunk}:${buildingId}`} chunk={chunk} buildingId={buildingId} />)}
+      {extraIndividual.map((artifactId) => <ExtraBuildingMesh key={artifactId} artifactId={artifactId} />)}
     </group>
   );
 };

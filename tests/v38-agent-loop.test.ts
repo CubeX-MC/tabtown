@@ -286,17 +286,20 @@ describe('TabTown v3.8 unified agent perception, action & memory loop', () => {
       const arts = citizen1.readResource('town://artifacts') as Array<{ artifactId: string; stationSummary?: string }>;
       expect(arts.map((a) => a.artifactId)).toEqual(expect.arrayContaining(['sv_0_0_archive_desk', 'sv_0_0_gramophone', 'sv_0_0_lectern', 'sv_0_0_bookshelf']));
 
-      // TAP tools include publish_checkpoint, sit, toggle_lamp, wish_fountain, play_piano, record_memory
+      // TAP tools expose one unified artifact_action (legacy per-verb tool names are removed)
       expect(TAP_RESOURCES.some((r) => r.uri === 'town://memory')).toBe(true);
-      expect(TAP_TOOLS.map((t) => t.name)).toEqual(expect.arrayContaining(['publish_checkpoint', 'sit', 'toggle_lamp', 'wish_fountain', 'play_piano', 'record_memory']));
+      expect(TAP_TOOLS.map((t) => t.name)).toEqual(expect.arrayContaining(['publish_checkpoint', 'sit', 'artifact_action', 'record_memory']));
+      for (const oldTool of ['toggle_lamp', 'wish_fountain', 'play_piano', 'bake_bread', 'take_output', 'station_insert', 'craft_recipe', 'gramophone_toggle', 'shelf_insert']) {
+        expect(TAP_TOOLS.some((tool) => tool.name === oldTool)).toBe(false);
+      }
 
       // Exercise new tactile tools & memory
       await citizen1.callTool('move_to', { x: 11.4, z: 4.7 });
-      expect((await citizen1.callTool('toggle_lamp', { artifactId: 'world_0_0_lamp_12' })).ok).toBe(true);
+      expect((await citizen1.callTool('artifact_action', { artifactId: 'world_0_0_lamp_12', action: 'toggle_lamp' })).ok).toBe(true);
       await citizen1.callTool('move_to', { x: 0, z: 4 });
-      expect((await citizen1.callTool('wish_fountain', { artifactId: 'world_0_0_fountain' })).ok).toBe(true);
+      expect((await citizen1.callTool('artifact_action', { artifactId: 'world_0_0_fountain', action: 'wish_fountain' })).ok).toBe(true);
       await citizen1.callTool('move_to', { x: -6.8, z: -10.0 });
-      expect((await citizen1.callTool('play_piano', { artifactId: 'sv_0_0_upright_piano', phrase: 'C4 E4 G4' })).ok).toBe(true);
+      expect((await citizen1.callTool('artifact_action', { artifactId: 'sv_0_0_upright_piano', action: 'play_piano', phrase: 'C4 E4 G4' })).ok).toBe(true);
       await citizen1.callTool('move_to', { x: -4.2, z: 6.4 });
       expect((await citizen1.callTool('sit', { artifactId: 'world_0_0_bench_1' })).ok).toBe(true);
       expect((await citizen1.callTool('publish_credit', { entries: [{ target: B, stance: 1, tag: 'reliable' }] })).ok).toBe(true);

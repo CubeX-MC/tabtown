@@ -8,6 +8,8 @@ import { clarityAt, clarityStep, garble } from '../state/hearing';
 import { useTownStore } from '../state/useTownStore';
 import type { ActorKind } from '../types/protocol';
 import { ActorLodMeshes, farBatch, getActorNear, setActorNear, subscribeActorNear } from './actorLod';
+import { applyNearDiff, isSelfHiddenInView, resolveActorVisibility, selectActorLod, shouldForceSelfNear, shouldMountActorMesh, type LodCandidate } from './actorLodModel';
+import { removeActorVisualEntry, setActorVisualEntry } from './actorVisualDebug';
 import { animateActor, createGait, spinOf, type Limbs } from './actorPose';
 import { acquireAvatar, CAPE_AT, ELBOW_DROP, FRAME_SCALE, HIP_Y, KNEE_DROP, releaseAvatar, SHOULDER_X, SHOULDER_Y } from './avatar';
 import { floorAt } from './blockWalls';
@@ -28,7 +30,6 @@ const LEG_X = 0.088;
 const NAME_Y = 2.08;
 const LABEL_CULL_DIST_M = 24;
 const DETAIL_CULL_DIST_M = 45;
-const NEAR_EXIT_MARGIN_M = 4;
 
 // Module-level shared geometries & materials reused across ALL actors (zero join-time GPU buffer churn!)
 const SHARED_SHADOW_GEO = new THREE.PlaneGeometry(1.18, 1.18);
@@ -101,19 +102,21 @@ interface ActorFrameShared {
 }
 type ActorFrameUpdate = (clock: { elapsedTime: number }, dt: number, shared: ActorFrameShared) => void;
 const actorUpdaters = new Map<string, ActorFrameUpdate>();
-const lodPicked: { id: string; dist: number }[] = [];
-const lodRest: { id: string; dist: number }[] = [];
+const lodPicked: LodCandidate[] = [];
+const lodRest: LodCandidate[] = [];
+const lodCandidates: LodCandidate[] = [];
 /** LOD 候选条目对象池：每帧从池中取用，避免为每个角色分配新对象 */
-const lodPool: { id: string; dist: number }[] = [];
+const lodPool: LodCandidate[] = [];
 let lodPoolUsed = 0;
-const lodEntry = (id: string, dist: number): { id: string; dist: number } => {
+const lodEntry = (id: string, dist: number, isSelf: boolean): LodCandidate => {
   let entry = lodPool[lodPoolUsed];
   if (!entry) {
-    entry = { id, dist };
+    entry = { id, dist, isSelf };
     lodPool[lodPoolUsed] = entry;
   } else {
     entry.id = id;
     entry.dist = dist;
+    entry.isSelf = isSelf;
   }
   lodPoolUsed += 1;
   return entry;
@@ -231,10 +234,8 @@ const ActorFrameDriver = memo(() => {
     // ---------- 近景 LOD 选择（按相机距离，带滞回与人数预算） ----------
     const near = shared.nearIds;
     near.clear();
-    lodPicked.length = 0;
-    lodRest.length = 0;
     const selfId = town.self.id;
-    const selfHidden = state.cameraMode === 'overview' || state.viewMode === 'observer' || state.cameraMode === '1p' || state.isFirstPerson;
+    const selfHidden = isSelfHiddenInView(state.cameraMode, state.isFirstPerson, state.viewMode);
     // 一次遍历收集本帧可见角色，后续 LOD 与标签阶段复用，不再重复遍历 Map 与重复调用 isHidden
     frameActors.length = 0;
     for (const actor of actors.values()) {
@@ -243,26 +244,18 @@ const ActorFrameDriver = memo(() => {
       frameActors.push(actor);
     }
     lodPoolUsed = 0;
+    lodCandidates.length = 0;
     for (const actor of frameActors) {
       const isSelf = actor.id === selfId;
-      const dist = Math.hypot(actor.pos.x - camera.position.x, actor.pos.z - camera.position.z);
-      if (isSelf) { lodPicked.push(lodEntry(actor.id, -1)); continue; }
-      if (shared.prevNear.has(actor.id) ? dist <= nearDist + NEAR_EXIT_MARGIN_M : dist <= nearDist) lodPicked.push(lodEntry(actor.id, dist));
-      else if (dist <= farDist) lodRest.push(lodEntry(actor.id, dist));
+      const dist = isSelf ? -1 : Math.hypot(actor.pos.x - camera.position.x, actor.pos.z - camera.position.z);
+      lodCandidates.push(lodEntry(actor.id, dist, isSelf));
     }
-    if (lodPicked.length > nearCap) {
-      lodPicked.sort((a, b) => a.dist - b.dist);
-      for (const overflow of lodPicked.splice(nearCap)) {
-        if (overflow.dist <= farDist) lodRest.push(overflow);
-      }
-    }
-    if (lodPicked.length < nearCap && lodRest.length > 0) {
-      lodRest.sort((a, b) => a.dist - b.dist);
-      for (let i = 0; i < lodRest.length && lodPicked.length < nearCap; i += 1) lodPicked.push(lodRest[i]!);
-    }
+    selectActorLod({
+      cameraMode: state.cameraMode, viewMode: state.viewMode, isFirstPerson: state.isFirstPerson,
+      nearCap, nearDist, farDist, prevNear: shared.prevNear, candidates: lodCandidates,
+    }, lodPicked, lodRest);
     for (const item of lodPicked) near.add(item.id);
-    for (const id of near) if (!shared.prevNear.has(id)) setActorNear(id, true);
-    for (const id of shared.prevNear) if (!near.has(id)) setActorNear(id, false);
+    applyNearDiff(shared.prevNear, near, (id) => setActorNear(id, true), (id) => setActorNear(id, false));
     shared.prevNear.clear();
     for (const id of near) shared.prevNear.add(id);
 
@@ -274,7 +267,7 @@ const ActorFrameDriver = memo(() => {
     for (const actor of frameActors) {
       const isSelf = actor.id === selfId;
       const baseY = actor.pos.y + heightAt(actor.pos.x, actor.pos.z);
-      if (!near.has(actor.id)) {
+      if (!near.has(actor.id) && !isSelf) {
         const camDist = Math.hypot(actor.pos.x - camera.position.x, actor.pos.z - camera.position.z);
         if (camDist <= farDist) {
           farBatch.push(mbtiForSeed(actor.avatarSeed), actor.pos.x, baseY, actor.pos.z, actor.rotY, 1, actor.anim === 'walk', time);
@@ -311,6 +304,8 @@ ActorFrameDriver.displayName = 'ActorFrameDriver';
 
 export const ActorMesh = memo(({ id }: { id: string }) => {
   const town = useTown();
+  // 本地玩家在第三人称 / 2.5D 下优先挣脱远景色假说：视角一显示自身就立即视为近景。
+  const selfShown = useTownStore((s) => id === town.self.id && !isSelfHiddenInView(s.cameraMode, s.isFirstPerson, s.viewMode));
   const root = useRef<THREE.Group>(null);
   const torso = useRef<THREE.Group>(null);
   const crown = useRef<THREE.Mesh>(null);
@@ -351,6 +346,16 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     setWantNear(getActorNear(id));
     return off;
   }, [id]);
+  // 挂载时序兜底：即使中心帧循环还没跑到，只要视角重新显示本地玩家就立刻唤醒近景近挂。
+  useEffect(() => {
+    if (shouldForceSelfNear(selfShown, getActorNear(id))) setActorNear(id, true);
+  }, [id, selfShown]);
+
+  // 供 headless 场景图冒烟断言读取的只读快照（不参与渲染逻辑）。
+  useEffect(() => {
+    setActorVisualEntry({ id, root: root.current, torso: torso.current, rigRoot: mbtiRig?.root ?? null, wantNear, seed, mbtiType });
+  }, [id, wantNear, mbtiRig, seed, mbtiType]);
+  useEffect(() => () => removeActorVisualEntry(id), [id]);
 
   useEffect(() => {
     if (!wantNear) {
@@ -384,15 +389,17 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       const group = root.current;
       const torsoGroup = torso.current;
       if (!actor || !group || !torsoGroup) return;
-      if (!shared.nearIds.has(id)) {
+      const st = shared.state;
+      const isSelf = actor.id === town.self.id;
+      const selfShownNow = isSelf && !isSelfHiddenInView(st.cameraMode, st.isFirstPerson, st.viewMode);
+      // 本地玩家在可见视角下不受 nearIds 滞后影响，避免“近景未挂载 + 远景不代理”的隐身真空。
+      if (!shared.nearIds.has(id) && !selfShownNow) {
         if (group.visible) group.visible = false;
         return;
       }
       const cur = latest.current;
       if (actor.heldArtifactId !== cur.heldArtifactId) setHeldArtifactId(actor.heldArtifactId);
-      const st = shared.state;
       const { isMeshVisible, isFirstPerson, isLocked, cameraMode, metabolicByPeer } = st;
-      const isSelf = actor.id === town.self.id;
       const isSelfFp = cameraMode === '1p' || isFirstPerson;
       const isOverview = cameraMode === 'overview' || st.viewMode === 'observer';
       const strain01 = shared.haulStrainByPeer.get(actor.ownerPeerId);
@@ -403,7 +410,10 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
         haulAnim = shared.haulAnim;
       }
       // 俯瞰与第一人称均隐藏自身整个角色根组（含光环、皇冠、阴影、头饰），避免近裁剪穿模
-      group.visible = !town.isHidden(actor.ownerPeerId) && !(isSelf && (isOverview || isSelfFp));
+      const visibility = resolveActorVisibility({
+        isSelf, isFirstPerson: isSelfFp, isOverview, hidden: town.isHidden(actor.ownerPeerId), hasRig: !!cur.mbtiRig,
+      });
+      group.visible = visibility.rootVisible;
       if (!group.visible) return;
       // v2.1 代谢视觉反馈：观测模式下微弱公民轻度缩放提示边缘态，共鸣态呈现光环
       const tier = metabolicByPeer[actor.ownerPeerId]?.tier;
@@ -424,8 +434,8 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
       }
       const dist = Math.hypot(actor.pos.x - town.self.pos.x, actor.pos.z - town.self.pos.z);
       const isShown = !isSelf || !isSelfFp;
-      torsoGroup.visible = isShown && !rig;
-      if (rig) rig.root.visible = isShown;
+      torsoGroup.visible = visibility.torsoVisible;
+      if (rig) rig.root.visible = visibility.rigVisible;
       if (sos.current) {
         const down = actor.vitalState === 'downed' || actor.hp === 0 || actor.pose === 'down';
         sos.current.visible = down;
@@ -469,7 +479,7 @@ export const ActorMesh = memo(({ id }: { id: string }) => {
     };
   }, [id, town]);
 
-  if (!wantNear) return null;
+  if (!shouldMountActorMesh(wantNear, selfShown)) return null;
   return (
     <group ref={root}>
       {mbtiRig && <primitive object={mbtiRig.root} />}

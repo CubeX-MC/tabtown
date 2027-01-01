@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { mushroomCap } from './flora';
 import { box, cone, cylinder, gable, paint } from './geometry';
 import type { LayoutItem } from './layout';
-import { DOOR_HEIGHT, doorHalf, furnitureSlabs, roomSeats, wallSlabs, WALL_M, type RoomKind, type Slab } from './rooms';
+import { DOOR_HEIGHT, doorHalf, furnitureSlabs, roomStoolSeats, wallSlabs, WALL_M, type RoomKind, type Slab } from './rooms';
 
 const TIMBER = '#9b7f6b';
 const FLOOR = '#c9a783';
@@ -126,7 +126,7 @@ const shelf = (slab: Slab, height: number): THREE.BufferGeometry[] => {
     })).flat(),
   ];
 };
-const stools = (kind: RoomKind, size: LayoutItem['size']) => roomSeats(kind, size).filter((s) => s.y === 0.45)
+const stools = (kind: RoomKind, size: LayoutItem['size']) => roomStoolSeats(kind, size)
   .flatMap(({ x, z }) => [cylinder(0.24, 0.24, 0.08, 9, '#c9955f', { at: [x, 0.41, z] }), cylinder(0.07, 0.13, 0.38, 6, TIMBER, { at: [x, 0.19, z] })]);
 const table = (slab: Slab) => [
   block({ ...slab, hx: slab.hx + 0.06, hz: slab.hz + 0.06 }, 0.74, 0.82, '#c9955f'),
