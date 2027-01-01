@@ -572,41 +572,121 @@ export const buildArtifactMenu = (
 };
 
 const PLANNING_EXCLUDED_KINDS: ReadonlySet<AffordanceKind> = new Set<AffordanceKind>([
-  'station_insert', 'station_take', 'gramophone_insert', 'gramophone_eject',
-  'gramophone_toggle', 'shelf_insert', 'shelf_take', 'toggle_lamp', 'wish_fountain',
-  'play_piano', 'mutate_artifact', 'start_haul', 'sit',
+  'station_insert', 'station_take', 'gramophone_eject', 'start_haul',
 ]);
 
-/** Planning phase: only high-level choices + capability-tag advertisements for far landmarks. */
+/** Planning menu layers: urgent → coop → talk → local. Landmarks and others are layered separately. */
+const PLANNING_LAYERS: Record<'urgent' | 'coop' | 'talk' | 'local', readonly AffordanceKind[]> = {
+  urgent: ['revive_actor', 'consume_item'],
+  coop: ['finish_haul', 'assist_haul', 'repair_artifact'],
+  talk: ['reply', 'greet'],
+  local: [
+    'gramophone_insert', 'gramophone_toggle', 'shelf_insert', 'shelf_take',
+    'toggle_lamp', 'play_piano', 'wish_fountain', 'sit',
+  ],
+};
+const PLANNING_HEAD_KINDS: ReadonlySet<AffordanceKind> = new Set<AffordanceKind>([
+  ...PLANNING_LAYERS.urgent, ...PLANNING_LAYERS.coop, ...PLANNING_LAYERS.talk,
+]);
+const PLANNING_LOCAL_KINDS: ReadonlySet<AffordanceKind> = new Set<AffordanceKind>(PLANNING_LAYERS.local);
+
+const compareArtifactIds = (l: string, r: string): number => (l < r ? -1 : l > r ? 1 : 0);
+const byDistanceThenId = <T extends { dist: number; artifactId: string }>(l: T, r: T): number =>
+  l.dist - r.dist || compareArtifactIds(l.artifactId, r.artifactId);
+
+/**
+ * Artifact lookup used by planning-aware object actions. Legacy mode keeps the exact
+ * original `.find` semantics; planning mode skips dismantled/out-of-reach objects and
+ * picks the nearest by `(dist, artifactId)` so input order never leaks into the menu.
+ */
+const pickArtifact = (
+  me: Pick<AffordancePerception, 'artifacts'>,
+  kind: AffordanceKind,
+  planning: boolean,
+  predicate: (a: AffordanceArtifact) => boolean,
+  maxDist: number,
+): AffordanceArtifact | undefined => {
+  const artifacts = me.artifacts ?? [];
+  if (!planning) return artifacts.find((a) => predicate(a) && a.dist <= maxDist);
+  return artifacts
+    .filter((a) => predicate(a) && !a.dismantled && a.dist <= maxDist
+      && a.dist <= Math.min(resolveInteractionRadius(a), reachFor(kind)))
+    .sort(byDistanceThenId)[0];
+};
+
+const isPlainPublicArtifact = (a: AffordanceArtifact): boolean =>
+  a.accessRule === 'public' && (a.traits?.length ?? 0) === 0 && artifactAffordanceTags(a).length === 0;
+
+const planningApproachOptions = (
+  me: Pick<AffordancePerception, 'artifacts' | 'pos'>,
+  labels: AffordanceLabels,
+): Omit<CoreAffordanceOption, 'index'>[] => {
+  const candidates = (me.artifacts ?? [])
+    .map((a) => ({ a, tags: artifactAffordanceTags(a) }))
+    .filter(({ a, tags }) => !a.dismantled && tags.length > 0 && !isWithinInteractionRadius(a, me.pos))
+    .sort((l, r) => byDistanceThenId(l.a, r.a));
+  return candidates.map(({ a, tags }) => {
+    const costM = Math.max(0, Math.round((a.dist - resolveInteractionRadius(a)) * 10) / 10);
+    return {
+      kind: 'approach_artifact' as const,
+      label: labels.approachArtifact(escapeUntrustedWorldText(a.name, 24), tags, costM),
+      artifact: a,
+      targetId: a.artifactId,
+      targetName: a.name,
+      tags,
+      x: a.x,
+      z: a.z,
+      cost: `${costM}m`,
+      yield: tags.join(' / '),
+    };
+  });
+};
+
+const planningLayerOptions = (
+  legacy: readonly Omit<CoreAffordanceOption, 'index'>[],
+  kinds: readonly AffordanceKind[],
+): Omit<CoreAffordanceOption, 'index'>[] =>
+  kinds.flatMap((kind) => legacy.filter((o) => o.kind === kind));
+
+const planningOtherOptions = (
+  legacy: readonly Omit<CoreAffordanceOption, 'index'>[],
+): Omit<CoreAffordanceOption, 'index'>[] => {
+  const rest = legacy.filter((o) =>
+    !PLANNING_EXCLUDED_KINDS.has(o.kind)
+    && !PLANNING_HEAD_KINDS.has(o.kind)
+    && !PLANNING_LOCAL_KINDS.has(o.kind)
+    && o.kind !== 'approach_artifact'
+    && o.kind !== 'mutate_artifact'
+    && o.kind !== 'wander');
+  const mutate = legacy.find((o) => o.kind === 'mutate_artifact');
+  return mutate ? [...rest, mutate] : rest;
+};
+
+/** Planning phase: six fixed layers + trailing wander exit, numbered contiguously from 0. */
 const buildPlanningList = (
   me: AffordancePerception,
   legacy: readonly Omit<CoreAffordanceOption, 'index'>[],
-  extras: readonly Omit<CoreAffordanceOption, 'index'>[],
   labels: AffordanceLabels,
 ): CoreAffordanceOption[] => {
-  const approaches: Omit<CoreAffordanceOption, 'index'>[] = (me.artifacts ?? [])
-    .filter((a) => !a.dismantled && !isWithinInteractionRadius(a, me.pos))
-    .map((a) => ({ a, tags: artifactAffordanceTags(a) }))
-    .filter((e) => e.tags.length > 0)
-    .sort((l, r) => l.a.dist - r.a.dist)
-    .slice(0, 5)
-    .map(({ a, tags }) => {
-      const costM = Math.max(0, Math.round((a.dist - resolveInteractionRadius(a)) * 10) / 10);
-      return {
-        kind: 'approach_artifact' as const,
-        label: labels.approachArtifact(escapeUntrustedWorldText(a.name, 24), tags, costM),
-        artifact: a,
-        targetId: a.artifactId,
-        targetName: a.name,
-        tags,
-        x: a.x,
-        z: a.z,
-        cost: `${costM}m`,
-        yield: tags.join(' / '),
-      };
-    });
-  const rest = [...legacy, ...extras].filter((o) => !PLANNING_EXCLUDED_KINDS.has(o.kind) && o.kind !== 'approach_artifact');
-  return [...approaches, ...rest].slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
+  const head = [
+    ...planningLayerOptions(legacy, PLANNING_LAYERS.urgent),
+    ...planningLayerOptions(legacy, PLANNING_LAYERS.coop),
+    ...planningLayerOptions(legacy, PLANNING_LAYERS.talk),
+  ];
+  const localOptions = planningLayerOptions(legacy, PLANNING_LAYERS.local);
+  const approachOptions = planningApproachOptions(me, labels);
+  const others = planningOtherOptions(legacy);
+  const exit = legacy.find((o) => o.kind === 'wander');
+  const EXIT = 1;
+  const room = MAX_AFFORDANCES - head.length - EXIT;
+  const local = localOptions.slice(0, Math.max(0, Math.min(2, room)));
+  const afterLocal = Math.max(0, room - local.length);
+  const reservedOther = Math.min(2, others.length, Math.max(0, afterLocal - 1));
+  const approaches = approachOptions.slice(0, Math.max(0, Math.min(5, afterLocal - reservedOther)));
+  const rest = others.slice(0, Math.max(0, afterLocal - approaches.length));
+  const menu = [...head, ...local, ...approaches, ...rest];
+  if (room >= 1 && exit) menu.push(exit);
+  return menu.slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
 
 const near = (me: Pick<AffordancePerception, 'pos'>, p: { x: number; z: number }, radius: number) =>
@@ -729,9 +809,11 @@ export const buildCoreAffordances = (
   const byCrowding = <T extends { x: number; z: number }>(items: readonly T[] = []) =>
     [...items].sort((a, b) => crowdPenalty(a, me.nearby) - crowdPenalty(b, me.nearby));
   me = { ...me, crops: byCrowding(me.crops), artifacts: byCrowding(me.artifacts), fauna: byCrowding(me.fauna) };
+  const planning = opts.planning === true;
+  const collectLimit = planning ? 32 : MAX_AFFORDANCES;
   const push = (opt: Omit<CoreAffordanceOption, 'index'>) => {
     if (headless && HEADLESS_UNSUPPORTED_AFFORDANCES.has(opt.kind)) return;
-    if (list.length < MAX_AFFORDANCES) list.push(opt);
+    if (list.length < collectLimit) list.push(opt);
   };
   const packSlots = me.packSlots ?? [];
   const pack = packSlots.length ? packSlots.map(slot => slot.itemId) : me.pack ?? [];
@@ -809,7 +891,10 @@ export const buildCoreAffordances = (
 
   // 4. Lost Media & Gramophone interactions
   const discSlot = packSlots.find((s) => s.itemId === 'disc_relic' && s.kind === 'midi');
-  const gramophone = (me.artifacts ?? []).find((a) => (a.catalogId === 'gramophone' || a.stationSummary?.startsWith('Gramophone')) && a.dist <= 14);
+  const gramophone = pickArtifact(
+    me, discSlot ? 'gramophone_insert' : 'gramophone_toggle', planning,
+    (a) => a.catalogId === 'gramophone' || (a.stationSummary?.startsWith('Gramophone') ?? false), 14,
+  );
   if (gramophone) {
     const isEmpty = !gramophone.relic && (gramophone.stationSummary?.includes('[empty]') ?? false);
     if (isEmpty && discSlot) {
@@ -824,7 +909,10 @@ export const buildCoreAffordances = (
     push({ kind: 'restore_relic', label: `Wipe dust / restore faded relic "${escapeUntrustedWorldText(fadedRelic.title, 24)}"`, relicId: fadedRelic.id, x: fadedRelic.x, z: fadedRelic.z });
   }
   const relicSlot = packSlots.find((s) => (s.itemId === 'book_relic' || s.itemId === 'floppy_relic' || s.itemId === 'disc_relic') && !!s.relicId);
-  const shelf = (me.artifacts ?? []).find((a) => (a.catalogId === 'bookshelf' || a.catalogId === 'lectern') && a.dist <= 12);
+  const shelf = pickArtifact(
+    me, relicSlot ? 'shelf_insert' : 'shelf_take', planning,
+    (a) => a.catalogId === 'bookshelf' || a.catalogId === 'lectern', 12,
+  );
   if (shelf && relicSlot) {
     push({ kind: 'shelf_insert', label: `Shelve "${escapeUntrustedWorldText(relicSlot.relicTitle ?? 'relic', 24)}" on ${shelf.catalogId}`, artifact: shelf, slotIndex: relicSlot.slotIndex });
   } else if (shelf && shelf.relic) {
@@ -866,13 +954,13 @@ export const buildCoreAffordances = (
   }
 
   // 6. Tactile unified props (lamp, fountain, piano, bench)
-  const lamp = (me.artifacts ?? []).find((a) => a.propKind === 'lamp' && a.dist <= 12);
+  const lamp = pickArtifact(me, 'toggle_lamp', planning, (a) => a.propKind === 'lamp', 12);
   if (lamp) push({ kind: 'toggle_lamp', label: `${lamp.lit === false ? 'Light' : 'Dim'} street lamp`, artifact: lamp });
-  const fountain = (me.artifacts ?? []).find((a) => a.propKind === 'fountain' && a.dist <= 12);
+  const fountain = pickArtifact(me, 'wish_fountain', planning, (a) => a.propKind === 'fountain', 12);
   if (fountain) push({ kind: 'wish_fountain', label: 'Make a wish at the fountain', artifact: fountain });
-  const piano = (me.artifacts ?? []).find((a) => a.catalogId === 'upright_piano' && a.dist <= 12);
+  const piano = pickArtifact(me, 'play_piano', planning, (a) => a.catalogId === 'upright_piano', 12);
   if (piano) push({ kind: 'play_piano', label: 'Play a short melody on the piano', artifact: piano });
-  const benchArt = (me.artifacts ?? []).find((a) => a.propKind === 'bench' && !a.occupied && a.dist <= 10);
+  const benchArt = pickArtifact(me, 'sit', planning, (a) => a.propKind === 'bench' && !a.occupied, 10);
   if (benchArt) push({ kind: 'sit', label: 'Sit on the nearby bench', artifact: benchArt });
 
   // 7. Civic / creative / social options
@@ -882,7 +970,9 @@ export const buildCoreAffordances = (
   const blueprint = me.blueprints?.find((b) => b.chunk === me.chunk);
   if (blueprint) push({ kind: 'join_ritual', label: labels.joinRitual(blueprint.name), blueprint });
 
-  const publicArtifact = pickSmallvilleArtifact(me) ?? me.artifacts?.find((a) => a.accessRule === 'public' && a.dist <= 6);
+  const publicArtifact = planning
+    ? pickArtifact(me, 'mutate_artifact', true, isPlainPublicArtifact, 6)
+    : pickSmallvilleArtifact(me) ?? me.artifacts?.find((a) => a.accessRule === 'public' && a.dist <= 6);
   if (publicArtifact) {
     push({
       kind: 'mutate_artifact',
@@ -935,7 +1025,7 @@ export const buildCoreAffordances = (
     if (bench) push({ kind: 'sit', label: labels.sitBench });
   }
   if (!list.some(o => o.kind === 'wander')) push({ kind: 'wander', label: labels.wander });
-  if (opts.planning) return buildPlanningList(me, list, [], labels);
+  if (planning) return buildPlanningList(me, list, labels);
   return list.slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
 
