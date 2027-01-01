@@ -785,6 +785,8 @@ export const OUTPUT_CLAIM_WINDOW_MS = 300;
 export interface OutputClaimCoordinatorOptions {
   selfActorId: PeerId;
   windowMs?: number;
+  /** Re-read the latest artifact before redeeming; `undefined` means it no longer exists. */
+  currentArtifact?: (artifactId: string) => SemanticArtifact | undefined;
   /**
    * Durable idempotency keys restored from storage after a browser refresh / Daemon restart.
    * A batch already in this list is never granted again even if a stale snapshot still shows it.
@@ -881,12 +883,29 @@ export const createOutputClaimCoordinator = (opts: OutputClaimCoordinatorOptions
   };
 
   const tryRedeem = (artifactId: string): boolean => {
-    const artifact = latestByArtifact.get(artifactId);
-    if (!artifact) return false;
+    const cached = latestByArtifact.get(artifactId);
+    const artifact = opts.currentArtifact ? opts.currentArtifact(artifactId) : cached;
+    if (!artifact) {
+      const stale = cached ? claimableOutputOf(cached, opts.now()) : null;
+      if (cached && stale && !redeemed.has(stale.batchId)) reportLost(cached, stale.batchId, null);
+      return false;
+    }
+    latestByArtifact.set(artifactId, artifact);
     const claimable = claimableOutputOf(artifact, opts.now());
-    if (!claimable || redeemed.has(claimable.batchId)) return false;
+    const previous = cached ? claimableOutputOf(cached, opts.now()) : null;
+    if (!claimable) {
+      if (previous && !redeemed.has(previous.batchId)) reportLost(artifact, previous.batchId, null);
+      return false;
+    }
+    if (redeemed.has(claimable.batchId)) return false;
+    if (previous && previous.batchId !== claimable.batchId && !redeemed.has(previous.batchId)) {
+      reportLost(artifact, previous.batchId, null);
+    }
     const winner = outputClaimWinnerFor(artifact, claimable.batchId);
-    if (!winner || winner.claimedBy !== opts.selfActorId) return false;
+    if (!winner || winner.claimedBy !== opts.selfActorId) {
+      reportLost(artifact, claimable.batchId, winner ?? null);
+      return false;
+    }
     let ok = false;
     try {
       ok = opts.onRedeem(artifact, claimable.batchId, winner, { itemId: claimable.itemId, qty: claimable.qty });

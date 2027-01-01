@@ -266,6 +266,7 @@ import { PIANO_HEAR_RANGE_M, DISTRESS_HEAR_RANGE_M, CROUCH_STEALTH_RANGE_M, CHAT
 import { summarizeStationForAgents } from '../../packages/core/src/protocol/stations';
 import { emptyInventory, BACKPACK_SLOTS, type ActorInventory } from '../../packages/core/src/protocol/items';
 import { claimableOutputOf, createOutputClaimCoordinator, OUTPUT_CLAIM_WINDOW_MS, type OutputClaimCoordinator } from '../../packages/core/src/protocol/production';
+import { outputClaimWinnerFor } from '../../packages/core/src/protocol/artifactClaims';
 import { artifactMutatePayload } from '../../packages/core/src/protocol/artifactMutate';
 import { homeChunkOf } from '../../packages/core/src/protocol/artifactSync';
 import { canonicalBuildingRotOf, encodeBuildingRot } from '../../packages/core/src/protocol/townWorldSeeds';
@@ -1281,32 +1282,43 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     }
   });
 
-  const ejectRelics = (artifact: SemanticArtifact, relicsToDrop: ReturnType<typeof slottedRelicsOf>) => {
+  /** Pure loose-relic artifact builder: unique id per drop so a tombstone never hides a later drop. */
+  const buildLooseRelic = (artifact: SemanticArtifact, relic: ReturnType<typeof slottedRelicsOf>[number], index: number): SemanticArtifact => {
     const base = artifact.pos ?? self.pos;
-    relicsToDrop.forEach((relic, index) => {
-      const loose: SemanticArtifact = {
-        artifactId: `eject_${relic.id}_${index}`.slice(0, 64),
-        name: relic.title.slice(0, 32),
-        catalogId: 'media_relic',
-        parentKind: 'chunk_ground',
-        parentId: chunkOfArtifact(artifact),
-        pos: { x: base.x + 0.6 + index * 0.4, y: 0, z: base.z + 0.4 },
-        creatorPeerId: peerId,
-        holderPeerId: peerId,
-        stateText: relic.title.slice(0, 120),
-        accessRule: 'public',
-        portable: true,
-        createdAt: Date.now(),
-        lastMutatedAt: Date.now(),
-        lastWitnessedAt: Date.now(),
-        recentWitnesses: [],
-        historyTail: [],
-        relic: { ...relic, x: base.x + 0.6, z: base.z + 0.4 },
-      };
-      if (!world.putArtifact(homeChunkOf(loose), loose)) return;
-      if (loose.relic!.authorId === peerId) world.putRelic(chunkOfArtifact(artifact), loose.relic!);
-      else peerRelics.set(loose.relic!.id, loose.relic!);
-    });
+    return {
+      artifactId: `eject_${relic.id.slice(0, 36)}_${newSharedOpId()}`.slice(0, 64),
+      name: relic.title.slice(0, 32),
+      catalogId: 'media_relic',
+      parentKind: 'chunk_ground',
+      parentId: chunkOfArtifact(artifact),
+      pos: { x: base.x + 0.6 + index * 0.4, y: 0, z: base.z + 0.4 },
+      creatorPeerId: peerId,
+      holderPeerId: peerId,
+      stateText: relic.title.slice(0, 120),
+      accessRule: 'public',
+      portable: true,
+      createdAt: Date.now(),
+      lastMutatedAt: Date.now(),
+      lastWitnessedAt: Date.now(),
+      recentWitnesses: [],
+      historyTail: [],
+      relic: { ...relic, x: base.x + 0.6, z: base.z + 0.4 },
+    };
+  };
+  const commitLooseRelic = (loose: SemanticArtifact): boolean => world.putArtifact(homeChunkOf(loose), loose);
+  const registerLooseRelic = (artifact: SemanticArtifact, loose: SemanticArtifact): void => {
+    if (!loose.relic) return;
+    if (loose.relic.authorId === peerId) world.putRelic(chunkOfArtifact(artifact), loose.relic);
+    else peerRelics.set(loose.relic.id, loose.relic);
+  };
+  const writeLooseRelic = (artifact: SemanticArtifact, relic: ReturnType<typeof slottedRelicsOf>[number], index: number): boolean => {
+    const loose = buildLooseRelic(artifact, relic, index);
+    if (!commitLooseRelic(loose)) return false;
+    registerLooseRelic(artifact, loose);
+    return true;
+  };
+  const ejectRelics = (artifact: SemanticArtifact, relicsToDrop: ReturnType<typeof slottedRelicsOf>) => {
+    relicsToDrop.forEach((relic, index) => { writeLooseRelic(artifact, relic, index); });
   };
 
   /** Portal anchors live in Yjs `portals`; every dismantle/deplete path funnels through here. */
@@ -1384,9 +1396,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (!repaired.ok) return t('材料不够');
     const nextInv = consumeItemCount(useTownStore.getState().inventory, itemId as never, 1);
     if (!nextInv) return t('材料不够');
-    if (!world.putArtifact(chunkOfArtifact(artifact), repaired.artifact)) return artifactWriteErrorText();
-    patchTown({ inventory: nextInv });
-    syncSelfHeld();
+    if (!transferWithWorld(self, nextInv, () => world.putArtifact(chunkOfArtifact(artifact), repaired.artifact))) {
+      return artifactWriteErrorText();
+    }
     haulYjsWrites += 1;
     broadcast({ type: 'repair_artifact', artifactId, itemId, chunk: chunkOfArtifact(artifact) });
     syncWorldView();
@@ -3295,6 +3307,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       residentInventories.set(actor.id, inv);
     }
   };
+  /** Actor backpack and world change together: restore the backpack when the sync world write is refused. */
+  const transferWithWorld = (actor: ActorRuntime, next: ActorInventory, write: () => boolean): boolean => {
+    const before = inventoryOfActor(actor);
+    setInventoryOfActor(actor, next);
+    if (write()) return true;
+    setInventoryOfActor(actor, before);
+    return false;
+  };
 
   // ---------- P1.2 Claim-by-Receipt: exclusive output redemption ----------
   // Durable idempotency keys (room-scoped) so a page refresh after redeeming can never grant twice.
@@ -3336,6 +3356,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         now: () => Date.now(),
         setTimer: (fn, ms) => setTimeout(fn, ms),
         clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
+        currentArtifact: (artifactId) => {
+          world.flushView();
+          return artifactOf(artifactId);
+        },
         onRedeem: (artifact, batchId, _winner, output) => redeemOutputBatchForActor(actor, artifact, batchId, output),
         // P1-9：结果落地时告诉玩家是被谁抢先了（只对真人自己的领取提示）。
         onClaimLost: (artifact, _batchId, winner) => {
@@ -3375,8 +3399,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (fits.remainder > 0 || fits.slotIndex < 0) {
       return { error: describeCommandError({ code: 'LOCKED_PRECONDITION', reason: 'backpack_full' }, t('领取')), pending: false };
     }
-    if (!world.putArtifactClaim(chunk, artifact, claimable.batchId, signerFor(actor.ownerPeerId), now)) {
-      return { error: describeCommandError({ code: 'LOCKED_PRECONDITION', reason: 'claim_rejected' }, t('领取')), pending: false };
+    if (!world.putArtifactClaim(chunk, artifact, claimable.batchId, signerFor(actor.ownerPeerId), now, { reuseExisting: true })) {
+      return { error: artifactWriteErrorText(), pending: false };
     }
     world.flushView();
     syncWorldView();
@@ -3401,6 +3425,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     output?: { itemId: ItemId; qty: number },
   ): boolean => {
     const current = artifactOf(artifact.artifactId) ?? artifact;
+    if (outputClaimWinnerFor(current, batchId)?.claimedBy !== actor.ownerPeerId) return false;
     const chunk = chunkOfArtifact(current);
     const redemption = redeemOutputClaim({
       artifact: current,
@@ -3413,8 +3438,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       copy: browserArtifactCopy(),
     });
     if (!redemption) return false;
-    if (!world.putArtifact(chunk, redemption.artifact, signerFor(actor.ownerPeerId))) return false;
-    setInventoryOfActor(actor, redemption.inventory);
+    if (!transferWithWorld(actor, redemption.inventory, () => world.putArtifact(chunk, redemption.artifact, signerFor(actor.ownerPeerId)))) {
+      return false;
+    }
     world.pruneArtifactClaims(chunk, current.artifactId);
     broadcast(redemption.event);
     if (actor.id === self.id) {
@@ -3433,10 +3459,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     try {
       const localActors = [self, ...[...actors.values()].filter((a) => isOwnPeer(a.ownerPeerId))];
       for (const artifact of artifacts) {
-        if (!artifact.claimWinners?.length) continue;
+        const hasPending = localActors.some((actor) => outputClaimCoordinators.get(actor.id)?.pendingBatchId(artifact.artifactId) != null);
+        if (!artifact.claimWinners?.length && !hasPending) continue;
         const merged = withResolvedPhysics(artifact);
         for (const actor of localActors) {
-          if (!outputClaimCoordinators.has(actor.id) && !artifact.claimWinners.some((w) => w.claimedBy === actor.ownerPeerId)) continue;
+          if (!outputClaimCoordinators.has(actor.id) && !artifact.claimWinners?.some((w) => w.claimedBy === actor.ownerPeerId)) continue;
           outputClaimCoordinatorFor(actor).observe(merged);
         }
       }
@@ -3459,17 +3486,19 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     copy: browserArtifactCopy(),
     ...extra,
   });
+  type CommitResult = { ok: true; artifact: SemanticArtifact } | { ok: false; error: string };
   /** Persist a core-applied production/trait outcome and announce it to peers. */
   const commitActorCommandOutcome = (
     actor: ActorRuntime,
     artifact: SemanticArtifact,
     outcome: WorldCommandOutcome,
     opts: { notify?: boolean; silent?: boolean; attachedClaim?: SignedClaim } = {},
-  ): SemanticArtifact => {
+  ): CommitResult => {
     const reference = outcome.artifact ?? artifact;
     const chunk = chunkOfArtifact(artifact);
-    if (!world.putArtifact(chunk, reference, signerFor(actor.ownerPeerId), opts.attachedClaim)) return artifact;
-    if (outcome.inventory) setInventoryOfActor(actor, outcome.inventory);
+    const write = () => world.putArtifact(chunk, reference, signerFor(actor.ownerPeerId), opts.attachedClaim);
+    const written = outcome.inventory ? transferWithWorld(actor, outcome.inventory, write) : write();
+    if (!written) return { ok: false, error: artifactWriteErrorText() };
     if (actor.id === self.id) {
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === reference.artifactId ? reference : a)) }));
     }
@@ -3480,7 +3509,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       }));
     }
     if (!opts.silent) syncWorldView();
-    return reference;
+    return { ok: true, artifact: reference };
   };
   /** Validate a self-issued trait verb through the ONE WorldCommand pipeline. */
   const validateSelfTraitAction = (
@@ -3646,8 +3675,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (!repaired.ok) return repaired.error;
         const nextInv = consumeItemCount(inventoryOfActor(actor), action.itemId as never, 1);
         if (!nextInv) return 'missing_item';
-        if (!world.putArtifact(chunkOfArtifact(art), repaired.artifact, signerFor(actor.ownerPeerId))) return artifactWriteErrorText('write_rejected');
-        setInventoryOfActor(actor, nextInv);
+        if (!transferWithWorld(actor, nextInv, () => world.putArtifact(chunkOfArtifact(art), repaired.artifact, signerFor(actor.ownerPeerId)))) {
+          return artifactWriteErrorText('write_rejected');
+        }
         broadcast({ type: 'repair_artifact', artifactId: action.artifactId, itemId: action.itemId, chunk: chunkOfArtifact(art) });
         syncWorldView();
         return null;
@@ -3669,7 +3699,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         const outcome = executeWorldCommand(worldCommandSnapshot(), ctx, command, browserEntryFor(actor));
         if (!outcome.ok) return describeCommandError(outcome, t('操作'));
         if (!outcome.applied || !outcome.artifact) return null;
-        commitActorCommandOutcome(actor, target, outcome);
+        const committed = commitActorCommandOutcome(actor, target, outcome);
+        if (!committed.ok) return committed.error;
         if (command.action === 'play_piano') {
           emitSound('piano', target.artifactId, target.pos ?? actor.pos, PIANO_HEAR_RANGE_M, String(outcome.detail?.phrase ?? 'C4 E4 G4 C5').slice(0, 48));
         }
@@ -3730,7 +3761,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (!outcome.ok) return describeCommandError(outcome, t('操作'));
         if (outcome.applied && outcome.artifact) {
           const attachedClaim = artifact.accessRule === 'claim_gated' ? exchange.claimFrom(artifact.gateIssuerPeerId) : undefined;
-          commitActorCommandOutcome(actor, artifact, outcome, { attachedClaim });
+          const committed = commitActorCommandOutcome(actor, artifact, outcome, { attachedClaim });
+          if (!committed.ok) return committed.error;
           if (actor.id === self.id) syncSelfHeld();
         }
         // Read-only successes (e.g. read_sign) change nothing in the world but still carry the
@@ -4455,6 +4487,20 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     for (const pt of points) setWaypoint(pt.id, pt.x, pt.z);
     if (points.length) broadcast({ type: 'animal_waypoints', chunk, ts: now, shepherdPeerId: peerId, points });
   }, WAYPOINT_INTERVAL_MS));
+
+  const parseGramophoneDiscMedia = async (disc: MediaRelicMeta): Promise<{ ok: true; durationSec: number } | { ok: false; error: string }> => {
+    if (!disc.cid) return { ok: false, error: t('当前无在线做种节点，无法读取唱片音频') };
+    const bytes = (await defaultMediaBlobStore.get(disc.cid)) ?? await mediaTransfer.requestBlob(disc.cid, 1_500);
+    if (!bytes) return { ok: false, error: t('当前无在线做种节点，无法读取唱片音频') };
+    const parsed = parseSmfMidiSafe(bytes);
+    if (parsed.error || parsed.notes.length === 0 || parsed.totalDurationSec <= 0) {
+      return { ok: false, error: t('无法解析此 MIDI 文件（未检测到有效音符）') };
+    }
+    return { ok: true, durationSec: Math.max(1, Math.min(600, parsed.totalDurationSec)) };
+  };
+  const gramophoneChangedMessage = (): string => t('唱片或留声机已变化，请重试');
+  const sameRelicIdentity = (a: MediaRelicMeta | null | undefined, b: MediaRelicMeta): boolean =>
+    !!a && a.id === b.id && a.cid === b.cid;
 
   const client = {
     peerId,
@@ -5186,9 +5232,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (!nextInv) return t('背包里没有这个');
       const next = { ...settled, station: { kind: 'smelter' as const, smelter: put.state }, lastMutatedAt: Date.now(), lastActionVerb: 'load' };
       const home = homeChunkOf(next);
-      if (!world.putArtifact(home, next)) return artifactWriteErrorText();
-      patchTown((st) => ({ inventory: nextInv, artifacts: st.artifacts.map((a) => (a.artifactId === artifactId ? next : a)) }));
-      syncSelfHeld();
+      if (!transferWithWorld(self, nextInv, () => world.putArtifact(home, next))) return artifactWriteErrorText();
+      patchTown((st) => ({ artifacts: st.artifacts.map((a) => (a.artifactId === artifactId ? next : a)) }));
       broadcast({ type: 'station_insert', actorId: self.id, artifactId, slot, itemId: itemId as never, qty, chunk: home });
       return null;
     },
@@ -5203,7 +5248,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (!outcome.ok) return outcome.reason ?? outcome.code ?? 'command_rejected';
       if (!outcome.applied || !outcome.artifact) return null;
       const attachedClaim = artifact.accessRule === 'claim_gated' ? exchange.claimFrom(artifact.gateIssuerPeerId) : undefined;
-      commitActorCommandOutcome(self, artifact, outcome, { attachedClaim });
+      const committed = commitActorCommandOutcome(self, artifact, outcome, { attachedClaim });
+      if (!committed.ok) return committed.error;
       syncSelfHeld();
       return null;
     },
@@ -5225,9 +5271,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (added.remainder > 0) return t('背包已满');
       const next = { ...settled, station: { kind: 'smelter' as const, smelter: took.state }, lastMutatedAt: Date.now(), lastActionVerb: 'take' };
       const home = homeChunkOf(next);
-      if (!world.putArtifact(home, next)) return artifactWriteErrorText();
-      patchTown((st) => ({ inventory: added.inventory, artifacts: st.artifacts.map((a) => (a.artifactId === artifactId ? next : a)) }));
-      syncSelfHeld();
+      if (!transferWithWorld(self, added.inventory, () => world.putArtifact(home, next))) return artifactWriteErrorText();
+      patchTown((st) => ({ artifacts: st.artifacts.map((a) => (a.artifactId === artifactId ? next : a)) }));
       broadcast({ type: 'station_take', actorId: self.id, artifactId, slot, chunk: home });
       return null;
     },
@@ -5441,7 +5486,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const now = Date.now();
       const relic: MediaRelicMeta = { ...slot.relic, chunkKey: chunk, x: px, z: pz };
       const art: SemanticArtifact = {
-        artifactId: `relic_${relic.id}`.slice(0, 64),
+        artifactId: `relic_${relic.id.slice(0, 36)}_${newSharedOpId()}`.slice(0, 64),
         name: relic.title.slice(0, 32),
         catalogId: 'media_relic',
         parentKind: 'chunk_ground',
@@ -5462,11 +5507,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       };
       const removed = removeSlotFromInventory(inv, slotIndex, 1);
       if (!removed.ok) return t('取出失败');
-      if (!world.putArtifact(homeChunkOf(art), art)) return artifactWriteErrorText();
-      patchTown((s) => ({
-        inventory: removed.inventory,
-        artifacts: [...s.artifacts.filter((a) => a.artifactId !== art.artifactId), art],
-      }));
+      if (!transferWithWorld(self, removed.inventory, () => world.putArtifact(homeChunkOf(art), art))) return artifactWriteErrorText();
+      patchTown((s) => ({ artifacts: [...s.artifacts.filter((a) => a.artifactId !== art.artifactId), art] }));
       if (relic.authorId === peerId) world.putRelic(chunk, relic);
       else peerRelics.set(relic.id, relic);
       for (const link of transport.links()) {
@@ -5493,8 +5535,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         lastMutatedAt: Date.now(),
         physics: { ...resolveArtifactPhysics(art), durability: 0 },
       };
-      if (!world.putArtifact(homeChunkOf(art), gone)) return artifactWriteErrorText();
-      patchTown({ inventory: added.inventory });
+      if (!transferWithWorld(self, added.inventory, () => world.putArtifact(homeChunkOf(art), gone))) return artifactWriteErrorText();
       patchTown((s) => ({ artifacts: s.artifacts.filter((a) => a.artifactId !== artifactId) }));
       for (const link of transport.links()) {
         transport.send(link, { type: 'pickup_relic_artifact', artifactId, chunk: aoi.current() });
@@ -5516,34 +5557,35 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         return t('留声机只能放入黑胶唱片');
       }
       const disc = slot.relic;
-      if (!disc.cid) return t('当前无在线做种节点，无法读取唱片音频');
-      const bytes = (await defaultMediaBlobStore.get(disc.cid)) ?? await mediaTransfer.requestBlob(disc.cid, 1_500);
-      if (!bytes) return t('当前无在线做种节点，无法读取唱片音频');
-      const parsed = parseSmfMidiSafe(bytes);
-      if (parsed.error || parsed.notes.length === 0 || parsed.totalDurationSec <= 0) {
-        return t('无法解析此 MIDI 文件（未检测到有效音符）');
-      }
-      const durationSec = Math.max(1, parsed.totalDurationSec);
+      const machineDiscId: string | null = null;
+      const media = await parseGramophoneDiscMedia(disc);
+      if (!media.ok) return media.error;
+      // Everything below is synchronous: revalidate and compare the exact snapshot captured before the await.
+      const again = validateSelfTraitAction(artifactId, 'gramophone_insert', { slotIndex });
+      if (!again.ok) return describeCommandError(again, t('放唱片'));
+      const latestArt = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
+      if (!latestArt || latestArt.station?.kind !== 'gramophone') return gramophoneChangedMessage();
+      if ((latestArt.station.gramophone.disc?.id ?? null) !== machineDiscId) return gramophoneChangedMessage();
+      const latestInv = useTownStore.getState().inventory;
+      const latestSlot = latestInv.slots[slotIndex];
+      if (!latestSlot || latestSlot.kind !== 'item' || latestSlot.itemId !== 'disc_relic' ||
+        !sameRelicIdentity(latestSlot.relic, disc)) return gramophoneChangedMessage();
+      const removed = removeSlotFromInventory(latestInv, slotIndex, 1);
+      if (!removed.ok) return gramophoneChangedMessage();
       const now = Date.now();
-      const latestArt = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId) ?? art;
       const updated: SemanticArtifact = {
         ...latestArt,
         lastMutatedAt: now,
         lastActorName: self.name.slice(0, 24),
         station: {
           kind: 'gramophone',
-          gramophone: { disc, playing: true, startedAt: now, durationSec, loop: true },
+          gramophone: { disc, playing: true, startedAt: now, durationSec: media.durationSec, loop: true },
         },
       };
       const chunk = chunkOfArtifact(latestArt);
-      if (!world.putArtifact(chunk, updated)) return artifactWriteErrorText();
-      const removed = removeSlotFromInventory(useTownStore.getState().inventory, slotIndex, 1);
-      if (!removed.ok) return t('取出失败');
-      patchTown({ inventory: removed.inventory });
+      if (!transferWithWorld(self, removed.inventory, () => world.putArtifact(chunk, updated))) return artifactWriteErrorText();
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
-      for (const link of transport.links()) {
-        transport.send(link, { type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc, durationSec, chunk });
-      }
+      broadcast({ type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc, durationSec: media.durationSec, chunk });
       playVinylNeedle();
       syncSpatialGramophones();
       return null;
@@ -5564,10 +5606,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         relic: disc,
       });
       const dropped = !added.ok;
-      if (added.ok) {
-        patchTown({ inventory: added.inventory });
-      } else {
-        ejectRelics(art, [disc]);
+      let loose: SemanticArtifact | null = null;
+      if (dropped) {
+        // Write the fallback drop first; if the machine write is then refused, remove it again.
+        loose = buildLooseRelic(art, disc, 0);
+        if (!commitLooseRelic(loose)) return artifactWriteErrorText();
       }
       const now = Date.now();
       const updated: SemanticArtifact = {
@@ -5575,15 +5618,20 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         lastMutatedAt: now,
         station: { kind: 'gramophone', gramophone: emptyGramophone() },
       };
-      if (!world.putArtifact(chunk, updated)) return artifactWriteErrorText();
-      patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
-      for (const link of transport.links()) {
-        transport.send(link, { type: 'gramophone_eject', artifactId, chunk });
+      const nextInv = dropped ? inv : added.inventory;
+      if (!transferWithWorld(self, nextInv, () => world.putArtifact(chunk, updated))) {
+        if (loose) {
+          world.removeArtifact(loose.homeChunk ?? chunk, loose.artifactId);
+          syncWorldView();
+        }
+        return artifactWriteErrorText();
       }
+      if (loose) registerLooseRelic(art, loose);
+      patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
+      broadcast({ type: 'gramophone_eject', artifactId, chunk });
       syncSpatialGramophones();
       if (dropped) {
         showToast(t('背包已满，唱片已落在留声机旁'));
-        return null;
       }
       return null;
     },
@@ -5593,36 +5641,40 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       if (!art || art.station?.kind !== 'gramophone') return t('找不到留声机');
       const oldDisc = art.station.gramophone.disc;
       if (!oldDisc) return client.gramophoneInsert(artifactId, slotIndex);
+      // With a disc already loaded, gramophone_insert's validator would reject: gate distance/access with eject first.
+      const initial = validateSelfTraitAction(artifactId, 'gramophone_eject');
+      if (!initial.ok) return describeCommandError(initial, t('换唱片'));
       const inv = useTownStore.getState().inventory;
       const slot = inv.slots[slotIndex];
       if (!slot || slot.kind !== 'item' || slot.itemId !== 'disc_relic' || !slot.relic || slot.relic.kind !== 'midi') {
         return t('留声机只能放入黑胶唱片');
       }
       const newDisc = slot.relic;
-      if (!newDisc.cid) return t('当前无在线做种节点，无法读取唱片音频');
-      const bytes = (await defaultMediaBlobStore.get(newDisc.cid)) ?? await mediaTransfer.requestBlob(newDisc.cid, 1_500);
-      if (!bytes) return t('当前无在线做种节点，无法读取唱片音频');
-      const parsed = parseSmfMidiSafe(bytes);
-      if (parsed.error || parsed.notes.length === 0 || parsed.totalDurationSec <= 0) {
-        return t('无法解析此 MIDI 文件（未检测到有效音符）');
+      const media = await parseGramophoneDiscMedia(newDisc);
+      if (!media.ok) return media.error;
+      // Re-read everything after the await; any drift rejects the swap without touching state.
+      const again = validateSelfTraitAction(artifactId, 'gramophone_eject');
+      if (!again.ok) return describeCommandError(again, t('换唱片'));
+      const latestArt = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId);
+      if (!latestArt || latestArt.station?.kind !== 'gramophone' || !sameRelicIdentity(latestArt.station.gramophone.disc, oldDisc)) {
+        return gramophoneChangedMessage();
       }
-      const durationSec = Math.max(1, parsed.totalDurationSec);
-      const removed = removeSlotFromInventory(useTownStore.getState().inventory, slotIndex, 1);
-      if (!removed.ok) return t('取出失败');
+      const latestInv = useTownStore.getState().inventory;
+      const latestSlot = latestInv.slots[slotIndex];
+      if (!latestSlot || latestSlot.kind !== 'item' || latestSlot.itemId !== 'disc_relic' ||
+        !sameRelicIdentity(latestSlot.relic, newDisc)) return gramophoneChangedMessage();
+      const removed = removeSlotFromInventory(latestInv, slotIndex, 1);
+      if (!removed.ok) return gramophoneChangedMessage();
       const returned = addSlotToInventory(removed.inventory, {
-        kind: 'item',
-        itemId: 'disc_relic',
-        qty: 1,
-        label: oldDisc.title.slice(0, 32),
-        relic: oldDisc,
+        kind: 'item', itemId: 'disc_relic', qty: 1, label: oldDisc.title.slice(0, 32), relic: oldDisc,
       });
-      if (returned.ok) patchTown({ inventory: returned.inventory });
-      else {
-        patchTown({ inventory: removed.inventory });
-        ejectRelics(art, [oldDisc]);
+      const dropped = !returned.ok;
+      let loose: SemanticArtifact | null = null;
+      if (dropped) {
+        loose = buildLooseRelic(latestArt, oldDisc, 0);
+        if (!commitLooseRelic(loose)) return artifactWriteErrorText();
       }
       const now = Date.now();
-      const latestArt = useTownStore.getState().artifacts.find((a) => a.artifactId === artifactId) ?? art;
       const chunk = chunkOfArtifact(latestArt);
       const updated: SemanticArtifact = {
         ...latestArt,
@@ -5630,17 +5682,24 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         lastActorName: self.name.slice(0, 24),
         station: {
           kind: 'gramophone',
-          gramophone: { disc: newDisc, playing: true, startedAt: now, durationSec, loop: true },
+          gramophone: { disc: newDisc, playing: true, startedAt: now, durationSec: media.durationSec, loop: true },
         },
       };
-      if (!world.putArtifact(chunk, updated)) return artifactWriteErrorText();
-      patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
-      for (const link of transport.links()) {
-        transport.send(link, { type: 'gramophone_eject', artifactId, chunk });
-        transport.send(link, { type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc: newDisc, durationSec, chunk });
+      const nextInv = dropped ? removed.inventory : returned.inventory;
+      if (!transferWithWorld(self, nextInv, () => world.putArtifact(chunk, updated))) {
+        if (loose) {
+          world.removeArtifact(loose.homeChunk ?? chunk, loose.artifactId);
+          syncWorldView();
+        }
+        return artifactWriteErrorText();
       }
+      if (loose) registerLooseRelic(latestArt, loose);
+      patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
+      broadcast({ type: 'gramophone_eject', artifactId, chunk });
+      broadcast({ type: 'gramophone_insert', artifactId, slotIndex, itemId: 'disc_relic', disc: newDisc, durationSec: media.durationSec, chunk });
       playVinylNeedle();
       syncSpatialGramophones();
+      if (dropped) showToast(t('背包已满，唱片已落在留声机旁'));
       return null;
     },
     gramophoneToggle: (artifactId: string): string | null => {
@@ -5699,8 +5758,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const removed = removeSlotFromInventory(inv, backpackSlotIndex, 1);
       if (!removed.ok) return t('取出失败');
       const home = homeChunkOf(updated);
-      if (!world.putArtifact(home, updated)) return artifactWriteErrorText();
-      patchTown({ inventory: removed.inventory });
+      if (!transferWithWorld(self, removed.inventory, () => world.putArtifact(home, updated))) return artifactWriteErrorText();
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
       for (const link of transport.links()) {
         transport.send(link, { type: 'shelf_insert', artifactId, backpackSlotIndex, targetSlotIndex, relic: slot.relic, chunk: home });
@@ -5735,8 +5793,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       });
       if (!added.ok) return t('背包已满');
       const home = homeChunkOf(updated);
-      if (!world.putArtifact(home, updated)) return artifactWriteErrorText();
-      patchTown({ inventory: added.inventory });
+      if (!transferWithWorld(self, added.inventory, () => world.putArtifact(home, updated))) return artifactWriteErrorText();
       patchTown((s) => ({ artifacts: s.artifacts.map((a) => (a.artifactId === artifactId ? updated : a)) }));
       for (const link of transport.links()) {
         transport.send(link, { type: 'shelf_take', artifactId, sourceSlotIndex, chunk: home });
@@ -5790,7 +5847,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       });
       if (!outcome.ok) return describeCommandError(outcome, t('点亮'));
       if (outcome.applied && outcome.artifact) {
-        commitActorCommandOutcome(self, art, outcome);
+        const committed = commitActorCommandOutcome(self, art, outcome);
+        if (!committed.ok) return committed.error;
         const lit = Boolean(outcome.detail?.lit);
         playLampClick(lit);
         showToast(lit ? t('已点亮路灯') : t('已熄灭路灯'));
@@ -5805,7 +5863,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       });
       if (!outcome.ok) return describeCommandError(outcome, t('许愿'));
       if (outcome.applied && outcome.artifact) {
-        commitActorCommandOutcome(self, art, outcome);
+        const committed = commitActorCommandOutcome(self, art, outcome);
+        if (!committed.ok) return committed.error;
         playWaterChime();
         showToast(t('水波荡开，许愿已传出'));
       }
@@ -5819,7 +5878,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       });
       if (!outcome.ok) return describeCommandError(outcome, t('弹奏'));
       if (outcome.applied && outcome.artifact) {
-        commitActorCommandOutcome(self, art, outcome);
+        const committed = commitActorCommandOutcome(self, art, outcome);
+        if (!committed.ok) return committed.error;
         emitSound('piano', art.artifactId, art.pos ?? self.pos, PIANO_HEAR_RANGE_M, String(outcome.detail?.phrase ?? 'C4 E4 G4 C5').slice(0, 48));
       }
       return null;
