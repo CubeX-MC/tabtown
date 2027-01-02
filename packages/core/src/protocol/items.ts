@@ -356,6 +356,27 @@ export const addSlotToInventory = (
   return { ok: remaining === 0, inventory: next, slotIndex: firstIdx, remainder: remaining };
 };
 
+/**
+ * Put slots into the backpack, offer what does not fit to `drop`, and hand back what that refused.
+ * The caller keeps `held` and offers it again later, so a full chunk never destroys an item.
+ */
+export const stowOrDrop = (
+  inventory: ActorInventory,
+  slots: readonly ItemSlot[],
+  drop: (rest: ItemSlot) => boolean,
+): { inventory: ActorInventory; held: ItemSlot[] } => {
+  let next = inventory;
+  const held: ItemSlot[] = [];
+  for (const slot of slots) {
+    const added = addSlotToInventory(next, slot);
+    next = added.inventory;
+    if (added.remainder <= 0) continue;
+    const rest: ItemSlot = slot.kind === 'item' ? { ...slot, qty: added.remainder } : slot;
+    if (!drop(rest)) held.push(rest);
+  }
+  return { inventory: next, held };
+};
+
 export const countItemInInventory = (inv: ActorInventory, itemId: ItemId): number =>
   inv.slots.reduce((sum, s) => sum + (s?.kind === 'item' && s.itemId === itemId ? s.qty : 0), 0);
 
