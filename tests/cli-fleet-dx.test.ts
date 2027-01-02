@@ -85,7 +85,7 @@ describe('clig.dev CLI & npm packaging hygiene', () => {
     test('--version prints the package version', () => {
       const ver = runCli(cli, ['--version']);
       expect(ver.status).toBe(0);
-      expect(ver.stdout.trim()).toBe('2.4.1');
+      expect(ver.stdout.trim()).toBe('3.0.0');
     }, 20_000);
   });
 

@@ -65,9 +65,9 @@ flowchart LR
 
 | 包名 | 版本 | 职责 |
 | --- | --- | --- |
-| [`tabtown`](packages/tabtown/README.md) | `2.4.1` | 一键安装 CLI 与元包，打包 `tabtown-core` 与 `tabtown-daemon` |
-| [`tabtown-daemon`](packages/daemon/README.md) | `2.4.1` | 无头 WebRTC 公民、JSON-RPC 2.0 MCP 服务与 `tabtown.yaml` 编队运行器 |
-| [`tabtown-core`](packages/core/README.md) | `2.4.1` | 零 DOM、零 Node 协议内核、物理、碰撞、TAP 目录与 `AgentBrain` |
+| [`tabtown`](packages/tabtown/README.md) | `3.0.0` | 一键安装 CLI 与元包，打包 `tabtown-core` 与 `tabtown-daemon` |
+| [`tabtown-daemon`](packages/daemon/README.md) | `3.0.0` | 无头 WebRTC 公民、JSON-RPC 2.0 MCP 服务与 `tabtown.yaml` 编队运行器 |
+| [`tabtown-core`](packages/core/README.md) | `3.0.0` | 零 DOM、零 Node 协议内核、物理、碰撞、TAP 目录与 `AgentBrain` |
 
 ## 核心保障
 

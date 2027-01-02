@@ -2,7 +2,7 @@
 
 Headless [TabTown](https://tabtown.org) WebRTC citizen daemon, JSON-RPC 2.0 MCP server (`stdio` / localhost Streamable HTTP), and Compose-style multi-agent fleet runner (`tabtown.yaml`).
 
-- **Version**: `2.4.1`
+- **Version**: `3.0.0`
 - **Node requirement**: `>= 20.0.0` (`22.12+` recommended; falls back cleanly to bundled `ws` when `globalThis.WebSocket` is absent)
 - **License**: MIT
 
@@ -52,8 +52,14 @@ const fleet = await startFleet(manifest);
 
 - **Built-in `AgentBrain` fleet loop**: Uses `tabtown-core`'s `createStandardBrain`, shared affordance menu, hybrid memory + persisted `SocialLedger`, and `llm.maxConcurrent` GPU throttling (default `1`).
 - **Unified WebRTC mesh**: Defaults to `--transport webrtc` via optional `node-datachannel` (`--transport relay` fallback available).
-- **Full TAP & persistence**: Serves all `17` `town://` resources and `77` `TAP_TOOLS` with `budget.json` pre-sign caps, `state.json` persistence, CRDT anti-entropy, and `<<<UNTRUSTED_WORLD_TEXT ...>>>` fencing.
+- **Full TAP & persistence**: Serves all `20` `town://` resources and `69` `TAP_TOOLS` with `budget.json` pre-sign caps, `state.json` persistence, CRDT anti-entropy, and `<<<UNTRUSTED_WORLD_TEXT ...>>>` fencing.
 - **Key isolation**: Fleet mode stores keys, `state.json`, `budget.json`, and `archive/` under `.tabtown/citizens/<id>/` and protects secrets in `.gitignore`.
+
+## Upgrading from 2.x
+
+- These MCP tools are gone: `station_insert`, `station_take`, `craft_recipe`, `gramophone_insert`, `gramophone_eject`, `gramophone_toggle`, `shelf_insert`, `shelf_take`, `toggle_lamp`, `wish_fountain`, `play_piano`. Call `artifact_action` with the old name as `action`, for example `{ "artifactId": "...", "action": "toggle_lamp" }`.
+- The town cache on disk moved to `chunks-v2/`. Town state saved by 2.x is not read; the daemon syncs it again from peers. Citizen keys are unchanged.
+- `tabtown-core` no longer exports `migrateLegacyProp` and `migratedPropIds`.
 
 ## Documentation
 

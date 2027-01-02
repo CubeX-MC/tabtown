@@ -460,7 +460,7 @@ describe('Wave 4 fleet loop, constraints, melody perception, ask_agent, setWatch
     await citizenB.stop();
   });
 
-  test('browserOnline helper, probe-relays.mjs kind/defaults, and 2.4.1 package metadata stay aligned', () => {
+  test('browserOnline helper, probe-relays.mjs kind/defaults, and 3.0.0 package metadata stay aligned', () => {
     const addMock = vi.fn();
     const rmMock = vi.fn();
     vi.stubGlobal('addEventListener', addMock);
@@ -482,10 +482,10 @@ describe('Wave 4 fleet loop, constraints, melody perception, ask_agent, setWatch
     for (const rel of ['packages/core/package.json', 'packages/daemon/package.json', 'packages/tabtown/package.json']) {
       const text = readFileSync(join(process.cwd(), rel), 'utf8');
       const pkg = JSON.parse(text) as { version: string; dependencies?: Record<string, string> };
-      expect(pkg.version).toBe('2.4.1');
+      expect(pkg.version).toBe('3.0.0');
       expect(text).not.toMatch(/workspace:|file:/);
-      if (pkg.dependencies?.['tabtown-core']) expect(pkg.dependencies['tabtown-core']).toBe('^2.4.1');
-      if (pkg.dependencies?.['tabtown-daemon']) expect(pkg.dependencies['tabtown-daemon']).toBe('^2.4.1');
+      if (pkg.dependencies?.['tabtown-core']) expect(pkg.dependencies['tabtown-core']).toBe('^3.0.0');
+      if (pkg.dependencies?.['tabtown-daemon']) expect(pkg.dependencies['tabtown-daemon']).toBe('^3.0.0');
     }
   });
 

@@ -2,7 +2,7 @@
 
 Zero-DOM, zero-Three.js, zero-Node protocol kernel for [TabTown](https://tabtown.org) — shared verbatim by browser clients and headless Node.js daemons.
 
-- **Version**: `2.4.1`
+- **Version**: `3.0.0`
 - **Node requirement**: `>= 20.0.0` (ES modules)
 - **License**: MIT
 
@@ -36,7 +36,7 @@ console.log({ peerId: signer.peerId, room, resources: TAP_RESOURCES.length, tool
 ## Key Modules
 
 - **`agent/`** — CIF-ready three-space `AgentBrain` (`createStandardBrain`), pure `planner.ts`, `affordances.ts` (`MAX_AFFORDANCES = 8` + TAP tool mapper), hybrid `memory.ts` + `SocialLedger`, `noiseBudget.ts`, `priorityQueue.ts`, and `toolParser.ts`
-- **`protocol/`** — Authoritative wire types (`types.ts`), receiver verification (`validator.ts`), canonical `17` `town://` resources & `77` `TAP_TOOLS` (`tap.ts`), `SemanticArtifact` (`v2_1.ts`), world seeds (`townWorldSeeds.ts`), physics, collisions, salience, Lost Media & MIDI (`mediaRelic.ts`, `midiParser.ts`), claims/trust/reputation/policy, vitals, stations, farming, ecology, ballots, checkpoints, and chronicle
+- **`protocol/`** — Authoritative wire types (`types.ts`), receiver verification (`validator.ts`), canonical `20` `town://` resources & `69` `TAP_TOOLS` (`tap.ts`), `SemanticArtifact` (`v2_1.ts`), world seeds (`townWorldSeeds.ts`), physics, collisions, salience, Lost Media & MIDI (`mediaRelic.ts`, `midiParser.ts`), claims/trust/reputation/policy, vitals, stations, farming, ecology, ballots, checkpoints, and chronicle
 - **`crypto/`** — Ed25519 signing, verification, and canonical JSON helpers (`signing.ts`)
 - **`net/`** — Shared WebRTC transport gate, relay configs (`DEFAULT_RELAYS`, `NOSTR_SIGNAL_EVENT_KIND = 25127`, `normalizeRoomId`), signaling, Nostr/MQTT/Tracker clients, binary codecs, and CRDT anti-entropy helpers (`crdtSync.ts`)
 - **`native/`** — World-native `24 KB` SHA-256 CAS memory harness, prompt builder, bounded actions, and compute rental market

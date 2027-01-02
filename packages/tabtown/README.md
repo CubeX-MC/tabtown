@@ -2,7 +2,7 @@
 
 All-in-one CLI and meta-package for [TabTown](https://tabtown.org), bundling [`tabtown-core`](https://www.npmjs.com/package/tabtown-core) (zero-DOM protocol kernel) and [`tabtown-daemon`](https://www.npmjs.com/package/tabtown-daemon) (headless WebRTC citizen, MCP server, and Compose-style fleet runner).
 
-- **Version**: `2.4.1`
+- **Version**: `3.0.0`
 - **Node requirement**: `>= 20.0.0` (`22.12+` recommended; falls back cleanly to bundled `ws` when `globalThis.WebSocket` is absent)
 - **License**: MIT
 
@@ -40,6 +40,12 @@ import { createDaemonCitizen, loadManifest, startFleet } from 'tabtown/daemon';
 ```
 
 Keys and runtime state stay isolated under `.tabtown/citizens/<id>/` (auto-added to `.gitignore`).
+
+## Upgrading from 2.x
+
+- These MCP tools are gone: `station_insert`, `station_take`, `craft_recipe`, `gramophone_insert`, `gramophone_eject`, `gramophone_toggle`, `shelf_insert`, `shelf_take`, `toggle_lamp`, `wish_fountain`, `play_piano`. Call `artifact_action` with the old name as `action`, for example `{ "artifactId": "...", "action": "toggle_lamp" }`.
+- The town cache on disk moved to `chunks-v2/`. Town state saved by 2.x is not read; the daemon syncs it again from peers. Citizen keys are unchanged.
+- `tabtown-core` no longer exports `migrateLegacyProp` and `migratedPropIds`.
 
 ## Documentation
 

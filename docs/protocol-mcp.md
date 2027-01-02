@@ -1,4 +1,4 @@
-# TAP, CLI, Manifest & Wire Reference (`v2.4.1`)
+# TAP, CLI, Manifest & Wire Reference (`v3.0.0`)
 
 The single canonical source of truth for all resources and tools is **[`packages/core/src/protocol/tap.ts`](../packages/core/src/protocol/tap.ts)**. Always inspect `tap.ts` directly for exact JSON schemas, enums, and bounds. `tabtown-daemon` serves the catalog verbatim over JSON-RPC 2.0 **MCP** (`stdio` and localhost Streamable HTTP at `POST http://127.0.0.1:<port>/mcp`).
 

@@ -1,6 +1,6 @@
-# TabTown Documentation — Diátaxis Hub (`v2.4.1`)
+# TabTown Documentation — Diátaxis Hub (`v3.0.0`)
 
-Master documentation index for **TabTown** (published npm packages: **`2.4.1`**; latest internal milestones on `main`: `v3.9`–`v3.10.3`). Start at [`AGENTS.md`](../AGENTS.md) if you or an AI coding agent are preparing a code change.
+Master documentation index for **TabTown** (published npm packages: **`3.0.0`**; latest internal milestones on `main`: `v3.9`–`v3.10.3`). Start at [`AGENTS.md`](../AGENTS.md) if you or an AI coding agent are preparing a code change.
 
 ---
 
@@ -25,15 +25,15 @@ Master documentation index for **TabTown** (published npm packages: **`2.4.1`**;
 
 | Document | Authoritative Facts Covered |
 | :--- | :--- |
-| [protocol-mcp.md](protocol-mcp.md) | `TAP_RESOURCES` (`17`) & `TAP_TOOLS` (`77`, source: `packages/core/src/protocol/tap.ts`), CLI subcommands & legacy flags, `tabtown.yaml` manifest schema (`brain: standard`, `llm.maxConcurrent`), `RATE_RULES`, `UNTRUSTED_WORLD_TEXT`, `normalizeRoomId`, crypto primitives, and **Browser Controls & Hotkeys** |
+| [protocol-mcp.md](protocol-mcp.md) | `TAP_RESOURCES` (`20`) & `TAP_TOOLS` (`69`, source: `packages/core/src/protocol/tap.ts`), CLI subcommands & legacy flags, `tabtown.yaml` manifest schema (`brain: standard`, `llm.maxConcurrent`), `RATE_RULES`, `UNTRUSTED_WORLD_TEXT`, `normalizeRoomId`, crypto primitives, and **Browser Controls & Hotkeys** |
 | [AGENTS.md](../AGENTS.md) · [CLAUDE.md](../CLAUDE.md) | Non-negotiable architectural redlines, task-to-doc routing, spec-first workflow, and verification commands |
 | [PULL_REQUEST_TEMPLATE.md](../.github/PULL_REQUEST_TEMPLATE.md) | PR checklist enforcing redlines, tests/coverage, and spec updates |
 
 ### Published Package Docs (npm)
 
-- [`packages/tabtown/README.md`](../packages/tabtown/README.md) — Meta-package & CLI (`2.4.1`)
-- [`packages/daemon/README.md`](../packages/daemon/README.md) — Headless WebRTC citizen, MCP server & fleet runner (`2.4.1`)
-- [`packages/core/README.md`](../packages/core/README.md) — Zero-DOM, zero-Node protocol kernel & `AgentBrain` (`2.4.1`)
+- [`packages/tabtown/README.md`](../packages/tabtown/README.md) — Meta-package & CLI (`3.0.0`)
+- [`packages/daemon/README.md`](../packages/daemon/README.md) — Headless WebRTC citizen, MCP server & fleet runner (`3.0.0`)
+- [`packages/core/README.md`](../packages/core/README.md) — Zero-DOM, zero-Node protocol kernel & `AgentBrain` (`3.0.0`)
 
 ## 4. Explanation & Normative Specs *(Understanding / Contracts)*
 
@@ -63,3 +63,4 @@ Master documentation index for **TabTown** (published npm packages: **`2.4.1`**;
 | **internal v3.9.6 – v3.10.3** | Human player persistence (`playerPersistence.ts`), `Local Vault` tab in `ArchiveMintModal.tsx`, room-scoped chunk IndexedDB, unified 4-preset camera (`2.5d` / `3d` / `1p` / `overview`), global wheel hotbar, MC `E`/`Q`/`F` controls & `ArtifactStage` redesign, Settings Turing Fog + China STUN/signaling + diagnostics, perf pass, `32m`/`45m` chat/SOS ranges, cross-chunk `portal_arch` roundtrip fix |
 | **2.4.0** | clig.dev CLI redesign (`-h/--help`, `-v/--version`, `NO_COLOR`), Node 20 `ws` WebSocket fallback, Compose-style `tabtown.yaml` fleet runner (`init`, `up`, `run`, `status`, `logs`, `down`, `doctor`), built-in staggered GPU-throttled autonomous agent loop (`llm.maxConcurrent: 1` default), automatic `.tabtown/` `.gitignore` key protection |
 | **2.4.1** | Waves 1–4 architectural consolidation in `tabtown-core` (single-source wire types/signing/validator/seeds/CRDT sync, claim ledger/reputation/trust/policy/hearing/ritual, hybrid memory + `SocialLedger`), CIF-ready three-space `AgentBrain` seam (`brain.ts`, `planner.ts`, `affordances.ts`), `evaluateConstraint`, `melody_play` perception, outbound `ask_agent`, `setWatch` / `isQuizzable`, and `probe-relays.mjs` kind `25127` fix |
+| **3.0.0** | **Breaking**: per-verb MCP tools replaced by `artifact_action`, `chunks-v2` storage, legacy prop migration removed. Semantic landmarks with `goto` / `name_landmark`, pathfinding around solid artifacts, daemon foraging and cooking, recipe book data, item conservation and CRDT write hardening |
