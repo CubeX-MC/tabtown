@@ -281,6 +281,7 @@ import {
   resourceNodesForChunk,
   retainUnspilledSlots,
   spillContainerSlots,
+  stowOrDrop,
   STAGGER_DURATION_MS,
   STAMINA_REGEN_PER_SEC,
   STRIKE_COOLDOWN_MS,
@@ -680,6 +681,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     pose?: 'stand' | 'crouch' | 'sit' | 'down';
     vitals?: ReturnType<typeof defaultVitals>;
     inventory?: ActorInventory;
+    held?: ItemSlot[];
     lastSavedAt?: number;
   }>('state:citizen');
   if (savedCitizen?.pos && isFiniteCoord(savedCitizen.pos.x) && isFiniteCoord(savedCitizen.pos.z)) {
@@ -948,6 +950,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   let inventory: ActorInventory = savedCitizen?.inventory && Array.isArray(savedCitizen.inventory.slots)
     ? savedCitizen.inventory
     : addSlotToInventory(emptyInventory(BACKPACK_SLOTS), { kind: 'item', itemId: 'timber', qty: 4 }).inventory;
+  /** Items that neither the backpack nor the ground would take; they return as soon as there is room. */
+  let held: ItemSlot[] = Array.isArray(savedCitizen?.held) ? savedCitizen.held.filter(isItemSlot) : [];
+  const reclaimHeld = () => {
+    if (!held.length) return;
+    ({ inventory, held } = stowOrDrop(inventory, held, () => false));
+  };
   let stamina = MAX_STAMINA;
   let poise = MAX_POISE;
   let lastStaminaAt = now();
@@ -971,7 +979,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       clearTimeout(saveCitizenTimer);
       saveCitizenTimer = undefined;
     }
+    reclaimHeld();
     await opts.storage.set('state:citizen', {
+      held,
       pos,
       chunkKey: currentChunk,
       pose,
@@ -2323,15 +2333,25 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       if (drop) spilled.push(drop);
       return !drop;
     });
-  /** Hand a slot to the citizen; what does not fit lands at their feet, so nothing is ever lost. */
+  /** For items with no source left to stay in (gifts, refunds, earned yields). */
+  const receiveSlot = (slot: ItemSlot, dropPos: Vec3 = pos, reason: GroundItemRecord['reason'] = 'drop', chunk: ChunkKey = currentChunk): void => {
+    const res = stowOrDrop(inventory, [slot], (rest) => !!dropGroundItem(rest, dropPos, reason, chunk));
+    inventory = res.inventory;
+    if (res.held.length) {
+      held = [...held, ...res.held];
+      console.warn('[daemon] 背包和地面都放不下，物品暂存', res.held);
+    }
+    scheduleCitizenSave();
+  };
+  /** Hand a slot to the citizen; what does not fit lands at their feet. Refuses, changing nothing, when it cannot. */
   const giveSlotToSelf = (slot: ItemSlot): string | undefined => {
     const added = addSlotToInventory(inventory, slot);
     if (slot.kind === 'artifact') {
       const error = added.ok ? moveSlot(slot, 'actor_inventory', peerId) : moveSlot(slot, 'chunk_ground', currentChunk, pos);
       if (error) return error;
     }
+    if (slot.kind === 'item' && added.remainder > 0 && !dropGroundItem({ ...slot, qty: added.remainder }, pos)) return 'write_rejected';
     if (added.slotIndex >= 0) inventory = added.inventory;
-    if (slot.kind === 'item' && added.remainder > 0) dropGroundItem({ ...slot, qty: added.remainder }, pos);
     sendTransformNow();
     scheduleCitizenSave();
     return undefined;
@@ -2347,7 +2367,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }, newSharedOpId()));
     if (restored) return;
     if (slot.kind === 'artifact') moveSlot(slot, 'chunk_ground', origin.chunk, origin.pos);
-    else dropGroundItem(slot, origin.pos, 'spill', origin.chunk);
+    else if (!dropGroundItem(slot, origin.pos, 'spill', origin.chunk)) receiveSlot(slot, origin.pos, 'spill', origin.chunk);
   };
   const settleSharedMutation = (
     stamp: SharedMutationStamp,
@@ -3244,11 +3264,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'item_give': {
         if (payload.targetPeerId !== peerId || !isItemSlot(payload.slot)) return;
         if (payload.slot.kind === 'artifact') return; // synchronized via artifact_transfer
-        const added = addSlotToInventory(inventory, payload.slot);
-        inventory = added.inventory;
-        if (!added.ok) {
-          dropGroundItem(payload.slot, pos, 'drop');
-        }
+        receiveSlot(payload.slot);
         return;
       }
       case 'sensory_sound': {
@@ -3314,9 +3330,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             inventory = ko.inventory;
             ko.dropped.forEach((slot, idx) => {
               const angle = (idx / Math.max(1, ko.dropped.length)) * Math.PI * 2;
-              if (slot.kind==='artifact') return moveSlot(slot,'chunk_ground',currentChunk,pos);
-              dropGroundItem(slot, { x: pos.x + Math.cos(angle) * 0.9, y: 0, z: pos.z + Math.sin(angle) * 0.9 }, 'ko_drop');
+              const dropped = slot.kind === 'artifact'
+                ? !moveSlot(slot, 'chunk_ground', currentChunk, pos)
+                : !!dropGroundItem(slot, { x: pos.x + Math.cos(angle) * 0.9, y: 0, z: pos.z + Math.sin(angle) * 0.9 }, 'ko_drop');
+              // What the ground refuses stays in the backpack, in the slot it just vacated.
+              if (!dropped) inventory = addSlotToInventory(inventory, slot).inventory;
             });
+            scheduleCitizenSave();
             sendTransformNow();
           }
         }
@@ -5247,11 +5267,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (Math.hypot(pos.x - node.pos.x, pos.z - node.pos.z) > GATHER_RANGE_M) return { ok: false, error: 'too_far' };
         const added = addSlotToInventory(inventory, { kind: 'item', itemId: node.itemId, qty: node.yieldQty });
         if (added.slotIndex < 0) return { ok: false, error: 'backpack_full' };
+        if (added.remainder > 0 && !dropGroundItem({ kind: 'item', itemId: node.itemId, qty: added.remainder }, node.pos, 'harvest')) {
+          return { ok: false, error: 'write_rejected' };
+        }
         inventory = added.inventory;
         nodeReadyAt.set(node.nodeId, now() + RESOURCE_RESPAWN_MS);
-        if (added.remainder > 0) {
-          dropGroundItem({ kind: 'item', itemId: node.itemId, qty: added.remainder }, node.pos, 'harvest');
-        }
         sendTransformNow();
         return { ok: true, data: { itemId: node.itemId, qty: node.yieldQty - added.remainder, remainderDropped: added.remainder, inventory } };
       }
@@ -5402,7 +5422,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         sendTransformNow();
         scheduleCitizenSave();
         const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
-        settleSharedMutation(stamp, () => {}, () => { giveSlotToSelf(stored); });
+        settleSharedMutation(stamp, () => {}, () => {
+          if (stored.kind === 'artifact') giveSlotToSelf(stored);
+          else receiveSlot(stored);
+        });
         return { ok: true, data: { container: updated, slotIndex: emptyIdx, inventory } };
       }
       case 'container_withdraw': {
@@ -5881,13 +5904,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           crops.set(plotId, next);
           const stamp = sharedMutationStamp('crops', currentChunk, plotId, sharedRecordRevision('crops', next), opId);
           settleSharedMutation(stamp, () => {
-            let invNow = inventory;
-            for (const y of yields) {
-              const added = addSlotToInventory(invNow, { kind: 'item', itemId: y.itemId, qty: y.qty });
-              invNow = added.inventory;
-              if (added.remainder > 0) dropGroundItem({ kind: 'item', itemId: y.itemId, qty: added.remainder }, { x: plot.x, y: 0, z: plot.z }, 'harvest', currentChunk);
-            }
-            inventory = invNow;
+            for (const y of yields) receiveSlot({ kind: 'item', itemId: y.itemId, qty: y.qty }, { x: plot.x, y: 0, z: plot.z }, 'harvest');
             emit({ type: 'harvest_crop', actorId, plotId, chunk: currentChunk });
             scheduleCitizenSave();
           });
@@ -5917,7 +5934,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', fedAnimal), opId);
         settleSharedMutation(stamp, () => {
           emit({ type: 'feed_animal', actorId, animalId, itemId: itemId as ItemId, chunk: currentChunk });
-        }, () => { giveSlotToSelf({ kind: 'item', itemId: itemId as ItemId, qty: 1 }); });
+        }, () => { receiveSlot({ kind: 'item', itemId: itemId as ItemId, qty: 1 }); });
         return { ok: true, data: { animal: fed.animal } };
       }
       case 'collect_animal': {
@@ -5943,9 +5960,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           animals.set(animalId, collected);
           const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', collected), opId);
           settleSharedMutation(stamp, () => {
-            const granted = addSlotToInventory(inventory, { kind: 'item', itemId: got.itemId, qty: got.qty });
-            inventory = granted.inventory;
-            if (granted.remainder > 0) dropGroundItem({ kind: 'item', itemId: got.itemId, qty: granted.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', currentChunk);
+            receiveSlot({ kind: 'item', itemId: got.itemId, qty: got.qty }, { x: animal.x, y: 0, z: animal.z }, 'harvest');
             emit({ type: 'collect_animal', actorId, animalId, chunk: currentChunk });
             scheduleCitizenSave();
           });
@@ -5963,11 +5978,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const hit = applyHuntAnimal(animal, nextSharedTime(animal.createdAt), peerId);
         if (!hit.ok) return { ok: false, error: hit.error };
         const applyHuntOutcome = () => {
-          if (hit.died && hit.drop) {
-            const added = addSlotToInventory(inventory, { kind: 'item', itemId: hit.drop.itemId, qty: hit.drop.qty });
-            inventory = added.inventory;
-            if (added.remainder > 0) dropGroundItem({ kind: 'item', itemId: hit.drop.itemId, qty: added.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', currentChunk);
-          }
+          if (hit.died && hit.drop) receiveSlot({ kind: 'item', itemId: hit.drop.itemId, qty: hit.drop.qty }, { x: animal.x, y: 0, z: animal.z }, 'harvest');
           if (hit.retaliation > 0) vitals = applyDamage(vitals, hit.retaliation, now(), 'combat');
           emit({ type: 'hunt_animal', actorId, animalId, chunk: currentChunk });
           sendTransformNow();
@@ -6605,6 +6616,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
 
   const callTool = async (name: string, args: Record<string, unknown> = {}): Promise<TapToolResult> => {
+    reclaimHeld();
     const result = await executeTool(name, args);
     const previous = mind.activity;
     noteOutcome(mind, name, args, result);

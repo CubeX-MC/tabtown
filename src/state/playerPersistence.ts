@@ -58,9 +58,12 @@ export interface PersistedPlayerStateV1 {
   vitals: PersistedPlayerVitals;
   pos: PersistedPlayerPos;
   chunkKey: ChunkKey;
+  /** Items that neither the backpack nor the ground would take; returned when there is room. */
+  held?: ItemSlot[];
 }
 
 export interface HydratedPlayerState {
+  held?: ItemSlot[];
   inventory: ActorInventory;
   vitals: ActorVitals;
   pos: PersistedPlayerPos;
@@ -143,6 +146,11 @@ const isValidPos = (v: unknown): v is PersistedPlayerPos => {
     typeof p.z === 'number' && Number.isFinite(p.z) && Math.abs(p.z) <= MAX_COORD_ABS;
 };
 
+const sanitizeHeld = (raw: unknown): { held?: ItemSlot[] } => {
+  const held = Array.isArray(raw) ? raw.map(sanitizeItemSlot).filter((s): s is ItemSlot => s !== null) : [];
+  return held.length ? { held } : {};
+};
+
 /**
  * Clone an ActorInventory preserving every slot index and relic metadata field,
  * never merging non-stackable slots and never carrying raw bytes.
@@ -180,6 +188,7 @@ export const buildPlayerSnapshot = (input: {
   pos: PersistedPlayerPos;
   chunkKey?: ChunkKey;
   savedAt?: number;
+  held?: readonly ItemSlot[];
 }): PersistedPlayerStateV1 => {
   const room = normalizeRoomKey(input.roomId);
   const inventory = sanitizeInventory(input.inventory, input.inventory.capacity || BACKPACK_SLOTS);
@@ -216,6 +225,7 @@ export const buildPlayerSnapshot = (input: {
     },
     pos,
     chunkKey,
+    ...sanitizeHeld(input.held),
   };
 };
 
@@ -267,6 +277,7 @@ export const parsePlayerSnapshot = (
     },
     pos: { x: data.pos.x, y: data.pos.y, z: data.pos.z },
     chunkKey,
+    ...sanitizeHeld(data.held),
   };
 };
 
@@ -305,6 +316,7 @@ export const hydratePlayerState = (
       pos: { x: persisted.pos.x, y: persisted.pos.y, z: persisted.pos.z },
       chunkKey: persisted.chunkKey,
       restoredFromSave: true,
+      ...sanitizeHeld(persisted.held),
     };
   }
 
