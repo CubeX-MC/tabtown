@@ -10,12 +10,15 @@ import {
   createErrandTracker,
   createKnownLandmarkStore,
   destinationOf,
+  FORAGE_OVERRIDE_HUNGER,
   type KnownLandmarkBrief,
   filterInboxForCitizen,
   groundedObservation,
   GROUNDING_RULE,
   mapAffordanceToTapTool,
   periodOf,
+  planForageStep,
+  resolveOptionAction,
   silentWorkFallback,
   summarizePackSlots,
   townTimeLabel,
@@ -52,6 +55,7 @@ import {
   type AffordanceHeardLine,
   type AffordanceNearbyActor,
   type AffordancePackSlot,
+  type AffordancePerception,
   type ArtifactProductionState,
   type ArtifactStationState,
   type ArtifactTrait,
@@ -60,6 +64,7 @@ import {
   type BrainTrigger,
   type BrainWorldState,
   type ChunkKey,
+  type CoreAffordanceOption,
   type CoreEpisode,
   type DailyPlanBlock,
   type InferencePriority,
@@ -77,6 +82,11 @@ const neutralizeLabel = (raw: unknown, maxLen = 24): string =>
 const DEFAULT_CHAT_DEBOUNCE_MS = 1_500;
 const MAX_RECENT_CHAT = 12;
 const MAX_MEMORY_ENTRIES = 4;
+const LAST_DEFENSE_EXCLUDED_TOOLS: ReadonlySet<string> = new Set(['distress_call', 'revive_actor', 'finish_haul']);
+/** Distant rescue/haul choices map to `move_to` and carry their protected final tool in the errand. */
+const isProtectedModelChoice = (action: { tool: string }, errand?: { tool?: string }): boolean =>
+  LAST_DEFENSE_EXCLUDED_TOOLS.has(action.tool)
+  || (errand?.tool !== undefined && LAST_DEFENSE_EXCLUDED_TOOLS.has(errand.tool));
 
 export interface ParsedAgentDecision {
   tool: string;
@@ -236,6 +246,7 @@ const collectSnapshotParts = (
   };
   const spatialRaw = (citizen.readResource('town://spatial-context') ?? {}) as {
     nearbyResourceNodes?: BrainWorldState['resources'];
+    forageNodes?: BrainWorldState['forageNodes'];
     heardSounds?: Array<{ text?: string }>;
     recentSounds?: Array<{ kind?: string; actorName?: string; label?: string }>;
   };
@@ -483,6 +494,7 @@ const collectSnapshotParts = (
   const worldState: BrainWorldState = {
     timeLabel, period: periodOf(timeLabel),
     resources: spatialRaw.nearbyResourceNodes,
+    forageNodes: spatialRaw.forageNodes ?? spatialRaw.nearbyResourceNodes,
     ...(knownLandmarks.length ? { knownLandmarks } : {}),
     self: {
       name: neutralizeLabel(myName, 24),
@@ -575,46 +587,72 @@ const citizenView = (
   const arrival = opts.useArrival ? mind.arrival.observe(ws.salientArtifacts, ws.self.pos, now) : null;
   const focused = opts.useArrival ? arrival?.artifact : findFocusedArtifact(ws.salientArtifacts, ws.self.pos);
   const menuArtifact = arrival?.artifact ?? focused;
-  const affordances = buildCoreAffordances(
-    {
-      name: parts.worldState.self.name,
-      persona: mind.persona,
-      ownerPeerId: citizen.peerId,
-      chunk: parts.worldState.self.chunk,
-      pos: parts.worldState.self.pos,
-      home,
-      anchor: currentBlock?.anchor,
-      resources: parts.worldState.resources,
-      timeLabel,
-      isTownSquare: parts.worldState.self.chunk === '0_0',
-      hp: parts.worldState.self.hp ?? undefined,
-      hunger: parts.worldState.self.hunger ?? undefined,
-      vitalState: parts.worldState.self.vitalState,
-      terrainSurface: parts.worldState.terrainSurface,
-      terrainSlopeTan: parts.worldState.terrainSlopeTan,
-      pack: parts.worldState.pack,
-      packSlots: parts.worldState.packSlots,
-      nearby: parts.worldState.nearbyActors,
-      heard: parts.heardLines,
-      heardSounds: parts.worldState.heardSounds,
-      activeHauls: parts.worldState.activeHauls,
-      fadedRelics: parts.worldState.fadedRelics,
-      artifacts: parts.worldState.salientArtifacts,
-      crops: parts.worldState.crops,
-      fauna: parts.worldState.fauna,
-      ruins: parts.worldState.ruins ?? [],
-      blueprints: parts.worldState.blueprints,
-      notes: [],
-      questions: parts.worldState.questions ?? [],
-      furniture: [],
-    },
-    { greeted: {}, readIds: [], answeredIds: [] },
-    { now, headless: true, autonomous: true, rng: () => 0.5,
-      ...(menuArtifact ? { arrivedArtifact: menuArtifact, ...(arrival ? { arrivalReason: arrival.reason } : {}) } : { planning: true }),
-      shouldInitiate: (id, dist, at) => !mind.errands.current() && mind.conversation.shouldInitiate(id, dist, at) },
-  );
+  const me: AffordancePerception = {
+    name: parts.worldState.self.name,
+    persona: mind.persona,
+    ownerPeerId: citizen.peerId,
+    chunk: parts.worldState.self.chunk,
+    pos: parts.worldState.self.pos,
+    home,
+    anchor: currentBlock?.anchor,
+    resources: parts.worldState.resources,
+    forageNodes: parts.worldState.forageNodes ?? parts.worldState.resources,
+    timeLabel,
+    isTownSquare: parts.worldState.self.chunk === '0_0',
+    hp: parts.worldState.self.hp ?? undefined,
+    hunger: parts.worldState.self.hunger ?? undefined,
+    vitalState: parts.worldState.self.vitalState,
+    terrainSurface: parts.worldState.terrainSurface,
+    terrainSlopeTan: parts.worldState.terrainSlopeTan,
+    pack: parts.worldState.pack,
+    packSlots: parts.worldState.packSlots,
+    nearby: parts.worldState.nearbyActors,
+    heard: parts.heardLines,
+    heardSounds: parts.worldState.heardSounds,
+    activeHauls: parts.worldState.activeHauls,
+    fadedRelics: parts.worldState.fadedRelics,
+    artifacts: parts.worldState.salientArtifacts,
+    crops: parts.worldState.crops,
+    fauna: parts.worldState.fauna,
+    ruins: parts.worldState.ruins ?? [],
+    blueprints: parts.worldState.blueprints,
+    notes: [],
+    questions: parts.worldState.questions ?? [],
+    furniture: [],
+  };
+  const mindState = { greeted: {}, readIds: [], answeredIds: [] };
+  const shouldInitiate = (id: string, dist: number, at: number) =>
+    !mind.errands.current() && mind.conversation.shouldInitiate(id, dist, at);
+  const buildPlanning = () =>
+    buildCoreAffordances(me, mindState, {
+      now, headless: true, autonomous: true, rng: () => 0.5, planning: true, shouldInitiate,
+    });
+  const buildArrival = (artifact: AffordanceArtifact) =>
+    buildCoreAffordances(me, mindState, {
+      now, headless: true, autonomous: true, rng: () => 0.5,
+      arrivedArtifact: artifact, ...(arrival ? { arrivalReason: arrival.reason } : {}), shouldInitiate,
+    });
+  const forage = opts.useArrival === true ? planForageStep(me, { now, headless: true }) : null;
+  let yieldedToPlanning = false;
+  let affordances: CoreAffordanceOption[];
+  if (!menuArtifact) {
+    affordances = buildPlanning();
+  } else if (opts.useArrival === true && forage !== null) {
+    affordances = buildPlanning();
+    yieldedToPlanning = true;
+  } else if (opts.useArrival === true && (me.hunger ?? 100) < 45) {
+    const planningMenu = buildPlanning();
+    if (planningMenu.some((option) => option.kind === 'consume_item')) {
+      affordances = planningMenu;
+      yieldedToPlanning = true;
+    } else {
+      affordances = buildArrival(menuArtifact);
+    }
+  } else {
+    affordances = buildArrival(menuArtifact);
+  }
 
-  return { parts, currentBlock, affordances, home, arrival };
+  return { parts, currentBlock, affordances, home, arrival: yieldedToPlanning ? null : arrival };
 };
 
 export const readAgentResource = (citizen: SnapshotSource, uri: string) => {
@@ -953,6 +991,7 @@ export const createAutonomousAgentLoop = (opts: AgentLoopOptions) => {
         return result.ok;
       }
       const { parts, currentBlock, affordances, home, arrival } = citizenView(opts.citizen, seenChatKeys, { useArrival: true });
+      const hasSurvival = affordances.some((option) => option.survival || option.kind === 'consume_item');
       const tickInput: BrainTickInput = {
         displayName: opts.citizen.displayName,
         persona: opts.persona,
@@ -980,7 +1019,17 @@ export const createAutonomousAgentLoop = (opts: AgentLoopOptions) => {
       };
 
       const decision = await brain.tick(tickInput, {
-        generate: (messages, tokens) => opts.llmQueue.run(() => opts.generate(messages, tokens), { priority }),
+        generate: async (messages, tokens) => {
+          try {
+            return await opts.llmQueue.run(() => opts.generate(messages, tokens), { priority });
+          } catch (err) {
+            if (trigger === 'autonomous' && hasSurvival && !stopped) {
+              opts.onLog?.(`llm error (${err instanceof Error ? err.message : String(err)}), using survival fallback`);
+              return '';
+            }
+            throw err;
+          }
+        },
         maxTokens,
       });
       if (stopped) return false;
@@ -1001,13 +1050,28 @@ export const createAutonomousAgentLoop = (opts: AgentLoopOptions) => {
 
       // Keep deliberate memory-only observations. Unusable work output must not become public chat.
       let action = decision.action;
+      let survivalOverride = false;
+      const hunger = parts.worldState.self.hunger;
+      if (
+        trigger === 'autonomous' && hunger !== null && hunger <= FORAGE_OVERRIDE_HUNGER && hasSurvival
+        && action && !decision.fallbackUsed && !isProtectedModelChoice(action, decision.errand)
+      ) {
+        const modelAction = action;
+        const option = silentWorkFallback(affordances);
+        const resolved = option ? resolveOptionAction(option, '', tickInput, HEADLESS_AFFORDANCE_TAP_TOOLS) : null;
+        const nextAction = resolved?.action;
+        if (nextAction && (nextAction.tool !== modelAction.tool || JSON.stringify(nextAction.args) !== JSON.stringify(modelAction.args))) {
+          action = nextAction;
+          decision.errand = resolved?.errand;
+          survivalOverride = true;
+        }
+      }
       if (!action && trigger === 'autonomous' && !decision.epistemicUpdate && decision.rawReason) {
         const option = silentWorkFallback(affordances);
-        if (option) {
-          // Resolve the final tool here. The same errand path below handles approach and arrival.
-          const dest = destinationOf(option);
-          const pos = dest ? { ...dest.targetPos, y: 0 } : parts.worldState.self.pos;
-          action = mapAffordanceToTapTool(option, '', pos, { home, rng: tickInput.rng }) ?? undefined;
+        const resolved = option ? resolveOptionAction(option, '', tickInput, HEADLESS_AFFORDANCE_TAP_TOOLS) : null;
+        if (resolved) {
+          if (resolved.action) action = resolved.action;
+          decision.errand = resolved.errand;
         }
       }
       if (!action) {
@@ -1047,7 +1111,7 @@ export const createAutonomousAgentLoop = (opts: AgentLoopOptions) => {
       if (!res.ok && action.tool !== 'say') {
         predictionErrorNotes = [...predictionErrorNotes, `${action.tool}: ${res.error ?? 'rejected'}`].slice(-3);
       }
-      const suffix = decision.fallbackUsed || !decision.action ? ' (fallback)' : '';
+      const suffix = survivalOverride ? ' (survival override)' : decision.fallbackUsed || !decision.action ? ' (fallback)' : '';
       opts.onLog?.(`peers=${parts.snapshot.nearbyPeers.length} · ${summarizeAction(action.tool, action.args, res.ok, res.error)}${suffix}`);
       return res.ok;
     } catch (err) {

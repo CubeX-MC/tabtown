@@ -10,8 +10,10 @@ import { FACE_TO_FACE_M, PAIR_COOLDOWN_MS } from './conversation.js';
 import { crowdPenalty, type PlanAnchor } from './planner.js';
 import { GROUNDING_RULE, groundedObservation } from './grounding.js';
 import { reachFor } from './errand.js';
+import { planForageStep } from './forage.js';
 import { cleanAgentSpeech } from '../protocol/speech.js';
 import { extractFirstBalancedJson } from './toolParser.js';
+import { BACKPACK_SLOTS, ITEM_SPECS, type ItemId } from '../protocol/items.js';
 import {
   actionAvailability,
   ARTIFACT_ACTION_IDS,
@@ -106,6 +108,7 @@ export type AffordanceKind =
   | 'greet'
   | 'travel_chunk'
   | 'sit'
+  | 'drop_item'
   | 'wander';
 
 /** Affordances without a headless TAP tool counterpart (filtered out when `headless: true`). */
@@ -129,6 +132,7 @@ export const HEADLESS_AFFORDANCE_TAP_TOOLS: ReadonlySet<string> = new Set<string
   'restore_relic',
   'join_ritual',
   'consume_item',
+  'drop_item',
   'revive_actor',
   'distress_call',
   'assist_haul',
@@ -306,6 +310,7 @@ export interface AffordancePerception {
   knownLandmarks?: readonly { id: string; name: string; dist: number }[];
   anchor?: PlanAnchor;
   resources?: readonly { nodeId: string; itemId: string; pos: { x: number; z: number }; ready: boolean; dist: number }[];
+  forageNodes?: readonly { nodeId: string; itemId: string; pos: { x: number; z: number }; ready: boolean; dist: number }[];
   hp?: number;
   hunger?: number;
   vitalState?: string;
@@ -355,6 +360,8 @@ export interface CoreAffordanceOption<
   slotIndex?: number;
   recipeId?: string;
   stationSlot?: 'input' | 'fuel' | 'output';
+  /** In-memory survival-loop marker; never persisted or serialized by the protocol. */
+  survival?: true;
   action?: ArtifactActionId;
   /** Two-stage menu metadata: locked actions stay visible with a causal missing-prerequisite reason. */
   available?: boolean;
@@ -662,30 +669,53 @@ const planningOtherOptions = (
   return mutate ? [...rest, mutate] : rest;
 };
 
-/** Planning phase: six fixed layers + trailing wander exit, numbered contiguously from 0. */
+/**
+ * Planning may trim low-value resource gathering when only two backpack slots remain,
+ * so foraging for food/fuel cannot silently fill the last room with stone or clay.
+ */
+const planningResourceAllowed = (me: AffordancePerception, itemId: string): boolean => {
+  if (!me.packSlots) return true;
+  const free = Math.max(0, BACKPACK_SLOTS - me.packSlots.length);
+  if (free > 2) return true;
+  const spec = ITEM_SPECS[itemId as ItemId];
+  if (!spec) return false;
+  if ((FOOD_ITEMS as readonly string[]).includes(itemId) || itemId === 'timber') return true;
+  if (spec.nonStackable) return false;
+  return me.packSlots.some((slot) =>
+    slot.itemId === itemId && !slot.relicId && !slot.relicTitle && slot.qty < spec.maxStack);
+};
+
+/** Planning phase: six fixed layers + optional survival + trailing wander exit, numbered from 0. */
 const buildPlanningList = (
   me: AffordancePerception,
   legacy: readonly Omit<CoreAffordanceOption, 'index'>[],
   labels: AffordanceLabels,
+  opts: { now: number; headless: boolean },
 ): CoreAffordanceOption[] => {
   const head = [
     ...planningLayerOptions(legacy, PLANNING_LAYERS.urgent),
     ...planningLayerOptions(legacy, PLANNING_LAYERS.coop),
     ...planningLayerOptions(legacy, PLANNING_LAYERS.talk),
   ];
+  const survival = planForageStep(me, opts);
+  const survivalOptions = survival ? [survival] : [];
   const localOptions = planningLayerOptions(legacy, PLANNING_LAYERS.local);
   const approachOptions = planningApproachOptions(me, labels);
-  const others = planningOtherOptions(legacy);
+  const survivalTarget = survival && ['gather_resource', 'harvest_crop'].includes(survival.kind) ? survival.targetId : undefined;
+  const others = planningOtherOptions(legacy)
+    .filter((option) => !(survivalTarget && option.targetId === survivalTarget
+      && (option.kind === 'gather_resource' || option.kind === 'harvest_crop')));
   const exit = legacy.find((o) => o.kind === 'wander');
   const EXIT = 1;
-  const room = MAX_AFFORDANCES - head.length - EXIT;
+  const oldRoom = MAX_AFFORDANCES - head.length - EXIT;
+  const room = MAX_AFFORDANCES - head.length - survivalOptions.length - EXIT;
   const local = localOptions.slice(0, Math.max(0, Math.min(2, room)));
   const afterLocal = Math.max(0, room - local.length);
   const reservedOther = Math.min(2, others.length, Math.max(0, afterLocal - 1));
   const approaches = approachOptions.slice(0, Math.max(0, Math.min(5, afterLocal - reservedOther)));
   const rest = others.slice(0, Math.max(0, afterLocal - approaches.length));
-  const menu = [...head, ...local, ...approaches, ...rest];
-  if (room >= 1 && exit) menu.push(exit);
+  const menu = [...head, ...survivalOptions, ...local, ...approaches, ...rest];
+  if (exit && (survivalOptions.length ? menu.length < MAX_AFFORDANCES : oldRoom >= 1)) menu.push(exit);
   return menu.slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
 
@@ -920,7 +950,9 @@ export const buildCoreAffordances = (
   }
 
   // 5. Ecology & workstations
-  const resource = me.resources?.find(n => n.ready && n.dist <= 14);
+  const resource = planning
+    ? me.resources?.find((n) => n.ready && n.dist <= 14 && planningResourceAllowed(me, n.itemId))
+    : me.resources?.find((n) => n.ready && n.dist <= 14);
   if (resource) push({ kind: 'gather_resource', label: 'Gather ' + resource.itemId, targetId: resource.nodeId, ...resource.pos });
   const ripe = me.crops?.find((c) => c.ripe && c.dist <= 12);
   if (ripe) push({ kind: 'harvest_crop', label: `Harvest ripe ${ripe.cropType}`, targetId: ripe.id, x: ripe.x, z: ripe.z });
@@ -1025,7 +1057,7 @@ export const buildCoreAffordances = (
     if (bench) push({ kind: 'sit', label: labels.sitBench });
   }
   if (!list.some(o => o.kind === 'wander')) push({ kind: 'wander', label: labels.wander });
-  if (planning) return buildPlanningList(me, list, labels);
+  if (planning) return buildPlanningList(me, list, labels, { now, headless });
   return list.slice(0, MAX_AFFORDANCES).map((opt, index) => ({ ...opt, index }));
 };
 
@@ -1033,10 +1065,14 @@ export const buildCoreAffordances = (
  * no speech, inventory spend (eating excepted), construction or state-changing writes on other citizens'
  * objects: read/take a ready surface or warm up; otherwise exit or do non-mutating work. */
 const SAFE_SILENT_WORK: ReadonlySet<AffordanceKind> = new Set<AffordanceKind>(['take_output', 'read_sign', 'warm_up']);
-export const silentWorkFallback = <T extends { kind: AffordanceKind; available?: boolean }>(options: readonly T[]) => {
+export const silentWorkFallback = <T extends { kind: AffordanceKind; available?: boolean; survival?: true }>(options: readonly T[]) => {
   // Eating only spends the citizen's own food, and is offered only when hungry or hurt: never starve beside it.
+  // Only explicit `survival: true` options may spend inventory / write stations; ordinary station_insert
+  // options remain forbidden here (guarded by artifact-closed-loop-fixes tests).
   const meal = options.find((o) => o.kind === 'consume_item' && o.available !== false);
   if (meal) return meal;
+  const survival = options.find((o) => o.survival === true && o.available !== false);
+  if (survival) return survival;
   const arrivalWork = options.find((o) => o.available !== false && SAFE_SILENT_WORK.has(o.kind));
   if (arrivalWork) return arrivalWork;
   const leave = options.find((o) => o.kind === 'leave' && o.available !== false);
@@ -1404,6 +1440,8 @@ export const mapAffordanceToTapTool = (
       return { tool: 'distress_call', args: {} };
     case 'consume_item':
       return option.itemId ? { tool: 'consume_item', args: { itemId: option.itemId } } : null;
+    case 'drop_item':
+      return option.slotIndex === undefined ? null : { tool: 'drop_item', args: { slotIndex: option.slotIndex } };
     case 'revive_actor':
       if (!option.targetId || !option.itemId) return null;
       return approachIfFar(selfPos, option.x, option.z, reachFor(option.kind))

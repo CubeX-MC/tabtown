@@ -3908,6 +3908,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           selfPeerId: peerId,
           limit: 12,
         });
+        const forageNodes = resourceNodesForChunk(currentChunk)
+          .filter((node) => node.itemId === 'berry' || node.itemId === 'egg' || node.itemId === 'raw_meat'
+            || node.itemId === 'wheat' || node.itemId === 'timber')
+          .map((node) => ({
+            nodeId: node.nodeId,
+            itemId: node.itemId,
+            dist: Math.hypot(node.pos.x - pos.x, node.pos.z - pos.z),
+            pos: node.pos,
+            ready: (nodeReadyAt.get(node.nodeId) ?? 0) <= now(),
+          }))
+          .sort((left, right) =>
+            left.dist - right.dist || (left.nodeId < right.nodeId ? -1 : left.nodeId > right.nodeId ? 1 : 0));
         return {
           ...ctx,
           terrainSurface: terrainSurfaceAt(pos.x, pos.z),
@@ -3923,6 +3935,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           heardSounds,
           recentSounds: recentSounds.slice(-20),
           recentIncidents: incidents.slice(-20),
+          forageNodes,
         };
       }
       case 'town://nearby': {
