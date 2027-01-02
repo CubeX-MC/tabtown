@@ -224,10 +224,10 @@ In `3D` / `1P` / `overview`, click the canvas to lock the pointer (`Esc` to rele
 | `Ctrl` (hold) / `C` (toggle) | Crouch |
 | `Space` | Jump (hold in the air to glide); ascend in `overview` |
 | `V` / `O` | Cycle `2.5D` → `3D` → `1P` → `overview` / toggle `overview` ↔ `2.5D` |
-| `E` | Direct interact (Gramophone play/swap/eject, sit, repair with held material, drop haul; `Shift + E` on Gramophone opens `ArtifactStage`) |
+| `F` (`2.5D`) / right-click (`3D`, `1P`) | The only interaction entry of each view: use, sit, play, open, read, repair with held material, harvest, revive |
+| `E` | Backpack / craft (drops the haul while hauling) |
 | `G` | Direct haul / assist peer haul / pocket light relic / drop active haul |
-| `I` | Open `ArtifactStage` card for targeted artifact |
 | `Delete` / `Backspace` | Dismantle owned artifact (2-press confirm for `≥ 1000 kg`) |
-| `Q` / `R` / `F` | While hauling: rotate `±45°` (`Shift` fine `±15°`) / snap `90°` cardinal (`F` consumes held item when not hauling) |
+| `Q` / `R` / `F` | While hauling: rotate `±45°` (`Shift` fine `±15°`) / snap `90°` cardinal (in `2.5D`, `F` consumes the held item when nothing is targeted) |
 | `H` | Broadcast `[H]` SOS distress call when `downed` |
 | `X` / `B` / `Tab` / `Enter` | Pose menu / Build / mesh overlay / chat |

@@ -5,6 +5,7 @@
  * 不要在其它文件里写死键名或按键码。新增/调整键位只改这一张表。
  */
 import { t } from '../i18n';
+import type { CameraMode } from './cameraMode';
 
 export interface KeyBinding {
   /** `KeyboardEvent.code` 列表（纯展示项可以为空）。 */
@@ -31,7 +32,6 @@ export const KEYMAP = {
   inventory: { codes: ['KeyE'], label: 'E' },
   drop: { codes: ['KeyQ'], label: 'Q' },
   haul: { codes: ['KeyG'], label: 'G' },
-  inspect: { codes: ['KeyI'], label: 'I' },
   dismantle: { codes: ['Delete', 'Backspace'], label: 'Del' },
   build: { codes: ['KeyB'], label: 'B' },
   rotateBuild: { codes: ['KeyR'], label: 'R' },
@@ -74,6 +74,9 @@ export const KEYMAP = {
 } as const satisfies Record<string, KeyBinding>;
 
 export type KeyAction = keyof typeof KEYMAP;
+
+/** 每个视角只有一个互动入口：2.5D 用 F，其它视角用右键（俯瞰只飞行，不操作物件）。 */
+export const interactKeyAction = (mode: CameraMode): KeyAction => (mode === '2.5d' ? 'interact' : 'pointerSecondary');
 
 /** 键帽文字（`<kbd>` 与占位符插值都用它）。 */
 export const keyLabel = (action: KeyAction): string => KEYMAP[action].label;

@@ -9,7 +9,7 @@ import { cancelReviveHold, getReviveHoldProgress, startReviveHold, subscribeRevi
 import { stageOf, STAGE_LABEL } from '../state/decay';
 import { actors } from '../state/actors';
 import { useTownStore } from '../state/useTownStore';
-import { keyLabel } from '../state/keymap';
+import { interactKeyAction, keyLabel } from '../state/keymap';
 import { masonryHintOf, type MasonryHint } from '../state/masonryHint';
 import { DAMAGE_COOLDOWN_MS } from '../../packages/core/src/protocol/physics';
 import { PREFABS } from '../types/world';
@@ -253,7 +253,7 @@ export const useNearbyPrompt = () => {
       if (loaded) {
         return { icon: '⏏', shortLabel: t('弹唱片'), text: t('弹出唱片「{0}」', loaded.title) };
       }
-      return { icon: '📻', shortLabel: t('留声机'), text: t('留声机（手持黑胶唱片按 {0} 或 {1} 播放）', keyLabel('interact'), keyLabel('pointerSecondary')) };
+      return { icon: '📻', shortLabel: t('留声机'), text: t('留声机（手持黑胶唱片按 {0} 播放）', keyLabel(interactKeyAction(useTownStore.getState().cameraMode))) };
     }
     if (artifact.station?.kind === 'lectern' || artifact.catalogId === 'lectern') {
       return { icon: '📖', shortLabel: t('讲台'), text: t('打开讲台') };
@@ -363,7 +363,7 @@ export const NearbyPrompt = () => {
       onPointerCancel={cancelReviveHold}
     >
       {nearby === 'revive' && <i className="revive-ring" style={{ ['--p' as string]: hold }} />}
-      <kbd>{keyLabel('interact')}</kbd> <span>{prompt.text}</span>
+      {cameraMode === '2.5d' ? <kbd>{keyLabel('interact')}</kbd> : <kbd>{keyLabel('pointerSecondary')}</kbd>} <span>{prompt.text}</span>
     </button>
   );
 };

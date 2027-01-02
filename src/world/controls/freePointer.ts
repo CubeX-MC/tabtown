@@ -1,6 +1,5 @@
 import { getSmallvilleTemplate } from '../../../packages/core/src/protocol/smallvilleCatalog';
 import * as THREE from 'three';
-import { interact } from '../../app/interact';
 import { playEffect } from '../../app/sounds';
 import type { TownClient } from '../../app/townClient';
 import { isMcCameraMode, isTouchDevice, usesPointerLock } from '../../state/cameraMode';
@@ -13,7 +12,6 @@ import { rayInPlot } from '../plotPick';
 import { pointer } from '../pointer';
 import { heightAt } from '../relief';
 import { VOXEL_PALETTE } from '../voxel';
-import { isCustomInspectableArtifact, isPortalArtifact } from '../directActions';
 import { clampPitch, type Rig } from './cameraRig';
 import { executeMcLmb, executeMcRmb, type LockedMouse } from './lockedMouse';
 import { beginReply } from '../../app/reply';
@@ -192,27 +190,9 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
       if (isMasonry() && pointer.plot) return void town.mason.begin(pointer.plot.chunk, pointer.plot.hit);
       if (isCatalogPlacing() && ground) return void placeCatalogAt(town, ground.x, ground.z);
       if (isBuilding && ground) return void town.buildAt(ground.x, ground.z, useTownStore.getState().buildRotY);
-      if (isMcCameraMode(cameraMode) && !isAnyModalOpen()) {
-        executeMcRmb(town, mouse.release, ground);
-        return;
-      }
-      if (cameraMode === '2.5d') {
-        const hitObj = picker.interactable();
-        if (hitObj?.kind === 'artifact') {
-          const art = useTownStore.getState().artifacts.find((a) => a.artifactId === hitObj.id);
-          if (art && isPortalArtifact(art)) {
-            return patchTown({ panel: 'portal', inspectedArtifactId: null, mediaStationId: null, stationModalId: null, inspectedId: null, inspectedRelicId: null });
-          }
-          if (art && !isCustomInspectableArtifact(art)) {
-            patchTown({ nearby: 'artifact', nearbyId: art.artifactId });
-            return interact(town);
-          }
-          return patchTown({ inspectedArtifactId: hitObj.id, inspectedId: null });
-        }
-        const picked = picker.actor();
-        if (picked) return patchTown({ inspectedId: picked, inspectedArtifactId: null });
-      }
-      return interact(town);
+      // 2.5D 的右键只用于建造：互动统一走 F。
+      if (isMcCameraMode(cameraMode) && !isAnyModalOpen()) executeMcRmb(town, mouse.release, ground);
+      return;
     }
     canvas.setPointerCapture(e.pointerId);
     active.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button });
