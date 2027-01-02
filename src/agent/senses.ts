@@ -7,7 +7,7 @@ import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics
 import { evaluateCropStage } from '../../packages/core/src/protocol/farming';
 import { isAnimalAdult, yieldReady } from '../../packages/core/src/protocol/ecology';
 import { computeFadeForProfile } from '../../packages/core/src/protocol/fading';
-import { resourceNodesForChunk, type ActorInventory } from '../../packages/core/src/protocol/items';
+import { resourceNodesForChunk, type ActorInventory, type ResourceNode } from '../../packages/core/src/protocol/items';
 import {
   collectHeardSounds,
   CROUCH_STEALTH_RANGE_M,
@@ -42,6 +42,26 @@ const TAGGED_ARTIFACT_LIMIT = 8;
 const MAX_FURNITURE = 40;
 const DECAYING: readonly DecayStage[] = ['weathered', 'phantom'];
 const COLLISION_BLOCK_TTL_MS = 3_000;
+const FORAGE_NODE_ITEM_IDS: ReadonlySet<string> = new Set(['berry', 'egg', 'raw_meat', 'wheat', 'timber']);
+
+/** 浏览器觅食感知：过滤五类可觅食物品，附就绪与相对距离，按 (dist, nodeId) 排序。 */
+export const forageNodeBriefs = (
+  nodes: readonly ResourceNode[],
+  nodeReadyAt: ReadonlyMap<string, number> | undefined,
+  nowMs: number,
+  actorPos: { x: number; z: number },
+) => nodes
+  .filter((n) => FORAGE_NODE_ITEM_IDS.has(n.itemId))
+  .map((n) => ({
+    nodeId: n.nodeId,
+    itemId: n.itemId,
+    pos: n.pos,
+    ready: (nodeReadyAt?.get(n.nodeId) ?? 0) <= nowMs,
+    dist: Math.hypot(n.pos.x - actorPos.x, n.pos.z - actorPos.z),
+  }))
+  .sort((a, b) => a.dist - b.dist || (a.nodeId < b.nodeId ? -1 : a.nodeId > b.nodeId ? 1 : 0));
+
+export type SensesPerception = Perception & { forageNodes: ReturnType<typeof forageNodeBriefs> };
 
 /**
  * 物件空间索引：以 artifacts 数组引用为版本键，数组变化（创建/搬运/销毁/改位）时增量同步。
@@ -267,7 +287,7 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
     return briefs;
   };
 
-  const perceive = ({ actor, persona, home, isMoving, activity, citizenKind }: Sensed, around: Surroundings, heard: HeardLine[] = []): Perception => {
+  const perceive = ({ actor, persona, home, isMoving, activity, citizenKind }: Sensed, around: Surroundings, heard: HeardLine[] = []): SensesPerception => {
     const nowMs = Date.now();
     const state = useTownStore.getState();
     const isBlobAvailable = (cid: string) => (state.mediaSeedersByCid[cid] ?? 0) > 0;
@@ -322,7 +342,8 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
     if (weakened) vitalsParts.push('[WEAKENED]');
     if (haulHungerDrainPerMin > 0) vitalsParts.push(`[HaulDrain: ${haulHungerDrainPerMin.toFixed(1)}/min]`);
 
-    return {
+    const forageNodes = forageNodeBriefs(resourceNodesForChunk(chunkAt(actor.pos)), nodeReadyAt, nowMs, actor.pos);
+    const result: SensesPerception = {
       agentId: actor.id,
       ownerPeerId: actor.ownerPeerId,
       ...(citizenKind && { citizenKind }),
@@ -387,6 +408,7 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
       resources: resourceNodesForChunk(chunkAt(actor.pos)).map(n => ({
         ...n, ready: (nodeReadyAt?.get(n.nodeId) ?? 0) <= nowMs, dist: Math.hypot(n.pos.x - actor.pos.x, n.pos.z - actor.pos.z),
       })).filter(n => n.dist <= 14).sort((a, b) => a.dist - b.dist),
+      forageNodes,
       crops: state.crops
         .map((c) => {
           const view = evaluateCropStage(c, nowMs);
@@ -405,6 +427,7 @@ export const createSenses = ({ peerId, zone, chunk, isHidden, isHushed, inventor
         .sort((a, b) => a.dist - b.dist)
         .slice(0, 8),
     };
+    return result;
   };
 
   return { survey, perceive, furnitureFor };

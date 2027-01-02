@@ -73,6 +73,7 @@ export interface BrainWorldState {
   timeLabel?: string;
   period?: string;
   resources?: AffordancePerception['resources'];
+  forageNodes?: AffordancePerception['forageNodes'];
   vitalsLine?: string;
   terrainSurface?: string;
   terrainSlopeTan?: number;
@@ -313,6 +314,38 @@ const hasTaggedArtifactWork = (input: BrainTickInput): boolean =>
   input.worldState.salientArtifacts.some((a) => artifactAffordanceTags(a).length > 0);
 
 /**
+ * Map one affordance option into a validated action plus an optional approach errand.
+ * Shared by numbered menu choices, silent-work fallback, and the daemon loop's own fallback
+ * so distant survival targets attach their final tool to the approach instead of firing it remotely.
+ */
+export const resolveOptionAction = (
+  option: CoreAffordanceOption,
+  speech: string,
+  input: BrainTickInput,
+  allowedTools: ReadonlySet<string>,
+): Pick<BrainDecision, 'action' | 'errand'> | null => {
+  const mapped = mapAffordanceToTapTool(option, speech, input.worldState.self.pos, {
+    home: input.home,
+    rng: input.rng,
+    replyToEventId: input.replyToEventId,
+  });
+  if (!mapped || !allowedTools.has(mapped.tool)) return null;
+  const dest = mapped.tool === 'move_to' ? destinationOf(option) : undefined;
+  if (!dest) return { action: mapped };
+  const final = mapAffordanceToTapTool(option, speech, { ...dest.targetPos, y: 0 });
+  if (!final || !allowedTools.has(final.tool)) return { action: mapped };
+  return {
+    action: mapped,
+    errand: {
+      ...dest,
+      ...final,
+      affordanceKind: option.kind,
+      startedAt: input.now ?? Date.now(),
+    },
+  };
+};
+
+/**
  * When a real model only narrates, or stays silent at an arrived artifact, prefer
  * one safe executable work option instead of emitting chat or idling.
  */
@@ -322,12 +355,8 @@ const workFallback = (
 ): BrainDecision | null => {
   const option = silentWorkFallback(input.repertoire.affordances);
   if (!option) return null;
-  const mapped = mapAffordanceToTapTool(option, '', input.worldState.self.pos, {
-    home: input.home,
-    rng: input.rng,
-  });
-  if (!mapped || !allowedTools.has(mapped.tool)) return null;
-  return { action: mapped, fallbackUsed: true };
+  const resolved = resolveOptionAction(option, '', input, allowedTools);
+  return resolved ? { ...resolved, fallbackUsed: true } : null;
 };
 
 /**
@@ -344,11 +373,12 @@ export const createStandardBrain = (opts: StandardBrainOptions = {}): AgentBrain
     id,
     tick: async (input, ctx): Promise<BrainDecision> => {
       const arrival = input.repertoire.arrival;
+      const hasSurvival = input.repertoire.affordances.some((o) => o.survival || o.kind === 'consume_item');
       const messages = buildStandardTickPrompt(input, allowedTools);
       const raw = await ctx.generate(messages, ctx.maxTokens ?? defaultMaxTokens);
       const cleaned = stripThinking(raw).trim();
       if (!cleaned) {
-        if (input.trigger === 'autonomous' && (arrival || hasTaggedArtifactWork(input))) {
+        if (input.trigger === 'autonomous' && (arrival || hasTaggedArtifactWork(input) || hasSurvival)) {
           const fallbackAction = workFallback(input, allowedTools);
           if (fallbackAction) return fallbackAction;
         }
@@ -381,22 +411,10 @@ export const createStandardBrain = (opts: StandardBrainOptions = {}): AgentBrain
                 };
               }
               const speech = typeof parsed.speech === 'string' ? parsed.speech : '';
-              const mapped = mapAffordanceToTapTool(option, speech, input.worldState.self.pos, {
-                home: input.home,
-                rng: input.rng,
-                replyToEventId: input.replyToEventId,
-              });
-              if (mapped && allowedTools.has(mapped.tool)) {
-                if (input.trigger === 'autonomous' && mapped.tool === 'say' && option.kind !== 'greet') return { rawReason: 'work_mode' };
-                const dest = mapped.tool === 'move_to' && destinationOf(option);
-                if (dest) {
-                  const final = mapAffordanceToTapTool(option, speech, { ...dest.targetPos, y: 0 });
-                  if (final && allowedTools.has(final.tool)) return {
-                    action: mapped, errand: { ...dest, ...final, affordanceKind: option.kind, startedAt: input.now ?? Date.now() },
-                    ...(epistemicUpdate ? { epistemicUpdate } : {}),
-                  };
-                }
-                return { action: mapped, ...(epistemicUpdate ? { epistemicUpdate } : {}) };
+              const resolved = resolveOptionAction(option, speech, input, allowedTools);
+              if (resolved) {
+                if (input.trigger === 'autonomous' && resolved.action?.tool === 'say' && option.kind !== 'greet') return { rawReason: 'work_mode' };
+                return { ...resolved, ...(epistemicUpdate ? { epistemicUpdate } : {}) };
               }
               return { ...(epistemicUpdate ? { epistemicUpdate } : {}), rawReason: 'unmapped_affordance' };
             }
@@ -427,7 +445,7 @@ export const createStandardBrain = (opts: StandardBrainOptions = {}): AgentBrain
 
             // 3. Silent epistemic-only update (no external physical action)
             if (epistemicUpdate) {
-              if (arrival && input.trigger === 'autonomous') {
+              if ((arrival || hasSurvival) && input.trigger === 'autonomous') {
                 const fallbackAction = workFallback(input, allowedTools);
                 if (fallbackAction) return { ...fallbackAction, epistemicUpdate };
               }
@@ -457,7 +475,7 @@ export const createStandardBrain = (opts: StandardBrainOptions = {}): AgentBrain
           };
         }
       }
-      if (input.trigger === 'autonomous' && (arrival || hasTaggedArtifactWork(input))) {
+      if (input.trigger === 'autonomous' && (arrival || hasTaggedArtifactWork(input) || hasSurvival)) {
         const fallbackAction = workFallback(input, allowedTools);
         if (fallbackAction) return fallbackAction;
       }

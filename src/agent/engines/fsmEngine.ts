@@ -825,6 +825,8 @@ export const applyAffordance = (
           { type: 'play_piano', artifactId: option.artifact.artifactId, x: option.artifact.x, z: option.artifact.z, ...(clean ? { phrase: clean.slice(0, 60) } : {}) },
         ],
       };
+    case 'drop_item':
+      return { mind, actions: [] };
     default: {
       if (option.x !== undefined && option.z !== undefined) {
         return { mind: { ...mind, restUntil: now + 4_000 }, actions: [{ type: 'goto', x: option.x, z: option.z }] };

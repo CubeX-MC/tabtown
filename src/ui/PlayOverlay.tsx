@@ -10,6 +10,7 @@ import { stageOf, STAGE_LABEL } from '../state/decay';
 import { actors } from '../state/actors';
 import { useTownStore } from '../state/useTownStore';
 import { keyLabel } from '../state/keymap';
+import { masonryHintOf, type MasonryHint } from '../state/masonryHint';
 import { DAMAGE_COOLDOWN_MS } from '../../packages/core/src/protocol/physics';
 import { PREFABS } from '../types/world';
 import { regionName } from '../world/biomes';
@@ -25,12 +26,31 @@ import { lang, t } from '../i18n';
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 13;
 
+const masonryHintText = (hint: MasonryHint): string => {
+  switch (hint) {
+    case 'locked':
+      return t('{0}拆 · {1}搭 · {2}吸管 · {3}换材质', keyLabel('pointerPrimary'), keyLabel('pointerSecondary'), keyLabel('pointerMiddle'), keyLabel('wheel'));
+    case 'needsLock':
+      return t('点击画面锁定准星 · 按 {0} 切换视角', keyLabel('cycleView'));
+    case 'drag':
+      return t('{0}搭，拖动连搭 · {1}吸管 · 材质在工具栏换', keyLabel('pointerPrimary'), keyLabel('pointerMiddle'));
+    case 'dragErase':
+      return t('按住{0}拆 · {1}吸管 · 材质在工具栏换', keyLabel('pointerPrimary'), keyLabel('pointerMiddle'));
+    case 'touch':
+      return t('点按搭，拖动连搭 · 材质在工具栏换');
+    case 'touchErase':
+      return t('按住拆 · 材质在工具栏换');
+  }
+};
+
 /** Centered Minecraft-style reticle for `3D` and `1P` camera modes with live target hint and lock pill. */
 export const Crosshair = () => {
   const isLocked = useTownStore((s) => s.isLocked);
   const cameraMode = useTownStore((s) => s.cameraMode);
   const isMasonry = useTownStore((s) => s.isBuilding && s.buildPrefab === 'voxel' && !s.buildCatalogId && !s.buildMicroSpec);
   const isBuilding = useTownStore((s) => s.isBuilding);
+  const controls = useTownStore((s) => s.controls);
+  const isErasing = useTownStore((s) => s.buildMaterial === 0 && s.buildBrush !== 'tag');
   const isPanelOpen = useTownStore(isAnyHudPanelOpen);
   const [isInputFocused, setInputFocused] = useState(false);
   const ringRef = useRef<SVGCircleElement>(null);
@@ -104,7 +124,7 @@ export const Crosshair = () => {
   if (!isMcCameraMode(cameraMode)) return null;
   const touch = isTouchDevice();
   const statusPill = isMasonry
-    ? t('{0}拆 · {1}搭 · {2}吸管 · {3}换材质', keyLabel('pointerPrimary'), keyLabel('pointerSecondary'), keyLabel('pointerMiddle'), keyLabel('wheel'))
+    ? masonryHintText(masonryHintOf({ isLocked, isTouch: touch, controls, isErasing }))
     : isBuilding && !isLocked
       ? ''
     : isBuilding

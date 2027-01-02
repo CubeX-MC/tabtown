@@ -92,3 +92,4 @@ export * from './protocol/collision.js';
 export * from './protocol/salience.js';
 export * from './llm/openaiClient.js';
 export * from './agent/index.js';
+export * from './agent/forage.js';
