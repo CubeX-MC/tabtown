@@ -95,13 +95,14 @@ const useHotkeys = () => {
       if (isActionKey('distress', e) && useTownStore.getState().vitalState === 'downed') { const err = town.distressCall(); if (err) showToast(err); }
       else if (isActionKey('interact', e) && !isLeadingHaul) {
         const { cameraMode } = useTownStore.getState();
+        // 3D/1P 下 F 总是走准星判定（含空瞄时使用手持物），不看脚边高亮。
         const action = decideGlobalKeyFAction({
           isLeadingHaul,
-          hasInteractTarget: Boolean(nearby || isSeated || hasCrosshairArt || (isMcCameraMode(cameraMode) && pointer.crosshair)),
+          hasInteractTarget: Boolean(isMcCameraMode(cameraMode) || nearby || isSeated || hasCrosshairArt),
         });
         if (action === 'interact') {
-          if (isMcCameraMode(cameraMode) && pointer.crosshair) {
-            // P1-7：有准星时 F 与右键复用同一套目标判定与动作分发。
+          if (isMcCameraMode(cameraMode)) {
+            // P1-7： F 与右键复用同一套目标判定与动作分发。
             executeMcRmb(town, () => {
               if (typeof document !== 'undefined' && document.pointerLockElement) {
                 try { document.exitPointerLock(); } catch { /* ignore */ }

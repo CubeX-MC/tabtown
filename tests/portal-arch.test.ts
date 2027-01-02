@@ -29,7 +29,7 @@ describe('portal_arch universal recognition across all chunks', () => {
           inventory: emptyInventory(8),
           hp: 100,
           hunger: 100,
-          hasNearby: false,
+          canPlant: false,
           playerPos: { x: portal!.pos!.x, z: portal!.pos!.z + 2.8 },
           peerId: 'player_1',
         }),

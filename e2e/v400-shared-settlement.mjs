@@ -56,6 +56,20 @@ try {
   const expected = totals((await debug(a)).state, boxId);
   report.check('准备：四种物品都在', KINDS.every((kind) => expected[kind] > 0), JSON.stringify(expected));
 
+  // 出生点带随机偏移，附近的长椅可能抢走 F 的目标：站到箱子背对最近长椅的一侧
+  await a.page.evaluate((id) => {
+    const town = window.__town;
+    const { containers, artifacts } = town.debug().state;
+    const box = containers.find((c) => c.id === id).pos;
+    const gap = (p) => Math.hypot(box.x - p.x, box.z - p.z);
+    const bench = artifacts.filter((x) => x.propKind === 'bench' && x.pos).map((x) => x.pos).sort((p, q) => gap(p) - gap(q))[0];
+    town.self.pos.x = box.x + ((box.x - bench.x) / gap(bench)) * 0.6;
+    town.self.pos.z = box.z + ((box.z - bench.z) / gap(bench)) * 0.6;
+  }, boxId);
+  await until(a, () => window.__town.debug().state.nearby === 'container', null, 5000).catch(() => {});
+  const { nearby } = (await debug(a)).state;
+  report.check('准备：F 的目标是箱子', nearby === 'container', String(nearby));
+
   await a.page.keyboard.press('f');
   await a.page.waitForSelector('[data-testid="container-modal"]', { timeout: 10_000 });
   for (const gap of [80, 130, 200, 280]) {

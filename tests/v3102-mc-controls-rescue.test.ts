@@ -78,7 +78,7 @@ describe('Part 1: RMB inspect on custom / agent-placed SemanticArtifacts', () =>
       inventory: emptyInventory(8),
       hp: 100,
       hunger: 100,
-      hasNearby: true,
+      canPlant: true,
       playerPos: { x: 0, z: 0 },
       peerId: 'me',
     })).toEqual({ type: 'inspect_artifact', artifactId: stone.artifactId });
@@ -120,7 +120,7 @@ describe('Part 1: RMB inspect on custom / agent-placed SemanticArtifacts', () =>
       inventory: emptyInventory(8),
       hp: 100,
       hunger: 100,
-      hasNearby: false,
+      canPlant: false,
       playerPos: { x: 0, z: 0 },
       peerId: 'me',
     })).toEqual({ type: 'noop' });
@@ -133,7 +133,7 @@ describe('Part 1: RMB inspect on custom / agent-placed SemanticArtifacts', () =>
       inventory: timberInv,
       hp: 100,
       hunger: 100,
-      hasNearby: false,
+      canPlant: false,
       playerPos: { x: 0, z: 0 },
       peerId: 'me',
     })).toEqual({ type: 'repair_artifact', artifactId: building.artifactId, itemId: 'timber' });
@@ -189,7 +189,7 @@ describe('Part 2: Carried 3D artifact placement & zombie-slot recovery', () => {
       inventory: inv,
       hp: 100,
       hunger: 100,
-      hasNearby: false,
+      canPlant: false,
       groundHit: { x: 1.5, z: -1.5 },
       playerPos: { x: 0, z: 0 },
     })).toEqual({ type: 'place_held_artifact', slotIndex: 0, x: 1.5, z: -1.5 });

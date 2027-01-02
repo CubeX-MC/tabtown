@@ -237,25 +237,25 @@ describe('P1-5 indoor crosshair no longer locks onto the building', () => {
     const breadInv = addSlotToInventory(emptyInventory(8), { kind: 'item', itemId: 'bread', qty: 2 }).inventory;
     expect(decideMcRmbAction({
       leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: fence.artifactId, artifact: fence, dist: 1.2 },
-      inventory: breadInv, hp: 100, hunger: 40, hasNearby: false, playerPos: { x: 0, z: 0 },
+      inventory: breadInv, hp: 100, hunger: 40, canPlant: false, playerPos: { x: 0, z: 0 },
     })).toEqual({ type: 'consume_held' });
     const artifactInv = addSlotToInventory(emptyInventory(8), { kind: 'artifact', artifactId: 'easel', name: 'Easel' }).inventory;
     expect(decideMcRmbAction({
       leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: fence.artifactId, artifact: fence, dist: 1.2 },
-      inventory: artifactInv, hp: 100, hunger: 100, hasNearby: false, playerPos: { x: 0, z: 0 }, groundHit: { x: 1, z: 0 },
+      inventory: artifactInv, hp: 100, hunger: 100, canPlant: false, playerPos: { x: 0, z: 0 }, groundHit: { x: 1, z: 0 },
     })).toEqual({ type: 'place_held_artifact', slotIndex: 0, x: 1, z: 0 });
     // An actionable target still wins over held food.
     const lamp = makeArt({ artifactId: 'lamp_1', propKind: 'lamp' });
     expect(decideMcRmbAction({
       leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: lamp.artifactId, artifact: lamp, dist: 1.2 },
-      inventory: breadInv, hp: 100, hunger: 40, hasNearby: false, playerPos: { x: 0, z: 0 },
+      inventory: breadInv, hp: 100, hunger: 40, canPlant: false, playerPos: { x: 0, z: 0 },
     })).toEqual({ type: 'toggle_lamp', artifactId: lamp.artifactId });
   });
 
   it('HUD F key reuses the RMB target decision when a crosshair target exists', () => {
     const hud = read('src/ui/HudOverlay.tsx');
     expect(hud).toContain('executeMcRmb(town,');
-    expect(hud).toContain('isMcCameraMode(cameraMode) && pointer.crosshair');
+    expect(hud).toContain('if (isMcCameraMode(cameraMode)) {');
   });
 });
 

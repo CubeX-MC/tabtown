@@ -28,6 +28,7 @@ import {
   setZoomDistance,
   zoomModeForCamera,
 } from './controls/zoomMemory';
+import { fixturePanelOf } from './controls/mouseControls';
 import { resolveCrosshairTarget, type CrosshairActorInput, type CrosshairTarget, type Ray3 } from './crosshairTarget';
 import { clampOverviewAltitude, clampOverviewPitch, formatDirectArtifactHint } from './directActions';
 import { pointer } from './pointer';
@@ -43,6 +44,11 @@ const rig: Rig = { yaw: Math.PI / 4, pitch: 0.6, dist: 31 };
 /** P3-9：各视角独立记忆的缩放（2.5D 轨道距离 / 俯瞰高度映射）；3D 固定 4.2m，1P 无缩放。 */
 const zoomMemory = createZoomMemory();
 
+const spotLabel = (key: string): string => ({
+  bulletin: t('看公告板'), library: t('进图书馆'), bell: t('敲响钟楼'), turing: t('玩图灵摊位'), notebox: t('玩音符盒'),
+  gate: t('穿过传送门'), landmark: t('看看里面'), sign: t('改写告示牌'), seat: t('坐下'), ruin: t('铭记'), haul: t('搭把手合搬'),
+} as Record<string, string>)[key] ?? t('互动');
+
 const formatCrosshairHint = (target: CrosshairTarget | null, peerId: string): string => {
   if (!target) return '';
   if (target.outOfReach) return t('再走近 {0} 米', (target.reachGapM ?? 0).toFixed(1));
@@ -50,7 +56,11 @@ const formatCrosshairHint = (target: CrosshairTarget | null, peerId: string): st
   const inv = st.inventory;
   const heldId = heldItemIdOf(inv);
   switch (target.kind) {
-    case 'artifact':
+    case 'spot':
+      return t('右键 {0}', spotLabel(target.key));
+    case 'artifact': {
+      const fixture = fixturePanelOf(target.artifact);
+      if (fixture) return t('右键 {0}', spotLabel(fixture));
       return formatDirectArtifactHint({
         artifact: target.artifact,
         title: artifactTitle(target.artifact),
@@ -58,6 +68,7 @@ const formatCrosshairHint = (target: CrosshairTarget | null, peerId: string): st
         activeHauls: st.activeHauls,
         peerId,
       });
+    }
     case 'crop': {
       const name = lang === 'en' ? CROP_CONFIGS[target.crop.cropType].labelEn : CROP_CONFIGS[target.crop.cropType].labelZh;
       return evaluateCropStage(target.crop, Date.now()).isRipe ? t('右键 收获{0}', name) : t('右键 浇水{0}', name);
@@ -350,6 +361,7 @@ export const PlayerController = () => {
         nodes: resourceNodesForChunk(st.chunk),
         heightOf: heightAt,
         selfActorId: self.id,
+        spots: town.crosshairSpots(),
         includeOutOfReach: true,
       });
       // P1-6：超距目标只给灰色距离提示，不作为可执行准星目标。

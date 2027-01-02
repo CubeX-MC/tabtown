@@ -282,6 +282,8 @@ import {
   retainUnspilledSlots,
   spillContainerSlots,
   stowOrDrop,
+  clipAtSentence,
+  TRACE_SUMMARY_WIRE_CHARS,
   STAGGER_DURATION_MS,
   STAMINA_REGEN_PER_SEC,
   STRIKE_COOLDOWN_MS,
@@ -5062,7 +5064,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       }
       case 'emit_thought_trace': {
         if ((opts.transparency ?? 'open_mind') !== 'open_mind') return { ok: false, error: 'transparency_not_open_mind' };
-        const summary = stripThinking(String(args.summary ?? '')).trim().slice(0, 280);
+        const summary = clipAtSentence(stripThinking(String(args.summary ?? '')).trim(), TRACE_SUMMARY_WIRE_CHARS);
         if (!summary) return { ok: false, error: 'empty_summary' };
         const trace: ThoughtTracePayload = {
           type: 'thought_trace',

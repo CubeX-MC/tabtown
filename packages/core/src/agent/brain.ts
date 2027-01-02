@@ -1,7 +1,7 @@
 import type { ChunkKey, Vec3 } from '../adapters/index.js';
 import type { PromptMessage } from '../native/prompt.js';
 import { escapeUntrustedWorldText, fenceWorldText, isFencedWorldText, UNTRUSTED_FENCE_END, UNTRUSTED_FENCE_START } from '../protocol/v2_1.js';
-import { stripThinking } from '../thinking.js';
+import { clipAtSentence, stripThinking, TRACE_SUMMARY_WIRE_CHARS } from '../thinking.js';
 import {
   buildCoreAffordancePrompt,
   artifactAffordanceTags,
@@ -187,7 +187,7 @@ export interface StandardBrainOptions {
 
 const parseEpistemicFields = (obj: Record<string, unknown>): BrainEpistemicUpdate | undefined => {
   const episode = typeof obj.episode === 'string' && obj.episode.trim() ? stripThinking(obj.episode).trim().slice(0, 180) : undefined;
-  const thought = typeof obj.thought === 'string' && obj.thought.trim() ? stripThinking(obj.thought).trim().slice(0, 240) : undefined;
+  const thought = typeof obj.thought === 'string' && obj.thought.trim() ? clipAtSentence(stripThinking(obj.thought).trim(), TRACE_SUMMARY_WIRE_CHARS) : undefined;
   const importance = typeof obj.importance === 'number' && Number.isFinite(obj.importance)
     ? Math.max(1, Math.min(10, Math.round(obj.importance)))
     : undefined;

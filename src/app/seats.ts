@@ -43,12 +43,13 @@ export const standUpPositionForSeat = (seat: Pick<SeatSpot, 'x' | 'z' | 'rotY'>,
 });
 
 /** 伸手可及、没有人坐的座位：长椅、凳子，或屋里的座位与床沿 */
-export const seatNear = (self: ActorRuntime): SeatSpot | null => {
+export const seatNear = (self: ActorRuntime, aim: { x: number; z: number } = self.pos): SeatSpot | null => {
   const center = chunkCenter(chunkAt(self.pos));
   const indoors = layoutOf(chunkAt(self.pos)).seats.map((s) => ({ x: s.x + center.x, z: s.z + center.z, rotY: s.rotY }));
   // P5: artifact seats (seed benches, built chairs/stools) are the only world-seat source.
   const artifactSeats = useTownStore.getState().artifacts.flatMap(seatSpotsForArtifact);
   const gap = (s: SeatSpot) => Math.hypot(s.x - self.pos.x, s.z - self.pos.z);
+  const aimGap = (s: SeatSpot) => Math.hypot(s.x - aim.x, s.z - aim.z);
   const isFree = (s: SeatSpot) => [...actors.values()].every((a) => a === self || Math.hypot(a.pos.x - s.x, a.pos.z - s.z) > TAKEN_M);
-  return [...indoors, ...artifactSeats].filter((s) => gap(s) < SEAT_REACH_M && isFree(s)).sort((a, b) => gap(a) - gap(b))[0] ?? null;
+  return [...indoors, ...artifactSeats].filter((s) => gap(s) < SEAT_REACH_M && isFree(s)).sort((a, b) => aimGap(a) - aimGap(b))[0] ?? null;
 };

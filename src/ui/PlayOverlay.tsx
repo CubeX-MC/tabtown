@@ -331,7 +331,7 @@ export const NearbyPrompt = () => {
     return () => window.clearInterval(id);
   }, [cameraMode]);
   useEffect(() => () => cancelReviveHold(), []);
-  if (!prompt || isBuilding || cameraMode === 'overview' || (isMcCameraMode(cameraMode) && hasCrosshairHint)) return null;
+  if (!prompt || isBuilding || cameraMode === 'overview' || (isMcCameraMode(cameraMode) && (hasCrosshairHint || (!isTouchDevice() && nearby !== 'plant')))) return null;
   return (
     <button
       type="button"
