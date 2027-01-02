@@ -26,6 +26,7 @@ const makeBoard = (now: number) => {
 describe('#50 daemon replay: a wire-notice preview never outranks the durable Yjs state', () => {
   test('notice first, then the full record dated earlier than local receipt', async () => {
     let msgHandler: ((env: SignedEnvelope<unknown>, from: string) => void) | null = null;
+    let transformHandler: ((packet: unknown, from: string) => void) | null = null;
     const transport = {
       kind: 'node-datachannel', appId: 'tabtown', roomId: 'preview-room',
       start: async () => {}, stop: async () => {}, setChunks: () => {},
@@ -34,6 +35,7 @@ describe('#50 daemon replay: a wire-notice preview never outranks the durable Yj
       peers: () => [remote.peerId],
       peerMeta: () => ({ chunk: '0_0', interest: ['0_0'], device: 'dev' }),
       sendTransform: () => {},
+      onTransform: (h: (packet: unknown, from: string) => void) => { transformHandler = h; return () => { transformHandler = null; }; },
     } as unknown as ExtendedTransportAdapter;
     const daemon = await createDaemonCitizen({
       displayName: 'ReplayBot', chunks: ['0_0'], storage: createMemoryStorage(), transport, nativeStepMs: 0, antiEntropyMs: 0,
@@ -51,6 +53,11 @@ describe('#50 daemon replay: a wire-notice preview never outranks the durable Yj
       }>).find((a) => a.artifactId === board.artifactId);
       await vi.waitFor(() => expect(read()).toBeDefined());
 
+      // Like a live peer, stream a pose next to the board before editing it.
+      transformHandler!({
+        actorId: `${remote.peerId.slice(0, 24)}:self`, displayName: 'Visitor', kind: 'human',
+        pos: board.pos, anim: 'idle', pose: 0,
+      }, remote.peerId);
       msgHandler!(remote.sign({
         type: 'artifact_mutate', chunk: '0_0', artifactId: board.artifactId, actionVerb: 'write', newStateText: 'Preview',
       }), remote.peerId);

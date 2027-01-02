@@ -1134,7 +1134,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const artifactDistance = (artifact: SemanticArtifact, fromPeerId: PeerId): number => {
     if (artifact.parentKind === 'actor_inventory' && artifact.parentId === fromPeerId) return 0;
     const fromPos = fromPeerId === peerId ? pos : actorPos.get(fromPeerId);
-    if (!fromPos) return 0;
+    // A sender we cannot place is out of reach (the local citizen always has `pos`).
+    if (!fromPos || !isFiniteCoord(fromPos.x) || !isFiniteCoord(fromPos.z)) return Infinity;
     const targetPos = artifact.parentKind === 'chunk_ground'
       ? artifact.pos
       : artifact.parentKind === 'prop'
@@ -2394,6 +2395,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   });
 
   const emit = (payload: DaemonEventPayload, toPeerId?: PeerId): SignedEnvelope<DaemonEventPayload> => {
+    // Without a transform channel peers only learn positions from `move`, so send one ahead of each reach-checked write.
+    if (!isWebRtc && (payload.type === 'artifact_mutate' || payload.type === 'artifact_transfer')) emit({ type: 'move', actorId, pos }, toPeerId);
     const env = signer.sign(payload);
     if (toPeerId) opts.transport.send(toPeerId, env);
     else opts.transport.broadcast(env);
@@ -3211,7 +3214,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const targetKind = payload.targetKind as ArtifactParentKind;
         const targetId = String(payload.targetId ?? '');
         if (targetKind === 'chunk_ground' && isConstraintViolated(existing, payload.pos as Vec3 | undefined)) return;
-        const res = transferArtifactIfAllowed(existing, targetKind, targetId, payload.pos as Vec3 | undefined, artifactDistance(existing, fromPeerId), artifacts.values(), now(), fromPeerId);
+        const distanceM = artifactDistance(existing, fromPeerId);
+        if (!Number.isFinite(distanceM)) return; // core only reach-checks inventory targets
+        const res = transferArtifactIfAllowed(existing, targetKind, targetId, payload.pos as Vec3 | undefined, distanceM, artifacts.values(), now(), fromPeerId);
         if (res.ok) {
           artifacts.set(res.artifact.artifactId, res.artifact);
           receivePortable(res.artifact);
