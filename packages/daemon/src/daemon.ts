@@ -14,6 +14,10 @@ import {
   checkActiveNavigationTarget,
   composeLandmarks,
   createChunkedNavGrid,
+  seedLayoutOverrides,
+  staticNavObstacles,
+  validatePlacementClearance,
+  wonderApproachRadiusM,
   destroyLandmarkInDoc,
   isLandmarkCrdtEntry,
   isLandmarkEligible,
@@ -1311,8 +1315,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     };
     return [...ringed].sort((a, b) => dist(a) - dist(b) || (a < b ? -1 : 1)).slice(0, NAV_SYNC_MAX_CHUNKS);
   };
-  /** Static + live-artifact obstacles that sit on one chunk's ground (same rules as the single-chunk sync). */
-  const navObstaclesOf = (chunk: ChunkKey): NavObstacle[] => {
+  /** Live and seed artifact colliders that sit on one chunk's ground. */
+  const artifactObstaclesOf = (chunk: ChunkKey): NavObstacle[] => {
     const ids = new Set(artifacts.keys());
     const stored = [...artifacts.values()].filter((a) => {
       if (a.parentKind !== 'chunk_ground' || a.parentId !== chunk) return false;
@@ -1342,6 +1346,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       });
     }
     return obs;
+  };
+  /** Everything the nav grid must route around on one chunk: artifacts plus the static layout, as in the browser. */
+  const navObstaclesOf = (chunk: ChunkKey): NavObstacle[] => {
+    const ids = new Set(artifacts.keys());
+    const { wallIds, skip } = seedLayoutOverrides(chunk, [...artifacts.values(), ...seedArtifacts(chunk, ids)]);
+    return [...artifactObstaclesOf(chunk).filter((o) => !wallIds.has(o.id)), ...staticNavObstacles(chunk, skip)];
+  };
+  /** Placement clearance is judged against artifacts only, as the browser builder does. */
+  const validatePlacement = (candidate: NavObstacle, chunk: ChunkKey, opts?: { allowFlush?: boolean }) => {
+    const [cx, cz] = chunkCoordsOf(chunk);
+    const nearby = [-1, 0, 1].flatMap((dx) => [-1, 0, 1].flatMap((dz) => artifactObstaclesOf(`${cx + dx}_${cz + dz}`)));
+    return validatePlacementClearance(candidate, nearby, opts);
   };
   const syncNavObstacles = () => {
     if (navSyncing) return; // chunk loads can re-enter via refreshChunkDocView
@@ -4457,7 +4473,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         cancelNavigation();
         syncNavObstacles();
         const targetArt = resolved.targetId ? findArtifact(resolved.targetId) : undefined;
-        const goalRadiusM = targetArt ? Math.max(1.5, resolveArtifactPhysics(targetArt).footprintRadiusM + 0.8) : 0;
+        const goalRadiusM = targetArt ? Math.max(1.5, resolveArtifactPhysics(targetArt).footprintRadiusM + 0.8) : resolved.targetId ? wonderApproachRadiusM(chunkAtPos(resolved.targetPos), resolved.targetId) : 0;
         const ignoreIds = resolved.targetId ? new Set([resolved.targetId]) : undefined;
         const withinGoal = goalRadiusM > 0 && Math.hypot(resolved.targetPos.x - pos.x, resolved.targetPos.z - pos.z) <= goalRadiusM;
         if (!withinGoal) {
@@ -4774,7 +4790,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             propKind: spec.id, traits: resolveArtifactTraits({ propKind: spec.id }), rot: rotY,
           });
           const candidateCol = resolveArtifactCollider(candidate);
-          const clearance = navGrid.validatePlacement({ id: artifactId, x: bx, z: bz, collider: candidateCol, ownerId: peerId, kind: spec.id, destructible: true }, targetChunk);
+          const clearance = validatePlacement({ id: artifactId, x: bx, z: bz, collider: candidateCol, ownerId: peerId, kind: spec.id, destructible: true }, targetChunk);
           if (!clearance.ok) return { ok: false, error: 'narrow_gap_blocked', data: clearance };
           artifact = candidate;
         }
@@ -5092,7 +5108,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           syncNavObstacles();
           const col = resolveArtifactCollider(created.artifact);
           const allowFlush = created.artifact.propKind === 'fence' || created.artifact.propKind === 'cube_block';
-          const clearance = navGrid.validatePlacement({
+          const clearance = validatePlacement({
             id: created.artifact.artifactId, x: created.artifact.pos.x, z: created.artifact.pos.z,
             collider: col, ownerId: peerId, kind: created.artifact.catalogId ?? created.artifact.propKind, destructible: true,
           }, currentChunk, { allowFlush });

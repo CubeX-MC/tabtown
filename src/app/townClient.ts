@@ -121,8 +121,8 @@ import {
 } from '../../packages/core/src/protocol/collision';
 import { artifactWorldPos } from '../../packages/core/src/protocol/artifactView';
 import { isArtifactSolid } from '../../packages/core/src/protocol/artifactSolid';
-import { layoutOf, resolveCollisions, setLiveColliderProvider, type Collider } from '../world/layout';
-import { buildingsOfChunk } from '../world/townBuildings';
+import { resolveCollisions, setLiveColliderProvider, type Collider } from '../world/layout';
+import { isSeedBuildingInPlace, seedFootprintOf } from '../../packages/core/src/seeds/staticObstacles';
 import { actorVisualSnapshot } from '../world/actorVisualDebug';
 import { createAgentController } from '../agent/agentController';
 import { browserArtifactCopy, browserItemLabel } from '../agent/artifactText';
@@ -270,7 +270,7 @@ import { claimableOutputOf, createOutputClaimCoordinator, OUTPUT_CLAIM_WINDOW_MS
 import { outputClaimWinnerFor } from '../../packages/core/src/protocol/artifactClaims';
 import { artifactMutatePayload } from '../../packages/core/src/protocol/artifactMutate';
 import { homeChunkOf } from '../../packages/core/src/protocol/artifactSync';
-import { canonicalBuildingRotOf, encodeBuildingRot } from '../../packages/core/src/protocol/townWorldSeeds';
+import { encodeBuildingRot } from '../../packages/core/src/protocol/townWorldSeeds';
 import { MAX_ARTIFACTS_PER_AUTHOR } from '../../packages/core/src/protocol/constants';
 import { redeemOutputClaim } from '../../packages/core/src/protocol/outputClaimFlow';
 import { createSharedMutationCoordinator, sharedRecordRevision, SHARED_MUTATION_WINDOW_MS, type SharedMutationStamp } from '../../packages/core/src/protocol/sharedResource';
@@ -1141,28 +1141,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     return items;
   };
 
-  const landOriginFor = (artifactId: string, chunk: ChunkKey): { x: number; z: number; r: number } | null => {
-    const center = chunkCenter(chunk);
-    if (artifactId.startsWith('bldg_')) {
-      const b = buildingsOfChunk(chunk).find((x) => `bldg_${x.id}` === artifactId);
-      if (b) return { x: center.x + b.x, z: center.z + b.z, r: Math.hypot(b.w, b.d) / 2 + 0.8 };
-    }
-    if (artifactId === `world_${chunk}_fountain`) return { x: center.x, z: center.z, r: 4.0 };
-    if (artifactId === `world_${chunk}_board` && chunk === '0_0') return { x: LANDMARKS.board.x, z: LANDMARKS.board.z, r: 1.6 };
-    if (artifactId === `world_${chunk}_bell` && chunk === '0_0') return { x: LANDMARKS.bell.x, z: LANDMARKS.bell.z, r: 1.8 };
-    if (artifactId === `world_${chunk}_notebox` && chunk === '0_0') return { x: LANDMARKS.noteBox.x, z: LANDMARKS.noteBox.z, r: 1.5 };
-    if (artifactId === `world_${chunk}_portal`) {
-      const pz = chunk === '0_0' ? LANDMARKS.portal.z : -3.5;
-      return { x: center.x, z: center.z + pz, r: 2.5 };
-    }
-    const idxMatch = /^world_-?\d+_-?\d+_(lamp|stall|fence)_(\d+)$/.exec(artifactId);
-    if (idxMatch) {
-      const item = layoutOf(chunk).items[Number(idxMatch[2])];
-      if (item) return { x: center.x + item.x, z: center.z + item.z, r: idxMatch[1] === 'stall' ? 1.8 : idxMatch[1] === 'fence' ? 11 : 0.7 };
-    }
-    return null;
-  };
-
   let colliderCacheArtifacts: SemanticArtifact[] | null = null;
   let colliderCacheContainers: PhysicalContainer[] | null = null;
   let colliderCacheRemoved: string[] | null = null;
@@ -1175,7 +1153,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const extras: Collider[] = [];
     const removedIds = useTownStore.getState().removedArtifactIds;
     for (const removedId of removedIds) {
-      const origin = landOriginFor(removedId, chunk);
+      const origin = seedFootprintOf(removedId, chunk);
       if (origin) skipFootprints.push({ x: origin.x - center.x, z: origin.z - center.z, r: origin.r });
     }
     const ignored = new Set<string>();
@@ -1194,12 +1172,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const physics = resolveArtifactPhysics(artifact);
       const solid = isArtifactSolid(artifact, now);
       const isInChunk = artifact.parentId === chunk || chunkAt({ x, z }) === chunk;
-      const origin = landOriginFor(artifact.artifactId, chunk);
+      const origin = seedFootprintOf(artifact.artifactId, chunk);
       const ox = origin?.x ?? x;
       const oz = origin?.z ?? z;
-      const canonicalRot = artifact.buildingKind ? canonicalBuildingRotOf(artifact) : null;
-      const rotated = canonicalRot !== null && Math.abs(Math.sin((rot - canonicalRot) / 2)) > 0.005;
-      const moved = Math.hypot(x - ox, z - oz) > 0.15 || !!artifact.dismantled || physics.durability <= 0 || rotated;
       const navMeta = {
         ownerId: artifact.creatorPeerId,
         destructible: Number.isFinite(physics.maxDurability) && physics.durability > 0,
@@ -1211,7 +1186,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           if (origin) skipFootprints.push({ x: ox - center.x, z: oz - center.z, r: origin.r });
           continue;
         }
-        if (moved && origin) {
+        if (origin && !isSeedBuildingInPlace(artifact, origin, { x, z, rot }, now)) {
           skipFootprints.push({ x: ox - center.x, z: oz - center.z, r: origin.r });
           if (!artifact.dismantled && physics.durability > 0 && !ignored.has(artifact.artifactId)) {
             const col = resolveArtifactCollider({ ...artifact, pos: { ...artifact.pos, x, z }, rot });
