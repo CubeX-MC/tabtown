@@ -5,7 +5,7 @@ import { computeMovementModifiers, defaultVitals, WEAK_HP, type ActorVitals } fr
 import { floorAt, isHeadBlocked } from '../world/blockWalls';
 import { resolveCollisions } from '../world/layout';
 import { moveByDirection, type MoveTarget } from './movement';
-import { advance, type Walker } from './navigate';
+import { advance, type AdvanceOptions, type Walker } from './navigate';
 
 export const RUN_SPEED = SPRINT_SPEED;
 export const CROUCH_SPEED = WALK_SPEED * 0.45;
@@ -56,6 +56,8 @@ export interface MoveToOptions {
   targetId?: string;
   isTargetDestroyed?: () => boolean;
   onTargetDestroyed?: () => void;
+  /** 目标点被实体物件占住时允许停在旁边 */
+  route?: AdvanceOptions['route'];
 }
 /** 键盘、触屏按钮每帧写入；不触发渲染 */
 export interface BodyControls {

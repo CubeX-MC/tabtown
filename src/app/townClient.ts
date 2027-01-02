@@ -4608,6 +4608,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         { x: resolved.targetPos.x, z: resolved.targetPos.z },
         targetId ? {
           targetId,
+          // 地标多半是实体：走到它旁边，而不是撞向中心。
+          route: { goalRadiusM: 0 },
           isTargetDestroyed: () => {
             if (checkActiveNavigationTarget(targetId, world.allLandmarks())) return true;
             const artifact = useTownStore.getState().artifacts.find((a) => a.artifactId === targetId);

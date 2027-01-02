@@ -281,6 +281,8 @@ export const resolveGotoTarget = (
 
 interface CachedChunkGrid {
   dirty: boolean;
+  /** Bit k set: stepping from this cell along STEPS_8[k] crosses a solid thinner than one cell. */
+  blockedSteps: Uint8Array;
   /** Per-cell base traversal cost (Float32Array of size dim*dim) for static/non-actor-specific passability. */
   baseCost: Float32Array;
   blockerIdx: Int32Array;
@@ -292,6 +294,23 @@ const STEPS_8 = [
   [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1],
   [1, 1, Math.SQRT2], [1, -1, Math.SQRT2], [-1, 1, Math.SQRT2], [-1, -1, Math.SQRT2],
 ] as const;
+
+/** Packs signed cell coordinates into one collision-free number (exact far beyond the world limit). */
+const CELL_KEY_OFFSET = 2 ** 24;
+const CELL_KEY_SPAN = 2 ** 25;
+type NavStep = readonly [dx: number, dz: number, stepLen: number];
+/** Reach of a physical route's first step: everything right next to an actor wedged between objects may be covered. */
+const START_REACH_M = 3;
+const stepsWithin = (cells: number): NavStep[] => {
+  const range = Array.from({ length: cells * 2 + 1 }, (_, i) => i - cells);
+  return range.flatMap((dx) => range.filter((dz) => dx !== 0 || dz !== 0).map((dz): NavStep => [dx, dz, Math.hypot(dx, dz)]));
+};
+const SEGMENT_SAMPLE_M = 0.2;
+/** Touching a surface is not standing in it: slack for collision-resolved positions. */
+const CONTACT_SLACK_M = 0.05;
+/** Radius steps tried when a goal point is covered and the actor has to stop beside it. */
+const STANDOFF_STEP_M = 0.5;
+const MAX_STANDOFF_M = 8;
 
 export interface ChunkedNavGridOptions {
   cellSize?: number;
@@ -308,6 +327,7 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
   const cellSize = opts.cellSize ?? 1;
   const actorRadius = opts.actorRadius ?? AGENT_DIAMETER_M / 2;
   const dim = Math.ceil(CHUNK_SIZE / cellSize);
+  const startSteps = stepsWithin(Math.ceil(START_REACH_M / cellSize));
   const obstaclesByChunk = new Map<ChunkKey, Map<string, NavObstacle>>();
   const grids = new Map<ChunkKey, CachedChunkGrid>();
   let totalRebuilds = 0;
@@ -325,6 +345,11 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
     if (b.maxZ - z < margin) { const n = grids.get(`${cx}_${cz + 1}`); if (n) n.dirty = true; }
   };
 
+  /** Steps out of a cell centre whose midpoint touches the obstacle (thin walls sit between two clear centres). */
+  const blockedStepMask = (wx: number, wz: number, obs: NavObstacle): number =>
+    STEPS_8.reduce((mask, [dx, dz], k) =>
+      (pointHitsObstacle(wx + (dx * cellSize) / 2, wz + (dz * cellSize) / 2, actorRadius, obs) ? mask | (1 << k) : mask), 0);
+
   const ensureChunkGrid = (chunk: ChunkKey): CachedChunkGrid => {
     let g = grids.get(chunk);
     if (!g) {
@@ -332,6 +357,7 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
         dirty: true,
         baseCost: new Float32Array(dim * dim),
         blockerIdx: new Int32Array(dim * dim),
+        blockedSteps: new Uint8Array(dim * dim),
         obstacles: [],
         rebuilds: 0,
       };
@@ -350,6 +376,7 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
     g.obstacles = nearby;
     g.baseCost.fill(COST_OPEN);
     g.blockerIdx.fill(-1);
+    g.blockedSteps.fill(0);
     for (let oi = 0; oi < nearby.length; oi += 1) {
       const obs = nearby[oi]!;
       const pad = approxObstacleRadius(obs) + actorRadius + cellSize;
@@ -361,8 +388,9 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
         const wz = bounds.minZ + (j + 0.5) * cellSize;
         for (let i = i0; i <= i1; i += 1) {
           const wx = bounds.minX + (i + 0.5) * cellSize;
-          if (!pointHitsObstacle(wx, wz, actorRadius, obs)) continue;
           const idx = j * dim + i;
+          if (!obs.door) g.blockedSteps[idx] = g.blockedSteps[idx]! | blockedStepMask(wx, wz, obs);
+          if (!pointHitsObstacle(wx, wz, actorRadius, obs)) continue;
           const nextCost = obs.door ? COST_DOOR : obs.destructible ? COST_OWN_OBSTACLE : Infinity;
           if (nextCost > g.baseCost[idx]!) {
             g.baseCost[idx] = nextCost;
@@ -377,13 +405,23 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
     return g;
   };
 
-  const sampleCell = (wx: number, wz: number, actorPeerId?: string, ignoreIds?: ReadonlySet<string>): { cost: number; blocker: NavObstacle | null } => {
-    const chunk = chunkKeyAt(wx, wz);
-    const bounds = chunkBounds(chunk);
-    const g = ensureChunkGrid(chunk);
+  /** Chunk and cell under a point. Remembers the last chunk, since searches sample neighbouring cells. */
+  let lastChunk = { cx: NaN, cz: NaN, key: '' as ChunkKey, bounds: { minX: 0, minZ: 0, maxX: 0, maxZ: 0 } };
+  const cellAt = (wx: number, wz: number): { g: CachedChunkGrid; idx: number } => {
+    const cx = Math.floor((wx + CHUNK_SIZE / 2) / CHUNK_SIZE);
+    const cz = Math.floor((wz + CHUNK_SIZE / 2) / CHUNK_SIZE);
+    if (cx !== lastChunk.cx || cz !== lastChunk.cz) {
+      const key = chunkKeyAt(wx, wz);
+      lastChunk = { cx, cz, key, bounds: chunkBounds(key) };
+    }
+    const { key, bounds } = lastChunk;
     const i = Math.max(0, Math.min(dim - 1, Math.floor((wx - bounds.minX) / cellSize)));
     const j = Math.max(0, Math.min(dim - 1, Math.floor((wz - bounds.minZ) / cellSize)));
-    const idx = j * dim + i;
+    return { g: ensureChunkGrid(key), idx: j * dim + i };
+  };
+
+  const sampleCell = (wx: number, wz: number, actorPeerId?: string, ignoreIds?: ReadonlySet<string>): { cost: number; blocker: NavObstacle | null } => {
+    const { g, idx } = cellAt(wx, wz);
     const bi = g.blockerIdx[idx]!;
     if (bi < 0) return { cost: COST_OPEN, blocker: null };
     const obs = g.obstacles[bi]!;
@@ -392,6 +430,52 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
     if (!obs.destructible) return { cost: Infinity, blocker: obs };
     const isForeign = Boolean(obs.ownerId && actorPeerId && obs.ownerId !== actorPeerId);
     return { cost: isForeign ? COST_FOREIGN_OBSTACLE : COST_OWN_OBSTACLE, blocker: obs };
+  };
+
+  /** Exact solids (doors excluded) touching a circle; radius 0 means the point itself is inside. */
+  const solidsAt = (x: number, z: number, radius: number, ignoreIds?: ReadonlySet<string>): NavObstacle[] =>
+    ensureChunkGrid(chunkKeyAt(x, z)).obstacles.filter((o) => !o.door && !matchesIgnore(o.id, ignoreIds) && pointHitsObstacle(x, z, radius, o));
+
+  const isStepBlocked = (wx: number, wz: number, stepIndex: number, ignoreIds?: ReadonlySet<string>): boolean => {
+    const { g, idx } = cellAt(wx, wz);
+    if (((g.blockedSteps[idx]! >> stepIndex) & 1) === 0) return false;
+    if (!ignoreIds) return true;
+    const [dx, dz] = STEPS_8[stepIndex]!;
+    return solidsAt(wx + (dx * cellSize) / 2, wz + (dz * cellSize) / 2, actorRadius, ignoreIds).length > 0;
+  };
+
+  /** Exact straight-line check for the off-centre first and last steps of a physical route. */
+  const isSegmentClear = (a: Pick<Vec3, 'x' | 'z'>, b: Pick<Vec3, 'x' | 'z'>, radius: number, ignoreIds?: ReadonlySet<string>): boolean => {
+    const length = Math.hypot(b.x - a.x, b.z - a.z);
+    const near = solidsAt(a.x, a.z, length + radius, ignoreIds);
+    const steps = near.length ? Math.max(1, Math.ceil(length / SEGMENT_SAMPLE_M)) : 0;
+    return Array.from({ length: steps }, (_, s) => (s + 1) / steps).every((t) =>
+      !near.some((o) => pointHitsObstacle(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t, radius, o)));
+  };
+
+  /** Widest body that fits at a point: actors wedged between two objects overlap both a little and must still get out. */
+  const fittingRadius = (at: Pick<Vec3, 'x' | 'z'>): number => {
+    let radius = actorRadius - CONTACT_SLACK_M;
+    while (radius > 0 && solidsAt(at.x, at.z, radius).length > 0) radius -= CONTACT_SLACK_M;
+    // One more notch, so a first step may drift slightly towards the tighter side.
+    return Math.max(0, radius < actorRadius - CONTACT_SLACK_M ? radius - CONTACT_SLACK_M : radius);
+  };
+
+  /** Smallest goal radius around a covered point that contains at least one walkable cell centre. */
+  const standoffRadius = (to: Pick<Vec3, 'x' | 'z'>): number | null => {
+    const reachCells = Math.ceil(MAX_STANDOFF_M / cellSize);
+    const gx = Math.floor(to.x / cellSize);
+    const gz = Math.floor(to.z / cellSize);
+    let best = Infinity;
+    for (let ix = gx - reachCells; ix <= gx + reachCells; ix += 1) {
+      for (let iz = gz - reachCells; iz <= gz + reachCells; iz += 1) {
+        const x = (ix + 0.5) * cellSize;
+        const z = (iz + 0.5) * cellSize;
+        const gap = Math.hypot(x - to.x, z - to.z);
+        if (gap < best && sampleCell(x, z).cost === COST_OPEN) best = gap;
+      }
+    }
+    return best <= MAX_STANDOFF_M ? best : null;
   };
 
   const toBlockerInfo = (obs: NavObstacle | null): NavBlockerInfo | null =>
@@ -493,6 +577,16 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
       }
       return null;
     },
+    /**
+     * Goal radii to try, tightest first, when `to` itself is covered by a solid: the nearest walkable ring,
+     * then wider ones in case that ring is a sealed pocket (for example the inside of a closed room).
+     */
+    standoffRadii: (to: Pick<Vec3, 'x' | 'z'>, preferredM = 0): number[] => {
+      const nearest = standoffRadius(to);
+      if (nearest === null) return [];
+      const first = Math.max(nearest, preferredM) + 1e-6;
+      return [first, first + STANDOFF_STEP_M * 2];
+    },
     dirtyChunks: () => [...grids.entries()].filter(([, g]) => g.dirty).map(([k]) => k),
     rebuildCount: () => totalRebuilds,
     chunkRebuildCount: (chunk: ChunkKey) => grids.get(chunk)?.rebuilds ?? 0,
@@ -510,13 +604,17 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
     findPath: (
       from: Pick<Vec3, 'x' | 'z'>,
       to: Pick<Vec3, 'x' | 'z'>,
-      opts: { actorPeerId?: string; maxCost?: number; maxExpanded?: number; goalRadiusM?: number; ignoreIds?: ReadonlySet<string> } = {},
+      opts: { actorPeerId?: string; maxCost?: number; maxExpanded?: number; goalRadiusM?: number; ignoreIds?: ReadonlySet<string>;
+        /** Body-accurate route: breakable objects are walls too, and steps never jump over thin ones. */
+        physical?: boolean;
+        /** Let an actor already standing inside something (teleported in, or built over) walk out of it. */
+        escapeStart?: boolean } = {},
     ): NavPathResult => {
       const limitCost = opts.maxCost ?? DEFAULT_MAX_PATH_COST;
       const maxExpanded = opts.maxExpanded ?? 4_000;
       const goalRadiusM = opts.goalRadiusM ?? 0;
 
-      const cellKey = (ix: number, iz: number) => `${ix},${iz}`;
+      const cellKey = (ix: number, iz: number) => (ix + CELL_KEY_OFFSET) * CELL_KEY_SPAN + iz + CELL_KEY_OFFSET;
       const centerOf = (ix: number, iz: number): Vec3 => ({ x: (ix + 0.5) * cellSize, y: 0, z: (iz + 0.5) * cellSize });
       const sx = Math.floor(from.x / cellSize);
       const sz = Math.floor(from.z / cellSize);
@@ -527,15 +625,24 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
         return { status: 'ok', path: [{ x: to.x, y: 0, z: to.z }], cost: 0 };
       }
 
-      const gScore = new Map<string, number>([[cellKey(sx, sz), 0]]);
-      const cameFrom = new Map<string, [number, number]>();
+      const physical = opts.physical ?? false;
+      const startRadius = physical ? fittingRadius(from) : actorRadius;
+      const coveringIds = opts.escapeStart ? solidsAt(from.x, from.z, 0).map((o) => o.id) : [];
+      const ignoreIds = coveringIds.length ? new Set([...(opts.ignoreIds ?? []), ...coveringIds]) : opts.ignoreIds;
+      const costOf = (x: number, z: number): number => {
+        const cell = sampleCell(x, z, opts.actorPeerId, ignoreIds);
+        return physical && cell.blocker && !cell.blocker.door ? Infinity : cell.cost;
+      };
+
+      const gScore = new Map<number, number>([[cellKey(sx, sz), 0]]);
+      const cameFrom = new Map<number, [number, number]>();
       interface OpenNode { ix: number; iz: number; f: number; g: number; seq: number }
       // Min-heap ordered by (f, insertion seq). The insertion sequence reproduces the previous
       // linear scan exactly: among equal f the earliest-inserted open node expands first.
       const open = new MinHeap<OpenNode>((a, b) => a.f < b.f || (a.f === b.f && a.seq < b.seq));
       let openSeq = 0;
-      open.push({ ix: sx, iz: sz, f: Math.hypot(gx - sx, gz - sz), g: 0, seq: openSeq++ });
-      const closed = new Set<string>();
+      open.push({ ix: sx, iz: sz, f: Math.hypot(gx - sx, gz - sz) * cellSize, g: 0, seq: openSeq++ });
+      const closed = new Set<number>();
       let bestCostOverThreshold: number | undefined;
       let expanded = 0;
 
@@ -566,21 +673,29 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
           return { status: 'ok', path, cost: Math.round(cur.g * 10) / 10 };
         }
 
-        for (const [dx, dz, stepLen] of STEPS_8) {
+        const isStart = physical && cur.ix === sx && cur.iz === sz;
+        const steps: readonly NavStep[] = isStart ? startSteps : STEPS_8;
+        for (const [k, [dx, dz, stepLen]] of steps.entries()) {
           const nx = cur.ix + dx;
           const nz = cur.iz + dz;
           const nk = cellKey(nx, nz);
           if (closed.has(nk)) continue;
           const nCenter = centerOf(nx, nz);
-          const cell = sampleCell(nCenter.x, nCenter.z, opts.actorPeerId, opts.ignoreIds);
-          // Prevent diagonal corner clipping through solid walls
-          if (dx !== 0 && dz !== 0) {
-            const c1 = sampleCell(centerOf(cur.ix + dx, cur.iz).x, centerOf(cur.ix + dx, cur.iz).z, opts.actorPeerId, opts.ignoreIds);
-            const c2 = sampleCell(centerOf(cur.ix, cur.iz + dz).x, centerOf(cur.ix, cur.iz + dz).z, opts.actorPeerId, opts.ignoreIds);
-            if (!Number.isFinite(c1.cost) || !Number.isFinite(c2.cost)) continue;
+          let cost = costOf(nCenter.x, nCenter.z);
+          if (physical && nx === gx && nz === gz && !Number.isFinite(cost) && isSegmentClear(isStart ? from : curCenter, to, isStart ? startRadius : actorRadius - CONTACT_SLACK_M, ignoreIds)) {
+            // The cell centre is covered but the exact goal point is open: step straight onto it.
+            cost = COST_OPEN;
+          } else if (physical && Number.isFinite(cost)) {
+            if (isStart ? !isSegmentClear(from, nCenter, startRadius, ignoreIds) : isStepBlocked(curCenter.x, curCenter.z, k, ignoreIds)) continue;
           }
-          if (!Number.isFinite(cell.cost)) continue;
-          const tentative = cur.g + stepLen * cell.cost;
+          // Prevent diagonal corner clipping through solid walls (a physical first step was already checked exactly)
+          if (dx !== 0 && dz !== 0 && !isStart) {
+            const c1 = costOf(nCenter.x, curCenter.z);
+            const c2 = costOf(curCenter.x, nCenter.z);
+            if (!Number.isFinite(c1) || !Number.isFinite(c2)) continue;
+          }
+          if (!Number.isFinite(cost)) continue;
+          const tentative = cur.g + stepLen * cellSize * cost;
           if (tentative > limitCost) {
             if (bestCostOverThreshold === undefined || tentative < bestCostOverThreshold) bestCostOverThreshold = tentative;
             continue;
@@ -589,7 +704,7 @@ export const createChunkedNavGrid = (opts: ChunkedNavGridOptions = {}) => {
           if (prev !== undefined && tentative >= prev) continue;
           gScore.set(nk, tentative);
           cameFrom.set(nk, [cur.ix, cur.iz]);
-          open.push({ ix: nx, iz: nz, g: tentative, f: tentative + Math.hypot(gx - nx, gz - nz), seq: openSeq++ });
+          open.push({ ix: nx, iz: nz, g: tentative, f: tentative + Math.hypot(gx - nx, gz - nz) * cellSize, seq: openSeq++ });
         }
       }
 
