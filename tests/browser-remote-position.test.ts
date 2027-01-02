@@ -136,3 +136,65 @@ describe('browser remote artifact_mutate requires known positions', () => {
     expect(textOf(target.artifactId)).toBe('visitor note');
   });
 });
+
+const take = (a: SemanticArtifact, targetId: string) => ({
+  type: 'artifact_transfer', artifactId: a.artifactId, targetKind: 'actor_inventory', targetId, chunk: '0_0',
+});
+const relocate = (a: SemanticArtifact) => ({
+  type: 'artifact_transfer', artifactId: a.artifactId, targetKind: 'chunk_ground', targetId: '0_0', pos: { ...FAR }, chunk: '0_0',
+});
+const placeOf = (id: string) => {
+  const a = useTownStore.getState().artifacts.find((x) => x.artifactId === id);
+  return a && { parentKind: a.parentKind, parentId: a.parentId, pos: a.pos };
+};
+
+describe('browser remote artifact_transfer requires known positions', () => {
+  test.each([
+    { action: 'take', target: 'a ground artifact', make: () => board({}), payload: take },
+    { action: 'relocate', target: 'a ground artifact', make: () => board({}), payload: relocate },
+  ])('rejects a $action of $target from a sender it has never placed', async ({ make, payload }) => {
+    const { writer } = await boot();
+    const target = make();
+    patchTown({ artifacts: [target] });
+    const before = placeOf(target.artifactId);
+
+    writer.send(payload(target, writer.peerId));
+
+    expect(placeOf(target.artifactId)).toEqual(before);
+  });
+
+  test.each([
+    { action: 'take', payload: take },
+    { action: 'relocate', payload: relocate },
+  ])('rejects a $action of a prop child without coordinates', async ({ payload }) => {
+    const { writer } = await boot();
+    const target = orphan();
+    patchTown({ artifacts: [target] });
+    writer.moveTo(HERE);
+
+    writer.send(payload(target, writer.peerId));
+
+    expect(placeOf(target.artifactId)).toMatchObject({ parentKind: 'prop', parentId: 'nowhere' });
+  });
+
+  test('applies a take from a sender standing next to the artifact', async () => {
+    const { writer } = await boot();
+    const target = board({});
+    patchTown({ artifacts: [target] });
+    writer.moveTo(HERE);
+
+    writer.send(take(target, writer.peerId));
+
+    expect(placeOf(target.artifactId)).toMatchObject({ parentKind: 'actor_inventory', parentId: writer.peerId });
+  });
+
+  test('still lets an unplaced sender put down what it carries', async () => {
+    const { writer } = await boot();
+    const target = carriedBy(writer.peerId);
+    patchTown({ artifacts: [target] });
+
+    writer.send(relocate(target));
+
+    expect(placeOf(target.artifactId)).toMatchObject({ parentKind: 'chunk_ground', pos: FAR });
+  });
+});

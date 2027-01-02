@@ -2505,6 +2505,20 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     patchIfChanged('metabolicByPeer', next);
   };
 
+  /**
+   * 接收方独立判距：除发送者随身的物件外，发送者与目标都要能定位，否则返回 undefined。
+   * 有自身坐标的物件返回 0，由 validateWorldCommand 按交互半径判距。
+   */
+  const remoteDistanceTo = (artifact: SemanticArtifact, senderPeerId: PeerId, sender: { pos: { x: number; z: number } } | undefined): number | undefined => {
+    const holderId = artifact.parentKind === 'actor_inventory' ? artifact.parentId : undefined;
+    if (holderId === senderPeerId) return 0;
+    const spot = holderId === undefined ? artifactWorldPos(artifact, useTownStore.getState().artifacts)
+      : holderId === peerId ? self.pos
+        : [...actors.values()].find((a) => a.ownerPeerId === holderId && a.id.endsWith(':self'))?.pos;
+    if (!sender || !spot) return undefined;
+    return artifact.pos ? 0 : Math.hypot(sender.pos.x - spot.x, sender.pos.z - spot.z);
+  };
+
   const onEvent = (env: SignedEnvelope<LinkPayload>, link: AuthedLink) => {
     const { payload, senderPeerId } = env;
     if (social.isHidden(senderPeerId)) return undefined; // 被隔离者的任何数据都不处理、不转发
@@ -2641,17 +2655,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (!existing) return undefined;
         const propPos = artifactWorldPos(existing, useTownStore.getState().artifacts);
         const actor = actors.get(actorIdFor(senderPeerId, 'self', link.device));
-        // 接收方独立判距：除发送者随身的物件外，发送者与目标都要能定位
-        const holderId = existing.parentKind === 'actor_inventory' ? existing.parentId : undefined;
-        let remoteDistanceM = 0;
-        if (holderId !== senderPeerId) {
-          const spot = holderId === undefined ? propPos
-            : holderId === peerId ? self.pos
-              : [...actors.values()].find((a) => a.ownerPeerId === holderId && a.id.endsWith(':self'))?.pos;
-          if (!actor || !spot) return undefined;
-          // 有自身坐标的物件由 validateWorldCommand 按交互半径判距
-          if (!existing.pos) remoteDistanceM = Math.hypot(actor.pos.x - spot.x, actor.pos.z - spot.z);
-        }
+        const remoteDistanceM = remoteDistanceTo(existing, senderPeerId, actor);
+        if (remoteDistanceM === undefined) return undefined;
         const now = Date.now();
         const verdict = validateWorldCommand(
           { artifacts: useTownStore.getState().artifacts },
@@ -2692,6 +2697,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === payload.artifactId);
         if (!existing) return undefined;
         const senderActor = actors.get(actorIdFor(senderPeerId, 'self', link.device));
+        const remoteDistanceM = remoteDistanceTo(existing, senderPeerId, senderActor);
+        if (remoteDistanceM === undefined) return undefined;
         const verdict = validateWorldCommand(
           { artifacts: useTownStore.getState().artifacts },
           {
@@ -2707,7 +2714,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           },
         );
         if (!verdict.ok) return undefined;
-        const res = transferArtifactIfAllowed(existing, payload.targetKind, payload.targetId, payload.pos, 0, useTownStore.getState().artifacts, Date.now(), senderPeerId);
+        const res = transferArtifactIfAllowed(existing, payload.targetKind, payload.targetId, payload.pos, remoteDistanceM, useTownStore.getState().artifacts, Date.now(), senderPeerId);
         if (!res.ok) return undefined;
         const a = res.artifact;
         patchTown(s => ({artifacts:s.artifacts.map(old => old.artifactId===a.artifactId ? a : old)}));
