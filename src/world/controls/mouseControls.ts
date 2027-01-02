@@ -4,6 +4,7 @@ import { evaluateCropStage } from '../../../packages/core/src/protocol/farming';
 import type { HaulSession } from '../../app/haulRuntime';
 import { isFountainArtifact, isLampArtifact, isPianoArtifact } from '../../../packages/core/src/protocol/commands';
 import type { CrosshairTarget } from '../crosshairTarget';
+import type { NearbyKind } from '../../app/proximity';
 import {
   findHeldRepairMaterial,
   findPeerHaul,
@@ -29,7 +30,9 @@ export type McRmbAction =
   | { type: 'assist_haul'; artifactId: string }
   | { type: 'repair_artifact'; artifactId: string; itemId: RepairMaterialId }
   | { type: 'gramophone'; artifactId: string }
-  | { type: 'sit' }
+  | { type: 'sit'; at?: { x: number; z: number } }
+  | { type: 'gather_node'; nodeId: string }
+  | { type: 'use_nearby'; key: NearbyKind; id: string | null }
   | { type: 'toggle_lamp'; artifactId: string }
   | { type: 'wish_fountain'; artifactId: string }
   | { type: 'play_piano'; artifactId: string }
@@ -94,7 +97,8 @@ export const decideMcRmbAction = (input: {
   inventory: ActorInventory;
   hp: number;
   hunger: number;
-  hasNearby: boolean;
+  /** 手持种子且脚前可播种：这是使用手持物，不是回退到身边物件。 */
+  canPlant: boolean;
   groundHit?: { x: number; z: number } | null;
   playerPos: { x: number; z: number };
   activeHauls?: readonly HaulSession[];
@@ -137,8 +141,13 @@ export const decideMcRmbAction = (input: {
     }
   }
 
-  return input.hasNearby ? { type: 'fallback_interact' } : { type: 'noop' };
+  // 3D/1P 以准星为唯一权威：没瞄到就什么都不做，绝不回退到脚边最近的物件。
+  return input.canPlant ? { type: 'fallback_interact' } : { type: 'noop' };
 };
+
+/** 镇上固定设施：瞄准哪个就开哪个面板。 */
+const FIXTURE_PANELS: Record<string, NearbyKind> = { board: 'bulletin', bell: 'bell', stall: 'turing', notebox: 'notebox' };
+export const fixturePanelOf = (a: { propKind?: string }): NearbyKind | undefined => FIXTURE_PANELS[a.propKind ?? ''];
 
 const resolveTargetAction = (
   target: CrosshairTarget | null,
@@ -174,11 +183,13 @@ const resolveTargetAction = (
         return { type: 'open_station', artifactId: a.artifactId };
       }
       if (a.relic) return { type: 'pickup_relic', artifactId: a.artifactId };
+      const fixture = fixturePanelOf(a);
+      if (fixture) return { type: 'use_nearby', key: fixture, id: null };
       if (isLampArtifact(a)) return { type: 'toggle_lamp', artifactId: a.artifactId };
       if (isFountainArtifact(a)) return { type: 'wish_fountain', artifactId: a.artifactId };
       if (isPianoArtifact(a)) return { type: 'play_piano', artifactId: a.artifactId };
       if (a.propKind === 'bench' || a.propKind === 'chair' || a.catalogId === 'bench' || a.catalogId === 'chair' || a.catalogId === 'stool') {
-        return { type: 'sit' };
+        return { type: 'sit', at: a.pos };
       }
       if (isCustomInspectableArtifact(a)) {
         return { type: 'inspect_artifact', artifactId: a.artifactId };
@@ -205,6 +216,10 @@ const resolveTargetAction = (
       return { type: 'open_container', containerId: target.id };
     case 'ground_item':
       return { type: 'pickup_ground', groundItemId: target.id };
+    case 'node':
+      return { type: 'gather_node', nodeId: target.id };
+    case 'spot':
+      return target.key === 'seat' ? { type: 'sit', at: target.pos } : { type: 'use_nearby', key: target.key, id: target.id };
     default:
       return null;
   }

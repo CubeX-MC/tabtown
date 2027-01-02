@@ -1030,10 +1030,13 @@ export const buildCoreAffordances = (
 };
 
 /** If a small model narrates instead of choosing, prefer available work that needs
- * no speech, inventory spend, construction or state-changing writes on other citizens'
+ * no speech, inventory spend (eating excepted), construction or state-changing writes on other citizens'
  * objects: read/take a ready surface or warm up; otherwise exit or do non-mutating work. */
 const SAFE_SILENT_WORK: ReadonlySet<AffordanceKind> = new Set<AffordanceKind>(['take_output', 'read_sign', 'warm_up']);
 export const silentWorkFallback = <T extends { kind: AffordanceKind; available?: boolean }>(options: readonly T[]) => {
+  // Eating only spends the citizen's own food, and is offered only when hungry or hurt: never starve beside it.
+  const meal = options.find((o) => o.kind === 'consume_item' && o.available !== false);
+  if (meal) return meal;
   const arrivalWork = options.find((o) => o.available !== false && SAFE_SILENT_WORK.has(o.kind));
   if (arrivalWork) return arrivalWork;
   const leave = options.find((o) => o.kind === 'leave' && o.available !== false);

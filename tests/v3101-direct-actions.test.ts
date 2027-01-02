@@ -139,7 +139,7 @@ describe('v3.10.1 cursor boundary & spectator overview', () => {
       inventory: inv,
       hp: 100,
       hunger: 100,
-      hasNearby: true,
+      canPlant: true,
       playerPos: { x: 0, z: 0 },
     })).toEqual({ type: 'fallback_interact' }); // P1-5: no target action → fall through to nearby/held-item logic
     expect(decideMcRmbAction({
@@ -149,7 +149,7 @@ describe('v3.10.1 cursor boundary & spectator overview', () => {
       inventory: inv,
       hp: 100,
       hunger: 100,
-      hasNearby: false,
+      canPlant: false,
       playerPos: { x: 0, z: 0 },
     })).toEqual({ type: 'noop' });
 
@@ -234,7 +234,7 @@ describe('v3.10.1 direct world actions (G haul, RMB/E repair, Del dismantle)', (
         inventory: inv,
         hp: 100,
         hunger: 100,
-        hasNearby: true,
+        canPlant: true,
         playerPos: { x: 0, z: 0 },
         activeHauls: [],
         peerId: 'owner_peer',
@@ -249,7 +249,7 @@ describe('v3.10.1 direct world actions (G haul, RMB/E repair, Del dismantle)', (
       inventory: timberInv,
       hp: 100,
       hunger: 100,
-      hasNearby: true,
+      canPlant: true,
       playerPos: { x: 0, z: 0 },
       activeHauls: [makeHaul({ artifactId: damaged.artifactId, leaderId: 'bob' })],
       peerId: 'owner_peer',

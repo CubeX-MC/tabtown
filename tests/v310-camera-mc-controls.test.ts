@@ -253,29 +253,29 @@ describe('v3.10 crosshair raycasting & MC LMB/RMB bindings', () => {
     expect(decideMcLmbAction({ leadingHaulId: null, target: null })).toEqual({ type: 'swing_air' });
 
     // RMB actions
-    expect(decideMcRmbAction({ leadingHaulId: 'bench_1', isSeated: false, target: null, inventory: emptyInv, hp: 100, hunger: 100, hasNearby: false, playerPos: { x: 0, z: 0 } }))
+    expect(decideMcRmbAction({ leadingHaulId: 'bench_1', isSeated: false, target: null, inventory: emptyInv, hp: 100, hunger: 100, canPlant: false, playerPos: { x: 0, z: 0 } }))
       .toEqual({ type: 'finish_haul', artifactId: 'bench_1' });
-    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: true, target: null, inventory: emptyInv, hp: 100, hunger: 100, hasNearby: false, playerPos: { x: 0, z: 0 } }))
+    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: true, target: null, inventory: emptyInv, hp: 100, hunger: 100, canPlant: false, playerPos: { x: 0, z: 0 } }))
       .toEqual({ type: 'rise_seat' });
-    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: gram.artifactId, artifact: gram, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, hasNearby: true, playerPos: { x: 0, z: 0 } }))
+    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: gram.artifactId, artifact: gram, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, canPlant: true, playerPos: { x: 0, z: 0 } }))
       .toEqual({ type: 'gramophone', artifactId: gram.artifactId });
-    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: bench.artifactId, artifact: bench, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, hasNearby: true, playerPos: { x: 0, z: 0 } }))
-      .toEqual({ type: 'sit' });
-    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: lamp.artifactId, artifact: lamp, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, hasNearby: true, playerPos: { x: 0, z: 0 } }))
+    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: bench.artifactId, artifact: bench, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, canPlant: true, playerPos: { x: 0, z: 0 } }))
+      .toEqual({ type: 'sit', at: bench.pos });
+    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: lamp.artifactId, artifact: lamp, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, canPlant: true, playerPos: { x: 0, z: 0 } }))
       .toEqual({ type: 'toggle_lamp', artifactId: lamp.artifactId });
-    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: fountain.artifactId, artifact: fountain, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, hasNearby: true, playerPos: { x: 0, z: 0 } }))
+    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: fountain.artifactId, artifact: fountain, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, canPlant: true, playerPos: { x: 0, z: 0 } }))
       .toEqual({ type: 'wish_fountain', artifactId: fountain.artifactId });
-    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: piano.artifactId, artifact: piano, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, hasNearby: true, playerPos: { x: 0, z: 0 } }))
+    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: piano.artifactId, artifact: piano, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, canPlant: true, playerPos: { x: 0, z: 0 } }))
       .toEqual({ type: 'play_piano', artifactId: piano.artifactId });
 
     // Holding berry while hungry consumes it
     const berryInv = addSlotToInventory(emptyInv, { kind: 'item', itemId: 'berry', qty: 3 }).inventory;
-    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: null, inventory: berryInv, hp: 100, hunger: 60, hasNearby: false, playerPos: { x: 0, z: 0 } }))
+    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: null, inventory: berryInv, hp: 100, hunger: 60, canPlant: false, playerPos: { x: 0, z: 0 } }))
       .toEqual({ type: 'consume_held' });
 
     // Holding book_relic opens RelicModal directly
     const bookInv = addSlotToInventory(emptyInv, { kind: 'item', itemId: 'book_relic', qty: 1, relic }).inventory;
-    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: null, inventory: bookInv, hp: 100, hunger: 100, hasNearby: false, playerPos: { x: 0, z: 0 } }))
+    expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: null, inventory: bookInv, hp: 100, hunger: 100, canPlant: false, playerPos: { x: 0, z: 0 } }))
       .toEqual({ type: 'open_held_relic', relicId: relic.id });
   });
 });

@@ -62,3 +62,18 @@ export const extractThinking = (raw: string, extraThought?: string | null): Thin
 };
 
 export const stripThinking = (raw: string): string => extractThinking(raw).answer;
+
+/** 线上 `thought_trace.summary` 的上限（与 validator 一致）。 */
+export const TRACE_SUMMARY_WIRE_CHARS = 280;
+/** 只留在本机面板里的思考上限。 */
+export const TRACE_SUMMARY_LOCAL_CHARS = 4000;
+
+/** 超长时退到最后一个句末；找不到像样的句末才硬截并加省略号。 */
+export const clipAtSentence = (text: string, max: number): string => {
+  if (text.length <= max) return text;
+  const head = text.slice(0, max);
+  // 英文句点后须跟空白，免得把小数点当句末。
+  let end = 0;
+  for (const m of head.matchAll(/[。！？!?]|\.(?=\s)|\n/g)) end = m.index + 1;
+  return end >= max / 2 ? head.slice(0, end).trimEnd() : `${head.slice(0, max - 1)}…`;
+};

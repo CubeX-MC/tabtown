@@ -5,7 +5,9 @@ import { REACH } from '../../packages/core/src/protocol/reach';
 import { resolveInteractionRadius } from '../../packages/core/src/protocol/traits';
 import { REVIVE_RANGE_M } from '../../packages/core/src/protocol/vitals';
 import { BELL_REACH_M, HAUL_ASSIST_REACH_M, INTERACT_REACH_M, PORTAL_INTERACT_REACH_M, SIGN_REACH_M } from '../../packages/core/src/protocol/world';
-import { isPlantableGround } from '../world/layout';
+import type { CrosshairSpot } from '../world/crosshairTarget';
+import { isPlantableGround, layoutOf } from '../world/layout';
+import { chunkCenter } from '../types/world';
 import { poseOf } from '../world/ecologyRuntime';
 import { actors, type ActorRuntime } from '../state/actors';
 import { stageOf } from '../state/decay';
@@ -13,7 +15,7 @@ import { useTownStore } from '../state/useTownStore';
 import type { ChunkKey, PeerId } from '../types/protocol';
 import { isPortalArtifact } from '../world/directActions';
 import { LANDMARKS, portalPosition } from '../world/layout';
-import type { MemoryKeeper } from './memoryKeeper';
+import { REMEMBER_REACH_M, type MemoryKeeper } from './memoryKeeper';
 import { gateNear } from './portals';
 import { seatNear } from './seats';
 import {
@@ -107,6 +109,39 @@ const collectCandidates = (self: ActorRuntime, chunk: ChunkKey): ReachCandidate<
   if (self.pose !== 'sit') {
     const seat = seatNear(self);
     if (seat) add('seat', null, Math.hypot(self.pos.x - seat.x, self.pos.z - seat.z), REACH.seat, 1);
+  }
+  return out;
+};
+
+/** 3D/1P 准星可瞄、但没有自己网格判定的交互点。 */
+export const crosshairSpots = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKeeper): CrosshairSpot[] => {
+  const { portals, props, activeHauls } = useTownStore.getState();
+  const out: CrosshairSpot[] = [];
+  const add = (key: CrosshairSpot['key'], id: string | null, at: { x: number; z: number }, reach: number) =>
+    out.push({ key, id, x: at.x, z: at.z, reach });
+
+  // 放在最前：同一位置上，风化待铭记优先于改写（与 findNearby 一致）。
+  const ruin = keeper.decayingNear(self.pos);
+  if (ruin) add('ruin', ruin.id, ruin.pos, REMEMBER_REACH_M);
+  // 图书馆墙体右键本身无动作，认门口。
+  add('library', null, LANDMARKS.libraryDoor, INTERACT_RADIUS);
+  for (const anchor of portals) {
+    if (anchor.activationState !== 'active') continue;
+    for (const end of [anchor.sourcePos, anchor.targetPos]) add('gate', anchor.id, end, GATE_CANDIDATE_RADIUS);
+  }
+  for (const h of activeHauls) {
+    if (h.leaderId !== self.ownerPeerId) add('haul', h.artifactId, h, HAUL_ASSIST_REACH_M);
+  }
+  for (const p of props) {
+    if (stageOf(p) === 'forgotten') continue;
+    if ((p.prefabId === 'lighthouse' || p.prefabId === 'knowledge_pavilion') && p.activationState !== 'blueprint') {
+      add('landmark', p.id, p.pos, INTERACT_RADIUS);
+    }
+    if (p.prefabId === 'signpost' && p.creatorPeerId === self.ownerPeerId) add('sign', p.id, p.pos, SIGN_RADIUS);
+  }
+  if (self.pose !== 'sit') {
+    const center = chunkCenter(chunk);
+    for (const s of layoutOf(chunk).seats) add('seat', null, { x: s.x + center.x, z: s.z + center.z }, REACH.seat);
   }
   return out;
 };

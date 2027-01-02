@@ -5,7 +5,7 @@ import { matchGreetingToClock } from '../../packages/core/src/agent/grounding';
 import { createBridgeEngine } from './engines/bridgeEngine';
 import { applyAffordance, buildRuntimeAffordances, createMind, decide, formatOptionForTrace, shouldAttend, type Decision, type Mind } from './engines/fsmEngine';
 import { createPriorityQueue, INFERENCE_PRIORITY } from '../../packages/core/src/agent/priorityQueue';
-import { extractThinking } from '../../packages/core/src/thinking';
+import { clipAtSentence, extractThinking, TRACE_SUMMARY_LOCAL_CHARS } from '../../packages/core/src/thinking';
 import { createTransformersEngine } from './engines/transformersEngine';
 import { createWebllmEngine } from './engines/webllmEngine';
 import { buildMinutesPrompt, isWorthMinutes, MINUTES_TOKENS, parseMinutes } from './minutes';
@@ -557,7 +557,7 @@ const runAffordance = async (me: Perception, agent: Agent, now: number): Promise
       ...applied.actions,
       {
         type: 'thought_trace',
-        summary: (result.thought || cleanActionLabel).slice(0, 280),
+        summary: clipAtSentence(result.thought || cleanActionLabel, TRACE_SUMMARY_LOCAL_CHARS),
         activeGoal: (me.activity || cleanActionLabel).slice(0, 140),
         choices: options.map(formatOptionForTrace),
       },
@@ -674,7 +674,7 @@ const think = async (seen: Perception) => {
     if (decision.speech && engine && (thought || actions.some((a) => a.type === 'say' || a.type === 'answer'))) {
       actions.push({
         type: 'thought_trace',
-        summary: (thought || `${decision.speech.kind}: ${decision.speech.toName}`).slice(0, 280),
+        summary: clipAtSentence(thought || `${decision.speech.kind}: ${decision.speech.toName}`, TRACE_SUMMARY_LOCAL_CHARS),
         activeGoal: (me.activity || `${decision.speech.kind}: ${decision.speech.toName}`).slice(0, 140),
       });
     }
@@ -844,7 +844,7 @@ const answerProxy = async (request: ProxyRequest, me: Perception) => {
         post({
           type: 'actions',
           agentId: me.agentId,
-          actions: [{ type: 'thought_trace', summary: result.thought.slice(0, 280), activeGoal: `proxy: ${request.fromName}`.slice(0, 140) }],
+          actions: [{ type: 'thought_trace', summary: clipAtSentence(result.thought, TRACE_SUMMARY_LOCAL_CHARS), activeGoal: `proxy: ${request.fromName}`.slice(0, 140) }],
         });
       }
     } catch (err) {

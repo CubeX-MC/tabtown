@@ -88,6 +88,7 @@ import { filterHiddenArtifacts, hiddenArtifactIds, hideArtifactLocally, unhideAr
 import { pointer } from '../world/pointer';
 import { describeCommandError } from './commandCopy';
 import { keyLabel } from '../state/keymap';
+import { pickReviveItem, reviveFailureText } from './reviveItem';
 import { canSoloCrawlHome, hasNearbyRescuer, soloEscapeDropQty, soloEscapeRemainingMs, SOLO_ESCAPE_HP } from './soloEscape';
 import {
   applyHaulRotation,
@@ -129,7 +130,7 @@ import { browserArtifactCopy, browserItemLabel } from '../agent/artifactText';
 import { itemName } from './itemCopy';
 import { actorDisplayName } from './actorCopy';
 import type { EngineConfig } from '../agent/types';
-import { stripThinking } from '../../packages/core/src/thinking';
+import { clipAtSentence, stripThinking, TRACE_SUMMARY_LOCAL_CHARS, TRACE_SUMMARY_WIRE_CHARS } from '../../packages/core/src/thinking';
 import { kvSet } from '../crypto/idb';
 import { closeStartupWrites, isStartupWriteClosed } from '../crypto/writeGate';
 import { sanitizeName, saveIdentity, type Identity } from '../crypto/identity';
@@ -293,7 +294,7 @@ import type { ComputeRentalConfig, NativeId } from '../../packages/core/src/prot
 import { createOwnDevices, type StoredDevices } from './ownDevices';
 import { arrivalOf, effectivePortals, gateNear, isTownAnchor, portalForArtifact } from './portals';
 import { createPostcards } from './postcards';
-import { charactersWithin, cycleNearbyTarget, findNearby } from './proximity';
+import { charactersWithin, crosshairSpots, cycleNearbyTarget, findNearby } from './proximity';
 import { createQuizPool } from './quizPool';
 import { createRecital } from './recital';
 import { createRitual } from './ritual';
@@ -3997,7 +3998,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       else if (action.type === 'hunt_animal') return api.huntAnimal(action.animalId);
     },
     onThoughtTrace: (actor, trace) => {
-      const summary = stripThinking(trace.summary).trim().slice(0, 280);
+      const summary = clipAtSentence(stripThinking(trace.summary).trim(), TRACE_SUMMARY_LOCAL_CHARS);
       if (!summary) return;
       const choices = trace.choices?.map((c) => stripThinking(c).trim().slice(0, 120)).filter(Boolean).slice(0, 8);
       const payload = {
@@ -4010,7 +4011,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         ts: Date.now(),
       };
       patchTown((s) => ({ thoughtTraces: { ...s.thoughtTraces, [actor.id]: [...(s.thoughtTraces[actor.id] ?? []), payload].slice(-30) } }));
-      if (!useTownStore.getState().isTuring) broadcast(payload);
+      // 本机面板留全文；发出去的版本按线上上限在句末收住。
+      if (!useTownStore.getState().isTuring) broadcast({ ...payload, summary: clipAtSentence(summary, TRACE_SUMMARY_WIRE_CHARS) });
     },
     onProxyReply: (request) => {
       aid.onServed(request);
@@ -4641,13 +4643,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     retryEngine,
     beckon,
     /** 在身边的长椅、凳子或床沿坐下 */
-    sit: () => {
+    sit: (at?: { x: number; z: number }) => {
       autopilot.touch();
-      const seat = seatNear(self);
+      const seat = seatNear(self, at);
       if (!seat) return showToast(t('旁边没有空座位'));
       body.sitOn(seat);
       playEffect('sit');
     },
+    crosshairSpots: () => crosshairSpots(self, aoi.current(), keeper),
     /** P1-7：2.5D 下按 Tab 在够得着的目标之间切换（归一化评分排序 + 0.3m 滞回）。 */
     cycleNearbyTarget: () => {
       const next = cycleNearbyTarget(self, aoi.current());
@@ -5167,15 +5170,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       broadcast({ type: 'consume_item', actorId: self.id, itemId: held.itemId });
       return null;
     },
-    reviveNearest: (): string | null => {
+    reviveNearest: (actorId?: string): string | null => {
       const s = useTownStore.getState();
       if (s.vitalState === 'downed') return t('你自己也倒下了');
-      const held = s.inventory.slots[s.inventory.heldSlot];
-      const packed = s.inventory.slots.find((slot) => slot?.kind === 'item' && (slot.itemId === 'bandage' || slot.itemId === 'cooked_meat' || slot.itemId === 'bread' || slot.itemId === 'herb_tea' || slot.itemId === 'cooked_egg'));
-      const itemId = held?.kind === 'item' ? held.itemId : packed?.kind === 'item' ? packed.itemId : undefined;
-      if (!itemId) return t('需要绷带或熟食才能救人');
+      const itemId = pickReviveItem(s.inventory);
+      if (!itemId) return reviveFailureText('invalid_revive_item');
       const target = [...actors.values()]
-        .filter((a) => a.id !== self.id && (a.vitalState === 'downed' || a.hp === 0))
+        .filter((a) => a.id !== self.id && (!actorId || a.id === actorId) && (a.vitalState === 'downed' || a.hp === 0))
         .map((a) => ({ a, d: Math.hypot(self.pos.x - a.pos.x, self.pos.z - a.pos.z) }))
         .filter((x) => x.d <= REVIVE_RANGE_SLACK_M)
         .sort((a, b) => a.d - b.d)[0]?.a;
@@ -5185,9 +5186,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         { id: target.id, vitals: { hp: target.hp ?? 0, hunger: target.hunger ?? 0, state: 'downed', lastVitalSyncAt: Date.now() }, pos: target.pos },
         itemId,
       );
-      if (!check.ok) return check.error === 'too_far' ? t('再走近一点') : t('现在救不了');
+      if (!check.ok) return reviveFailureText(check.error);
       const nextInv = consumeItemCount(s.inventory, itemId, 1);
-      if (!nextInv) return t('需要绷带或熟食才能救人');
+      if (!nextInv) return reviveFailureText('invalid_revive_item');
       patchTown({ inventory: nextInv });
       target.hp = check.next.hp;
       target.hunger = check.next.hunger;

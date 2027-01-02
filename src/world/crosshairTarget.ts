@@ -34,6 +34,15 @@ export interface CrosshairActorInput {
   kind?: string;
 }
 
+/** 没有自己网格判定的可交互点（告示牌、合力之门、屋内座位等），给它一个准星判定球。 */
+export interface CrosshairSpot {
+  key: 'gate' | 'ruin' | 'sign' | 'landmark' | 'library' | 'haul' | 'seat';
+  id: string | null;
+  x: number;
+  z: number;
+  reach: number;
+}
+
 interface CrosshairMeta {
   /** 射线打中了但超出可及半径：只用于显示「再走近 X.X 米」，不可执行动作。 */
   outOfReach?: boolean;
@@ -49,6 +58,7 @@ export type CrosshairTarget = (
   | { kind: 'container'; id: string; container: PhysicalContainer; dist: number }
   | { kind: 'ground_item'; id: string; item: GroundItemRecord; dist: number }
   | { kind: 'node'; id: string; node: ResourceNode; dist: number }
+  | { kind: 'spot'; id: string | null; key: CrosshairSpot['key']; pos: { x: number; z: number }; dist: number }
 ) & CrosshairMeta;
 
 const raySphereHitDist = (
@@ -300,6 +310,7 @@ export const resolveCrosshairTarget = (input: {
   containers?: readonly PhysicalContainer[];
   groundItems?: readonly GroundItemRecord[];
   nodes?: readonly ResourceNode[];
+  spots?: readonly CrosshairSpot[];
   heightOf?: (x: number, z: number) => number;
   maxReach?: number;
   aimAssist?: number;
@@ -422,6 +433,13 @@ export const resolveCrosshairTarget = (input: {
     if (dPlayer > REACH.gather + hintSpan) continue;
     const rayD = raySphereHitDist(input.ray, node.pos.x, h(node.pos.x, node.pos.z) + 0.65, node.pos.z, 0.65 + assist, camMax);
     if (rayD !== null) consider({ kind: 'node', id: node.nodeId, node, dist: dPlayer }, rayD, REACH.gather);
+  }
+
+  for (const spot of input.spots ?? []) {
+    const dPlayer = distFromPlayer(spot.x, spot.z);
+    if (dPlayer > spot.reach + hintSpan) continue;
+    const rayD = raySphereHitDist(input.ray, spot.x, h(spot.x, spot.z) + 0.6, spot.z, 0.7 + assist, camMax);
+    if (rayD !== null) consider({ kind: 'spot', id: spot.id, key: spot.key, pos: { x: spot.x, z: spot.z }, dist: dPlayer }, rayD, spot.reach);
   }
 
   if (best) return (best as { target: CrosshairTarget }).target;

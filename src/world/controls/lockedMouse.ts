@@ -91,7 +91,7 @@ export const executeMcRmb = (
     inventory: s.inventory,
     hp: s.hp,
     hunger: s.hunger,
-    hasNearby: !!s.nearby,
+    canPlant: s.nearby === 'plant',
     groundHit,
     playerPos: town.self.pos,
     activeHauls: s.activeHauls,
@@ -126,9 +126,20 @@ export const executeMcRmb = (
       return;
     }
     case 'sit': {
-      town.sit();
+      town.sit(action.at);
       return;
     }
+    case 'gather_node': {
+      const err = town.gatherNode(action.nodeId);
+      if (err) showToast(err);
+      return;
+    }
+    case 'use_nearby':
+      // 面板类目标需要光标；与脚边高亮无关，以准星选中的这一个为准。
+      release();
+      patchTown({ nearby: action.key, nearbyId: action.id });
+      interact(town);
+      return;
     case 'toggle_lamp': {
       const err = town.toggleLamp(action.artifactId);
       if (err) showToast(mutateHint(err));
@@ -192,7 +203,7 @@ export const executeMcRmb = (
       return;
     }
     case 'revive_actor': {
-      const err = town.reviveNearest();
+      const err = town.reviveNearest(action.actorId);
       if (err) showToast(err);
       return;
     }
