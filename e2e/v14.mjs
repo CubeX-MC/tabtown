@@ -27,20 +27,20 @@ const voxels = async () => {
   await bench.click(); await tab('地块方块').click(); await sleep(400);
   r.check('切到方块页后长椅按钮收起', await bench.count() === 0 && await tab('地块方块').getAttribute('aria-selected') === 'true' && await tab('小镇物件').getAttribute('aria-selected') === 'false');
   // 镜头转到从北往南看：地块在画面里
-  await a.page.mouse.move(900, 420); await a.page.mouse.down(); await a.page.mouse.move(900 - (Math.PI * 0.75) / 0.006, 420, { steps: 12 }); // 默认朝向是 45°，转到 180° await a.page.mouse.up(); await sleep(900);
+  await a.page.mouse.move(900, 420); await a.page.mouse.down(); await a.page.mouse.move(900 - (Math.PI * 0.75) / 0.006, 420, { steps: 12 }); await a.page.mouse.up(); await sleep(900); // 默认朝向是 45°，转到 180°
   await shot(a, 'plot-empty');
   await a.page.getByRole('button', { name: '红砖' }).click();
-  await a.page.mouse.move(470, 320); await a.page.mouse.down(); await a.page.mouse.move(690, 262, { steps: 24 }); // 顺着地块近边的走向拖 await a.page.mouse.up(); await sleep(1600);
+  await a.page.mouse.move(470, 320); await a.page.mouse.down(); await a.page.mouse.move(690, 262, { steps: 24 }); await a.page.mouse.up(); await sleep(1600); // 顺着地块近边的走向拖
   const dragged = await solids(a, '0_0');
   r.check('拖动连搭成片，不会越叠越高', dragged >= 3 && await a.page.evaluate(() => window.__town.mason.plotAt('0_0').cells.slice(256).every((c) => !c)), `${dragged} 格`);
   const writes = (await a.page.evaluate(() => window.__town.debug().state.blocks));
   r.check('建材随搭建扣除', writes < 256 + 64, `剩 ${writes}`);
-  await a.page.mouse.move(690, 262); await a.page.mouse.down(); await sleep(1000); await a.page.mouse.up(); await sleep(1500);
+  await a.page.mouse.move(730, 350); await a.page.mouse.down(); await sleep(1000); await a.page.mouse.up(); await sleep(1500);
   r.check('按住往外叠', (await solids(a, '0_0')) >= dragged + 3, `${await solids(a, '0_0')} 格`);
   await until(b, (n) => [...window.__town.mason.plotAt('0_0').cells].filter(Boolean).length === n, await solids(a, '0_0'), 8000);
   r.check('方块同步到邻居', true);
   await a.page.getByRole('button', { name: '铺满' }).click(); await a.page.getByRole('button', { name: '草皮' }).click();
-  const before = await solids(a, '0_0'); await a.page.mouse.click(440, 220); await sleep(1500);
+  const before = await solids(a, '0_0'); await a.page.mouse.click(820, 330); await sleep(1500);
   r.check('一次铺满相连的一面，至多 64 格', (await solids(a, '0_0')) - before > 20 && (await solids(a, '0_0')) - before <= 64, `+${(await solids(a, '0_0')) - before}`);
   // 标签
   const cell = await a.page.evaluate(() => { const { cells } = window.__town.mason.plotAt('0_0'); const i = cells.findIndex(Boolean); return { x: i & 15, z: (i >> 4) & 15, y: (i >> 8) & 15 }; });
@@ -86,7 +86,7 @@ const square = async () => {
   const stall = async (w) => { for (let i = 0; i < 60; i += 1) { const near = await state(w); if (near.nearby === 'turing') return true; const { x, z } = STALL_PATH[i % STALL_PATH.length]; await stand(w, x, z); await sleep(300); } return false; };
   const STALL_PATH = Array.from({ length: 49 }, (_, i) => ({ x: -12 + (i % 7) * 4, z: -12 + Math.floor(i / 7) * 4 }));
   if (r.check('走到图灵摊位', await stall(a)), (await state(a)).nearby === 'turing') {
-    await a.page.keyboard.press('KeyE'); await a.page.getByLabel('我接下来的公开发言可以匿名出题').check(); await shot(a, 'turing'); await a.page.getByRole('button', { name: '关闭', exact: true }).click();
+    await a.page.keyboard.press('KeyF'); await a.page.getByLabel('我接下来的公开发言可以匿名出题').check(); await shot(a, 'turing'); await a.page.getByRole('button', { name: '关闭', exact: true }).click();
   }
   await stand(a, 2, 9); await sleep(800); await a.page.evaluate(() => window.__town.say('刚才烤红薯烫到舌头了', 'proximity'));
   await until(b, () => window.__town.quizCards().length > 0, null, 4000).catch(() => {});
