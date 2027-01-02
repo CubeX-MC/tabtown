@@ -254,7 +254,6 @@ export const EN_4: Record<string, string> = {
   '燃料': 'Fuel',
   '成品': 'Output',
   '先选中背包里的物品': 'Select an item in the backpack first',
-  '点配方会按背包材料填入格子': 'Click a recipe to fill the grid from your backpack',
   '背包是空的': 'Backpack is empty',
   '笔记 / 扮演状态': 'Notes / RP state',
   '冲刺，': 'to sprint, ',

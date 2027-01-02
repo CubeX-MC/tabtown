@@ -81,10 +81,11 @@ describe('P3-8 localized item names everywhere', () => {
 
   it('localizes visible item names in hotbar, containers, station and nearby prompts', () => {
     for (const [file, needles] of [
-      ['src/ui/InventoryHotbar.tsx', ['itemName(slot.itemId)', 'itemName(id)', 'itemName(k as ItemId)']],
+      ['src/ui/InventoryHotbar.tsx', ['itemName(slot.itemId)']],
+      ['src/ui/RecipeBook.tsx', ['itemName(itemId)', 'itemName(id)', 'itemName(selected)']],
       ['src/ui/ContainerModal.tsx', ['itemName(slot.itemId)']],
       ['src/ui/PlayOverlay.tsx', ['itemName(groundItem.slot.itemId)', 'itemName(nearbyId)']],
-      ['src/ui/StationModal.tsx', ['itemName(slot.itemId)', 'itemName(r.output)']],
+      ['src/ui/StationModal.tsx', ['itemName(slot.itemId)', 'itemName(cell)']],
     ] as const) {
       const src = read(file);
       for (const needle of needles) expect(src, `${file}: ${needle}`).toContain(needle);

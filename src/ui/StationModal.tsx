@@ -1,14 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  evaluateSmelterState,
-  matchWorkbenchRecipe,
-  WORKBENCH_RECIPES,
-  type ItemStack,
-} from '../../packages/core/src/protocol/stations';
+import { evaluateSmelterState, type ItemStack } from '../../packages/core/src/protocol/stations';
+import { matchGridEntry, type RecipeEntry, type RecipeSource } from '../../packages/core/src/protocol/recipeBook';
 import { countItemInInventory, type ItemId } from '../../packages/core/src/protocol/items';
 import { useTown } from '../app/context';
 import { itemName } from '../app/itemCopy';
 import { describeCommandError } from '../app/commandCopy';
+import { craftFromBook } from '../app/recipeCrafting';
 import { stationOf } from '../app/survival';
 import { t } from '../i18n';
 import { keyCombo, keyLabel } from '../state/keymap';
@@ -19,13 +16,16 @@ import {
   decideStationModalKey,
   isArtifactStageInputElement,
 } from '../world/directActions';
-import { ITEM_VISUALS } from '../world/itemCatalog';
-import { ItemSvgIcon } from './InventoryHotbar';
+import { ItemGlyph as Glyph } from './ItemGlyph';
+import { RecipeBook } from './RecipeBook';
 
-const Glyph = ({ itemId }: { itemId: ItemId }) => {
-  const vis = ITEM_VISUALS[itemId];
-  return <ItemSvgIcon id={itemId} color={vis.primary} secondary={vis.secondary} outline={vis.outline} />;
-};
+const BENCH_SOURCES: readonly RecipeSource[] = ['workbench', 'hand'];
+const STOVE_SOURCES: readonly RecipeSource[] = ['smelter', 'oven'];
+const EMPTY_GRID: ReadonlyArray<ItemId | null> = Array.from({ length: 9 }, () => null);
+
+/** 背包不够的格子画成虚影，像 Minecraft 的配方提示。 */
+const ghostCells = (grid: ReadonlyArray<ItemId | null>, have: (id: ItemId) => number): boolean[] =>
+  grid.map((cell, i) => cell !== null && grid.slice(0, i + 1).filter((c) => c === cell).length > have(cell));
 
 const Slot = ({
   stack,
@@ -152,6 +152,7 @@ const SmelterCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onClos
           </button>
         ))}
       </div>
+      <RecipeBook sources={STOVE_SOURCES} opened={{ kind: 'smelter', artifactId: artifact.artifactId }} />
       <p className="panel-key-hints">
         <kbd>{keyLabel('stationSlotRange')}</kbd>{t('放入材料')} · <kbd>{keyLabel('stationConfirm')}</kbd>{t('收取成品')} · <kbd>{keyCombo('inventory', 'cancel')}</kbd>{t('关闭')}
       </p>
@@ -162,36 +163,17 @@ const SmelterCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onClos
 const WorkbenchCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onClose?: () => void }) => {
   const town = useTown();
   const inv = useTownStore((s) => s.inventory);
-  const [grid, setGrid] = useState<Array<ItemId | null>>(Array.from({ length: 9 }, () => null));
-  const recipe = useMemo(() => matchWorkbenchRecipe(grid), [grid]);
+  const [grid, setGrid] = useState<ReadonlyArray<ItemId | null>>(EMPTY_GRID);
+  const entry = useMemo(() => matchGridEntry(grid), [grid]);
+  const ghosts = ghostCells(grid, (id) => countItemInInventory(inv, id));
   const held = inv.slots[inv.heldSlot];
-  const fill = (recipeId: string) => {
-    const found = WORKBENCH_RECIPES.find((r) => r.id === recipeId);
-    if (!found) return;
-    const next: Array<ItemId | null> = Array.from({ length: 9 }, () => null);
-    if (found.shaped) found.shaped.forEach((cell, i) => { next[i] = cell; });
-    else {
-      let i = 0;
-      for (const [id, n] of Object.entries(found.shapeless ?? {})) {
-        for (let k = 0; k < (n ?? 0) && i < 9; k += 1) next[i++] = id as ItemId;
-      }
-    }
-    setGrid(next);
-  };
-  const canMake = (recipeId: string) => {
-    const found = WORKBENCH_RECIPES.find((r) => r.id === recipeId);
-    if (!found) return false;
-    const need = found.shapeless ?? found.shaped?.reduce<Partial<Record<ItemId, number>>>((acc, cell) => {
-      if (cell) acc[cell] = (acc[cell] ?? 0) + 1;
-      return acc;
-    }, {}) ?? {};
-    return Object.entries(need).every(([id, n]) => countItemInInventory(inv, id as ItemId) >= (n ?? 0));
-  };
+  const pickRecipe = (picked: RecipeEntry) => setGrid(picked.grid ?? EMPTY_GRID);
+  const craftReady = entry !== null && !ghosts.some(Boolean);
   const craftNow = () => {
-    if (!recipe || !canMake(recipe.id)) return;
-    const err = town.craftRecipe(artifact.artifactId, recipe.id, 1);
-    if (err) showToast(describeCommandError(err, t('制作')));
-    else setGrid(Array.from({ length: 9 }, () => null));
+    if (!entry || !craftReady) return;
+    // 摆好的格子留着，材料还够就能接着做。
+    const err = craftFromBook(town, entry, 1, artifact.artifactId);
+    if (err) showToast(err);
   };
   const insertFromPack = (idx: number) => {
     const slot = inv.slots[idx];
@@ -218,23 +200,16 @@ const WorkbenchCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onCl
     return () => window.removeEventListener('keydown', onKey);
   });
 
-  const craftReady = !!recipe && canMake(recipe.id);
   return (
     <div className="station-card workbench-card">
-      <div className="recipe-strip">
-        {WORKBENCH_RECIPES.map((r) => (
-          <button key={r.id} type="button" className={canMake(r.id) ? 'ready' : ''} onClick={() => fill(r.id)} title={itemName(r.output)}>
-            <Glyph itemId={r.output} />
-          </button>
-        ))}
-      </div>
       <div className="workbench-row">
         <div className="craft-nine">
           {grid.map((cell, i) => (
             <button
               key={i}
               type="button"
-              className="station-slot"
+              className={`station-slot${ghosts[i] ? ' ghost' : ''}`}
+              title={cell ? (ghosts[i] ? t('缺 {0}', itemName(cell)) : itemName(cell)) : undefined}
               onClick={() => {
                 if (cell) setGrid((g) => g.map((c, idx) => (idx === i ? null : c)));
                 else if (held?.kind === 'item') setGrid((g) => g.map((c, idx) => (idx === i ? held.itemId : c)));
@@ -251,12 +226,14 @@ const WorkbenchCard = ({ artifact, onClose }: { artifact: SemanticArtifact; onCl
           disabled={!craftReady}
           onClick={craftNow}
         >
-          {recipe ? <Glyph itemId={recipe.output} /> : t('成品')}
-          {recipe && <span>×{recipe.outputQty}</span>}
+          {entry ? <Glyph itemId={entry.output} /> : t('成品')}
+          {entry && <span>×{entry.outputQty}</span>}
           {craftReady && <kbd className="slot-hotkey">{keyLabel('stationConfirm')}</kbd>}
         </button>
+        {grid.some(Boolean) && <button type="button" onClick={() => setGrid(EMPTY_GRID)}>{t('清空格子')}</button>}
       </div>
-      <p className="hint">{inv.slots.some(Boolean) ? t('点配方会按背包材料填入格子') : t('背包是空的')}</p>
+      <RecipeBook sources={BENCH_SOURCES} onPick={pickRecipe} showPattern={false} opened={{ kind: 'workbench', artifactId: artifact.artifactId }} />
+      <p className="hint">{inv.slots.some(Boolean) ? t('在合成书里选一样，材料会自动摆好；虚影是还缺的') : t('背包是空的')}</p>
       <p className="panel-key-hints">
         <kbd>{keyLabel('stationSlotRange')}</kbd>{t('填入材料')} · <kbd>{keyLabel('stationConfirm')}</kbd>{t('合成制作')} · <kbd>{keyCombo('inventory', 'cancel')}</kbd>{t('关闭')}
       </p>
