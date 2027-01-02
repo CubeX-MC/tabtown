@@ -11,6 +11,7 @@ const POSE_LABEL: Record<MenuPose, string> = { lounge: t('席地而坐'), lie: t
 export const PoseMenu = () => {
   const town = useTown();
   const isOpen = useTownStore((s) => s.isPoseMenuOpen);
+  const cameraMode = useTownStore((s) => s.cameraMode);
   if (!isOpen) return null;
   const strike = (pose: MenuPose) => {
     town.touch();
@@ -23,7 +24,7 @@ export const PoseMenu = () => {
       <div className="row wrap">
         {MENU_POSES.map((pose) => <button key={pose} type="button" onClick={() => strike(pose)}>{POSE_LABEL[pose]}</button>)}
       </div>
-      <p className="hint">{t('走动或跳起就会结束动作。长椅、凳子和床沿可以走近按 {0} 坐下。', keyLabel('interact'))}</p>
+      <p className="hint">{t('走动或跳起就会结束动作。长椅、凳子和床沿可以走近按 {0} 坐下。', cameraMode === '2.5d' ? keyLabel('interact') : keyLabel('pointerSecondary'))}</p>
     </section>
   );
 };

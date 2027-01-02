@@ -1423,6 +1423,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
   const replanActiveNavigation = (nav: ActiveNavigation): boolean => {
     const res = navGrid.findPath(pos, nav.targetPos, {
+      escapeStart: true,
       actorPeerId: peerId,
       goalRadiusM: nav.goalRadiusM,
       ...(nav.ignoreIds ? { ignoreIds: nav.ignoreIds } : {}),
@@ -4510,15 +4511,22 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         cancelNavigation();
         syncNavObstacles();
         const targetArt = resolved.targetId ? findArtifact(resolved.targetId) : undefined;
-        const goalRadiusM = targetArt ? Math.max(1.5, resolveArtifactPhysics(targetArt).footprintRadiusM + 0.8) : resolved.targetId ? wonderApproachRadiusM(chunkAtPos(resolved.targetPos), resolved.targetId) : 0;
+        const looseRadiusM = targetArt ? Math.max(1.5, resolveArtifactPhysics(targetArt).footprintRadiusM + 0.8) : resolved.targetId ? wonderApproachRadiusM(chunkAtPos(resolved.targetPos), resolved.targetId) : 0;
         const ignoreIds = resolved.targetId ? new Set([resolved.targetId]) : undefined;
-        const withinGoal = goalRadiusM > 0 && Math.hypot(resolved.targetPos.x - pos.x, resolved.targetPos.z - pos.z) <= goalRadiusM;
+        // Stop where the object's own tools already work; plain buildings are only walked up to.
+        const isInteractive = targetArt && (!targetArt.buildingKind || targetArt.interactionRadius !== undefined);
+        const reachM = isInteractive ? Math.min(looseRadiusM, resolveInteractionRadius(targetArt)) : looseRadiusM;
+        const withinGoal = reachM > 0 && Math.hypot(resolved.targetPos.x - pos.x, resolved.targetPos.z - pos.z) <= reachM;
         if (!withinGoal) {
-          const pathRes = navGrid.findPath(pos, resolved.targetPos, {
+          const routeWithin = (goalRadiusM: number) => navGrid.findPath(pos, resolved.targetPos, {
+            escapeStart: true,
             actorPeerId: peerId,
             goalRadiusM,
             ...(ignoreIds ? { ignoreIds } : {}),
           });
+          const closeRes = routeWithin(reachM);
+          const goalRadiusM = closeRes.status === 'ok' ? reachM : looseRadiusM;
+          const pathRes = goalRadiusM === reachM ? closeRes : routeWithin(goalRadiusM);
           if (pathRes.status !== 'ok') {
             cancelNavigation();
             return { ok: false, error: pathRes.status, data: pathRes };

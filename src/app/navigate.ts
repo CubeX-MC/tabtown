@@ -4,7 +4,7 @@ import { moveToward, type Mover, type MoveTarget } from './movement';
 
 export interface Walker {
   actor: Mover;
-  /** 受阻后算出的绕行路线，最后一站就是原目标 */
+  /** 受阻后算出的绕行路线；最后一站是原目标，目标被物件占住时是它旁边的落脚点 */
   route: Waypoint[];
   /** Bounded stuck replans for the current navigation target. */
   routeRetries?: number;
@@ -40,6 +40,7 @@ export const advance = (walker: Walker, target: MoveTarget, speed: number, dt: n
     return false;
   }
   const targetKey = `${target.x},${target.z}`;
+  const isNewTarget = walker.navTargetKey === undefined;
   if (walker.navTargetKey !== undefined && walker.navTargetKey !== targetKey) {
     walker.route = [];
     walker.routeRetries = 0;
@@ -47,7 +48,7 @@ export const advance = (walker: Walker, target: MoveTarget, speed: number, dt: n
   }
   walker.navTargetKey = targetKey;
   const goal = walker.route.at(-1);
-  if (goal && (goal.x !== target.x || goal.z !== target.z)) {
+  if (isNewTarget && goal && (goal.x !== target.x || goal.z !== target.z)) {
     walker.route = [];
     walker.routeRetries = 0;
     walker.replanCooldown = 0;

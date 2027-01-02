@@ -12,9 +12,9 @@ const McGuide = () => (
   <ul className="keys">
     <li><Kbd>{t('点一下画面')}</Kbd>{t('鼠标直接转视角，')}<Kbd>{keyLabel('cancel')}</Kbd>{t(' 松开')}</li>
     <li><Kbd>{keyLabel('move')}</Kbd>{t('走动，')}<Kbd>{keyLabel('sprint')}</Kbd>{t('冲刺，')}<Kbd>{keyLabel('crouch')}</Kbd>{t('蹲，')}<Kbd>{keyLabel('jump')}</Kbd>{t('跳（空中按住滑翔）')}</li>
-    <li><Kbd>{keyLabel('pointerPrimary')}</Kbd>{t('敲击或采集，')}<Kbd>{keyLabel('pointerSecondary')}</Kbd>{t('互动或使用，')}<Kbd>{keyLabel('interact')}</Kbd>{t('也能和准星/高亮目标互动')}</li>
+    <li><Kbd>{keyLabel('pointerPrimary')}</Kbd>{t('敲击或采集，')}<Kbd>{keyLabel('pointerSecondary')}</Kbd>{t('和准星对准的东西互动')}</li>
     <li><Kbd>{keyLabel('inventory')}</Kbd>{t('背包与合成，')}<Kbd>{keyLabel('build')}</Kbd>{t('建造，')}<Kbd>{keyLabel('poseMenu')}</Kbd>{t('动作，')}<Kbd>{keyLabel('cycleView')}</Kbd>{t('切换视角，')}<Kbd>{keyLabel('chat')}</Kbd>{t('聊天')}</li>
-    <li><Kbd>{keyLabel('haul')}</Kbd>{t('搬运或搭把手，')}<Kbd>{keyLabel('drop')}</Kbd>{t('丢下手中物，')}<Kbd>{keyLabel('inspect')}</Kbd>{t('查看目标，')}<Kbd>{keyLabel('distress')}</Kbd>{t('倒地呼救')}</li>
+    <li><Kbd>{keyLabel('haul')}</Kbd>{t('搬运或搭把手，')}<Kbd>{keyLabel('drop')}</Kbd>{t('丢下手中物，')}<Kbd>{keyLabel('distress')}</Kbd>{t('倒地呼救')}</li>
   </ul>
 );
 
@@ -22,9 +22,9 @@ const IsoGuide = () => (
   <ul className="keys">
     <li><b>{t('拖动')}</b>{t('旋转视角，点地面走过去')}</li>
     <li><Kbd>{keyLabel('move')}</Kbd>{t('走动，')}<Kbd>{keyLabel('sprint')}</Kbd>{t('冲刺，')}<Kbd>{keyLabel('crouch')}</Kbd>{t('蹲，')}<Kbd>{keyLabel('jump')}</Kbd>{t('跳（空中按住滑翔）')}</li>
-    <li><Kbd>{keyLabel('interact')}</Kbd>{t('和高亮目标互动，')}<Kbd>{keyLabel('switchTarget')}</Kbd>{t('切换附近目标，')}<Kbd>{keyLabel('pointerSecondary')}</Kbd>{t('直接使用或查看')}</li>
+    <li><Kbd>{keyLabel('interact')}</Kbd>{t('和高亮目标互动，')}<Kbd>{keyLabel('switchTarget')}</Kbd>{t('切换附近目标')}</li>
     <li><Kbd>{keyLabel('inventory')}</Kbd>{t('背包与合成，')}<Kbd>{keyLabel('build')}</Kbd>{t('建造，')}<Kbd>{keyLabel('poseMenu')}</Kbd>{t('动作，')}<Kbd>{keyLabel('cycleView')}</Kbd>{t('切换视角，')}<Kbd>{keyLabel('chat')}</Kbd>{t('聊天')}</li>
-    <li><Kbd>{keyLabel('haul')}</Kbd>{t('搬运或搭把手，')}<Kbd>{keyLabel('drop')}</Kbd>{t('丢下或放下手中物，')}<Kbd>{keyLabel('inspect')}</Kbd>{t('查看目标，')}<Kbd>{keyLabel('distress')}</Kbd>{t('倒地呼救')}</li>
+    <li><Kbd>{keyLabel('haul')}</Kbd>{t('搬运或搭把手，')}<Kbd>{keyLabel('drop')}</Kbd>{t('丢下或放下手中物，')}<Kbd>{keyLabel('distress')}</Kbd>{t('倒地呼救')}</li>
   </ul>
 );
 

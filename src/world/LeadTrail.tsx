@@ -55,7 +55,7 @@ export const LeadTrail = () => {
       if (!lead) return;
       const { pos } = town.self;
       const goal = Math.hypot(lead.x - pos.x, lead.z - pos.z) > PORTAL_BEYOND_M ? portalPosition(chunk) : lead;
-      path.current = findRoute(pos, goal) ?? [goal];
+      path.current = findRoute(pos, goal, { goalRadiusM: 0 }) ?? [goal];
     };
     reroute();
     const timer = setInterval(reroute, REROUTE_MS);

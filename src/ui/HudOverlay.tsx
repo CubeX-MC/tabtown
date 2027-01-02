@@ -2,14 +2,11 @@ import { Suspense, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { t } from '../i18n';
 import { useTown } from '../app/context';
-import { cancelReviveHold, executeDirectDismantle, executeDirectHaul, executeDirectInspect, executeDropHeld, interact, noteDismantleKeyRelease, undoPendingDismantle } from '../app/interact';
+import { cancelReviveHold, executeDirectDismantle, executeDirectHaul, executeDropHeld, interact, noteDismantleKeyRelease, undoPendingDismantle } from '../app/interact';
 import { resumePendingDismantles } from '../app/pendingDismantleStore';
 import { decideGlobalKeyEAction, decideGlobalKeyFAction } from '../world/directActions';
-import { pointer } from '../world/pointer';
 import { isActionKey, isBrowserShortcut } from '../state/keymap';
-import { isMcCameraMode } from '../state/cameraMode';
 import { isInputFocused, stepBuildRotation } from '../state/ux';
-import { executeMcRmb } from '../world/controls/lockedMouse';
 import { patchTown, showToast, useTownStore, type MeshLayers } from '../state/useTownStore';
 import { ChatPanel } from './ChatPanel';
 import { InventoryHotbar } from './InventoryHotbar';
@@ -64,6 +61,7 @@ const useHotkeys = () => {
       if (isBrowserShortcut(e)) return;
       const {
         panel,
+        cameraMode,
         nearby,
         isBuilding,
         isPoseMenuOpen,
@@ -91,27 +89,11 @@ const useHotkeys = () => {
       const isLeadingHaul = activeHauls.some((h) => h.leaderId === town.peerId);
       const myHaul = activeHauls.find((h) => h.leaderId === town.peerId || h.helperIds.includes(town.peerId));
       const isSeated = town.body.isSeated();
-      const hasCrosshairArt = pointer.crosshair?.kind === 'artifact';
       if (isActionKey('distress', e) && useTownStore.getState().vitalState === 'downed') { const err = town.distressCall(); if (err) showToast(err); }
-      else if (isActionKey('interact', e) && !isLeadingHaul) {
-        const { cameraMode } = useTownStore.getState();
-        // 3D/1P 下 F 总是走准星判定（含空瞄时使用手持物），不看脚边高亮。
-        const action = decideGlobalKeyFAction({
-          isLeadingHaul,
-          hasInteractTarget: Boolean(isMcCameraMode(cameraMode) || nearby || isSeated || hasCrosshairArt),
-        });
-        if (action === 'interact') {
-          if (isMcCameraMode(cameraMode)) {
-            // P1-7： F 与右键复用同一套目标判定与动作分发。
-            executeMcRmb(town, () => {
-              if (typeof document !== 'undefined' && document.pointerLockElement) {
-                try { document.exitPointerLock(); } catch { /* ignore */ }
-              }
-            }, null);
-          } else {
-            interact(town, { shiftKey: e.shiftKey });
-          }
-        }
+      // 每个视角只有一个互动入口：F 只属于 2.5D，其它视角用右键。
+      else if (isActionKey('interact', e) && cameraMode === '2.5d' && !isLeadingHaul) {
+        const action = decideGlobalKeyFAction({ isLeadingHaul, hasInteractTarget: Boolean(nearby || isSeated) });
+        if (action === 'interact') interact(town, { shiftKey: e.shiftKey });
         else if (action === 'consume_held') { const err = town.consumeHeld(); if (err) showToast(err); }
       }
       else if (isActionKey('inventory', e)) {
@@ -124,14 +106,13 @@ const useHotkeys = () => {
         if (!executeDropHeld(town, { wholeStack: e.shiftKey })) return;
       }
       else if (isActionKey('haul', e)) executeDirectHaul(town);
-      else if (isActionKey('inspect', e)) executeDirectInspect(town);
       else if (isActionKey('dismantle', e)) executeDirectDismantle(town);
       else if (isActionKey('build', e)) toggleBuild();
       else if (isActionKey('rotateBuild', e) && isBuilding && !isLeadingHaul) patchTown((s) => ({ buildRotY: stepBuildRotation(s.buildRotY, 45) }));
       else if (isActionKey('meshOverlay', e)) toggleMesh();
       else if (isActionKey('switchTarget', e)) {
         // P1-7：Tab 只在 2.5D 用来切换附近目标；其它视角/建造模式不抢占浏览器焦点导航。
-        if (useTownStore.getState().cameraMode === '2.5d' && !isBuilding) town.cycleNearbyTarget();
+        if (cameraMode === '2.5d' && !isBuilding) town.cycleNearbyTarget();
         else return;
       }
       else if (isActionKey('cancel', e) && isCraftOpen) patchTown({ isCraftOpen: false });

@@ -2,7 +2,7 @@ import { resolveArtifactPhysics } from '../../packages/core/src/protocol/physics
 import { playRepairChime } from '../audio/foley';
 import { t } from '../i18n';
 import { pushRestoration } from '../state/fx';
-import { keyLabel } from '../state/keymap';
+import { interactKeyAction, keyLabel } from '../state/keymap';
 import { patchTown, showToast, useTownStore } from '../state/useTownStore';
 import type { SemanticArtifact } from '../types/protocol';
 import {
@@ -258,24 +258,6 @@ export const executeDirectDismantle = (town: TownClient): void => {
   dismantleArtifactWithConfirm(town, target, { source: 'key' });
 };
 
-/** Explicit `I` key: unlock pointer if locked and open `ArtifactStage` for the active target. */
-export const executeDirectInspect = (town: TownClient): void => {
-  const s = useTownStore.getState();
-  if (s.vitalState === 'downed') return;
-  const target = currentTargetArtifact(town);
-  if (!target) return;
-  if (typeof document !== 'undefined' && document.pointerLockElement) {
-    try { document.exitPointerLock(); } catch { /* ignore */ }
-  }
-  patchTown({
-    inspectedArtifactId: target.artifactId,
-    mediaStationId: null,
-    stationModalId: null,
-    inspectedId: null,
-    inspectedRelicId: null,
-  });
-};
-
 export const interactWithGramophone = (town: TownClient, art: SemanticArtifact, shiftKey = false): void => {
   const state = useTownStore.getState();
   town.unlockGramophoneAudio();
@@ -314,15 +296,16 @@ export const interactWithGramophone = (town: TownClient, art: SemanticArtifact, 
     return;
   }
   // Case D: Empty gramophone + not holding a disc -> subtle hint toast (zero modal!)
+  const interactKey = keyLabel(interactKeyAction(state.cameraMode));
   const otherSlot = findOtherDiscSlotIndex();
   if (otherSlot >= 0) {
-    showToast(t('快捷栏第 {0} 格有黑胶唱片，切过去按 {1} 或 {2} 即可播放', otherSlot + 1, keyLabel('interact'), keyLabel('pointerSecondary')));
+    showToast(t('快捷栏第 {0} 格有黑胶唱片，切过去按 {1} 即可播放', otherSlot + 1, interactKey));
   } else {
-    showToast(t('请先在快捷栏选中一张 .mid 黑胶唱片，再按 {0} 或 {1} 放入播放', keyLabel('interact'), keyLabel('pointerSecondary')));
+    showToast(t('请先在快捷栏选中一张 .mid 黑胶唱片，再按 {0} 放入播放', interactKey));
   }
 };
 
-/** 使用身边的东西：2.5D 按 F、点击提示按钮或右键 */
+/** 使用身边的东西：2.5D 按 F，或点击提示按钮（3D/第一人称的右键走准星判定，见 `executeMcRmb`） */
 export const interact = (town: TownClient, opts: { shiftKey?: boolean } = {}): void => {
   const s = useTownStore.getState();
   const { nearby, nearbyId } = s;

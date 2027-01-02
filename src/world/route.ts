@@ -21,19 +21,23 @@ export interface RouteOptions {
   actorPeerId?: string;
   maxCost?: number;
   maxExpanded?: number;
+  /** Stop this close when the target point is covered by a solid; omitted = such a target is `blocked`. */
   goalRadiusM?: number;
   ignoreIds?: ReadonlySet<string>;
 }
 
 const PLAYER_RADIUS = 0.45;
-const MAX_VISITED = 5_000;
+/** Half-metre cells: residents squeeze through gaps between furniture that a 1m grid cannot represent. */
+const NAV_CELL_M = 0.5;
+const MAX_VISITED = 20_000;
 const MAX_REACH_M = 45;
 const SAMPLE_M = 0.4;
+const CLOSE_IN_STEP_M = 0.05;
 const NEIGHBOR_MARGIN_M = 12;
 const CHUNK_HALF = CHUNK_SIZE / 2;
 
 /** Shared browser 2.5D chunked nav grid, fed from static layout + live artifacts + voxel walls. */
-const navGrid = createChunkedNavGrid({ actorRadius: PLAYER_RADIUS });
+const navGrid = createChunkedNavGrid({ actorRadius: PLAYER_RADIUS, cellSize: NAV_CELL_M });
 export { navGrid as browserNavGrid };
 
 /** Max chunks whose obstacle lists / cost grids stay resident in the browser nav grid (LRU). */
@@ -204,6 +208,39 @@ const blocked = (reason: 'no_path' | 'cost_exceeded' | 'target_unreachable', blo
   options: recoveryOptions(blocker, actorPeerId),
 });
 
+/** Last clear point on the way from `at` towards a covered target, so the walker ends right beside it. */
+const closeIn = (at: Waypoint, target: Waypoint): Vec3 => {
+  const count = Math.ceil(Math.hypot(target.x - at.x, target.z - at.z) / CLOSE_IN_STEP_M);
+  let best: Vec3 = { x: at.x, y: 0, z: at.z };
+  for (let i = 1; i <= count; i += 1) {
+    const next = { x: at.x + ((target.x - at.x) * i) / count, y: 0, z: at.z + ((target.z - at.z) * i) / count };
+    if (isPointBlocked(next.x, next.z)) break;
+    best = next;
+  }
+  return best;
+};
+
+/** The target point is covered by a solid (usually the object being visited): walk up to its side. */
+const routeBeside = (from: Waypoint, to: Waypoint, opts: RouteOptions): NavPathResult => {
+  let result: NavPathResult = blocked('target_unreachable', navGrid.pointBlockerAt(to.x, to.z), opts.actorPeerId);
+  for (const goalRadiusM of navGrid.standoffRadii(to, opts.goalRadiusM)) {
+    result = navGrid.findPath(from, to, {
+      physical: true,
+      goalRadiusM,
+      maxExpanded: opts.maxExpanded ?? MAX_VISITED,
+      ...(opts.actorPeerId ? { actorPeerId: opts.actorPeerId } : {}),
+      ...(opts.maxCost !== undefined ? { maxCost: opts.maxCost } : {}),
+    });
+    if (result.status !== 'ok') continue;
+    // Already within the ring: findPath echoes the covered target itself.
+    const last = result.path.at(-1)!;
+    const isCovered = last.x === to.x && last.z === to.z;
+    const head = isCovered ? [] : result.path;
+    return { ...result, path: [...head, closeIn(isCovered ? from : last, to)] };
+  }
+  return result;
+};
+
 /** Structured route query: returns the full path or structured blocked blocker details. */
 export const findRouteResult = (from: Waypoint, to: Waypoint, opts: RouteOptions = {}): NavPathResult => {
   refreshBox(from.x, to.x, from.z, to.z);
@@ -214,12 +251,12 @@ export const findRouteResult = (from: Waypoint, to: Waypoint, opts: RouteOptions
   if (isOutOfBounds(to.x, to.z)) return blocked('target_unreachable', null, opts.actorPeerId);
   if (Math.hypot(to.x - from.x, to.z - from.z) > MAX_REACH_M) return blocked('target_unreachable', null, opts.actorPeerId);
   const targetBlocker = navGrid.pointBlockerAt(to.x, to.z, opts.actorPeerId, opts.ignoreIds ? { ignoreIds: opts.ignoreIds } : undefined);
-  if (targetBlocker) return blocked('no_path', normalizeBlocker(targetBlocker), opts.actorPeerId);
-  const result = navGrid.findPath(from, to, {
+  if (targetBlocker && opts.goalRadiusM === undefined) return blocked('no_path', normalizeBlocker(targetBlocker), opts.actorPeerId);
+  const result = targetBlocker ? routeBeside(from, to, opts) : navGrid.findPath(from, to, {
+    physical: true,
     ...(opts.actorPeerId ? { actorPeerId: opts.actorPeerId } : {}),
     ...(opts.maxCost !== undefined ? { maxCost: opts.maxCost } : {}),
     maxExpanded: opts.maxExpanded ?? MAX_VISITED,
-    ...(opts.goalRadiusM !== undefined ? { goalRadiusM: opts.goalRadiusM } : {}),
     ...(opts.ignoreIds ? { ignoreIds: opts.ignoreIds } : {}),
   });
   if (result.status !== 'ok') {
@@ -238,7 +275,7 @@ export const findRouteResult = (from: Waypoint, to: Waypoint, opts: RouteOptions
 };
 
 /** 绕开房屋与树木的路线（共享 2.5D 分块导航网格）；走不到返回 null。只在受阻时调用，不进渲染循环 */
-export const findRoute = (from: Waypoint, to: Waypoint): Waypoint[] | null => {
-  const result = findRouteResult(from, to);
+export const findRoute = (from: Waypoint, to: Waypoint, opts?: RouteOptions): Waypoint[] | null => {
+  const result = findRouteResult(from, to, opts);
   return result.status === 'ok' ? result.path.map(({ x, z }) => ({ x, z })) : null;
 };

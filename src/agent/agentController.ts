@@ -46,6 +46,8 @@ const THINK_MS = 8_000;
 /** P1-16: proxy thinking lasts until the reply arrives or the 60s request timeout — not 8s. */
 const PROXY_THINK_MS = 60_000;
 const BUILD_DISTANCE = 10;
+/** Aim slightly inside an errand's reach so arrival tolerance never leaves the tool out of range. */
+const REACH_MARGIN_M = 0.4;
 const SLOW_RATIO = 0.55;
 const BECKON_RANGE_M = 30;
 const ASSIST_CHANCE = 0.9;
@@ -882,10 +884,12 @@ export const createAgentController = (deps: AgentDeps) => {
         }
         const speed = AGENT_SPEED * (puppet.isSlow ? SLOW_RATIO : 1);
         const targetId = puppet.activeNavTargetId ?? puppet.errands.current()?.targetId;
-        const isMoving = puppet.target !== null && advance(puppet, puppet.target, speed, dt, targetId && deps.landmarks ? {
-          targetId,
-          route: { actorPeerId: puppet.actor.ownerPeerId },
-          isTargetDestroyed: () => isNavigationTargetDestroyed(targetId),
+        // Residents visit solid objects by their centre point: stop beside them, inside the errand's reach.
+        const reach = puppet.errands.current()?.reach ?? 0;
+        let isBlocked = false;
+        const isMoving = puppet.target !== null && advance(puppet, puppet.target, speed, dt, {
+          ...(targetId && deps.landmarks ? { targetId, isTargetDestroyed: () => isNavigationTargetDestroyed(targetId) } : {}),
+          route: { actorPeerId: puppet.actor.ownerPeerId, goalRadiusM: Math.max(0, reach - REACH_MARGIN_M) },
           onTargetDestroyed: () => {
             puppet.target = null;
             puppet.deferred = undefined;
@@ -894,14 +898,14 @@ export const createAgentController = (deps: AgentDeps) => {
             puppet.lastActionResult = `FAILED: target_destroyed ${targetId}`;
           },
           onBlocked: (blocked) => {
+            isBlocked = true;
             const detail = JSON.stringify({ reason: blocked.reason, blocker: blocked.blocker, options: blocked.options });
             puppet.lastActionResult = `FAILED: blocked moving to (${puppet.target?.x}, ${puppet.target?.z}) ${detail}`;
           },
-        } : undefined);
+        });
         if (!isMoving && puppet.target) {
           if (puppet.lastActionResult?.startsWith('Moving to')) {
-            const arrived = distance(puppet.actor.pos, puppet.target) < 1;
-            puppet.lastActionResult = (arrived ? 'OK: arrived at ' : 'FAILED: blocked before ') +
+            puppet.lastActionResult = (isBlocked ? 'FAILED: blocked before ' : 'OK: arrived at ') +
               '(' + puppet.target.x + ', ' + puppet.target.z + ')';
           }
           Object.assign(puppet, { target: null, route: [] });

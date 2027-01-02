@@ -297,7 +297,7 @@ try {
   const haulDropped = await w.page.evaluate(() => !window.__town.debug().activeHauls.some((h) => h.artifactId === 'world_0_0_bench_1'));
   report.check('G key directly starts and drops haul without opening ArtifactStage', haulStarted && !popupAfterG && haulDropped, JSON.stringify({ haulStarted, popupAfterG, haulDropped }));
 
-  // Damage bench_1, equip timber, and press F (MC keyboard interact alias) -> repairs directly with ZERO popup!
+  // Damage bench_1, equip timber, and right-click -> repairs directly with ZERO popup! F is a 2.5D key and must do nothing here.
   const beforeDmg = await w.page.evaluate(() => {
     window.__town.damageArtifact('world_0_0_bench_1');
     const bench = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'world_0_0_bench_1');
@@ -309,6 +309,10 @@ try {
   await sleep(180);
   await w.page.keyboard.press('KeyF');
   await sleep(220);
+  const afterF = await w.page.evaluate(() => window.__town.debug().state.artifacts.find((a) => a.artifactId === 'world_0_0_bench_1')?.physics?.durability ?? 0);
+  report.check('F does nothing in 1P', afterF === beforeDmg, JSON.stringify({ beforeDmg, afterF }));
+  await w.page.mouse.click(640, 360, { button: 'right' });
+  await sleep(220);
   const afterRepair = await w.page.evaluate(() => {
     const bench = window.__town.debug().state.artifacts.find((a) => a.artifactId === 'world_0_0_bench_1');
     return {
@@ -316,7 +320,7 @@ try {
       popup: !!window.__town.debug().state.inspectedArtifactId,
     };
   });
-  report.check('holding timber + F repairs damaged bench directly with zero popup', afterRepair.dur > beforeDmg && !afterRepair.popup, JSON.stringify({ beforeDmg, afterRepair }));
+  report.check('holding timber + right-click repairs damaged bench directly with zero popup', afterRepair.dur > beforeDmg && !afterRepair.popup, JSON.stringify({ beforeDmg, afterRepair }));
 
   // Check overview LMB also never opens ArtifactStage
   await w.page.keyboard.press('KeyV'); // 1p -> overview
@@ -326,10 +330,26 @@ try {
   const popupInOv = await w.page.evaluate(() => !!window.__town.debug().state.inspectedArtifactId);
   report.check('overview mode LMB never opens ArtifactStage', !popupInOv, `popupInOv=${popupInOv}`);
 
-  // Switch to 2.5D, press I to open ArtifactStage, capture screenshot with keyboard badges, verify Escape closes and G starts haul
+  // Switch to 2.5D, highlight an object with Tab and press F to open ArtifactStage, capture screenshot with keyboard badges, verify Escape closes and G starts haul
   await w.page.keyboard.press('KeyV'); // overview -> 2.5d
   await sleep(300);
+  // Empty hand: held timber would repair instead of opening the card.
+  await w.page.evaluate(() => {
+    const idx = window.__town.debug().state.inventory.slots.findIndex((s) => s === null);
+    window.__town.equipSlot(idx >= 0 ? idx : 7);
+  });
+  const openStageWithF = async () => {
+    for (let i = 0; i < 12; i += 1) {
+      if (await w.page.evaluate(() => window.__town.debug().state.nearby === 'artifact')) break;
+      await w.page.keyboard.press('Tab');
+      await sleep(260);
+    }
+    await w.page.keyboard.press('KeyF');
+  };
   await w.page.keyboard.press('KeyI');
+  await sleep(200);
+  report.check('I is no longer bound', await w.page.evaluate(() => !window.__town.debug().state.inspectedArtifactId));
+  await openStageWithF();
   await sleep(260);
   const stageOpen = await w.page.locator('.artifact-stage').isVisible();
   const stageBadges = await w.page.evaluate(() => [...document.querySelectorAll('.artifact-stage kbd')].map((k) => k.textContent?.trim()));
@@ -337,7 +357,7 @@ try {
   await w.page.keyboard.press('Escape');
   await sleep(160);
   const stageClosedEsc = await w.page.evaluate(() => !window.__town.debug().state.inspectedArtifactId);
-  await w.page.keyboard.press('KeyI');
+  await openStageWithF();
   await sleep(200);
   await w.page.keyboard.press('KeyG');
   await sleep(220);

@@ -252,10 +252,12 @@ describe('P1-5 indoor crosshair no longer locks onto the building', () => {
     })).toEqual({ type: 'toggle_lamp', artifactId: lamp.artifactId });
   });
 
-  it('HUD F key reuses the RMB target decision when a crosshair target exists', () => {
+  it('HUD F key interacts in 2.5D only; 3D/1P interact through RMB alone', () => {
     const hud = read('src/ui/HudOverlay.tsx');
-    expect(hud).toContain('executeMcRmb(town,');
-    expect(hud).toContain('if (isMcCameraMode(cameraMode)) {');
+    expect(hud).not.toContain('executeMcRmb');
+    expect(hud).toContain("isActionKey('interact', e) && cameraMode === '2.5d'");
+    expect(read('src/world/controls/freePointer.ts')).toContain('executeMcRmb(town, mouse.release, ground)');
+    expect(read('src/world/controls/lockedMouse.ts')).toContain('executeMcRmb(town, release, ground)');
   });
 });
 
