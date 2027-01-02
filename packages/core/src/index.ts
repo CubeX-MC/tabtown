@@ -85,6 +85,7 @@ export * from './protocol/physics.js';
 export * from './protocol/townWorldSeeds.js';
 export { createBuildingRegistry } from './seeds/townBuildings.js';
 export { createWorldSeeds, generateAllSeedArtifacts } from './seeds/worldSeeds.js';
+export { naturalWonderBaseEntry, naturalWonderLandmarks } from './seeds/naturalLandmarks.js';
 export * from './protocol/collision.js';
 export * from './protocol/salience.js';
 export * from './llm/openaiClient.js';

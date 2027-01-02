@@ -1,0 +1,39 @@
+import { naturalLandmarkId, type LandmarkBaseEntry, type SemanticLandmark } from '../protocol/landmarks.js';
+import { chunkCenter, TOWN_SEED } from '../protocol/world.js';
+import type { ChunkKey } from '../adapters/index.js';
+import { layoutOf } from './layout.js';
+
+/** Deterministic natural-wonder landmarks derived from the chunk layout (no Yjs writes needed to observe them). */
+export const naturalWonderLandmarks = (chunk: ChunkKey): SemanticLandmark[] => {
+  const wonder = layoutOf(chunk).wonder;
+  if (!wonder) return [];
+  const center = chunkCenter(chunk);
+  const x = center.x + wonder.x;
+  const z = center.z + wonder.z;
+  const id = naturalLandmarkId(TOWN_SEED, x, z, wonder.kind);
+  return [{
+    id,
+    kind: wonder.kind,
+    chunk,
+    pos: { x, y: 0, z },
+    source: 'natural',
+    canonical_name: null,
+    aliases: {},
+    named_by: null,
+    named_at: null,
+    status: 'active',
+    updated_at: 0,
+  }];
+};
+
+/** Shared Yjs base record for a natural wonder so name claims remain readable to every client/daemon. */
+export const naturalWonderBaseEntry = (lm: SemanticLandmark): LandmarkBaseEntry => ({
+  entryKind: 'base',
+  id: lm.id,
+  landmarkId: lm.id,
+  kind: lm.kind,
+  chunk: lm.chunk,
+  pos: { ...lm.pos },
+  source: 'natural',
+  createdAt: 0,
+});

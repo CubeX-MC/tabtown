@@ -21,6 +21,8 @@ import {
   proposeLandmarkNameInDoc,
   resolveGotoTarget,
   seedLandmarksFromArtifacts,
+  naturalWonderBaseEntry,
+  naturalWonderLandmarks,
   syncLandmarkToDoc,
   type LandmarkCrdtEntry,
   type NavObstacle,
@@ -1272,7 +1274,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const currentLandmarks = (): SemanticLandmark[] => {
     const key = `${landmarkRevision}|${currentChunk}|${starterMediaArtifacts.length}|${opts.transport.peers().join(',')}`;
     if (landmarkCache && landmarkCache.key === key) return landmarkCache.value;
-    const seeds = seedLandmarksFromArtifacts(seedArtifacts(currentChunk), currentChunk);
+    const seeds = [...seedLandmarksFromArtifacts(seedArtifacts(currentChunk), currentChunk), ...naturalWonderLandmarks(currentChunk)];
     const value = composeLandmarks([...landmarkEntries.values()], seeds, visibleArtifacts());
     landmarkCache = { key, value };
     return value;
@@ -4530,6 +4532,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         }, (payload) => signer.sign(payload));
         if (!claim) return { ok: false, error: 'invalid_landmark_name' };
         landmarkEntries.set(claim.id, claim);
+        // Natural wonders exist only as derived seeds: persist the base so the name resolves for every reader.
+        if (landmark.source === 'natural') syncLandmarkToDoc(ensureChunkDoc(targetChunk), naturalWonderBaseEntry(landmark), (payload) => signer.sign(payload));
         mind.knownLandmarks.noteVisited(landmarkId, tnow);
         const updated = currentLandmarks().find((l) => l.id === landmarkId);
         return { ok: true, data: updated };
