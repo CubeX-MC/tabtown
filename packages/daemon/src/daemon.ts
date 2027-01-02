@@ -1147,6 +1147,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         : artifact.parentId === peerId
           ? pos
           : actorPos.get(artifact.parentId);
+    // Nor may a remote sender reach a target we cannot place; local calls still treat it as adjacent.
+    if (fromPeerId !== peerId && !(targetPos && isFiniteCoord(targetPos.x) && isFiniteCoord(targetPos.z))) return Infinity;
     return targetPos ? Math.hypot(fromPos.x - targetPos.x, fromPos.z - targetPos.z) : 0;
   };
   const microDetails = (a: SemanticArtifact) => a.microGeo ? {

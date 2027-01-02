@@ -2641,6 +2641,17 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (!existing) return undefined;
         const propPos = artifactWorldPos(existing, useTownStore.getState().artifacts);
         const actor = actors.get(actorIdFor(senderPeerId, 'self', link.device));
+        // 接收方独立判距：除发送者随身的物件外，发送者与目标都要能定位
+        const holderId = existing.parentKind === 'actor_inventory' ? existing.parentId : undefined;
+        let remoteDistanceM = 0;
+        if (holderId !== senderPeerId) {
+          const spot = holderId === undefined ? propPos
+            : holderId === peerId ? self.pos
+              : [...actors.values()].find((a) => a.ownerPeerId === holderId && a.id.endsWith(':self'))?.pos;
+          if (!actor || !spot) return undefined;
+          // 有自身坐标的物件由 validateWorldCommand 按交互半径判距
+          if (!existing.pos) remoteDistanceM = Math.hypot(actor.pos.x - spot.x, actor.pos.z - spot.z);
+        }
         const now = Date.now();
         const verdict = validateWorldCommand(
           { artifacts: useTownStore.getState().artifacts },
@@ -2663,7 +2674,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           actorPeerId: senderPeerId, actionVerb: payload.actionVerb, newStateText: payload.newStateText, microGeo: payload.microGeo,
           activityKind: payload.activityKind ?? inferActivityKind(payload.newStateText, existing.catalogId),
           actorName: payload.lastActorName ?? actor?.name,
-          distanceM: 0, now, attachedClaim: payload.attachedClaim as never,
+          distanceM: remoteDistanceM, now, attachedClaim: payload.attachedClaim as never,
           holderPositiveTrust: delegation.trustedBy(existing.holderPeerId),
         });
         if (!res.ok) return undefined;
