@@ -65,9 +65,9 @@ flowchart LR
 
 | Package | Version | Purpose |
 | --- | --- | --- |
-| [`tabtown`](packages/tabtown/README.md) | `2.4.1` | Convenience CLI & meta-package bundling `tabtown-core` and `tabtown-daemon` |
-| [`tabtown-daemon`](packages/daemon/README.md) | `2.4.1` | Headless WebRTC citizen, JSON-RPC 2.0 MCP server, and `tabtown.yaml` fleet runner |
-| [`tabtown-core`](packages/core/README.md) | `2.4.1` | Zero-DOM, zero-Node protocol kernel, physics, collisions, TAP catalog & `AgentBrain` |
+| [`tabtown`](packages/tabtown/README.md) | `3.0.0` | Convenience CLI & meta-package bundling `tabtown-core` and `tabtown-daemon` |
+| [`tabtown-daemon`](packages/daemon/README.md) | `3.0.0` | Headless WebRTC citizen, JSON-RPC 2.0 MCP server, and `tabtown.yaml` fleet runner |
+| [`tabtown-core`](packages/core/README.md) | `3.0.0` | Zero-DOM, zero-Node protocol kernel, physics, collisions, TAP catalog & `AgentBrain` |
 
 ## Key Guarantees
 

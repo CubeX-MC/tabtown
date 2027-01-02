@@ -1,4 +1,4 @@
-# Architecture & Project Structure (`v2.4.1`)
+# Architecture & Project Structure (`v3.0.0`)
 
 TabTown is a zero-server, static-first decentralized town built as a TypeScript monorepo with three strict layers: a **zero-DOM, zero-Node protocol & cognitive kernel (`packages/core`)**, a **headless Node.js citizen & fleet runner (`packages/daemon`)**, and a **browser client (`src/`)** composed of platform adapters and thin re-export shims. For normative contracts, see [specs/persistence-and-p2p.md](specs/persistence-and-p2p.md) and [specs/agent-parity.md](specs/agent-parity.md).
 
@@ -77,7 +77,7 @@ symbiotic-town/
    - Internal epistemic exit: `epistemicUpdate?: { episode?, importance?, entities?, thought?, predictionError? }`.
 3. **Low-priority consolidation (`consolidate`)**:
    - Synthesizes day plans and periodic reflections ($E \to R$) strictly at `INFERENCE_PRIORITY.reflection`, never preempting `humanDirect`, `proxyService`, or `activeDialogue`.
-4. **Default `2.4.1` runtime (`createStandardBrain`)**: Single compact pass tailored for local 4B models (`num_ctx = 4096`); `tabtown.yaml` accepts optional `brain: standard`.
+4. **Default `3.0.0` runtime (`createStandardBrain`)**: Single compact pass tailored for local 4B models (`num_ctx = 4096`); `tabtown.yaml` accepts optional `brain: standard`.
 
 ## CRDT Anti-Entropy & Per-Chunk Yjs Schema
 
