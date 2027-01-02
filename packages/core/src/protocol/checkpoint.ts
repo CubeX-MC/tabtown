@@ -41,8 +41,8 @@ const checkpointBody = (cp: Omit<ChunkCheckpoint, 'signatures'>) => ({
 const buildLeaves = (input: ChunkSnapshotInput): string[] => {
   const leaves: string[] = [];
   for (const a of input.artifacts ?? []) {
-    // Untouched virtual seeds are derived, not persisted: every client regenerates its own (the daemon has no
-    // building interiors, for one), so only seeds that have actually been changed are attested.
+    // Untouched virtual seeds are derived, not persisted: every peer regenerates its own (display text follows
+    // each peer's language), so only seeds that have actually been changed are attested.
     if (a.creatorPeerId === SYSTEM_PEER && a.createdAt === 0 && a.lastMutatedAt === 0) continue;
     leaves.push(`artifact:${a.artifactId}:${canonicalJson({ s: a.stateText, h: a.holderPeerId, t: a.lastMutatedAt, g: a.microGeo ?? null })}`);
   }

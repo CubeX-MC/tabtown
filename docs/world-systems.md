@@ -8,7 +8,7 @@ This document gives a concise overview of TabTown's physical, ecological, media,
 
 ## 1. Unified `SemanticArtifact` World
 
-Every man-made, interactive, or decorative object — buildings, plaza fountain, notice board, resonance bell, note box, portal arch, benches, street lamps, market stalls, upright piano, cooking stoves, workbenches, campfires, easels, ballot boxes, microphones, archive desk, gramophones, lecterns, bookshelves, loose media relics, and custom `microGeo` sculptures — is a unified `SemanticArtifact` synthesized virtually via `townWorldSeeds.ts`, `smallvilleCatalog.ts`, `townBuildings.ts`, and `worldSeeds.ts` until mutated.
+Every man-made, interactive, or decorative object — buildings, plaza fountain, notice board, resonance bell, note box, portal arch, benches, street lamps, market stalls, upright piano, cooking stoves, workbenches, campfires, easels, ballot boxes, microphones, archive desk, gramophones, lecterns, bookshelves, loose media relics, and custom `microGeo` sculptures — is a unified `SemanticArtifact` synthesized virtually via `townWorldSeeds.ts`, `smallvilleCatalog.ts`, and the shared generators in `packages/core/src/seeds/` until mutated.
 
 Natural terrain (`relief.ts`), wilderness harvest nodes, timestamped crops (`FarmingLayer`), and chunk fauna (`AnimalsLayer`) stay in dedicated layers while respecting all live `SemanticArtifact` colliders.
 

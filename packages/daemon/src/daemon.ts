@@ -312,8 +312,7 @@ import {
   MICRO_PRESETS, isWireMicroGeometry, summarizeMicroGeometry, computeMicroBounds,
   formatSmallvilleObjectLine,
   gardenStateAt,
-  generateSeedSmallvilleArtifacts,
-  generateSeedTownArtifacts,
+  generateAllSeedArtifacts,
   encodeBuildingRot,
   normalizeSeedBuildingRot,
   applyArtifactDamage,
@@ -1137,7 +1136,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     const targetPos = artifact.parentKind === 'chunk_ground'
       ? artifact.pos
       : artifact.parentKind === 'prop'
-        ? findPropArtifact(artifact.parentId)?.pos
+        ? findPropArtifact(artifact.parentId)?.pos ?? artifact.pos // building interiors hang off a building, not a prop
         : artifact.parentId === peerId
           ? pos
           : actorPos.get(artifact.parentId);
@@ -1149,10 +1148,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const seedArtifacts = (chunk: ChunkKey, ids: ReadonlySet<string> = new Set()) => {
     const withHome = (artifact: SemanticArtifact): SemanticArtifact =>
       artifact.homeChunk ? artifact : { ...artifact, homeChunk: chunk };
-    const base = [
-      ...generateSeedSmallvilleArtifacts(chunk, ids),
-      ...generateSeedTownArtifacts(chunk, ids),
-    ];
+    const base = generateAllSeedArtifacts(chunk, ids);
     if (chunk !== '0_0' || !starterMediaArtifacts.length) return base.map(withHome);
     const starterById = new Map(starterMediaArtifacts.map((s) => [s.artifactId, s]));
     const replaced = base.map((a) => (!ids.has(a.artifactId) && starterById.has(a.artifactId) ? starterById.get(a.artifactId)! : a));
@@ -1203,7 +1199,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const parent = artifacts.get(a.parentId)
         ?? artifacts.get(`prop_${a.parentId}`)
         ?? seedArtifacts(currentChunk).find((seed) => seed.artifactId === a.parentId || seed.artifactId === `prop_${a.parentId}`);
-      return !parent || !parent.pos || chunkAtPos(parent.pos) === currentChunk;
+      const anchor = parent?.pos ?? a.pos;
+      return !anchor || chunkAtPos(anchor) === currentChunk;
     });
     const ids = new Set([...artifacts.keys()]);
     return [...stored, ...seedArtifacts(currentChunk, ids)].map(withResolvedPhysics);
