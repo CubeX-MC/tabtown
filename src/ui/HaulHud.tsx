@@ -75,7 +75,7 @@ export const StationHost = () => {
   const title = artifactTitle(artifact);
   const close = () => patchTown({ stationModalId: null });
   return (
-    <section className="card actor-card inspector station-panel" role="dialog" aria-label={title}>
+    <section className="card actor-card inspector station-panel station-panel-wide" role="dialog" aria-label={title}>
       <header className="station-panel-head">
         <span className="inspector-title">
           <strong>{title}</strong>

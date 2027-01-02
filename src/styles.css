@@ -306,6 +306,7 @@ button:active { transform: translateY(0) scale(.98); }
 /* v2.0 Observatory Inspector, Layer Bar & Folded AI Chat */
 .inspector { position: absolute; right: 14px; top: 102px; width: min(312px, calc(100vw - 28px)); max-height: min(68vh, 540px); overflow-y: auto; overflow-x: hidden; padding: 12px 14px; z-index: 26; }
 .station-panel { width: min(332px, calc(100vw - 28px)); }
+.station-panel-wide { width: min(500px, calc(100vw - 28px)); }
 .station-panel-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; }
 .panel-close-btn {
   display: inline-flex;
@@ -508,7 +509,6 @@ button:active { transform: translateY(0) scale(.98); }
 .smelter-arrow i { display: block; height: 100%; background: #e0b153; }
 .smelter-grid .station-slot:nth-of-type(3) { grid-column: 4; grid-row: 1; }
 .station-pack { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; width: 100%; min-width: 0; overflow-x: hidden; }
-.recipe-strip { display: flex; flex-wrap: wrap; gap: 4px; width: 100%; }
 .workbench-row { display: flex; align-items: center; gap: 10px; width: 100%; flex-wrap: wrap; }
 .craft-nine { display: grid; grid-template-columns: repeat(3, 52px); gap: 4px; }
 .station-slot, .station-output { min-width: 0; width: 100%; min-height: 50px; border: 1px solid var(--line); border-radius: 8px; background: #fffaf2; font-size: 11px; display: grid; place-items: center; position: relative; padding: 4px; }
@@ -518,11 +518,9 @@ button:active { transform: translateY(0) scale(.98); }
 .station-slot.pending { border-color: #8fa6a1; background: rgb(236 243 240 / 0.96); animation: station-pending 0.9s ease-in-out infinite; cursor: progress; }
 @keyframes station-pending { 50% { opacity: 0.62; } }
 .station-slot .slot-count { top: 2px; right: 4px; bottom: auto; }
-.station-slot .item-svg, .station-output .item-svg, .recipe-strip .item-svg { width: 26px; height: 26px; }
+.station-slot .item-svg, .station-output .item-svg { width: 26px; height: 26px; }
 .station-slot small { position: absolute; top: 2px; left: 4px; font-size: 9px; color: #7a6554; }
 .slot-hotkey { position: absolute; bottom: 2px; left: 50%; transform: translateX(-50%); margin: 0; padding: 0 4px; font-size: 8.5px; font-weight: 700; line-height: 1.3; border-radius: 3px; border: 1px solid rgb(47 42 38 / 0.28); background: rgb(255 253 247 / 0.94); color: var(--ink); }
-.recipe-strip button { width: 40px; height: 40px; border: 1px solid var(--line); border-radius: 8px; background: #fffaf2; opacity: 0.45; }
-.recipe-strip button.ready { opacity: 1; box-shadow: inset 0 0 0 1px #e0b153; }
 .workbench-card { grid-template-columns: 1fr; justify-items: start; }
 .nearby.revive-hold { position: relative; }
 .revive-ring { position: absolute; inset: -4px; border-radius: 14px; pointer-events: none; background: conic-gradient(#d4544a calc(var(--p, 0) * 360deg), transparent 0); mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); mask-composite: exclude; padding: 3px; }
@@ -570,20 +568,51 @@ button:active { transform: translateY(0) scale(.98); }
 .hotbar-craft-btn.active, .hotbar-craft-btn[aria-pressed="true"] { background: var(--teal); color: #fff; border-color: var(--teal); }
 .hotbar-craft-btn kbd { margin: 0; border: 0; padding: 0; font-size: 9px; opacity: 0.78; line-height: 1; }
 
-.craft-popover { width: min(370px, calc(100vw - 24px)); padding: 10px; display: grid; gap: 8px; }
+.craft-popover { width: min(560px, calc(100vw - 24px)); padding: 10px; display: grid; gap: 8px; }
 .craft-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
-.craft-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
-.craft-btn {
-  display: grid;
-  justify-items: center;
-  gap: 2px;
-  padding: 7px 4px;
-  white-space: normal;
-  text-align: center;
-  font-size: 11px;
-  background: rgb(255 255 255 / 0.78);
-}
-.craft-btn small { font-size: 9.5px; color: var(--ink-soft); line-height: 1.2; }
+.station-panel-wide { max-height: min(76vh, 600px); }
+.station-card .recipe-book { max-height: 250px; }
+.craft-popover .recipe-book { max-height: min(52dvh, 400px); }
+
+/* 合成书：左边挑东西，右边看做法 */
+.recipe-book { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px; width: 100%; min-width: 0; min-height: 0; }
+.recipe-browse, .recipe-detail { display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 0; }
+.recipe-detail { overflow-y: auto; }
+.recipe-detail header { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.recipe-detail header small { color: var(--ink-soft); font-size: 11px; }
+.recipe-detail header button { padding: 1px 7px; font-size: 11px; }
+.recipe-filters { display: flex; gap: 6px; }
+.recipe-filters input { padding: 4px 8px; font-size: 12px; }
+.recipe-filters button, .recipe-tabs button, .recipe-ways button { padding: 3px 8px; font-size: 11px; }
+.recipe-filters button[aria-pressed="true"], .recipe-tabs button[aria-pressed="true"], .recipe-ways button[aria-pressed="true"] { background: var(--teal); border-color: var(--teal); color: #fff; }
+.recipe-tabs, .recipe-ways { display: flex; flex-wrap: wrap; gap: 4px; }
+.recipe-ways button.ready { box-shadow: inset 0 0 0 1px #e0b153; }
+.recipe-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(60px, 1fr)); gap: 4px; overflow-y: auto; align-content: start; min-height: 64px; padding: 1px; }
+.recipe-tiles .hint { grid-column: 1 / -1; }
+.recipe-tile { display: grid; justify-items: center; gap: 1px; padding: 5px 2px; font-size: 10.5px; line-height: 1.2; white-space: normal; background: #fffaf2; color: var(--ink-soft); }
+.recipe-tile .item-svg { opacity: 0.45; }
+.recipe-tile.ready { color: var(--ink); border-color: #e0b153; }
+.recipe-tile.ready .item-svg { opacity: 1; }
+.recipe-tile[aria-pressed="true"] { background: rgb(255 245 220 / 0.96); border-color: #d49a3a; color: var(--ink); box-shadow: 0 0 0 2px rgb(212 154 58 / 0.42); }
+.recipe-way { display: grid; gap: 6px; }
+.recipe-way-body { display: flex; gap: 8px; align-items: flex-start; }
+.recipe-pattern { display: grid; grid-template-columns: repeat(3, 26px); grid-auto-rows: 26px; gap: 2px; flex: none; }
+.recipe-pattern span { border: 1px solid var(--line); border-radius: 5px; background: #fffaf2; display: grid; place-items: center; }
+.recipe-pattern .item-svg { width: 20px; height: 20px; }
+.recipe-needs { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.recipe-needs button { display: flex; align-items: center; gap: 5px; width: 100%; padding: 2px 6px; font-size: 12px; }
+.recipe-needs button:disabled { opacity: 1; }
+.recipe-needs button b { margin-left: auto; }
+.recipe-needs .item-svg { width: 20px; height: 20px; flex: none; }
+.recipe-needs .short b { color: var(--clay); }
+.recipe-needs small { display: block; font-size: 10.5px; color: var(--ink-soft); line-height: 1.3; padding: 1px 2px 0; }
+.recipe-chain { font-size: 11.5px; color: var(--amber); }
+.recipe-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.recipe-count { display: inline-flex; align-items: center; gap: 4px; }
+.recipe-count button { padding: 2px 8px; }
+.recipe-count output { min-width: 18px; text-align: center; font-weight: 700; }
+.station-slot.ghost { border-style: dashed; border-color: var(--clay); }
+.station-slot.ghost .item-svg { opacity: 0.35; }
 
 /* 3. Compact Docked Build Bar */
 .build {
@@ -823,7 +852,13 @@ button:active { transform: translateY(0) scale(.98); }
   .hotbar-craft-btn { width: 34px; height: 36px; flex: none; margin-left: 1px; border-radius: 8px; }
   .hotbar-craft-btn kbd { display: none; }
   .craft-popover { width: 100%; max-width: calc(100vw - 16px); }
-  .craft-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .station-panel-wide { width: 100%; }
+  .recipe-book { grid-template-columns: minmax(0, 1fr); }
+  .station-card .recipe-book { max-height: none; }
+  .craft-popover .recipe-book { max-height: 56dvh; overflow-y: auto; grid-auto-rows: max-content; }
+  .recipe-detail { overflow: visible; order: -1; min-height: auto; }
+  .recipe-tiles { max-height: none; overflow: visible; }
+  .recipe-tile, .recipe-needs button, .recipe-count button, .recipe-filters button, .recipe-tabs button, .recipe-ways button, .recipe-make, .recipe-walk { min-height: 44px; }
 
   .nearby { display: none; } /* Replaced by contextual button in right thumb action cluster on mobile */
   .vitals-dock {

@@ -67,6 +67,7 @@ export * from './protocol/stations.js';
 export * from './protocol/traits.js';
 export * from './protocol/reach.js';
 export * from './protocol/production.js';
+export * from './protocol/recipeBook.js';
 export * from './protocol/farming.js';
 export * from './protocol/ecology.js';
 export * from './protocol/conflict.js';

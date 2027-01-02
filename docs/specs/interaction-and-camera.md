@@ -59,6 +59,14 @@ Canonical code sources:
 | Inside `StationModal` (`cooking_stove` / `craft_workbench`) | `1–8` quick-insert hotbar slot (4×2 pack grid, no horizontal scroll) · `Space`/`Enter`/`F` collect output or craft · `E`/`Esc` close (ignored while typing). Dedicated station panels omit redundant haul/strike/repair buttons. |
 | Inside `MediaStationModal` (`bookshelf` / `lectern`) | `E`/`Esc` close (ignored while typing). Unified `× Esc` close badge and zero redundant haul/strike buttons. |
 
+### Recipe book (`RecipeBook.tsx`, `recipeCrafting.ts`, core `recipeBook.ts`)
+
+- One component serves the `E` backpack panel (all sources), the workbench (bench + hand recipes, fills the 3×3 grid, missing cells drawn as ghosts) and the stove (loads ingredient and fuel together).
+- `RECIPE_BOOK` is a derived index over `CRAFT_RECIPES`, `WORKBENCH_RECIPES`, `SMELT_RECIPES` and `BAKE_BREAD_RECIPE`. Add recipes there, never in the book. It adds no wire data: every step still goes through `craftItem` / `craftRecipe` / `stationInsert` / `bakeBread` and their reach checks.
+- `planCraft` simulates missing intermediates first (cloth before a bandage) and only runs when the whole chain fits the backpack. One call makes at most `MAX_CRAFT_BATCH` batches.
+- Out of reach, the action button walks the player to the nearest station. `Shift` + click on an item crafts the maximum. `Esc` inside the search box clears it before it closes anything.
+- An ingredient without a recipe must have a `gatherHint` (checked by `tests/recipe-crafting.test.ts`).
+
 All global hotkeys MUST check `isInputFocused(...)` and active modals before acting.
 
 ## 3. Direct World-Interaction Hierarchy
