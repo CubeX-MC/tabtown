@@ -266,7 +266,7 @@ describe('v3.10 crosshair raycasting & MC LMB/RMB bindings', () => {
     expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: fountain.artifactId, artifact: fountain, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, canPlant: true, playerPos: { x: 0, z: 0 } }))
       .toEqual({ type: 'wish_fountain', artifactId: fountain.artifactId });
     expect(decideMcRmbAction({ leadingHaulId: null, isSeated: false, target: { kind: 'artifact', id: piano.artifactId, artifact: piano, dist: 1.4 }, inventory: emptyInv, hp: 100, hunger: 100, canPlant: true, playerPos: { x: 0, z: 0 } }))
-      .toEqual({ type: 'play_piano', artifactId: piano.artifactId });
+      .toEqual({ type: 'inspect_artifact', artifactId: piano.artifactId });
 
     // Holding berry while hungry consumes it
     const berryInv = addSlotToInventory(emptyInv, { kind: 'item', itemId: 'berry', qty: 3 }).inventory;

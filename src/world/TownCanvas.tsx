@@ -66,7 +66,6 @@ export const TownCanvas = () => {
       camera={{ fov: 50, near: 0.15, far: 220 }}
       gl={{ antialias: !isMobile, powerPreference: 'high-performance' }}
       onCreated={({ gl }) => Object.assign(gl, { toneMapping: THREE.ACESFilmicToneMapping, toneMappingExposure: 1.06 })}
-      onContextMenu={(e) => e.preventDefault()}
     >
       <GpuGuard onUnrecoverable={remount} />
       <PerfSampler />

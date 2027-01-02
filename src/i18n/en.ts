@@ -586,7 +586,7 @@ const EN_P62: Readonly<Record<string, string>> = {
   '丢下手中物，': 'to drop the held item, ',
   '倒地呼救': 'SOS when downed',
   '和高亮目标互动，': 'to interact with the highlighted target, ',
-  '切换附近目标': 'to switch nearby target',
+  '切换附近目标，': 'to switch nearby target, ',
   '丢下或放下手中物，': 'to drop or place the held item, ',
   '飞行，': 'to fly, ',
   '上升，': 'to ascend, ',

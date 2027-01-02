@@ -69,13 +69,16 @@ const SPECIALIZED_PROP_KINDS = new Set([
   'board', 'turing_stall', 'stall', 'notebox', 'bell', 'fence', 'planter',
 ]);
 
+/** 只收录右键另有专门动作的物件；没有专门动作的（咖啡机、投票箱、篝火、花圃……）必须落到「查看」，否则右键会毫无反应。 */
 const SPECIALIZED_CATALOG_IDS = new Set([
   'gramophone', 'cooking_stove', 'craft_workbench', 'bookshelf', 'lectern',
-  'archive_desk', 'espresso_machine', 'storage_chest', 'bench', 'chair', 'stool',
-  'street_lamp', 'campfire_hearth', 'upright_piano', 'piano', 'fountain',
-  'portal_arch', 'ballot_box', 'board', 'turing_stall', 'notebox', 'bell',
-  'fence', 'planter', 'garden_bed',
+  'archive_desk', 'bench', 'chair', 'stool',
+  'street_lamp', 'upright_piano', 'piano', 'fountain',
+  'portal_arch', 'board', 'turing_stall', 'notebox', 'bell',
+  'fence', 'planter',
 ]);
+/** 镇上固定设施：右键打开各自的面板（见 mouseControls 的 fixturePanelOf）。 */
+const FIXTURE_PROP_KINDS = new Set(['board', 'bell', 'stall', 'notebox']);
 
 /**
  * True for custom / agent-placed SemanticArtifacts (microGeo, totems, note stones, signs,
@@ -125,12 +128,14 @@ export const getPrimaryActionLabel = (art: SemanticArtifact, inv: ActorInventory
   if (
     art.propKind === 'bench'
     || art.propKind === 'chair'
+    || art.propKind === 'stool'
     || art.catalogId === 'bench'
     || art.catalogId === 'chair'
     || art.catalogId === 'stool'
   ) {
     return t('坐下');
   }
+  if (art.propKind && FIXTURE_PROP_KINDS.has(art.propKind)) return t('打开');
   if (isCustomInspectableArtifact(art)) return t('查看');
   return null;
 };

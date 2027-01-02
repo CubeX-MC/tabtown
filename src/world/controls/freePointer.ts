@@ -13,6 +13,7 @@ import { pointer } from '../pointer';
 import { heightAt } from '../relief';
 import { VOXEL_PALETTE } from '../voxel';
 import { clampPitch, type Rig } from './cameraRig';
+import { attachContextMenuGuard } from './contextMenuGuard';
 import { executeMcLmb, executeMcRmb, type LockedMouse } from './lockedMouse';
 import { beginReply } from '../../app/reply';
 import { claimWorldClick, releaseWorldClick } from '../clickGuard';
@@ -306,7 +307,7 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     }
     if (result === 'hotbar') e.preventDefault();
   };
-  const onContext = (e: Event) => e.preventDefault();
+  const detachContextMenuGuard = attachContextMenuGuard(canvas);
   const onAux = (e: MouseEvent) => {
     if (e.button === 1 && isMasonry()) e.preventDefault();
   };
@@ -316,7 +317,6 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
   canvas.addEventListener('pointerup', onUp);
   canvas.addEventListener('pointercancel', onUp);
   window.addEventListener('wheel', onWheel, { passive: false });
-  canvas.addEventListener('contextmenu', onContext);
   canvas.addEventListener('auxclick', onAux);
   return () => {
     stopMasonry();
@@ -328,7 +328,7 @@ export const attachFreePointer = ({ canvas, town, rig, picker, mouse, zoom, onWa
     canvas.removeEventListener('pointerup', onUp);
     canvas.removeEventListener('pointercancel', onUp);
     window.removeEventListener('wheel', onWheel);
-    canvas.removeEventListener('contextmenu', onContext);
+    detachContextMenuGuard();
     canvas.removeEventListener('auxclick', onAux);
   };
 };

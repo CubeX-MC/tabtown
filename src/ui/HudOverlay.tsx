@@ -5,7 +5,7 @@ import { useTown } from '../app/context';
 import { cancelReviveHold, executeDirectDismantle, executeDirectHaul, executeDropHeld, interact, noteDismantleKeyRelease, undoPendingDismantle } from '../app/interact';
 import { resumePendingDismantles } from '../app/pendingDismantleStore';
 import { decideGlobalKeyEAction, decideGlobalKeyFAction } from '../world/directActions';
-import { isActionKey, isBrowserShortcut } from '../state/keymap';
+import { isActionKey, isBrowserShortcut, createFocusNavigation } from '../state/keymap';
 import { isInputFocused, stepBuildRotation } from '../state/ux';
 import { patchTown, showToast, useTownStore, type MeshLayers } from '../state/useTownStore';
 import { ChatPanel } from './ChatPanel';
@@ -50,6 +50,7 @@ import { useTopDialog } from './topDialog';
 const useHotkeys = () => {
   const town = useTown();
   useEffect(() => {
+    const focusNavigation = createFocusNavigation();
     const onKeyUp = (e: KeyboardEvent) => {
       if (isActionKey('dismantle', e)) noteDismantleKeyRelease();
       if (isActionKey('interact', e)) cancelReviveHold();
@@ -57,6 +58,7 @@ const useHotkeys = () => {
     const onKey = (e: KeyboardEvent) => {
       // P1-4：系统自动重复的按键不是新的按键动作（长按 Delete/F/Q 不再连环触发）。
       if (e.repeat) return;
+      if (focusNavigation.onKeyDown(e)) return;
       // P1-13：带 Ctrl / Meta / Alt 的组合键一律交还浏览器（Ctrl+F/C/V/+/-/W 等）。
       if (isBrowserShortcut(e)) return;
       const {
@@ -111,7 +113,7 @@ const useHotkeys = () => {
       else if (isActionKey('rotateBuild', e) && isBuilding && !isLeadingHaul) patchTown((s) => ({ buildRotY: stepBuildRotation(s.buildRotY, 45) }));
       else if (isActionKey('meshOverlay', e)) toggleMesh();
       else if (isActionKey('switchTarget', e)) {
-        // P1-7：Tab 只在 2.5D 用来切换附近目标；其它视角/建造模式不抢占浏览器焦点导航。
+        // P1-7：只在 2.5D 切换附近目标；其它视角以准星为准。
         if (cameraMode === '2.5d' && !isBuilding) town.cycleNearbyTarget();
         else return;
       }
@@ -129,9 +131,11 @@ const useHotkeys = () => {
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onKeyUp);
+    window.addEventListener('pointerdown', focusNavigation.onPointerDown, true);
     return () => {
       window.removeEventListener('keydown', onKey);
       window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('pointerdown', focusNavigation.onPointerDown, true);
     };
   }, [town]);
 };

@@ -330,7 +330,7 @@ try {
   const popupInOv = await w.page.evaluate(() => !!window.__town.debug().state.inspectedArtifactId);
   report.check('overview mode LMB never opens ArtifactStage', !popupInOv, `popupInOv=${popupInOv}`);
 
-  // Switch to 2.5D, highlight an object with Tab and press F to open ArtifactStage, capture screenshot with keyboard badges, verify Escape closes and G starts haul
+  // Switch to 2.5D, highlight an object with T and press F to open ArtifactStage, capture screenshot with keyboard badges, verify Escape closes and G starts haul
   await w.page.keyboard.press('KeyV'); // overview -> 2.5d
   await sleep(300);
   // Empty hand: held timber would repair instead of opening the card.
@@ -341,7 +341,7 @@ try {
   const openStageWithF = async () => {
     for (let i = 0; i < 12; i += 1) {
       if (await w.page.evaluate(() => window.__town.debug().state.nearby === 'artifact')) break;
-      await w.page.keyboard.press('Tab');
+      await w.page.keyboard.press('KeyT');
       await sleep(260);
     }
     await w.page.keyboard.press('KeyF');

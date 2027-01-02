@@ -1,7 +1,6 @@
 import { interact, interactWithGramophone, repairArtifactWithFeedback } from '../../app/interact';
 import { artifactTitle, mutateHint } from '../../app/artifactCopy';
 import { playEffect, } from '../../app/sounds';
-import { playWarmChord } from '../../audio/foley';
 import type { TownClient } from '../../app/townClient';
 import { t } from '../../i18n';
 import { isMcCameraMode, isTouchDevice, usesPointerLock } from '../../state/cameraMode';
@@ -148,12 +147,6 @@ export const executeMcRmb = (
     case 'wish_fountain': {
       const err = town.wishAtFountain(action.artifactId);
       if (err) showToast(mutateHint(err));
-      return;
-    }
-    case 'play_piano': {
-      const err = town.playPiano(action.artifactId);
-      if (err) showToast(mutateHint(err));
-      else playWarmChord();
       return;
     }
     case 'open_archive_desk':

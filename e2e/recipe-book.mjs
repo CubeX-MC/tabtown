@@ -18,12 +18,12 @@ const stand = (w, catalogId, dx = 0, dz = 1.8) => w.page.evaluate(([id, x, z]) =
   Object.assign(window.__town.self.pos, { x: a.pos.x + x, z: a.pos.z + z });
   return a.artifactId;
 }, [catalogId, dx, dz]);
-/** The real 2.5D entry: Tab until the station is highlighted, then F. */
+/** The real 2.5D entry: T until the station is highlighted, then F. */
 const openStation = async (w, id) => {
   for (let i = 0; i < 12; i += 1) {
     await sleep(260);
     if (await w.page.evaluate((v) => window.__town.debug().state.nearbyId === v, id)) break;
-    await w.page.keyboard.press('Tab');
+    await w.page.keyboard.press('KeyT');
   }
   await w.page.keyboard.press('KeyF');
 };

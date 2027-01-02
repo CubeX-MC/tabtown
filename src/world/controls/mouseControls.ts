@@ -35,7 +35,6 @@ export type McRmbAction =
   | { type: 'use_nearby'; key: NearbyKind; id: string | null }
   | { type: 'toggle_lamp'; artifactId: string }
   | { type: 'wish_fountain'; artifactId: string }
-  | { type: 'play_piano'; artifactId: string }
   | { type: 'open_archive_desk' }
   | { type: 'open_portal'; artifactId: string }
   | { type: 'open_media_station'; artifactId: string }
@@ -187,8 +186,9 @@ const resolveTargetAction = (
       if (fixture) return { type: 'use_nearby', key: fixture, id: null };
       if (isLampArtifact(a)) return { type: 'toggle_lamp', artifactId: a.artifactId };
       if (isFountainArtifact(a)) return { type: 'wish_fountain', artifactId: a.artifactId };
-      if (isPianoArtifact(a)) return { type: 'play_piano', artifactId: a.artifactId };
-      if (a.propKind === 'bench' || a.propKind === 'chair' || a.catalogId === 'bench' || a.catalogId === 'chair' || a.catalogId === 'stool') {
+      // 钢琴的琴键在物件面板里。
+      if (isPianoArtifact(a)) return { type: 'inspect_artifact', artifactId: a.artifactId };
+      if (a.propKind === 'bench' || a.propKind === 'chair' || a.propKind === 'stool' || a.catalogId === 'bench' || a.catalogId === 'chair' || a.catalogId === 'stool') {
         return { type: 'sit', at: a.pos };
       }
       if (isCustomInspectableArtifact(a)) {
