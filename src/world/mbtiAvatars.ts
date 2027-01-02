@@ -4,6 +4,7 @@ import { clone as cloneSkinned } from 'three/examples/jsm/utils/SkeletonUtils.js
 import { updateGaitMotion, type Gait, type HaulAnimState } from './actorPose';
 import type { ActorRuntime } from '../state/actors';
 import { lookOf, MBTI, type Mbti } from '../state/looks';
+import { stripSceneProps } from './avatarSceneProps';
 
 /**
  * MBTI 16Personalities 3D 角色模型加载器与骨骼动画驱动。
@@ -130,75 +131,73 @@ const pixelsOf = (tex: THREE.Texture | null | undefined): { data: Uint8ClampedAr
   }
 };
 
+/** 按顶点 UV 采样贴图（线性空间）并乘上材质底色；没有可读贴图时返回底色 */
+const sampleColor = (material: THREE.MeshStandardMaterial, uv: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined, vertex: number): [number, number, number] => {
+  const base = material.color ?? new THREE.Color(1, 1, 1);
+  const pixels = pixelsOf(material.map);
+  if (!pixels || !uv) return [base.r, base.g, base.b];
+  let u = uv.getX(vertex);
+  let w = uv.getY(vertex);
+  if (material.map!.flipY) w = 1 - w;
+  u -= Math.floor(u);
+  w -= Math.floor(w);
+  const px = Math.min(pixels.w - 1, Math.max(0, Math.round(u * (pixels.w - 1))));
+  const py = Math.min(pixels.h - 1, Math.max(0, Math.round(w * (pixels.h - 1))));
+  const idx = (py * pixels.w + px) * 4;
+  return [
+    base.r * srgbToLinear(pixels.data[idx]! / 255),
+    base.g * srgbToLinear(pixels.data[idx + 1]! / 255),
+    base.b * srgbToLinear(pixels.data[idx + 2]! / 255),
+  ];
+};
+
+/** 归一化：居中到脚底 y=0、统一身高（与 buildMbtiRig 的近景归一化保持一致） */
+const normalizeProxy = (geometry: THREE.BufferGeometry): void => {
+  geometry.computeBoundingBox();
+  const box = geometry.boundingBox!;
+  const center = box.getCenter(new THREE.Vector3());
+  const height = box.max.y - box.min.y;
+  const scale = height > 0.001 ? FAR_PROXY_HEIGHT_M / height : 1;
+  geometry.translate(-center.x, -box.min.y, -center.z);
+  geometry.scale(scale, scale, scale);
+};
+
 /**
  * 静态远景代理：把模板所有网格烘焙成一份带顶点色的无蒙皮几何体。
+ * 顶点必须取蒙皮后的位置：绑定姿势里的手持物并不在手中，直接读 position 会让它们飘在身外。
  * 颜色从原贴图按顶点 UV 采样（线性空间），远处失去细节但保留配色与轮廓。
  */
-const buildFarProxy = (template: THREE.Object3D): THREE.BufferGeometry | null => {
-  if (typeof document === 'undefined') return null;
-  const rootInverse = new THREE.Matrix4().copy(template.matrixWorld).invert();
+export const buildFarProxy = (template: THREE.Object3D): THREE.BufferGeometry | null => {
+  // 以模板的父级为参照，保留模板自身的朝向（与 buildMbtiRig 克隆后的正面 +Z 一致）
+  const parentInverse = new THREE.Matrix4();
+  if (template.parent) parentInverse.copy(template.parent.matrixWorld).invert();
   const rel = new THREE.Matrix4();
-  const normalMatrix = new THREE.Matrix3();
   const v = new THREE.Vector3();
-  const n = new THREE.Vector3();
   const positions: number[] = [];
-  const normals: number[] = [];
   const colors: number[] = [];
   template.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh) || !obj.geometry) return;
     const material = Array.isArray(obj.material) ? obj.material[0] : obj.material;
-    if (!material) return;
-    rel.multiplyMatrices(rootInverse, obj.matrixWorld);
-    normalMatrix.getNormalMatrix(rel);
-    const source = obj.geometry.index ? obj.geometry.toNonIndexed() : obj.geometry;
-    const pos = source.getAttribute('position');
-    if (!pos) { if (source !== obj.geometry) source.dispose(); return; }
-    const uv = source.getAttribute('uv');
-    let normal = source.getAttribute('normal');
-    if (!normal) { source.computeVertexNormals(); normal = source.getAttribute('normal'); }
-    const base = (material as THREE.MeshStandardMaterial).color ?? new THREE.Color(1, 1, 1);
-    const tex = (material as THREE.MeshStandardMaterial).map;
-    const pixels = pixelsOf(tex);
-    const flipY = tex ? tex.flipY : true;
-    for (let i = 0; i < pos.count; i += 1) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(rel);
+    const pos = obj.geometry.getAttribute('position');
+    if (!material || !pos) return;
+    rel.multiplyMatrices(parentInverse, obj.matrixWorld);
+    const { index } = obj.geometry;
+    const uv = obj.geometry.getAttribute('uv');
+    const count = index ? index.count : pos.count;
+    for (let i = 0; i < count; i += 1) {
+      const vertex = index ? index.getX(i) : i;
+      obj.getVertexPosition(vertex, v).applyMatrix4(rel);
       positions.push(v.x, v.y, v.z);
-      if (normal) { n.fromBufferAttribute(normal, i).applyMatrix3(normalMatrix).normalize(); } else { n.set(0, 1, 0); }
-      normals.push(n.x, n.y, n.z);
-      if (pixels && uv) {
-        let u = uv.getX(i); let w = uv.getY(i);
-        if (flipY) w = 1 - w;
-        u -= Math.floor(u); w -= Math.floor(w);
-        const px = Math.min(pixels.w - 1, Math.max(0, Math.round(u * (pixels.w - 1))));
-        const py = Math.min(pixels.h - 1, Math.max(0, Math.round(w * (pixels.h - 1))));
-        const idx = (py * pixels.w + px) * 4;
-        colors.push(
-          base.r * srgbToLinear(pixels.data[idx]! / 255),
-          base.g * srgbToLinear(pixels.data[idx + 1]! / 255),
-          base.b * srgbToLinear(pixels.data[idx + 2]! / 255),
-        );
-      } else {
-        colors.push(base.r, base.g, base.b);
-      }
+      colors.push(...sampleColor(material as THREE.MeshStandardMaterial, uv, vertex));
     }
-    if (source !== obj.geometry) source.dispose();
   });
   if (!positions.length) return null;
-  // 归一化：居中到脚底 y=0、统一身高（与 buildMbtiRig 的近景归一化保持一致）
-  const box = new THREE.Box3();
-  for (let i = 0; i < positions.length; i += 3) box.expandByPoint(v.set(positions[i]!, positions[i + 1]!, positions[i + 2]!));
-  const size = box.getSize(new THREE.Vector3());
-  const center = box.getCenter(new THREE.Vector3());
-  const scale = size.y > 0.001 ? FAR_PROXY_HEIGHT_M / size.y : 1;
-  for (let i = 0; i < positions.length; i += 3) {
-    positions[i] = (positions[i]! - center.x) * scale;
-    positions[i + 1] = (positions[i + 1]! - box.min.y) * scale;
-    positions[i + 2] = (positions[i + 2]! - center.z) * scale;
-  }
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
-  geometry.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   geometry.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+  normalizeProxy(geometry);
+  // 顶点未共享，得到的是与低多边形外观一致的逐面法线
+  geometry.computeVertexNormals();
   geometry.computeBoundingSphere();
   return geometry;
 };
@@ -260,12 +259,14 @@ const optimizeSkinnedTemplate = (template: THREE.Object3D): void => {
 };
 
 export const getFarProxy = (type: Mbti): THREE.BufferGeometry | undefined => farProxies.get(type);
-const finalizeTemplates = (scene: THREE.Object3D): Map<Mbti, THREE.Object3D> => {
+/** 按角色拆分 GLB 场景：剔除场景摆设、烘焙远景代理、合并近景网格 */
+export const finalizeTemplates = (scene: THREE.Object3D): Map<Mbti, THREE.Object3D> => {
   const templates = findTemplates(scene);
   scene.updateMatrixWorld(true);
   for (const [type, template] of templates) {
     template.updateMatrixWorld(true);
-    const proxy = buildFarProxy(template);
+    stripSceneProps(template);
+    const proxy = typeof document === 'undefined' ? null : buildFarProxy(template);
     if (proxy) farProxies.set(type, proxy);
     optimizeSkinnedTemplate(template);
   }

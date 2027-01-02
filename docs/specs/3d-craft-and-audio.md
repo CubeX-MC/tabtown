@@ -13,6 +13,7 @@ Canonical code sources:
 - **Zero external runtime downloads** for world geometry, textures, or audio: do NOT add external CDN URLs, `.glb`/`.gltf` props, image textures, or `.mp3`/`.wav`/`.ogg` audio files.
 - All furniture, stations, relics, landmarks, crops, animals, and atmosphere particles are synthesized procedurally from Three.js primitives (`box`, `cone`, `cylinder`, `lathe`, `pebble`, `speck`, `torus`, `gable`, `mergeParts`).
 - **Sole existing bundled `.glb` exception**: `public/models/mbti_16personalities_avatars.glb` (Taniachi Fractal, `CC-BY-NC-SA-4.0`), loaded locally via `./models/mbti_16personalities_avatars.glb` in `src/world/mbtiAvatars.ts`. Do not add further `.glb` assets for world props.
+- **Avatar GLB scene props**: the GLB is a diorama whose table, lectern, sword, cake, book, umbrella and insects share the character skeletons. `finalizeTemplates` drops them through `stripSceneProps` ([`src/world/avatarSceneProps.ts`](../../src/world/avatarSceneProps.ts)) before bounds, far proxies and mesh merging; held and worn accessories stay. Far proxies MUST bake skinned vertex positions, because bind-pose accessories float away from the hands.
 
 ## 2. Material Palette & Aesthetic Rules
 
