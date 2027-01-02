@@ -40,12 +40,12 @@ export const KEYMAP = {
   toggleOverview: { codes: ['KeyO'], label: 'O' },
   zoomIn: { codes: ['Equal', 'NumpadAdd'], label: '+' },
   zoomOut: { codes: ['Minus', 'NumpadSubtract'], label: '-' },
-  /** P1-13：网状图不再抢占浏览器焦点导航键 Tab。 */
-  meshOverlay: { codes: ['KeyM'], label: 'M' },
+  /** 连接透视：Tab 为主，M 仍可用。用键盘在界面里移动焦点时 Tab 让给浏览器（见 HudOverlay）。 */
+  meshOverlay: { codes: ['Tab', 'KeyM'], label: 'Tab' },
   chat: { codes: ['Enter'], label: 'Enter' },
   distress: { codes: ['KeyH'], label: 'H' },
   /** P1-7：2.5D 下切换当前高亮目标。 */
-  switchTarget: { codes: ['Tab'], label: 'Tab' },
+  switchTarget: { codes: ['KeyT'], label: 'T' },
   cancel: { codes: ['Escape'], label: 'Esc' },
 
   // —— 搬运 ——
@@ -100,6 +100,24 @@ export const isActionKey = (action: KeyAction, e: Pick<KeyboardEvent, 'code'>): 
  */
 export const isBrowserShortcut = (e: { ctrlKey?: boolean; metaKey?: boolean; altKey?: boolean; code?: string }): boolean =>
   Boolean(e.ctrlKey || e.metaKey || e.altKey);
+
+/**
+ * Tab 平时是游戏键。按 Shift+Tab 进入界面的键盘焦点导航，此后 Tab 归浏览器，直到点一下鼠标或按取消键。
+ * 不能用 :focus-visible 判断：鼠标点过的按钮在任意按键之后也会变成 focus-visible。
+ */
+export const createFocusNavigation = () => {
+  let isActive = false;
+  return {
+    onPointerDown: () => { isActive = false; },
+    /** 返回 true 表示这次按键应交给浏览器移动焦点 */
+    onKeyDown: (e: { code: string; shiftKey: boolean }): boolean => {
+      if (isKeyCode('cancel', e.code)) isActive = false;
+      if (e.code !== 'Tab') return false;
+      if (e.shiftKey) isActive = true;
+      return isActive;
+    },
+  };
+};
 
 /** 当前按住的键是否是四个移动方向之一（用于持续按键状态清理）。 */
 export const isMovementCode = (code: string): boolean =>

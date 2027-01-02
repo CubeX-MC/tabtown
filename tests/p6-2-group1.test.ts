@@ -57,9 +57,8 @@ describe('P1-3 single keymap source of truth', () => {
     expect(KEYMAP.haul.codes).toEqual(['KeyG']);
     expect(KEYMAP.crouch.codes).toEqual(['KeyC']);
     expect(KEYMAP.crouch.codes).not.toContain('ControlLeft');
-    expect(KEYMAP.meshOverlay.codes).toEqual(['KeyM']);
-    expect(KEYMAP.meshOverlay.codes).not.toContain('Tab');
-    expect(KEYMAP.switchTarget.codes).toEqual(['Tab']);
+    expect(KEYMAP.meshOverlay.codes).toEqual(['Tab', 'KeyM']);
+    expect(KEYMAP.switchTarget.codes).toEqual(['KeyT']);
     expect(KEYMAP.poseMenu.codes).toEqual(['KeyX']);
     expect(KEYMAP.drop.codes).toEqual(['KeyQ']);
     expect(KEYMAP.rotateBuild.codes).toEqual(['KeyR']);

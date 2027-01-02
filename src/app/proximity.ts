@@ -180,7 +180,7 @@ export const findNearby = (self: ActorRuntime, chunk: ChunkKey, keeper: MemoryKe
 };
 
 /**
- * P1-7：Tab 切换附近目标。
+ * P1-7：按 switchTarget 键切换附近目标。
  * 按归一化评分列出所有够得着的候选，选中当前目标的下一个并钉住；没有候选时返回 null。
  */
 export const cycleNearbyTarget = (self: ActorRuntime, chunk: ChunkKey): NearbyState | null => {

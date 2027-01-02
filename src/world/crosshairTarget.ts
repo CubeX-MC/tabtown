@@ -205,7 +205,7 @@ const isPortalKind = (a: SemanticArtifact): boolean =>
   || a.catalogId === 'portal_arch'
   || a.catalogId === 'portal_gate';
 
-const artifactHitRadius = (a: SemanticArtifact): { r: number; midY: number } => {
+const artifactHitRadius = (a: SemanticArtifact): { r: number; midY: number; topY?: number } => {
   const key = a.buildingKind ?? a.propKind ?? a.station?.kind ?? a.catalogId ?? '';
   if (a.relic) return { r: 0.42, midY: 0.25 };
   switch (key) {
@@ -235,7 +235,12 @@ const artifactHitRadius = (a: SemanticArtifact): { r: number; midY: number } => 
       return { r: 0.85, midY: 0.8 };
     default: {
       const fp = resolveArtifactPhysics(a).footprintRadiusM;
-      return { r: Math.max(0.45, Math.min(2.2, fp)), midY: a.buildingKind ? 1.4 : 0.65 };
+      const r = Math.max(0.45, Math.min(2.2, fp));
+      const midY = a.buildingKind ? 1.4 : 0.65;
+      // 细高的物件（画架、麦克风）一个球盖不住上半截，在顶部再补一个。
+      const collider = resolveArtifactCollider(a);
+      const height = 'height' in collider ? collider.height : 0;
+      return height > midY + r ? { r, midY, topY: height - r } : { r, midY };
     }
   }
 };
@@ -382,8 +387,10 @@ export const resolveCrosshairTarget = (input: {
     const reach = resolveInteractionRadius(a);
     const dPlayer = distFromPlayer(a.pos.x, a.pos.z);
     if (dPlayer > reach + hintSpan) continue;
-    const { r, midY } = artifactHitRadius(a);
-    const rayD = raySphereHitDist(input.ray, a.pos.x, h(a.pos.x, a.pos.z) + midY, a.pos.z, r + assist, camMax);
+    const { r, midY, topY } = artifactHitRadius(a);
+    const groundY = h(a.pos.x, a.pos.z);
+    const hitAt = (y: number) => raySphereHitDist(input.ray, a.pos!.x, groundY + y, a.pos!.z, r + assist, camMax);
+    const rayD = hitAt(midY) ?? (topY === undefined ? null : hitAt(topY));
     if (rayD !== null) consider({ kind: 'artifact', id: a.artifactId, artifact: a, dist: dPlayer }, rayD, reach);
   }
 
