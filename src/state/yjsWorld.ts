@@ -788,7 +788,11 @@ export const createYjsWorld = ({ signer, links, send, onChange, onRestored, onSe
       if (!chunks.has(chunk)) return false;
       return write(chunk, 'groundItems', record, as);
     },
-    removeGroundItem: (chunk: ChunkKey, id: string) => chunks.get(chunk)?.doc.getMap('groundItems').delete(id),
+    removeGroundItem: (chunk: ChunkKey, id: string): boolean => {
+      const map = chunks.get(chunk)?.doc.getMap('groundItems');
+      map?.delete(id);
+      return !!map && !map.has(id);
+    },
     putContainer: (chunk: ChunkKey, record: PhysicalContainer, as: EnvelopeSigner = signer): boolean =>
       write(chunk, 'containers', record, as),
     removeContainer: (chunk: ChunkKey, id: string) => chunks.get(chunk)?.doc.getMap('containers').delete(id),

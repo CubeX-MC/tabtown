@@ -14,6 +14,10 @@ import {
   checkActiveNavigationTarget,
   composeLandmarks,
   createChunkedNavGrid,
+  seedLayoutOverrides,
+  staticNavObstacles,
+  validatePlacementClearance,
+  wonderApproachRadiusM,
   destroyLandmarkInDoc,
   isLandmarkCrdtEntry,
   isLandmarkEligible,
@@ -21,6 +25,8 @@ import {
   proposeLandmarkNameInDoc,
   resolveGotoTarget,
   seedLandmarksFromArtifacts,
+  naturalWonderBaseEntry,
+  naturalWonderLandmarks,
   syncLandmarkToDoc,
   type LandmarkCrdtEntry,
   type NavObstacle,
@@ -264,6 +270,7 @@ import {
   normalizeArtifactTraits,
   pickKoDrops,
   PICKUP_RANGE_M,
+  PREFAB_IDS,
   PILFER_RANGE_M,
   POISE_REGEN_DELAY_MS,
   POISE_REGEN_PER_SEC,
@@ -272,7 +279,9 @@ import {
   removeSlotFromInventory,
   RESOURCE_RESPAWN_MS,
   resourceNodesForChunk,
+  retainUnspilledSlots,
   spillContainerSlots,
+  stowOrDrop,
   STAGGER_DURATION_MS,
   STAMINA_REGEN_PER_SEC,
   STRIKE_COOLDOWN_MS,
@@ -310,8 +319,7 @@ import {
   MICRO_PRESETS, isWireMicroGeometry, summarizeMicroGeometry, computeMicroBounds,
   formatSmallvilleObjectLine,
   gardenStateAt,
-  generateSeedSmallvilleArtifacts,
-  generateSeedTownArtifacts,
+  generateAllSeedArtifacts,
   encodeBuildingRot,
   normalizeSeedBuildingRot,
   applyArtifactDamage,
@@ -673,6 +681,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     pose?: 'stand' | 'crouch' | 'sit' | 'down';
     vitals?: ReturnType<typeof defaultVitals>;
     inventory?: ActorInventory;
+    held?: ItemSlot[];
     lastSavedAt?: number;
   }>('state:citizen');
   if (savedCitizen?.pos && isFiniteCoord(savedCitizen.pos.x) && isFiniteCoord(savedCitizen.pos.z)) {
@@ -941,6 +950,12 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   let inventory: ActorInventory = savedCitizen?.inventory && Array.isArray(savedCitizen.inventory.slots)
     ? savedCitizen.inventory
     : addSlotToInventory(emptyInventory(BACKPACK_SLOTS), { kind: 'item', itemId: 'timber', qty: 4 }).inventory;
+  /** Items that neither the backpack nor the ground would take; they return as soon as there is room. */
+  let held: ItemSlot[] = Array.isArray(savedCitizen?.held) ? savedCitizen.held.filter(isItemSlot) : [];
+  const reclaimHeld = () => {
+    if (!held.length) return;
+    ({ inventory, held } = stowOrDrop(inventory, held, () => false));
+  };
   let stamina = MAX_STAMINA;
   let poise = MAX_POISE;
   let lastStaminaAt = now();
@@ -964,7 +979,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       clearTimeout(saveCitizenTimer);
       saveCitizenTimer = undefined;
     }
+    reclaimHeld();
     await opts.storage.set('state:citizen', {
+      held,
       pos,
       chunkKey: currentChunk,
       pose,
@@ -1028,7 +1045,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }
     settleVitals();
   };
-  const dropGroundItem = (slot: ItemSlot, dropPos: Vec3, reason: GroundItemRecord['reason'] = 'drop', chunk: ChunkKey = currentChunk): GroundItemRecord => {
+  const dropGroundItem = (slot: ItemSlot, dropPos: Vec3, reason: GroundItemRecord['reason'] = 'drop', chunk: ChunkKey = currentChunk): GroundItemRecord | null => {
     const rec: GroundItemRecord = {
       id: randomUUID(),
       chunk,
@@ -1041,7 +1058,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     if (isWebRtc) {
       const doc = ensureChunkDoc(chunk);
       const env = signer.sign(rec);
-      if (!writeCollectionEntry(doc, 'groundItems', rec.id, env, { author: peerId })) return rec;
+      if (!writeCollectionEntry(doc, 'groundItems', rec.id, env, { author: peerId })) return null;
     } else {
       const chunkItems = [...groundItems.values(), rec].filter((g) => g.chunk === chunk);
       for (const oldId of evictOverflowGroundItems(chunkItems)) groundItems.delete(oldId);
@@ -1131,14 +1148,17 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const artifactDistance = (artifact: SemanticArtifact, fromPeerId: PeerId): number => {
     if (artifact.parentKind === 'actor_inventory' && artifact.parentId === fromPeerId) return 0;
     const fromPos = fromPeerId === peerId ? pos : actorPos.get(fromPeerId);
-    if (!fromPos) return 0;
+    // A sender we cannot place is out of reach (the local citizen always has `pos`).
+    if (!fromPos || !isFiniteCoord(fromPos.x) || !isFiniteCoord(fromPos.z)) return Infinity;
     const targetPos = artifact.parentKind === 'chunk_ground'
       ? artifact.pos
       : artifact.parentKind === 'prop'
-        ? findPropArtifact(artifact.parentId)?.pos
+        ? findPropArtifact(artifact.parentId)?.pos ?? artifact.pos // building interiors hang off a building, not a prop
         : artifact.parentId === peerId
           ? pos
           : actorPos.get(artifact.parentId);
+    // Nor may a remote sender reach a target we cannot place; local calls still treat it as adjacent.
+    if (fromPeerId !== peerId && !(targetPos && isFiniteCoord(targetPos.x) && isFiniteCoord(targetPos.z))) return Infinity;
     return targetPos ? Math.hypot(fromPos.x - targetPos.x, fromPos.z - targetPos.z) : 0;
   };
   const microDetails = (a: SemanticArtifact) => a.microGeo ? {
@@ -1147,10 +1167,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   const seedArtifacts = (chunk: ChunkKey, ids: ReadonlySet<string> = new Set()) => {
     const withHome = (artifact: SemanticArtifact): SemanticArtifact =>
       artifact.homeChunk ? artifact : { ...artifact, homeChunk: chunk };
-    const base = [
-      ...generateSeedSmallvilleArtifacts(chunk, ids),
-      ...generateSeedTownArtifacts(chunk, ids),
-    ];
+    const base = generateAllSeedArtifacts(chunk, ids);
     if (chunk !== '0_0' || !starterMediaArtifacts.length) return base.map(withHome);
     const starterById = new Map(starterMediaArtifacts.map((s) => [s.artifactId, s]));
     const replaced = base.map((a) => (!ids.has(a.artifactId) && starterById.has(a.artifactId) ? starterById.get(a.artifactId)! : a));
@@ -1201,7 +1218,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       const parent = artifacts.get(a.parentId)
         ?? artifacts.get(`prop_${a.parentId}`)
         ?? seedArtifacts(currentChunk).find((seed) => seed.artifactId === a.parentId || seed.artifactId === `prop_${a.parentId}`);
-      return !parent || !parent.pos || chunkAtPos(parent.pos) === currentChunk;
+      const anchor = parent?.pos ?? a.pos;
+      return !anchor || chunkAtPos(anchor) === currentChunk;
     });
     const ids = new Set([...artifacts.keys()]);
     return [...stored, ...seedArtifacts(currentChunk, ids)].map(withResolvedPhysics);
@@ -1256,11 +1274,24 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         artifact,
       };
     });
+  /** Checkpoint inputs must match the browser client leaf for leaf: composed artifacts (seeds included) and placeable prefabs only. */
+  const chunkMerkleRoot = async (chunkKey: ChunkKey) => {
+    const ballotTallies = await Promise.all([...ballotPolls.values()].map((p) => tallyBallot(p, [...ballotCommits.values()], [...ballotReveals.values()])));
+    return computeChunkMerkleRoot({
+      chunkKey,
+      artifacts: visibleArtifacts().filter((a) => !a.pos || chunkAtPos(a.pos) === chunkKey),
+      props: derivedProps()
+        .filter((p) => p.chunk === chunkKey && p.artifact.parentKind === 'chunk_ground' && (PREFAB_IDS as readonly string[]).includes(p.kind))
+        .map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
+      containers: [...containers.values()].filter((c) => c.chunk === chunkKey),
+      ballotTallies,
+    });
+  };
   /** Composed landmarks are cached and recomputed only when the landmark revision or the view inputs change (P3.3). */
   const currentLandmarks = (): SemanticLandmark[] => {
     const key = `${landmarkRevision}|${currentChunk}|${starterMediaArtifacts.length}|${opts.transport.peers().join(',')}`;
     if (landmarkCache && landmarkCache.key === key) return landmarkCache.value;
-    const seeds = seedLandmarksFromArtifacts(seedArtifacts(currentChunk), currentChunk);
+    const seeds = [...seedLandmarksFromArtifacts(seedArtifacts(currentChunk), currentChunk), ...naturalWonderLandmarks(currentChunk)];
     const value = composeLandmarks([...landmarkEntries.values()], seeds, visibleArtifacts());
     landmarkCache = { key, value };
     return value;
@@ -1296,8 +1327,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     };
     return [...ringed].sort((a, b) => dist(a) - dist(b) || (a < b ? -1 : 1)).slice(0, NAV_SYNC_MAX_CHUNKS);
   };
-  /** Static + live-artifact obstacles that sit on one chunk's ground (same rules as the single-chunk sync). */
-  const navObstaclesOf = (chunk: ChunkKey): NavObstacle[] => {
+  /** Live and seed artifact colliders that sit on one chunk's ground. */
+  const artifactObstaclesOf = (chunk: ChunkKey): NavObstacle[] => {
     const ids = new Set(artifacts.keys());
     const stored = [...artifacts.values()].filter((a) => {
       if (a.parentKind !== 'chunk_ground' || a.parentId !== chunk) return false;
@@ -1327,6 +1358,18 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       });
     }
     return obs;
+  };
+  /** Everything the nav grid must route around on one chunk: artifacts plus the static layout, as in the browser. */
+  const navObstaclesOf = (chunk: ChunkKey): NavObstacle[] => {
+    const ids = new Set(artifacts.keys());
+    const { wallIds, skip } = seedLayoutOverrides(chunk, [...artifacts.values(), ...seedArtifacts(chunk, ids)]);
+    return [...artifactObstaclesOf(chunk).filter((o) => !wallIds.has(o.id)), ...staticNavObstacles(chunk, skip)];
+  };
+  /** Placement clearance is judged against artifacts only, as the browser builder does. */
+  const validatePlacement = (candidate: NavObstacle, chunk: ChunkKey, opts?: { allowFlush?: boolean }) => {
+    const [cx, cz] = chunkCoordsOf(chunk);
+    const nearby = [-1, 0, 1].flatMap((dx) => [-1, 0, 1].flatMap((dz) => artifactObstaclesOf(`${cx + dx}_${cz + dz}`)));
+    return validatePlacementClearance(candidate, nearby, opts);
   };
   const syncNavObstacles = () => {
     if (navSyncing) return; // chunk loads can re-enter via refreshChunkDocView
@@ -2282,15 +2325,33 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     collection, chunk, id, actorPeerId: peerId, revision, opId,
   });
   const newSharedOpId = (): string => randomUUID().slice(0, 13);
-  /** Hand a slot to the citizen; what does not fit lands at their feet, so nothing is ever lost. */
+  /** Spill a broken container; returns the slots the world refused to take. */
+  const spillToGround = (cont: PhysicalContainer, spilled: GroundItemRecord[]): ItemSlot[] =>
+    spillContainerSlots(cont).filter((s, i) => {
+      if (s.kind === 'artifact') return !!moveSlot(s, 'chunk_ground', cont.chunk, cont.pos);
+      const drop = dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk);
+      if (drop) spilled.push(drop);
+      return !drop;
+    });
+  /** For items with no source left to stay in (gifts, refunds, earned yields). */
+  const receiveSlot = (slot: ItemSlot, dropPos: Vec3 = pos, reason: GroundItemRecord['reason'] = 'drop', chunk: ChunkKey = currentChunk): void => {
+    const res = stowOrDrop(inventory, [slot], (rest) => !!dropGroundItem(rest, dropPos, reason, chunk));
+    inventory = res.inventory;
+    if (res.held.length) {
+      held = [...held, ...res.held];
+      console.warn('[daemon] 背包和地面都放不下，物品暂存', res.held);
+    }
+    scheduleCitizenSave();
+  };
+  /** Hand a slot to the citizen; what does not fit lands at their feet. Refuses, changing nothing, when it cannot. */
   const giveSlotToSelf = (slot: ItemSlot): string | undefined => {
     const added = addSlotToInventory(inventory, slot);
     if (slot.kind === 'artifact') {
       const error = added.ok ? moveSlot(slot, 'actor_inventory', peerId) : moveSlot(slot, 'chunk_ground', currentChunk, pos);
       if (error) return error;
     }
+    if (slot.kind === 'item' && added.remainder > 0 && !dropGroundItem({ ...slot, qty: added.remainder }, pos)) return 'write_rejected';
     if (added.slotIndex >= 0) inventory = added.inventory;
-    if (slot.kind === 'item' && added.remainder > 0) dropGroundItem({ ...slot, qty: added.remainder }, pos);
     sendTransformNow();
     scheduleCitizenSave();
     return undefined;
@@ -2306,7 +2367,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
     }, newSharedOpId()));
     if (restored) return;
     if (slot.kind === 'artifact') moveSlot(slot, 'chunk_ground', origin.chunk, origin.pos);
-    else dropGroundItem(slot, origin.pos, 'spill', origin.chunk);
+    else if (!dropGroundItem(slot, origin.pos, 'spill', origin.chunk)) receiveSlot(slot, origin.pos, 'spill', origin.chunk);
   };
   const settleSharedMutation = (
     stamp: SharedMutationStamp,
@@ -2372,6 +2433,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   });
 
   const emit = (payload: DaemonEventPayload, toPeerId?: PeerId): SignedEnvelope<DaemonEventPayload> => {
+    // Without a transform channel peers only learn positions from `move`, so send one ahead of each reach-checked write.
+    if (!isWebRtc && (payload.type === 'artifact_mutate' || payload.type === 'artifact_transfer')) emit({ type: 'move', actorId, pos }, toPeerId);
     const env = signer.sign(payload);
     if (toPeerId) opts.transport.send(toPeerId, env);
     else opts.transport.broadcast(env);
@@ -3189,7 +3252,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const targetKind = payload.targetKind as ArtifactParentKind;
         const targetId = String(payload.targetId ?? '');
         if (targetKind === 'chunk_ground' && isConstraintViolated(existing, payload.pos as Vec3 | undefined)) return;
-        const res = transferArtifactIfAllowed(existing, targetKind, targetId, payload.pos as Vec3 | undefined, artifactDistance(existing, fromPeerId), artifacts.values(), now(), fromPeerId);
+        const distanceM = artifactDistance(existing, fromPeerId);
+        if (!Number.isFinite(distanceM)) return; // core only reach-checks inventory targets
+        const res = transferArtifactIfAllowed(existing, targetKind, targetId, payload.pos as Vec3 | undefined, distanceM, artifacts.values(), now(), fromPeerId);
         if (res.ok) {
           artifacts.set(res.artifact.artifactId, res.artifact);
           receivePortable(res.artifact);
@@ -3199,11 +3264,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'item_give': {
         if (payload.targetPeerId !== peerId || !isItemSlot(payload.slot)) return;
         if (payload.slot.kind === 'artifact') return; // synchronized via artifact_transfer
-        const added = addSlotToInventory(inventory, payload.slot);
-        inventory = added.inventory;
-        if (!added.ok) {
-          dropGroundItem(payload.slot, pos, 'drop');
-        }
+        receiveSlot(payload.slot);
         return;
       }
       case 'sensory_sound': {
@@ -3269,9 +3330,13 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             inventory = ko.inventory;
             ko.dropped.forEach((slot, idx) => {
               const angle = (idx / Math.max(1, ko.dropped.length)) * Math.PI * 2;
-              if (slot.kind==='artifact') return moveSlot(slot,'chunk_ground',currentChunk,pos);
-              dropGroundItem(slot, { x: pos.x + Math.cos(angle) * 0.9, y: 0, z: pos.z + Math.sin(angle) * 0.9 }, 'ko_drop');
+              const dropped = slot.kind === 'artifact'
+                ? !moveSlot(slot, 'chunk_ground', currentChunk, pos)
+                : !!dropGroundItem(slot, { x: pos.x + Math.cos(angle) * 0.9, y: 0, z: pos.z + Math.sin(angle) * 0.9 }, 'ko_drop');
+              // What the ground refuses stays in the backpack, in the slot it just vacated.
+              if (!dropped) inventory = addSlotToInventory(inventory, slot).inventory;
             });
+            scheduleCitizenSave();
             sendTransformNow();
           }
         }
@@ -3317,13 +3382,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           if (cont && cont.durability > 0) {
             const nextDur = Math.max(0, cont.durability - dmg);
             const updated: PhysicalContainer = { ...cont, durability: nextDur, lastMutatedAt: now(), ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}) };
-            if (nextDur <= 0) {
-              spillContainerSlots(cont).forEach((s, i) => {
-                if (s.kind==='artifact') return moveSlot(s,'chunk_ground',cont.chunk,cont.pos);
-                dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk);
-              });
-            }
-            saveContainer(updated);
+            const unspilled = nextDur <= 0 ? spillToGround(cont, []) : [];
+            saveContainer(unspilled.length ? retainUnspilledSlots(updated, unspilled) : updated);
           }
         }
         return;
@@ -3421,14 +3481,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
       case 'checkpoint_publish': {
         const cp = payload.checkpoint as ChunkCheckpoint | undefined;
         if (!cp || !verifyCheckpoint(cp).ok) return;
-        const tallies = await Promise.all([...ballotPolls.values()].map((p) => tallyBallot(p, [...ballotCommits.values()], [...ballotReveals.values()])));
-        const { merkleRoot } = await computeChunkMerkleRoot({
-          chunkKey: cp.chunkKey,
-          artifacts: [...artifacts.values()].filter((a) => !a.pos || chunkAtPos(a.pos) === cp.chunkKey),
-          props: derivedProps().filter((p) => p.chunk === cp.chunkKey).map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
-          containers: [...containers.values()].filter((c) => c.chunk === cp.chunkKey),
-          ballotTallies: tallies,
-        });
+        const { merkleRoot } = await chunkMerkleRoot(cp.chunkKey);
         if (!verifyCheckpoint(cp, merkleRoot).ok) return;
         checkpoints.push(cp);
         if (checkpoints.length > 16) checkpoints.shift();
@@ -4442,7 +4495,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         cancelNavigation();
         syncNavObstacles();
         const targetArt = resolved.targetId ? findArtifact(resolved.targetId) : undefined;
-        const goalRadiusM = targetArt ? Math.max(1.5, resolveArtifactPhysics(targetArt).footprintRadiusM + 0.8) : 0;
+        const goalRadiusM = targetArt ? Math.max(1.5, resolveArtifactPhysics(targetArt).footprintRadiusM + 0.8) : resolved.targetId ? wonderApproachRadiusM(chunkAtPos(resolved.targetPos), resolved.targetId) : 0;
         const ignoreIds = resolved.targetId ? new Set([resolved.targetId]) : undefined;
         const withinGoal = goalRadiusM > 0 && Math.hypot(resolved.targetPos.x - pos.x, resolved.targetPos.z - pos.z) <= goalRadiusM;
         if (!withinGoal) {
@@ -4522,6 +4575,8 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         }, (payload) => signer.sign(payload));
         if (!claim) return { ok: false, error: 'invalid_landmark_name' };
         landmarkEntries.set(claim.id, claim);
+        // Natural wonders exist only as derived seeds: persist the base so the name resolves for every reader.
+        if (landmark.source === 'natural') syncLandmarkToDoc(ensureChunkDoc(targetChunk), naturalWonderBaseEntry(landmark), (payload) => signer.sign(payload));
         mind.knownLandmarks.noteVisited(landmarkId, tnow);
         const updated = currentLandmarks().find((l) => l.id === landmarkId);
         return { ok: true, data: updated };
@@ -4757,7 +4812,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             propKind: spec.id, traits: resolveArtifactTraits({ propKind: spec.id }), rot: rotY,
           });
           const candidateCol = resolveArtifactCollider(candidate);
-          const clearance = navGrid.validatePlacement({ id: artifactId, x: bx, z: bz, collider: candidateCol, ownerId: peerId, kind: spec.id, destructible: true }, targetChunk);
+          const clearance = validatePlacement({ id: artifactId, x: bx, z: bz, collider: candidateCol, ownerId: peerId, kind: spec.id, destructible: true }, targetChunk);
           if (!clearance.ok) return { ok: false, error: 'narrow_gap_blocked', data: clearance };
           artifact = candidate;
         }
@@ -5075,7 +5130,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           syncNavObstacles();
           const col = resolveArtifactCollider(created.artifact);
           const allowFlush = created.artifact.propKind === 'fence' || created.artifact.propKind === 'cube_block';
-          const clearance = navGrid.validatePlacement({
+          const clearance = validatePlacement({
             id: created.artifact.artifactId, x: created.artifact.pos.x, z: created.artifact.pos.z,
             collider: col, ownerId: peerId, kind: created.artifact.catalogId ?? created.artifact.propKind, destructible: true,
           }, currentChunk, { allowFlush });
@@ -5212,11 +5267,11 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (Math.hypot(pos.x - node.pos.x, pos.z - node.pos.z) > GATHER_RANGE_M) return { ok: false, error: 'too_far' };
         const added = addSlotToInventory(inventory, { kind: 'item', itemId: node.itemId, qty: node.yieldQty });
         if (added.slotIndex < 0) return { ok: false, error: 'backpack_full' };
+        if (added.remainder > 0 && !dropGroundItem({ kind: 'item', itemId: node.itemId, qty: added.remainder }, node.pos, 'harvest')) {
+          return { ok: false, error: 'write_rejected' };
+        }
         inventory = added.inventory;
         nodeReadyAt.set(node.nodeId, now() + RESOURCE_RESPAWN_MS);
-        if (added.remainder > 0) {
-          dropGroundItem({ kind: 'item', itemId: node.itemId, qty: added.remainder }, node.pos, 'harvest');
-        }
         sendTransformNow();
         return { ok: true, data: { itemId: node.itemId, qty: node.yieldQty - added.remainder, remainderDropped: added.remainder, inventory } };
       }
@@ -5256,8 +5311,9 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           sendTransformNow();
           return {ok:true,data:{artifact:artifacts.get(rem.removed.artifactId),inventory}};
         }
-        inventory = rem.inventory;
-        const drop = dropGroundItem(rem.removed, { x: pos.x + 0.4, y: 0, z: pos.z + 0.4 }, 'drop');
+        const slot = rem.removed;
+        const drop = commitInventoryWithWorld(rem.inventory, () => dropGroundItem(slot, { x: pos.x + 0.4, y: 0, z: pos.z + 0.4 }, 'drop'));
+        if (!drop) return { ok: false, error: 'write_rejected' };
         sendTransformNow();
         return { ok: true, data: { groundItem: drop, inventory } };
       }
@@ -5269,17 +5325,15 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         if (Math.hypot(pos.x - item.pos.x, pos.z - item.pos.z) > PICKUP_RANGE_M) return { ok: false, error: 'too_far' };
         const added = addSlotToInventory(inventory, item.slot);
         if (added.slotIndex < 0) return { ok: false, error: 'backpack_full' };
-        inventory = added.inventory;
-        if (added.remainder > 0 && item.slot.kind === 'item') {
-          const updated: GroundItemRecord = { ...item, slot: { ...item.slot, qty: added.remainder } };
-          groundItems.set(id, updated);
-          if (isWebRtc) {
-            const env = signer.sign(updated);
-            writeCollectionEntry(ensureChunkDoc(item.chunk), 'groundItems', id, env, { author: peerId });
-          }
-        } else {
+        // The world changes first: a refused write leaves both the backpack and the ground as they were.
+        const remainder = added.remainder > 0 && item.slot.kind === 'item' ? { ...item.slot, qty: added.remainder } : null;
+        const written = commitInventoryWithWorld(added.inventory, () => {
+          // Records are owner-signed, so the remainder is a new record of mine rather than an edit of theirs.
+          if (remainder && !dropGroundItem(remainder, item.pos, item.reason, item.chunk)) return null;
           deleteGroundItem(id, item.chunk);
-        }
+          return true;
+        });
+        if (!written) return { ok: false, error: 'write_rejected' };
         sendTransformNow();
         return { ok: true, data: { picked: item.slot, remainder: added.remainder, inventory } };
       }
@@ -5368,7 +5422,10 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         sendTransformNow();
         scheduleCitizenSave();
         const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
-        settleSharedMutation(stamp, () => {}, () => { giveSlotToSelf(stored); });
+        settleSharedMutation(stamp, () => {}, () => {
+          if (stored.kind === 'artifact') giveSlotToSelf(stored);
+          else receiveSlot(stored);
+        });
         return { ok: true, data: { container: updated, slotIndex: emptyIdx, inventory } };
       }
       case 'container_withdraw': {
@@ -5473,23 +5530,16 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
             ...(nextDur <= 0 ? { lockKind: 'unlocked' as const, slots: Array.from({ length: cont.capacity }, () => null) } : {}),
           }, opId);
           if (!isWebRtc) {
-            if (nextDur <= 0) {
-              spillContainerSlots(cont).forEach((s, i) => {
-                if (s.kind==='artifact') return moveSlot(s,'chunk_ground',cont.chunk,cont.pos);
-                spilled.push(dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
-              });
-            }
+            if (nextDur <= 0) spillToGround(cont, spilled);
             containers.set(updated.id, updated);
           } else {
             if (!writeChunkRecord(cont.chunk, 'containers', updated)) return { ok: false, error: 'write_rejected' };
             const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
             settleSharedMutation(stamp, () => {
-              if (nextDur <= 0) {
-                spillContainerSlots(cont).forEach((s, i) => {
-                  if (s.kind==='artifact') return moveSlot(s,'chunk_ground',cont.chunk,cont.pos);
-                  spilled.push(dropGroundItem(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
-                });
-              }
+              const unspilled = nextDur <= 0 ? spillToGround(cont, spilled) : [];
+              if (!unspilled.length) return;
+              const kept = withSharedOp({ ...retainUnspilledSlots(updated, unspilled), lastMutatedAt: nextSharedTime(updated.lastMutatedAt) }, newSharedOpId());
+              if (!saveContainer(kept)) console.warn('[daemon] 容器掉落与回写均失败', cont.id, unspilled);
             });
           }
           const env = emit({ type: 'damage_prop', targetKind: 'container', targetId: cont.id, damage: dmg, pos: { ...cont.pos }, chunk: cont.chunk });
@@ -5622,14 +5672,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         return { ok: true, eventSeq: env.seq, data: { reveal, tally } };
       }
       case 'publish_checkpoint': {
-        const tallies = await Promise.all([...ballotPolls.values()].map((p) => tallyBallot(p, [...ballotCommits.values()], [...ballotReveals.values()])));
-        const { merkleRoot, itemCount } = await computeChunkMerkleRoot({
-          chunkKey: currentChunk,
-          artifacts: [...artifacts.values()],
-          props: derivedProps().filter((p) => p.chunk === currentChunk).map((p) => ({ id: p.id, prefabId: p.kind, pos: p.pos, creatorPeerId: p.creatorPeerId, activationState: p.activationState })),
-          containers: [...containers.values()],
-          ballotTallies: tallies,
-        });
+        const { merkleRoot, itemCount } = await chunkMerkleRoot(currentChunk);
         const cp = signCheckpoint(signer, {
           chunkKey: currentChunk,
           epoch: (checkpoints.at(-1)?.epoch ?? 0) + 1,
@@ -5861,13 +5904,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           crops.set(plotId, next);
           const stamp = sharedMutationStamp('crops', currentChunk, plotId, sharedRecordRevision('crops', next), opId);
           settleSharedMutation(stamp, () => {
-            let invNow = inventory;
-            for (const y of yields) {
-              const added = addSlotToInventory(invNow, { kind: 'item', itemId: y.itemId, qty: y.qty });
-              invNow = added.inventory;
-              if (added.remainder > 0) dropGroundItem({ kind: 'item', itemId: y.itemId, qty: added.remainder }, { x: plot.x, y: 0, z: plot.z }, 'harvest', currentChunk);
-            }
-            inventory = invNow;
+            for (const y of yields) receiveSlot({ kind: 'item', itemId: y.itemId, qty: y.qty }, { x: plot.x, y: 0, z: plot.z }, 'harvest');
             emit({ type: 'harvest_crop', actorId, plotId, chunk: currentChunk });
             scheduleCitizenSave();
           });
@@ -5897,7 +5934,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', fedAnimal), opId);
         settleSharedMutation(stamp, () => {
           emit({ type: 'feed_animal', actorId, animalId, itemId: itemId as ItemId, chunk: currentChunk });
-        }, () => { giveSlotToSelf({ kind: 'item', itemId: itemId as ItemId, qty: 1 }); });
+        }, () => { receiveSlot({ kind: 'item', itemId: itemId as ItemId, qty: 1 }); });
         return { ok: true, data: { animal: fed.animal } };
       }
       case 'collect_animal': {
@@ -5923,9 +5960,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
           animals.set(animalId, collected);
           const stamp = sharedMutationStamp('animals', currentChunk, animalId, sharedRecordRevision('animals', collected), opId);
           settleSharedMutation(stamp, () => {
-            const granted = addSlotToInventory(inventory, { kind: 'item', itemId: got.itemId, qty: got.qty });
-            inventory = granted.inventory;
-            if (granted.remainder > 0) dropGroundItem({ kind: 'item', itemId: got.itemId, qty: granted.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', currentChunk);
+            receiveSlot({ kind: 'item', itemId: got.itemId, qty: got.qty }, { x: animal.x, y: 0, z: animal.z }, 'harvest');
             emit({ type: 'collect_animal', actorId, animalId, chunk: currentChunk });
             scheduleCitizenSave();
           });
@@ -5943,11 +5978,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
         const hit = applyHuntAnimal(animal, nextSharedTime(animal.createdAt), peerId);
         if (!hit.ok) return { ok: false, error: hit.error };
         const applyHuntOutcome = () => {
-          if (hit.died && hit.drop) {
-            const added = addSlotToInventory(inventory, { kind: 'item', itemId: hit.drop.itemId, qty: hit.drop.qty });
-            inventory = added.inventory;
-            if (added.remainder > 0) dropGroundItem({ kind: 'item', itemId: hit.drop.itemId, qty: added.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', currentChunk);
-          }
+          if (hit.died && hit.drop) receiveSlot({ kind: 'item', itemId: hit.drop.itemId, qty: hit.drop.qty }, { x: animal.x, y: 0, z: animal.z }, 'harvest');
           if (hit.retaliation > 0) vitals = applyDamage(vitals, hit.retaliation, now(), 'combat');
           emit({ type: 'hunt_animal', actorId, animalId, chunk: currentChunk });
           sendTransformNow();
@@ -6585,6 +6616,7 @@ export const createDaemonCitizen = async (opts: DaemonOptions) => {
   };
 
   const callTool = async (name: string, args: Record<string, unknown> = {}): Promise<TapToolResult> => {
+    reclaimHeld();
     const result = await executeTool(name, args);
     const previous = mind.activity;
     noteOutcome(mind, name, args, result);

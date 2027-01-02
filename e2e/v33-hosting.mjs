@@ -22,6 +22,8 @@ try {
   const { width, height } = a.page.viewportSize();
   // 镜头跟着自己，角色就在画面正中
   await a.page.mouse.click(width / 2, height / 2 + 8);
+  // 名片是点击之后才渲染的，要等它出现
+  await card.waitFor({ timeout: 3000 }).catch(() => {});
   r.check('点击自己的托管角色能打开名片', await card.isVisible().catch(() => false));
   if (await card.isVisible()) await card.getByRole('button', { name: '收起' }).click();
 
@@ -63,7 +65,7 @@ try {
     await b.page.evaluate(() => { const t = window.__town; const npc = t.debug().actors.find((x) => x.kind === 'agent'); t.self.pos.x = npc.pos.x; t.self.pos.z = npc.pos.z; });
     await sleep(700);
     await b.page.mouse.click(width / 2, height / 2 + 8);
-    await sleep(200);
+    await npcCard.waitFor({ timeout: 1000 }).catch(() => {});
   }
   r.check('点击居民能打开名片', await npcCard.isVisible().catch(() => false));
 } catch (err) {

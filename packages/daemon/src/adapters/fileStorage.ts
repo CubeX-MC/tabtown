@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { ChunkKey, StorageAdapter } from 'tabtown-core';
+import { backupCorruptFile, isMissingFile } from './corruptBackup.js';
 
 /**
  * Atomic JSON file StorageAdapter with rolling daily snapshots & SHA-256 content-addressed manifest export
@@ -18,8 +19,11 @@ export const createFileStorage = (dataDir: string): FileStorage => {
 
   const read = async (): Promise<Record<string, unknown>> => {
     try {
-      return JSON.parse(await readFile(storePath, 'utf8')) as Record<string, unknown>;
-    } catch {
+      const parsed: unknown = JSON.parse(await readFile(storePath, 'utf8'));
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('state file is not a JSON object');
+      return parsed as Record<string, unknown>;
+    } catch (error) {
+      if (!isMissingFile(error)) backupCorruptFile(storePath, error);
       return {};
     }
   };

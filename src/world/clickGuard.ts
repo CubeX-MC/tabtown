@@ -11,7 +11,17 @@ export interface WorldClickLike {
   delta?: number;
 }
 
+/** 指针手势先于场景的 click 回调：点中角色或气泡后认领这次点击，免得视线后方的物件再把名片顶掉。 */
+let isClaimed = false;
+export const claimWorldClick = (): void => {
+  isClaimed = true;
+};
+export const releaseWorldClick = (): void => {
+  isClaimed = false;
+};
+
 export const allowWorldClick = (event: WorldClickLike): boolean => {
+  if (isClaimed) return false;
   if ((event.delta ?? 0) > CLICK_DRAG_TOLERANCE_PX) return false;
   return !useTownStore.getState().isBuilding;
 };

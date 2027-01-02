@@ -121,8 +121,8 @@ import {
 } from '../../packages/core/src/protocol/collision';
 import { artifactWorldPos } from '../../packages/core/src/protocol/artifactView';
 import { isArtifactSolid } from '../../packages/core/src/protocol/artifactSolid';
-import { layoutOf, resolveCollisions, setLiveColliderProvider, type Collider } from '../world/layout';
-import { buildingsOfChunk } from '../world/townBuildings';
+import { resolveCollisions, setLiveColliderProvider, type Collider } from '../world/layout';
+import { isSeedBuildingInPlace, seedFootprintOf } from '../../packages/core/src/seeds/staticObstacles';
 import { actorVisualSnapshot } from '../world/actorVisualDebug';
 import { createAgentController } from '../agent/agentController';
 import { browserArtifactCopy, browserItemLabel } from '../agent/artifactText';
@@ -170,7 +170,9 @@ import {
   RESOURCE_RESPAWN_MS,
   consumeItemCount,
   resourceNodesForChunk,
+  retainUnspilledSlots,
   spillContainerSlots,
+  stowOrDrop,
   type ContainerKind,
   type ContainerLockKind,
   type CraftableItemId,
@@ -269,7 +271,7 @@ import { claimableOutputOf, createOutputClaimCoordinator, OUTPUT_CLAIM_WINDOW_MS
 import { outputClaimWinnerFor } from '../../packages/core/src/protocol/artifactClaims';
 import { artifactMutatePayload } from '../../packages/core/src/protocol/artifactMutate';
 import { homeChunkOf } from '../../packages/core/src/protocol/artifactSync';
-import { canonicalBuildingRotOf, encodeBuildingRot } from '../../packages/core/src/protocol/townWorldSeeds';
+import { encodeBuildingRot } from '../../packages/core/src/protocol/townWorldSeeds';
 import { MAX_ARTIFACTS_PER_AUTHOR } from '../../packages/core/src/protocol/constants';
 import { redeemOutputClaim } from '../../packages/core/src/protocol/outputClaimFlow';
 import { createSharedMutationCoordinator, sharedRecordRevision, SHARED_MUTATION_WINDOW_MS, type SharedMutationStamp } from '../../packages/core/src/protocol/sharedResource';
@@ -1140,28 +1142,6 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     return items;
   };
 
-  const landOriginFor = (artifactId: string, chunk: ChunkKey): { x: number; z: number; r: number } | null => {
-    const center = chunkCenter(chunk);
-    if (artifactId.startsWith('bldg_')) {
-      const b = buildingsOfChunk(chunk).find((x) => `bldg_${x.id}` === artifactId);
-      if (b) return { x: center.x + b.x, z: center.z + b.z, r: Math.hypot(b.w, b.d) / 2 + 0.8 };
-    }
-    if (artifactId === `world_${chunk}_fountain`) return { x: center.x, z: center.z, r: 4.0 };
-    if (artifactId === `world_${chunk}_board` && chunk === '0_0') return { x: LANDMARKS.board.x, z: LANDMARKS.board.z, r: 1.6 };
-    if (artifactId === `world_${chunk}_bell` && chunk === '0_0') return { x: LANDMARKS.bell.x, z: LANDMARKS.bell.z, r: 1.8 };
-    if (artifactId === `world_${chunk}_notebox` && chunk === '0_0') return { x: LANDMARKS.noteBox.x, z: LANDMARKS.noteBox.z, r: 1.5 };
-    if (artifactId === `world_${chunk}_portal`) {
-      const pz = chunk === '0_0' ? LANDMARKS.portal.z : -3.5;
-      return { x: center.x, z: center.z + pz, r: 2.5 };
-    }
-    const idxMatch = /^world_-?\d+_-?\d+_(lamp|stall|fence)_(\d+)$/.exec(artifactId);
-    if (idxMatch) {
-      const item = layoutOf(chunk).items[Number(idxMatch[2])];
-      if (item) return { x: center.x + item.x, z: center.z + item.z, r: idxMatch[1] === 'stall' ? 1.8 : idxMatch[1] === 'fence' ? 11 : 0.7 };
-    }
-    return null;
-  };
-
   let colliderCacheArtifacts: SemanticArtifact[] | null = null;
   let colliderCacheContainers: PhysicalContainer[] | null = null;
   let colliderCacheRemoved: string[] | null = null;
@@ -1174,7 +1154,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const extras: Collider[] = [];
     const removedIds = useTownStore.getState().removedArtifactIds;
     for (const removedId of removedIds) {
-      const origin = landOriginFor(removedId, chunk);
+      const origin = seedFootprintOf(removedId, chunk);
       if (origin) skipFootprints.push({ x: origin.x - center.x, z: origin.z - center.z, r: origin.r });
     }
     const ignored = new Set<string>();
@@ -1193,12 +1173,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       const physics = resolveArtifactPhysics(artifact);
       const solid = isArtifactSolid(artifact, now);
       const isInChunk = artifact.parentId === chunk || chunkAt({ x, z }) === chunk;
-      const origin = landOriginFor(artifact.artifactId, chunk);
+      const origin = seedFootprintOf(artifact.artifactId, chunk);
       const ox = origin?.x ?? x;
       const oz = origin?.z ?? z;
-      const canonicalRot = artifact.buildingKind ? canonicalBuildingRotOf(artifact) : null;
-      const rotated = canonicalRot !== null && Math.abs(Math.sin((rot - canonicalRot) / 2)) > 0.005;
-      const moved = Math.hypot(x - ox, z - oz) > 0.15 || !!artifact.dismantled || physics.durability <= 0 || rotated;
       const navMeta = {
         ownerId: artifact.creatorPeerId,
         destructible: Number.isFinite(physics.maxDurability) && physics.durability > 0,
@@ -1210,7 +1187,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           if (origin) skipFootprints.push({ x: ox - center.x, z: oz - center.z, r: origin.r });
           continue;
         }
-        if (moved && origin) {
+        if (origin && !isSeedBuildingInPlace(artifact, origin, { x, z, rot }, now)) {
           skipFootprints.push({ x: ox - center.x, z: oz - center.z, r: origin.r });
           if (!artifact.dismantled && physics.durability > 0 && !ignored.has(artifact.artifactId)) {
             const col = resolveArtifactCollider({ ...artifact, pos: { ...artifact.pos, x, z }, rot });
@@ -1362,12 +1339,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       }
       ejectRelics(artifact, result.ejected);
       for (const drop of computeSalvageDrops(physics.massKg, physics.hardness)) {
-        const added = addSlotToInventory(useTownStore.getState().inventory, { kind: 'item', itemId: drop.itemId, qty: drop.qty });
-        if (added.ok) {
-          patchTown({ inventory: added.inventory });
-          syncSelfHeld();
-        }
-        else dropToGround({ kind: 'item', itemId: drop.itemId, qty: drop.qty }, artifact.pos);
+        receiveSlot({ kind: 'item', itemId: drop.itemId, qty: drop.qty }, artifact.pos);
       }
       const owner = artifact.creatorPeerId === peerId || artifact.holderPeerId === peerId;
       if (!owner || isCivicLandmark(artifact)) {
@@ -1559,6 +1531,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
   let leaseWritable = leaseModeWritable(useTownStore.getState().tabLeaseMode);
   let leasePrepared = false;
   if (!leaseWritable) playerPersistence.pause();
+  /** 背包和地面都放不下的物品，按角色暂存，腾出空位即归还；只有本人的那份写进存档。 */
+  const heldBack = new Map<string, ItemSlot[]>(hydrated.held ? [[self.id, hydrated.held]] : []);
   const capturePlayerSnapshot = () => {
     const s = useTownStore.getState();
     return buildPlayerSnapshot({
@@ -1576,6 +1550,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       },
       pos: lastGroundedPos,
       chunkKey: chunkAt(lastGroundedPos),
+      held: heldBack.get(self.id),
     });
   };
   const unsubPlayerState = useTownStore.subscribe((state, prev) => {
@@ -1588,7 +1563,10 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     ) {
       playerPersistence.schedule(capturePlayerSnapshot());
     }
+    // 延后一拍：调用方可能正在“扣背包→写世界→失败回滚”，中途塞回会被回滚抹掉。
+    if (state.inventory !== prev.inventory && heldBack.has(self.id)) queueMicrotask(() => reclaimHeld());
   });
+  if (heldBack.size) queueMicrotask(() => reclaimHeld());
   let hiddenAt: number | null = null;
   const onPageHide = () => {
     // Redeem or refund what is still waiting; timers never fire after the page is gone.
@@ -1633,6 +1611,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     body.reset();
     lastGroundedPos = { x: self.pos.x, y: self.pos.y, z: self.pos.z };
     lastSavedPos = { ...lastGroundedPos };
+    if (next.held) heldBack.set(self.id, next.held);
+    else heldBack.delete(self.id);
     patchTown({
       inventory: next.inventory,
       hp: next.vitals.hp,
@@ -1875,9 +1855,33 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       reason,
       createdAt: Date.now(),
     };
-    world.putGroundItem(chunk, rec);
+    if (!world.putGroundItem(chunk, rec)) return t('写入失败，操作未生效');
     patchTown((s) => ({ groundItems: [...s.groundItems, rec] }));
     return rec;
+  };
+  const setHeld = (actorId: string, held: ItemSlot[]) => {
+    if (held.length) heldBack.set(actorId, held);
+    else heldBack.delete(actorId);
+    if (actorId === self.id) playerPersistence.schedule(capturePlayerSnapshot());
+  };
+  /** 只往背包里还；地面在收下时已经试过了。 */
+  const reclaimHeld = (actor: ActorRuntime = self) => {
+    const held = heldBack.get(actor.id);
+    if (!held || (actor.id === self.id && !leaseWritable)) return;
+    const res = stowOrDrop(inventoryOfActor(actor), held, () => false);
+    if (res.inventory === inventoryOfActor(actor)) return;
+    setHeld(actor.id, res.held);
+    setInventoryOfActor(actor, res.inventory);
+  };
+  /** 赠物、退款、已到手的产出没有“原处”可退：背包 → 地面 → 暂存。 */
+  const receiveSlot = (slot: ItemSlot, dropPos: Vec3 = self.pos, reason: GroundItemRecord['reason'] = 'drop', chunk = chunkAt(dropPos), actor: ActorRuntime = self) => {
+    const res = stowOrDrop(inventoryOfActor(actor), [slot], (rest) => typeof dropToGround(rest, dropPos, reason, chunk) !== 'string');
+    if (res.held.length) {
+      setHeld(actor.id, [...(heldBack.get(actor.id) ?? []), ...res.held]);
+      if (actor.id === self.id) showToast(t('背包和地面都放不下，物品先替你收着，腾出空位就归还'));
+    }
+    setInventoryOfActor(actor, res.inventory);
+    return !res.held.length;
   };
   const artifactBurstByPeer = new Map<PeerId, number[]>();
 
@@ -1904,10 +1908,13 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     if (!hit) return t('3 米内没有可采集的资源点');
     const added = addSlotToInventory(state.inventory, { kind: 'item', itemId: hit.itemId, qty: hit.yieldQty });
     if (added.slotIndex < 0) return t('背包已满');
+    if (added.remainder > 0) {
+      const rest = dropToGround({ kind: 'item', itemId: hit.itemId, qty: added.remainder }, hit.pos, 'harvest', chunk);
+      if (typeof rest === 'string') return rest;
+    }
     nodeReadyAt.set(hit.nodeId, now + RESOURCE_RESPAWN_MS);
     patchTown({ inventory: added.inventory });
     syncSelfHeld();
-    if (added.remainder > 0) dropToGround({ kind: 'item', itemId: hit.itemId, qty: added.remainder }, hit.pos, 'harvest', chunk);
     showToast(t('采集到 {0} ×{1}', itemName(hit.itemId), hit.yieldQty - added.remainder));
     return null;
   };
@@ -1924,16 +1931,14 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     }
     const added = addSlotToInventory(state.inventory, item.slot);
     if (added.slotIndex < 0) return t('背包已满');
-    patchTown({ inventory: added.inventory });
-    syncSelfHeld();
+    // 先改世界再改背包。地面记录归掉落者签名，拾不完的余量另写一条本人的记录，而不是改别人的。
     if (added.remainder > 0 && item.slot.kind === 'item') {
-      const updated: GroundItemRecord = { ...item, slot: { ...item.slot, qty: added.remainder } };
-      world.putGroundItem(item.chunk, updated);
-      patchTown((s) => ({ groundItems: s.groundItems.map((x) => (x.id === item.id ? updated : x)) }));
-    } else {
-      world.removeGroundItem(item.chunk, item.id);
-      patchTown((s) => ({ groundItems: s.groundItems.filter((x) => x.id !== item.id) }));
+      const rest = dropToGround({ ...item.slot, qty: added.remainder }, item.pos, item.reason, item.chunk);
+      if (typeof rest === 'string') return rest;
     }
+    if (!world.removeGroundItem(item.chunk, item.id)) return t('写入失败，操作未生效');
+    patchTown((s) => ({ inventory: added.inventory, groundItems: s.groundItems.filter((x) => x.id !== item.id) }));
+    syncSelfHeld();
     return null;
   };
 
@@ -2021,7 +2026,12 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
     sharedMutationGuard.schedule(stamp, () => {
       if (nextDur <= 0) {
-        spillContainerSlots(cont).forEach((s, i) => dropToGround(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk));
+        const unspilled = spillContainerSlots(cont).filter((s, i) => typeof dropToGround(s, { x: cont.pos.x + (i % 3) * 0.5, y: 0, z: cont.pos.z + Math.floor(i / 3) * 0.5 }, 'spill', cont.chunk) === 'string');
+        if (unspilled.length) {
+          const kept = withSharedOp({ ...retainUnspilledSlots(updated, unspilled), lastMutatedAt: nextSharedTime(updated.lastMutatedAt) }, newSharedOpId());
+          if (!world.putContainer(cont.chunk, kept)) console.warn('[town] 容器掉落与回写均失败', cont.id, unspilled);
+          showToast(t('写入失败，操作未生效'));
+        }
       }
       emitSound('damage_prop', cont.id, cont.pos, HEAR_COMBAT_RADIUS_M);
       syncWorldView();
@@ -2048,8 +2058,11 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         const moved = added.ok ? moveArtifact(slot.artifactId, 'actor_inventory', peerId) : dropToGround(slot, feet);
         if (typeof moved === 'string') return moved;
       }
+      if (slot.kind === 'item' && added.remainder > 0) {
+        const rest = dropToGround({ ...slot, qty: added.remainder }, feet);
+        if (typeof rest === 'string') return rest;
+      }
       if (added.slotIndex >= 0) patchTown({ inventory: added.inventory });
-      if (slot.kind === 'item' && added.remainder > 0) dropToGround({ ...slot, qty: added.remainder }, feet);
       if (added.remainder > 0) showToast(t('背包满了，放在了脚边'));
       syncWorldView();
       syncSelfHeld();
@@ -2064,7 +2077,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         slots: now.slots.map((s, i) => (i === free ? slot : s)),
         lastMutatedAt: nextSharedTime(now.lastMutatedAt),
       }, newSharedOpId()));
-      if (!restored) dropToGround(slot, { ...origin.pos }, 'spill', origin.chunk);
+      if (!restored && typeof dropToGround(slot, { ...origin.pos }, 'spill', origin.chunk) === 'string' && slot.kind === 'item') {
+        receiveSlot(slot, { ...origin.pos }, 'spill', origin.chunk);
+      }
       syncWorldView();
     };
     const withdrawFromContainer = (containerId: string, slotIndex: number): string | null => {
@@ -2526,6 +2541,20 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     patchIfChanged('metabolicByPeer', next);
   };
 
+  /**
+   * 接收方独立判距：除发送者随身的物件外，发送者与目标都要能定位，否则返回 undefined。
+   * 有自身坐标的物件返回 0，由 validateWorldCommand 按交互半径判距。
+   */
+  const remoteDistanceTo = (artifact: SemanticArtifact, senderPeerId: PeerId, sender: { pos: { x: number; z: number } } | undefined): number | undefined => {
+    const holderId = artifact.parentKind === 'actor_inventory' ? artifact.parentId : undefined;
+    if (holderId === senderPeerId) return 0;
+    const spot = holderId === undefined ? artifactWorldPos(artifact, useTownStore.getState().artifacts)
+      : holderId === peerId ? self.pos
+        : [...actors.values()].find((a) => a.ownerPeerId === holderId && a.id.endsWith(':self'))?.pos;
+    if (!sender || !spot) return undefined;
+    return artifact.pos ? 0 : Math.hypot(sender.pos.x - spot.x, sender.pos.z - spot.z);
+  };
+
   const onEvent = (env: SignedEnvelope<LinkPayload>, link: AuthedLink) => {
     const { payload, senderPeerId } = env;
     if (social.isHidden(senderPeerId)) return undefined; // 被隔离者的任何数据都不处理、不转发
@@ -2662,6 +2691,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (!existing) return undefined;
         const propPos = artifactWorldPos(existing, useTownStore.getState().artifacts);
         const actor = actors.get(actorIdFor(senderPeerId, 'self', link.device));
+        const remoteDistanceM = remoteDistanceTo(existing, senderPeerId, actor);
+        if (remoteDistanceM === undefined) return undefined;
         const now = Date.now();
         const verdict = validateWorldCommand(
           { artifacts: useTownStore.getState().artifacts },
@@ -2684,7 +2715,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           actorPeerId: senderPeerId, actionVerb: payload.actionVerb, newStateText: payload.newStateText, microGeo: payload.microGeo,
           activityKind: payload.activityKind ?? inferActivityKind(payload.newStateText, existing.catalogId),
           actorName: payload.lastActorName ?? actor?.name,
-          distanceM: 0, now, attachedClaim: payload.attachedClaim as never,
+          distanceM: remoteDistanceM, now, attachedClaim: payload.attachedClaim as never,
           holderPositiveTrust: delegation.trustedBy(existing.holderPeerId),
         });
         if (!res.ok) return undefined;
@@ -2702,6 +2733,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         const existing = useTownStore.getState().artifacts.find((a) => a.artifactId === payload.artifactId);
         if (!existing) return undefined;
         const senderActor = actors.get(actorIdFor(senderPeerId, 'self', link.device));
+        const remoteDistanceM = remoteDistanceTo(existing, senderPeerId, senderActor);
+        if (remoteDistanceM === undefined) return undefined;
         const verdict = validateWorldCommand(
           { artifacts: useTownStore.getState().artifacts },
           {
@@ -2717,7 +2750,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
           },
         );
         if (!verdict.ok) return undefined;
-        const res = transferArtifactIfAllowed(existing, payload.targetKind, payload.targetId, payload.pos, 0, useTownStore.getState().artifacts, Date.now(), senderPeerId);
+        const res = transferArtifactIfAllowed(existing, payload.targetKind, payload.targetId, payload.pos, remoteDistanceM, useTownStore.getState().artifacts, Date.now(), senderPeerId);
         if (!res.ok) return undefined;
         const a = res.artifact;
         patchTown(s => ({artifacts:s.artifacts.map(old => old.artifactId===a.artifactId ? a : old)}));
@@ -2845,11 +2878,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       case 'native_cosign': return natives.receive(env as never, link);
       case 'item_give': {
         if (payload.targetPeerId !== peerId || payload.slot.kind==='artifact') return undefined;
-        const added = addSlotToInventory(useTownStore.getState().inventory, payload.slot);
-        patchTown({ inventory: added.inventory });
-        syncSelfHeld();
-        if (!added.ok) dropToGround(payload.slot, self.pos, 'drop');
-        showToast(t('收到物品：{0}', itemName(payload.slot.itemId)));
+        // 暂存时保留那条提示，不要被“收到物品”盖掉。
+        if (receiveSlot(payload.slot)) showToast(t('收到物品：{0}', itemName(payload.slot.itemId)));
         return undefined;
       }
       case 'sensory_sound': {
@@ -2919,7 +2949,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
             patchTown({ poise: 0, staggeredUntil: at + STAGGER_DURATION_MS, inventory: ko.inventory });
             ko.dropped.forEach((slot, idx) => {
               const angle = (idx / Math.max(1, ko.dropped.length)) * Math.PI * 2;
-              dropToGround(slot, { x: self.pos.x + Math.cos(angle) * 0.9, y: 0, z: self.pos.z + Math.sin(angle) * 0.9 }, 'ko_drop');
+              const res = dropToGround(slot, { x: self.pos.x + Math.cos(angle) * 0.9, y: 0, z: self.pos.z + Math.sin(angle) * 0.9 }, 'ko_drop');
+              // 地面拒收的物品留在背包里，回到刚腾出的格子。
+              if (typeof res === 'string') patchTown((s) => ({ inventory: addSlotToInventory(s.inventory, slot).inventory }));
             });
             showToast(t('失衡倒地 20 秒！'));
           } else {
@@ -3305,6 +3337,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       syncSelfHeld();
     } else {
       residentInventories.set(actor.id, inv);
+      if (heldBack.has(actor.id)) queueMicrotask(() => reclaimHeld(actor));
     }
   };
   /** Actor backpack and world change together: restore the backpack when the sync world write is refused. */
@@ -3781,9 +3814,9 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         if (Math.hypot(actor.pos.x - node.pos.x, actor.pos.z - node.pos.z) > GATHER_RANGE_M) return 'too_far';
         const added = addStack(inventoryOfActor(actor), { kind: 'item', itemId: node.itemId, qty: node.yieldQty });
         if (added.slotIndex < 0) return 'backpack_full';
+        if (added.remainder && typeof dropToGround({ kind: 'item', itemId: node.itemId, qty: added.remainder }, node.pos, 'harvest', chunk) === 'string') return 'write_rejected';
         nodeReadyAt.set(node.nodeId, Date.now() + RESOURCE_RESPAWN_MS);
         setInventoryOfActor(actor, added.inventory);
-        if (added.remainder) dropToGround({ kind: 'item', itemId: node.itemId, qty: added.remainder }, node.pos, 'harvest', chunk);
         return null;
       }
       // Shared world actions that work for both self and local resident actors using the acting actor's own inventory/vitals
@@ -3847,13 +3880,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
             revision: sharedRecordRevision('crops', next), opId,
           };
           sharedMutationGuard.schedule(stamp, () => {
-            let nextInv = inventoryOfActor(actor);
-            for (const y of yields) {
-              const added = addStack(nextInv, { kind: 'item', itemId: y.itemId, qty: y.qty });
-              nextInv = added.inventory;
-              if (added.remainder > 0) dropToGround({ kind: 'item', itemId: y.itemId, qty: added.remainder }, { x: plot.x, y: 0, z: plot.z }, 'harvest', plot.chunkKey);
-            }
-            setInventoryOfActor(actor, nextInv);
+            for (const y of yields) receiveSlot({ kind: 'item', itemId: y.itemId, qty: y.qty }, { x: plot.x, y: 0, z: plot.z }, 'harvest', plot.chunkKey, actor);
             broadcast({ type: 'harvest_crop', actorId: actor.id, plotId: plot.id, chunk: plot.chunkKey });
             syncWorldView();
           }, () => {
@@ -3891,9 +3918,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
             broadcast({ type: 'feed_animal', actorId: actor.id, animalId: animal.id, itemId: action.itemId as never, chunk: animal.chunkKey });
             syncWorldView();
           }, () => {
-            const refund = addStack(inventoryOfActor(actor), { kind: 'item', itemId: action.itemId as never, qty: 1 });
-            setInventoryOfActor(actor, refund.inventory);
-            if (refund.remainder > 0) dropToGround({ kind: 'item', itemId: action.itemId as never, qty: refund.remainder }, { ...actor.pos });
+            receiveSlot({ kind: 'item', itemId: action.itemId as never, qty: 1 }, { ...actor.pos }, 'drop', undefined, actor);
             syncWorldView();
             if (actor.id === self.id) showToast(t('操作失败：被别人抢先一步'));
           });
@@ -3912,9 +3937,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
             revision: sharedRecordRevision('animals', collected), opId,
           };
           sharedMutationGuard.schedule(stamp, () => {
-            const granted = addStack(inventoryOfActor(actor), { kind: 'item', itemId: got.itemId, qty: got.qty });
-            setInventoryOfActor(actor, granted.inventory);
-            if (granted.remainder > 0) dropToGround({ kind: 'item', itemId: got.itemId, qty: granted.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', animal.chunkKey);
+            receiveSlot({ kind: 'item', itemId: got.itemId, qty: got.qty }, { x: animal.x, y: 0, z: animal.z }, 'harvest', animal.chunkKey, actor);
             broadcast({ type: 'collect_animal', actorId: actor.id, animalId: animal.id, chunk: animal.chunkKey });
             syncWorldView();
           }, () => {
@@ -4314,16 +4337,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     syncWorldView();
     const stamp = sharedMutationStamp('crops', plot.chunkKey, plot.id, sharedRecordRevision('crops', next), opId);
     sharedMutationGuard.schedule(stamp, () => {
-      let inv = useTownStore.getState().inventory;
-      const dropped: ItemSlot[] = [];
-      for (const y of yields) {
-        const added = addStack(inv, { kind: 'item', itemId: y.itemId, qty: y.qty });
-        inv = added.inventory;
-        if (added.remainder > 0) dropped.push({ kind: 'item', itemId: y.itemId, qty: added.remainder });
-      }
-      patchTown({ inventory: inv });
-      for (const slot of dropped) dropToGround(slot, { x: plot.x, y: 0, z: plot.z }, 'harvest', plot.chunkKey);
-      syncSelfHeld();
+      for (const y of yields) receiveSlot({ kind: 'item', itemId: y.itemId, qty: y.qty }, { x: plot.x, y: 0, z: plot.z }, 'harvest', plot.chunkKey);
       broadcast({ type: 'harvest_crop', actorId: self.id, plotId, chunk: plot.chunkKey });
       playHarvestPop();
       const label = yields.map((y) => t('+{0} {1}', y.qty, itemName(y.itemId))).join(t('、'));
@@ -4358,7 +4372,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       showToast(t('喂过了'));
       syncWorldView();
     }, () => {
-      giveSlotToSelf({ kind: 'item', itemId: itemId as never, qty: 1 });
+      receiveSlot({ kind: 'item', itemId: itemId as never, qty: 1 });
       sharedMutationLose(t('操作失败：被别人抢先一步'));
     });
     return null;
@@ -4380,12 +4394,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     syncWorldView();
     const stamp = sharedMutationStamp('animals', durable.chunkKey, durable.id, sharedRecordRevision('animals', collected), opId);
     sharedMutationGuard.schedule(stamp, () => {
-      const addedNow = addStack(useTownStore.getState().inventory, { kind: 'item', itemId: got.itemId, qty: got.qty });
-      patchTown({ inventory: addedNow.inventory });
-      if (addedNow.remainder > 0) {
-        dropToGround({ kind: 'item', itemId: got.itemId, qty: addedNow.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', durable.chunkKey);
-      }
-      syncSelfHeld();
+      receiveSlot({ kind: 'item', itemId: got.itemId, qty: got.qty }, { x: animal.x, y: 0, z: animal.z }, 'harvest', durable.chunkKey);
       broadcast({ type: 'collect_animal', actorId: self.id, animalId, chunk: durable.chunkKey });
       showToast(t('收取到 {0} ×{1}', itemName(got.itemId), got.qty));
       syncWorldView();
@@ -4408,14 +4417,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
     syncWorldView();
     const stamp = sharedMutationStamp('animals', durable.chunkKey, durable.id, sharedRecordRevision('animals', struck), opId);
     sharedMutationGuard.schedule(stamp, () => {
-      const state = useTownStore.getState();
-      let inv = state.inventory;
-      if (hit.died && hit.drop) {
-        const added = addStack(inv, { kind: 'item', itemId: hit.drop.itemId, qty: hit.drop.qty });
-        inv = added.inventory;
-        if (added.remainder > 0) dropToGround({ kind: 'item', itemId: hit.drop.itemId, qty: added.remainder }, { x: animal.x, y: 0, z: animal.z }, 'harvest', animal.chunkKey);
-      }
-      patchTown({ inventory: inv });
+      if (hit.died && hit.drop) receiveSlot({ kind: 'item', itemId: hit.drop.itemId, qty: hit.drop.qty }, { x: animal.x, y: 0, z: animal.z }, 'harvest', animal.chunkKey);
       if (hit.retaliation > 0) {
         const hurtVitals = hurt(vitalsFromStore(useTownStore.getState()), hit.retaliation, now);
         patchTown({
@@ -4671,19 +4673,23 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       }
       const now = Date.now();
       // 掉落在倒地位置：每种可堆叠物掉一半（向上取整），单个物品与物件保留。
-      const drops: Array<{ slot: ItemSlot; at: Vec3 }> = [];
-      const slots = s.inventory.slots.map((slot) => {
+      const drops: Array<{ slot: ItemSlot; at: Vec3; index: number }> = [];
+      const slots = s.inventory.slots.map((slot, index) => {
         if (!slot || slot.kind !== 'item') return slot;
         const dropQty = soloEscapeDropQty(slot.qty);
         if (dropQty <= 0) return slot;
         drops.push({
+          index,
           slot: { kind: 'item', itemId: slot.itemId, qty: dropQty },
           at: { x: self.pos.x + ((drops.length % 3) - 1) * 0.6, y: 0, z: self.pos.z + 0.8 + Math.floor(drops.length / 3) * 0.4 },
         });
         return slot.qty - dropQty > 0 ? { ...slot, qty: slot.qty - dropQty } : null;
       });
+      for (const d of drops) {
+        // 地面拒收就整叠留下。
+        if (typeof dropToGround(d.slot, d.at, 'drop') === 'string') slots[d.index] = s.inventory.slots[d.index]!;
+      }
       const inventory: ActorInventory = { ...s.inventory, slots };
-      for (const d of drops) dropToGround(d.slot, d.at, 'drop');
       const spawn = LANDMARKS.spawn;
       self.pos.x = spawn.x;
       self.pos.y = heightAt(spawn.x, spawn.z);
@@ -4846,19 +4852,7 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
         .filter(v => v.d<=PICKUP_RANGE_M).sort((a,b) => a.d-b.d)[0];
       if (nearby && (!item || nearby.d<=Math.hypot(item.pos.x-self.pos.x,item.pos.z-self.pos.z))) return pickupArtifact(nearby.a.artifactId);
       if (!item) return t('脚边没有可拾取的物品');
-      const added = addSlotToInventory(useTownStore.getState().inventory, item.slot);
-      if (added.slotIndex < 0) return t('背包已满');
-      patchTown({ inventory: added.inventory });
-      syncSelfHeld();
-      if (added.remainder > 0 && item.slot.kind === 'item') {
-        const updated: GroundItemRecord = { ...item, slot: { ...item.slot, qty: added.remainder } };
-        world.putGroundItem(item.chunk, updated);
-        patchTown((s) => ({ groundItems: s.groundItems.map((x) => (x.id === item.id ? updated : x)) }));
-      } else {
-        world.removeGroundItem(item.chunk, item.id);
-        patchTown((s) => ({ groundItems: s.groundItems.filter((x) => x.id !== item.id) }));
-      }
-      return null;
+      return pickupGroundRecord(item.id);
     },
     pickupGroundItem: (groundItemId: string): string | null => pickupGroundRecord(groundItemId),
     giveItem: (targetPeerId: PeerId, slotIndex: number, qty?: number): string | null => {
@@ -4942,7 +4936,8 @@ export const createTownClient = (initialIdentity: Identity, relays: RelayConfig,
       syncWorldView();
       const stamp = sharedMutationStamp('containers', cont.chunk, cont.id, sharedRecordRevision('containers', updated), opId);
       sharedMutationGuard.schedule(stamp, () => syncWorldView(), () => {
-        giveSlotToSelf(stored);
+        if (stored.kind === 'artifact') giveSlotToSelf(stored);
+        else receiveSlot(stored);
         sharedMutationLose(t('操作失败：被别人抢先一步'));
       });
       return null;

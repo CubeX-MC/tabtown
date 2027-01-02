@@ -7,12 +7,13 @@ import type { ChunkKey, PeerId } from '../adapters/index.js';
 import { canonicalJson, verifyDetached, type EnvelopeSigner } from '../crypto/signing.js';
 import { isPeerId } from './agentCard.js';
 import { sha256HexWebCrypto as sha256Hex } from './commitReveal.js';
+import { SYSTEM_PEER } from './world.js';
 
 export const CHECKPOINT_DOMAIN = 'tabtown-checkpoint-v1';
 
 export interface ChunkSnapshotInput {
   chunkKey: ChunkKey;
-  artifacts?: readonly { artifactId: string; stateText: string; holderPeerId: string; lastMutatedAt: number; microGeo?: unknown }[];
+  artifacts?: readonly { artifactId: string; stateText: string; holderPeerId: string; lastMutatedAt: number; microGeo?: unknown; creatorPeerId?: string; createdAt?: number }[];
   props?: readonly { id: string; prefabId: string; pos: { x: number; y: number; z: number }; creatorPeerId: string; activationState?: string }[];
   containers?: readonly { id: string; kind: string; durability: number; lockKind: string; lastMutatedAt: number }[];
   ballotTallies?: readonly { pollId: string; counts: readonly number[]; winners: readonly number[] }[];
@@ -40,9 +41,13 @@ const checkpointBody = (cp: Omit<ChunkCheckpoint, 'signatures'>) => ({
 const buildLeaves = (input: ChunkSnapshotInput): string[] => {
   const leaves: string[] = [];
   for (const a of input.artifacts ?? []) {
+    // Untouched virtual seeds are derived, not persisted: every peer regenerates its own (display text follows
+    // each peer's language), so only seeds that have actually been changed are attested.
+    if (a.creatorPeerId === SYSTEM_PEER && a.createdAt === 0 && a.lastMutatedAt === 0) continue;
     leaves.push(`artifact:${a.artifactId}:${canonicalJson({ s: a.stateText, h: a.holderPeerId, t: a.lastMutatedAt, g: a.microGeo ?? null })}`);
   }
   for (const p of input.props ?? []) {
+    if (p.creatorPeerId === SYSTEM_PEER) continue; // a projection of a seed artifact; changes show in its artifact leaf
     leaves.push(`prop:${p.id}:${canonicalJson({ k: p.prefabId, x: Math.round(p.pos.x * 100), z: Math.round(p.pos.z * 100), c: p.creatorPeerId, st: p.activationState ?? 'active' })}`);
   }
   for (const c of input.containers ?? []) {

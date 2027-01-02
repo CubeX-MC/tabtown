@@ -9,7 +9,7 @@ Read [docs/specs/semantic-artifact.md](../../docs/specs/semantic-artifact.md) an
   - `{ solid: false }` for `<= 5 kg` pocketables, loose relics, or flat beds.
   - `circle`, `obb` (matching local width/depth and Three.js Y-rotation), or `multi` (pass-through archways).
 - [ ] **Workstation / Catalog (if applicable)** — Add timestamp-settled state helpers in [`packages/core/src/protocol/stations.ts`](../../packages/core/src/protocol/stations.ts) and catalog metadata in [`packages/core/src/protocol/smallvilleCatalog.ts`](../../packages/core/src/protocol/smallvilleCatalog.ts).
-- [ ] **Starter seed (if part of baseline town)** — Add deterministic virtual seed in [`packages/core/src/protocol/townWorldSeeds.ts`](../../packages/core/src/protocol/townWorldSeeds.ts) (or `src/world/townBuildings.ts` / `src/world/worldSeeds.ts`). Ensure `physics` and `resolveArtifactCollider` validate cleanly.
+- [ ] **Starter seed (if part of baseline town)** — Add deterministic virtual seed in [`packages/core/src/protocol/townWorldSeeds.ts`](../../packages/core/src/protocol/townWorldSeeds.ts) (or `packages/core/src/seeds/townBuildings.ts` / `worldSeeds.ts`; never seed only in `src/`, the daemon must see it too). Ensure `physics` and `resolveArtifactCollider` validate cleanly.
 - [ ] **ESM extension discipline** — Use `.js` extensions on relative imports inside `packages/core/src/`.
 
 ## 2. Procedural Low-Poly 3D Model (`+Z` Forward)

@@ -5,12 +5,12 @@ import {
   type NavObstacle,
   type NavPathResult,
 } from '../../packages/core/src/agent/pathfinding';
-import type { ArtifactCollider } from '../../packages/core/src/protocol/collision';
+import { staticNavObstacles, toNavCollider } from '../../packages/core/src/seeds/staticObstacles';
 import type { Vec3 } from '../../packages/core/src/adapters/index';
 import { CHUNK_SIZE, WORLD_LIMIT, chunkAt, chunkCenter, parseChunkKey } from '../types/world';
 import type { ChunkKey } from '../types/protocol';
 import { wallCollidersFor } from './blockWalls';
-import { layoutOf, liveCollidersFor, type Collider } from './layout';
+import { liveCollidersFor } from './layout';
 
 export interface Waypoint {
   x: number;
@@ -59,27 +59,10 @@ export const markChunkObstaclesDirty = (chunk?: ChunkKey): void => {
 /** Resident chunk count (diagnostics / tests). */
 export const residentNavChunkCount = (): number => residentChunks.size;
 
-const toNavCollider = (c: Collider): ArtifactCollider => {
-  if (c.type === 'circle') return { solid: true, shape: 'circle', radius: c.r, height: 2.4 };
-  if (c.type === 'obb') return { solid: true, shape: 'obb', halfW: c.hx, halfD: c.hz, height: 2.4, rot: c.rot };
-  return { solid: true, shape: 'obb', halfW: c.hx, halfD: c.hz, height: 2.4, rot: 0 };
-};
-
 const buildChunkObstacles = (chunk: ChunkKey): NavObstacle[] => {
   const center = chunkCenter(chunk);
   const live = liveCollidersFor(chunk);
-  const obstacles: NavObstacle[] = [];
-  layoutOf(chunk).colliders.forEach((c, idx) => {
-    if (!live.skipFootprints.every((foot) => Math.hypot(c.x - foot.x, c.z - foot.z) > foot.r)) return;
-    obstacles.push({
-      id: `static_${chunk}_${idx}`,
-      x: center.x + c.x,
-      z: center.z + c.z,
-      collider: toNavCollider(c),
-      kind: 'static',
-      destructible: false,
-    });
-  });
+  const obstacles: NavObstacle[] = staticNavObstacles(chunk, live.skipFootprints);
   live.extras.forEach((c, idx) => {
     obstacles.push({
       id: c.id ? `${c.id}#${idx}` : `live_${chunk}_${idx}`,
